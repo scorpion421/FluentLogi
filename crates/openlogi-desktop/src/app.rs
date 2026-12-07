@@ -240,6 +240,33 @@ impl DetailTab {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OptionsPlusConflict {
+    Clear,
+    Active,
+    Dismissed,
+}
+
+impl OptionsPlusConflict {
+    fn detect() -> Self {
+        if !cfg!(test) && crate::platform::windows_fluent::is_logi_options_plus_running() {
+            Self::Active
+        } else {
+            Self::Clear
+        }
+    }
+
+    fn refresh(&mut self) -> bool {
+        let next = match (*self, Self::detect()) {
+            (Self::Dismissed, Self::Active) => Self::Dismissed,
+            (_, detected) => detected,
+        };
+        let changed = next != *self;
+        *self = next;
+        changed
+    }
+}
+
 /// Root application view.
 pub struct AppView {
     focus_handle: FocusHandle,
@@ -276,6 +303,7 @@ pub struct AppView {
     /// A successful save must redraw that screen even though the error is gone.
     config_issue_visible: bool,
     accessibility_dismissed: bool,
+    options_plus_conflict: OptionsPlusConflict,
     /// Which section of the device-detail screen is showing.
     active_tab: DetailTab,
 }
@@ -378,9 +406,12 @@ impl AppView {
             view: weak_view,
             window: window.window_handle(),
         });
-        cx.observe_window_activation(window, |_, window, cx| {
+        cx.observe_window_activation(window, |view, window, cx| {
             if window.is_window_active() {
                 crate::windows::main_window::drain_pending_deeplink(cx);
+                if view.options_plus_conflict.refresh() {
+                    cx.notify();
+                }
             }
         })
         .detach();
@@ -411,6 +442,7 @@ impl AppView {
             removal_obs,
             config_issue_visible: false,
             accessibility_dismissed: false,
+            options_plus_conflict: OptionsPlusConflict::detect(),
             active_tab: DetailTab::Buttons,
         }
     }
@@ -729,7 +761,14 @@ impl AppView {
             let header_el = widgets::settings_header(cx).into_any_element();
             let content_el = self.settings_view.clone().into_any_element();
             return root
-                .child(Self::navigation_shell(rail, header_el, content_el, None, pal))
+                .child(Self::navigation_shell(
+                    rail,
+                    header_el,
+                    self.options_plus_conflict_banner(pal, cx),
+                    content_el,
+                    None,
+                    pal,
+                ))
                 .into_any_element();
         }
 
@@ -759,7 +798,14 @@ impl AppView {
                 let header_el = home::home_header(cx).into_any_element();
                 let content_el = status::unreachable_body(retrying, cx).into_any_element();
                 return root
-                    .child(Self::navigation_shell(rail, header_el, content_el, None, pal))
+                    .child(Self::navigation_shell(
+                        rail,
+                        header_el,
+                        self.options_plus_conflict_banner(pal, cx),
+                        content_el,
+                        None,
+                        pal,
+                    ))
                     .into_any_element();
             }
             AgentLink::OutdatedGui => {
@@ -885,14 +931,57 @@ impl AppView {
             status::Attention::for_status(&status, has_key_bindings)
         };
         let footer = attention.map(|attention| status::attention_footer(attention, cx).into_any_element());
+        let conflict_banner = self.options_plus_conflict_banner(pal, cx);
         let rail = nav::navigation_rail(&self.route, cx);
-        root.child(Self::navigation_shell(rail, header_el, content_el, footer, pal))
-            .into_any_element()
+        root.child(Self::navigation_shell(
+            rail,
+            header_el,
+            conflict_banner,
+            content_el,
+            footer,
+            pal,
+        ))
+        .into_any_element()
+    }
+
+    fn options_plus_conflict_banner(
+        &self,
+        pal: theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if self.options_plus_conflict != OptionsPlusConflict::Active {
+            return None;
+        }
+        let banner = crate::ui::components::info_bar(
+            "options-plus-conflict-infobar",
+            pal,
+            tr!("agent.options_plus_conflict_title"),
+            tr!("agent.options_plus_conflict_body"),
+            tr!("agent.options_plus_conflict_recheck"),
+            cx.listener(|this, _, _, cx| {
+                this.options_plus_conflict = OptionsPlusConflict::detect();
+                cx.notify();
+            }),
+            cx.listener(|this, _, _, cx| {
+                this.options_plus_conflict = OptionsPlusConflict::Dismissed;
+                cx.notify();
+            }),
+        );
+        Some(
+            div()
+                .w_full()
+                .flex_none()
+                .px_5()
+                .pt_3()
+                .child(banner)
+                .into_any_element(),
+        )
     }
 
     fn navigation_shell(
         rail: impl IntoElement,
         header_el: gpui::AnyElement,
+        banner_el: Option<gpui::AnyElement>,
         content_el: gpui::AnyElement,
         footer_el: Option<gpui::AnyElement>,
         pal: theme::Palette,
@@ -924,6 +1013,7 @@ impl AppView {
                             .border_l_1()
                             .border_color(pal.border)
                             .rounded_tl(pal.card_radius)
+                            .when_some(banner_el, ParentElement::child)
                             .child(content_el)
                             .when_some(footer_el, ParentElement::child),
                     ),

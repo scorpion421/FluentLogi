@@ -19,6 +19,7 @@
 
 mod free_spin;
 mod glide;
+pub(crate) mod logi_smooth;
 mod reverse_lock;
 mod velocity;
 mod worker;

@@ -5,6 +5,20 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-07
+
+Replaced the inherited macOS-oriented Windows scroll easing with a faithful Windows port of Logitech Options+ smooth scrolling, synced to the display refresh rate, and added live receiver-conflict detection.
+
+### Added
+
+- **Authentic Windows smooth-scrolling engine**: Ported the two-stage velocity-adaptive exponential smooth-scrolling filter, speed-dependent precision ramp (fine 1-line precision on slow turns scaling smoothly to full 1:1 travel on fast spins), fractional residual accumulator, and dominant-axis lock (`100 ms`, `2:3` hysteresis) from Logitech Options+ into the Windows scroll worker.
+- **Display VSync pacing (`DwmFlush`)**: Synchronized Windows smooth-scroll frame emission directly to the Windows DWM VBlank with 60 Hz reference normalization, keeping identical glide timing across 60 Hz, 120 Hz, 144 Hz, and 240 Hz monitors while idling at 0% CPU between scrolls.
+- **Live Logi Options+ conflict warning**: Added a non-blocking Fluent 2 `InfoBar` in the desktop app that detects when `logioptionsplus_agent.exe` is running alongside FluentLogi and guides the user to quit it so both agents do not compete for the same Logitech receiver.
+
+### Fixed
+
+- **Free-spin multi-line jump on Windows**: Removed the abrupt velocity gain jump that occurred when a free-spinning wheel (such as the MX Master 3S in free-spin mode) crossed the legacy free-spin threshold with momentum enabled, replacing it with continuous velocity-adaptive smoothing and direct integer `WHEEL_DELTA` injection.
+
 ## [0.1.0] - 2026-12-07
 
 Initial Windows 11 Fluent 2 release of FluentLogi, forked from the upstream

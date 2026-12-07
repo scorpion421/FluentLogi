@@ -631,6 +631,9 @@ relaunch_openlogi = "Επανεκκίνηση του FluentLogi"
 device_scanning_is_unavailable = "Η σάρωση συσκευών δεν είναι διαθέσιμη"
 device_scan_failure_description = "Η υπηρεσία παρασκηνίου δεν μπόρεσε να σαρώσει για συσκευές. Δείτε το αρχείο καταγραφής της για λεπτομέρειες."
 agent_restarted_during_pairing = "Η υπηρεσία παρασκηνίου επανεκκινήθηκε. Δοκιμάστε ξανά τη σύζευξη."
+options_plus_conflict_title = "Logi Options+ is running in the background"
+options_plus_conflict_body = "Logi Options+ and FluentLogi cannot share the same receiver. Quit Logi Options+ to prevent jerky scrolling or lost button mappings."
+options_plus_conflict_recheck = "Recheck"
 
 [updates]
 check_for_updates_dialog = "Έλεγχος για ενημερώσεις…"

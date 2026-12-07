@@ -631,6 +631,9 @@ relaunch_openlogi = "Uruchom FluentLogi ponownie"
 device_scanning_is_unavailable = "Skanowanie urządzeń jest niedostępne"
 device_scan_failure_description = "Usługa działająca w tle nie mogła przeskanować urządzeń. Szczegóły znajdziesz w jej dzienniku."
 agent_restarted_during_pairing = "Usługa działająca w tle została uruchomiona ponownie. Spróbuj sparować jeszcze raz."
+options_plus_conflict_title = "Logi Options+ is running in the background"
+options_plus_conflict_body = "Logi Options+ and FluentLogi cannot share the same receiver. Quit Logi Options+ to prevent jerky scrolling or lost button mappings."
+options_plus_conflict_recheck = "Recheck"
 
 [updates]
 check_for_updates_dialog = "Sprawdź dostępność aktualizacji…"

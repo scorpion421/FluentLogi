@@ -631,6 +631,9 @@ relaunch_openlogi = "FluentLogi opnieuw starten"
 device_scanning_is_unavailable = "Apparaten zoeken is niet beschikbaar"
 device_scan_failure_description = "De achtergrondservice kon niet naar apparaten zoeken. Raadpleeg het logboek voor details."
 agent_restarted_during_pairing = "De achtergrondservice is opnieuw gestart. Probeer het koppelen opnieuw."
+options_plus_conflict_title = "Logi Options+ is running in the background"
+options_plus_conflict_body = "Logi Options+ and FluentLogi cannot share the same receiver. Quit Logi Options+ to prevent jerky scrolling or lost button mappings."
+options_plus_conflict_recheck = "Recheck"
 
 [updates]
 check_for_updates_dialog = "Controleer op updates…"

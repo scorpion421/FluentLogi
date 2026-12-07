@@ -631,6 +631,9 @@ relaunch_openlogi = "Relancer FluentLogi"
 device_scanning_is_unavailable = "La recherche d’appareils est indisponible"
 device_scan_failure_description = "Le service d’arrière-plan n’a pas pu rechercher d’appareils. Consultez son journal pour plus de détails."
 agent_restarted_during_pairing = "Le service d’arrière-plan a redémarré. Réessayez l’association."
+options_plus_conflict_title = "Logi Options+ is running in the background"
+options_plus_conflict_body = "Logi Options+ and FluentLogi cannot share the same receiver. Quit Logi Options+ to prevent jerky scrolling or lost button mappings."
+options_plus_conflict_recheck = "Recheck"
 
 [updates]
 check_for_updates_dialog = "Rechercher des mises à jour…"

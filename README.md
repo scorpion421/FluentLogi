@@ -1,7 +1,7 @@
 # FluentLogi
 
-![Version](https://img.shields.io/badge/version-0.1.0-0078D4?style=flat)
-![Tests](https://img.shields.io/badge/tests-4%2C778%2B%20passing-107C10?style=flat)
+![Version](https://img.shields.io/badge/version-0.1.1-0078D4?style=flat)
+![Tests](https://img.shields.io/badge/tests-4%2C787%20passing-107C10?style=flat)
 ![Stack](https://img.shields.io/badge/stack-Rust%201.99%20%2B%20GPUI%20%2B%20Fluent%202-B7410E?style=flat)
 ![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-5C2D91?style=flat)
 

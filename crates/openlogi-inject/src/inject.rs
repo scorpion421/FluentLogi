@@ -1032,6 +1032,29 @@ pub fn reset_scroll_quantizer() {
     }
 }
 
+/// Synthesise raw integer Win32 `WHEEL_DELTA` increments directly (`120` = one
+/// physical notch) without passing through the fractional tick quantizer.
+///
+/// Used by the Windows VSync smooth-scroll engine, which maintains its own
+/// sub-unit residual accumulators and emits exact integer `WHEEL_DELTA` steps
+/// on every monitor VBlank.
+pub fn post_wheel_delta(dx: i32, dy: i32) {
+    if dx == 0 && dy == 0 {
+        return;
+    }
+    cfg_select! {
+        target_os = "windows" => {
+            windows::post_wheel_delta(dx, dy);
+        }
+        _ => {
+            post_scroll(ScrollDelta::wheel_ticks(
+                f64::from(dx) / 120.0,
+                f64::from(dy) / 120.0,
+            ));
+        }
+    }
+}
+
 /// Synthesise a typed scroll distance at the current focus.
 ///
 /// Fractional wheel ticks are retained until the platform can represent them,

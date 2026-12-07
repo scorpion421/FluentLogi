@@ -462,9 +462,98 @@ pub fn window_has_mica(_window: &Window) -> bool {
     false
 }
 
+/// Whether `exe_name` belongs to Logitech Options+'s background agent, which
+/// contends with FluentLogi over HID++ `0x2121` wheel diversions and receiver
+/// sessions when both run simultaneously.
+#[must_use]
+pub fn is_conflicting_logi_process(exe_name: &str) -> bool {
+    exe_name.eq_ignore_ascii_case("logioptionsplus_agent.exe")
+}
+
+/// Inspect running Windows processes via `CreateToolhelp32Snapshot` and report
+/// whether `logioptionsplus_agent.exe` is currently active.
+#[cfg(target_os = "windows")]
+#[expect(
+    unsafe_code,
+    reason = "CreateToolhelp32Snapshot / Process32FirstW / Process32NextW read-only process enumeration"
+)]
+#[must_use]
+pub fn is_logi_options_plus_running() -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+
+    // SAFETY: `TH32CS_SNAPPROCESS` with PID 0 takes a read-only snapshot of all
+    // running processes; the handle is always closed before returning.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
+        return false;
+    }
+
+    let Ok(entry_size) = u32::try_from(std::mem::size_of::<PROCESSENTRY32W>()) else {
+        // SAFETY: `snapshot` is a valid snapshot handle from `CreateToolhelp32Snapshot`.
+        unsafe { CloseHandle(snapshot) };
+        return false;
+    };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: entry_size,
+        cntUsage: 0,
+        th32ProcessID: 0,
+        th32DefaultHeapID: 0,
+        th32ModuleID: 0,
+        cntThreads: 0,
+        th32ParentProcessID: 0,
+        pcPriClassBase: 0,
+        dwFlags: 0,
+        szExeFile: [0; 260],
+    };
+
+    let mut found = false;
+    // SAFETY: `snapshot` is valid and `entry.dwSize` is initialized to `sizeof(PROCESSENTRY32W)`.
+    if unsafe { Process32FirstW(snapshot, &raw mut entry) } != 0 {
+        loop {
+            let len = entry
+                .szExeFile
+                .iter()
+                .position(|&ch| ch == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+            if is_conflicting_logi_process(&name) {
+                found = true;
+                break;
+            }
+            // SAFETY: `snapshot` and `entry` remain valid throughout enumeration.
+            if unsafe { Process32NextW(snapshot, &raw mut entry) } == 0 {
+                break;
+            }
+        }
+    }
+
+    // SAFETY: `snapshot` is a valid handle returned by `CreateToolhelp32Snapshot`.
+    unsafe { CloseHandle(snapshot) };
+    found
+}
+
+/// Non-Windows stub: Logi Options+ Windows conflict detection runs on Windows only.
+#[cfg(not(target_os = "windows"))]
+#[must_use]
+pub fn is_logi_options_plus_running() -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conflicting_logi_process_matches_case_insensitively() {
+        assert!(is_conflicting_logi_process("logioptionsplus_agent.exe"));
+        assert!(is_conflicting_logi_process("LogiOptionsPlus_Agent.EXE"));
+        assert!(!is_conflicting_logi_process("fluentlogi-agent.exe"));
+        assert!(!is_conflicting_logi_process("explorer.exe"));
+    }
 
     #[test]
     fn dwm_abgr_accent_color_decodes_to_expected_rgb() {

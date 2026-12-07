@@ -631,6 +631,9 @@ relaunch_openlogi = "Starta om FluentLogi"
 device_scanning_is_unavailable = "Enhetssökning är inte tillgänglig"
 device_scan_failure_description = "Bakgrundstjänsten kunde inte söka efter enheter. Se dess logg för mer information."
 agent_restarted_during_pairing = "Bakgrundstjänsten startades om. Försök para ihop igen."
+options_plus_conflict_title = "Logi Options+ is running in the background"
+options_plus_conflict_body = "Logi Options+ and FluentLogi cannot share the same receiver. Quit Logi Options+ to prevent jerky scrolling or lost button mappings."
+options_plus_conflict_recheck = "Recheck"
 
 [updates]
 check_for_updates_dialog = "Sök efter uppdateringar…"

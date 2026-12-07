@@ -631,6 +631,9 @@ relaunch_openlogi = "Relaunch FluentLogi"
 device_scanning_is_unavailable = "Device scanning is unavailable"
 device_scan_failure_description = "The background service couldn't scan for devices. Check its log for details."
 agent_restarted_during_pairing = "The background service restarted. Try pairing again."
+options_plus_conflict_title = "Logi Options+ is running in the background"
+options_plus_conflict_body = "Logi Options+ and FluentLogi cannot share the same receiver. Quit Logi Options+ to prevent jerky scrolling or lost button mappings."
+options_plus_conflict_recheck = "Recheck"
 
 [updates]
 check_for_updates_dialog = "Check for Updates…"

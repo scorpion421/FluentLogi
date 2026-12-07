@@ -631,6 +631,9 @@ relaunch_openlogi = "Перезапустить FluentLogi"
 device_scanning_is_unavailable = "Поиск устройств недоступен"
 device_scan_failure_description = "Фоновая служба не смогла выполнить поиск устройств. Подробности доступны в её журнале."
 agent_restarted_during_pairing = "Фоновая служба перезапустилась. Попробуйте выполнить сопряжение ещё раз."
+options_plus_conflict_title = "Logi Options+ is running in the background"
+options_plus_conflict_body = "Logi Options+ and FluentLogi cannot share the same receiver. Quit Logi Options+ to prevent jerky scrolling or lost button mappings."
+options_plus_conflict_recheck = "Recheck"
 
 [updates]
 check_for_updates_dialog = "Проверить обновления…"

@@ -502,6 +502,19 @@ pub(super) fn reset_scroll_quantizer() {
     *quantizer = ScrollQuantizer::default();
 }
 
+pub(super) fn post_wheel_delta(dx: i32, dy: i32) {
+    let mut inputs = Vec::with_capacity(2);
+    if dy != 0 {
+        inputs.push(mouse_input(MOUSEEVENTF_WHEEL, dy));
+    }
+    if dx != 0 {
+        inputs.push(mouse_input(MOUSEEVENTF_HWHEEL, dx));
+    }
+    if !inputs.is_empty() {
+        send_inputs(&inputs);
+    }
+}
+
 pub(super) fn post_scroll(delta: ScrollDelta) {
     let ScrollDelta::WheelTicks { .. } = delta else {
         tracing::debug!("pixel scroll output is unsupported on Windows");

@@ -350,6 +350,7 @@ impl InputDispatcher {
                 self.outputs.post_main_wheel_scroll(
                     session,
                     main_wheel_scroll(delta, per_notch, plan.invert_wheel, natural),
+                    per_notch.get() > 1,
                     plan.momentum.resolve(),
                 );
             }

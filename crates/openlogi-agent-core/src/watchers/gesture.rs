@@ -150,9 +150,13 @@ impl GestureOutputs {
         &self,
         session: &HidppSessionId,
         delta: ScrollDelta,
+        is_hires: bool,
         momentum: Option<MomentumParams>,
     ) {
-        if let Err(direct) = self.scroll.try_hidpp_wheel_scroll(session, delta, momentum) {
+        if let Err(direct) =
+            self.scroll
+                .try_hidpp_wheel_scroll_with_resolution(session, delta, is_hires, momentum)
+        {
             // As for `post_scroll`: the wheel no longer scrolls by itself.
             // `direct` is already scaled by the wheel's sensitivity.
             openlogi_inject::post_scroll(direct);

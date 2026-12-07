@@ -12,6 +12,8 @@ use openlogi_core::config::{MomentumParams, VerticalScrollSensitivity};
 use openlogi_core::scroll::ScrollDelta;
 use tracing::warn;
 
+#[cfg(target_os = "windows")]
+use super::logi_smooth::{LogiVsyncWorker, WHEEL_DELTA};
 use super::{HidppWheel, ScrollEngine, ScrollFrame, ScrollSource, WheelDelta};
 use crate::runtime::{HidppSessionId, receive_command};
 
@@ -103,6 +105,9 @@ enum ScrollOutputMode {
         /// The raw signed wheel notches before sensitivity scaling, which
         /// momentum scrolling's free-spin detector measures speed in.
         notches: f64,
+        /// Whether the hardware wheel reports high-resolution sub-notch ticks
+        /// (`per_notch > 1`, e.g. MX Master 3S `0x2121` multiplier 8).
+        is_hires: bool,
         /// The momentum-scrolling settings of the wheel's device, resolved;
         /// `None` while momentum scrolling is off for it.
         momentum: Option<MomentumParams>,
@@ -146,12 +151,14 @@ impl ScrollInput {
                 ScrollOutputMode::Eased {
                     at,
                     notches,
+                    is_hires,
                     momentum,
                 },
                 _,
             ) => ScrollOutputMode::Eased {
                 at,
                 notches,
+                is_hires,
                 momentum,
             },
             (
@@ -361,10 +368,24 @@ impl ScrollInputHandle {
     /// sensitivity scaling, so a refused report scrolls as far as a queued
     /// one. A delta that cannot be eased (not finite wheel ticks, or zero)
     /// comes back as given.
+    #[cfg(test)]
     pub(crate) fn try_hidpp_wheel_scroll(
         &self,
         session: &HidppSessionId,
         delta: ScrollDelta,
+        momentum: Option<MomentumParams>,
+    ) -> Result<(), ScrollDelta> {
+        self.try_hidpp_wheel_scroll_with_resolution(session, delta, true, momentum)
+    }
+
+    /// Queue one diverted main-wheel impulse with explicit hardware resolution
+    /// (`is_hires = per_notch > 1`) so the Windows Logi Options+ smooth engine
+    /// selects the exact `HIGH_RES` or `LOW_RES` filter preset.
+    pub(crate) fn try_hidpp_wheel_scroll_with_resolution(
+        &self,
+        session: &HidppSessionId,
+        delta: ScrollDelta,
+        is_hires: bool,
         momentum: Option<MomentumParams>,
     ) -> Result<(), ScrollDelta> {
         let Ok(impulse) = WheelDelta::try_from(delta) else {
@@ -381,6 +402,7 @@ impl ScrollInputHandle {
                 ScrollOutputMode::Eased {
                     at: Instant::now(),
                     notches: impulse.y,
+                    is_hires,
                     momentum,
                 },
             );
@@ -495,13 +517,37 @@ pub struct ScrollRuntime {
 impl ScrollRuntime {
     /// Start the dedicated output worker using the live scroll settings.
     pub fn spawn(preferences: Arc<ScrollPreferences>) -> io::Result<Self> {
-        Self::spawn_with(preferences, ScrollFrame::post, WheelDelta::post)
+        #[cfg(target_os = "windows")]
+        let vsync = Some(LogiVsyncWorker::spawn()?);
+        Self::spawn_internal(
+            preferences,
+            ScrollFrame::post,
+            WheelDelta::post,
+            #[cfg(target_os = "windows")]
+            vsync,
+        )
     }
 
+    #[cfg(test)]
     pub(super) fn spawn_with(
+        preferences: Arc<ScrollPreferences>,
+        emit_smooth: impl FnMut(ScrollFrame) + Send + 'static,
+        emit_direct: impl FnMut(WheelDelta) + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::spawn_internal(
+            preferences,
+            emit_smooth,
+            emit_direct,
+            #[cfg(target_os = "windows")]
+            None,
+        )
+    }
+
+    fn spawn_internal(
         preferences: Arc<ScrollPreferences>,
         mut emit_smooth: impl FnMut(ScrollFrame) + Send + 'static,
         mut emit_direct: impl FnMut(WheelDelta) + Send + 'static,
+        #[cfg(target_os = "windows")] vsync: Option<LogiVsyncWorker>,
     ) -> io::Result<Self> {
         let (commands, command_rx) = mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
         let (controls, control_rx) = mpsc::channel();
@@ -518,14 +564,20 @@ impl ScrollRuntime {
         let worker = thread::Builder::new()
             .name("openlogi-scroll".into())
             .spawn(move || {
-                run_worker(
+                run_worker_with_vsync(
                     |deadline| receive_command(&command_rx, deadline),
                     &control_rx,
                     &generation,
                     &preferences,
                     &mut emit_smooth,
                     &mut emit_direct,
+                    #[cfg(target_os = "windows")]
+                    vsync.as_ref(),
                 );
+                #[cfg(target_os = "windows")]
+                if let Some(mut vsync) = vsync {
+                    vsync.shutdown();
+                }
             })?;
         Ok(Self {
             input,
@@ -586,6 +638,7 @@ fn drain_controls(
     cancellations: &mut OverflowCancellations,
     engine: &mut ScrollEngine,
     emit_smooth: &mut impl FnMut(ScrollFrame),
+    #[cfg(target_os = "windows")] vsync: Option<&LogiVsyncWorker>,
 ) -> bool {
     while let Ok(control) = controls.try_recv() {
         match control {
@@ -598,10 +651,18 @@ fn drain_controls(
                     && cancellations.advance_to(shared_generation.load(Ordering::Acquire))
                 {
                     engine.cancel_all(emit_smooth);
+                    #[cfg(target_os = "windows")]
+                    if let Some(vsync) = vsync {
+                        vsync.reset_all();
+                    }
                 }
                 if cancellations.cancel_main_wheel(&session, cancelled_generation, sequence) {
                     let source = ScrollSource::Hidpp(session, HidppWheel::Main);
                     engine.cancel_source(&source, emit_smooth);
+                    #[cfg(target_os = "windows")]
+                    if let Some(vsync) = vsync {
+                        vsync.reset_vertical();
+                    }
                     openlogi_inject::reset_scroll_quantizer();
                 }
             }
@@ -616,13 +677,25 @@ fn drain_controls(
                     && cancellations.advance_to(shared_generation.load(Ordering::Acquire))
                 {
                     engine.cancel_all(emit_smooth);
+                    #[cfg(target_os = "windows")]
+                    if let Some(vsync) = vsync {
+                        vsync.reset_all();
+                    }
                 }
                 if cancellations.cancel(&session, cancelled_generation) {
                     engine.cancel_session(&session, emit_smooth);
+                    #[cfg(target_os = "windows")]
+                    if let Some(vsync) = vsync {
+                        vsync.reset_all();
+                    }
                 }
             }
             ScrollControl::Shutdown(request) => {
                 engine.cancel_all(emit_smooth);
+                #[cfg(target_os = "windows")]
+                if let Some(vsync) = vsync {
+                    vsync.reset_all();
+                }
                 let _ = request.done.send(());
                 return true;
             }
@@ -631,13 +704,107 @@ fn drain_controls(
     false
 }
 
+#[cfg(test)]
 fn run_worker(
+    receive: impl FnMut(Option<Instant>) -> Result<ScrollCommand, mpsc::RecvTimeoutError>,
+    controls: &mpsc::Receiver<ScrollControl>,
+    shared_generation: &AtomicU64,
+    preferences: &ScrollPreferences,
+    emit_smooth: &mut impl FnMut(ScrollFrame),
+    emit_direct: &mut impl FnMut(WheelDelta),
+) {
+    run_worker_with_vsync(
+        receive,
+        controls,
+        shared_generation,
+        preferences,
+        emit_smooth,
+        emit_direct,
+        #[cfg(target_os = "windows")]
+        None,
+    );
+}
+
+fn dispatch_worker_input(
+    engine: &mut ScrollEngine,
+    input: ScrollInput,
+    smoothing: bool,
+    emit_smooth: &mut impl FnMut(ScrollFrame),
+    emit_direct: &mut impl FnMut(WheelDelta),
+    #[cfg(target_os = "windows")] vsync: Option<&LogiVsyncWorker>,
+) {
+    match input.output_under(smoothing) {
+        ScrollOutputMode::Smooth { at } => {
+            #[cfg(target_os = "windows")]
+            if let Some(vsync) = vsync {
+                let is_hires = matches!(input.source, ScrollSource::Hidpp(..));
+                if input.impulse.y != 0.0 {
+                    vsync.enqueue_vertical(input.impulse.y * WHEEL_DELTA, is_hires);
+                }
+                if input.impulse.x != 0.0 {
+                    vsync.enqueue_horizontal(input.impulse.x * WHEEL_DELTA, is_hires);
+                }
+                return;
+            }
+            engine.impulse(input.source, input.impulse, at, emit_smooth);
+        }
+        ScrollOutputMode::Eased {
+            at,
+            notches,
+            is_hires,
+            momentum,
+        } => {
+            #[cfg(target_os = "windows")]
+            if let Some(vsync) = vsync {
+                let distance_scale = momentum.map_or(1.0, |m| {
+                    let default_px =
+                        f64::from(openlogi_core::config::MomentumScrolling::default().pixels_per_notch);
+                    m.pixels_per_notch() / default_px
+                });
+                if input.impulse.y != 0.0 {
+                    vsync.enqueue_vertical(input.impulse.y * distance_scale * WHEEL_DELTA, is_hires);
+                }
+                if input.impulse.x != 0.0 {
+                    vsync.enqueue_horizontal(
+                        input.impulse.x * distance_scale * WHEEL_DELTA,
+                        is_hires,
+                    );
+                }
+                return;
+            }
+            #[cfg(not(target_os = "windows"))]
+            let _ = is_hires;
+            engine.wheel_impulse(
+                input.source,
+                input.impulse,
+                notches,
+                momentum,
+                at,
+                emit_smooth,
+            );
+        }
+        ScrollOutputMode::Phased { at } => {
+            engine.phased_impulse(input.source, input.impulse, at, emit_smooth);
+        }
+        ScrollOutputMode::Direct => {
+            engine.cancel_source(&input.source, emit_smooth);
+            #[cfg(target_os = "windows")]
+            if let Some(vsync) = vsync {
+                vsync.reset_all();
+            }
+            emit_direct(input.impulse);
+        }
+    }
+}
+
+fn run_worker_with_vsync(
     mut receive: impl FnMut(Option<Instant>) -> Result<ScrollCommand, mpsc::RecvTimeoutError>,
     controls: &mpsc::Receiver<ScrollControl>,
     shared_generation: &AtomicU64,
     preferences: &ScrollPreferences,
     emit_smooth: &mut impl FnMut(ScrollFrame),
     emit_direct: &mut impl FnMut(WheelDelta),
+    #[cfg(target_os = "windows")] vsync: Option<&LogiVsyncWorker>,
 ) {
     let mut engine = ScrollEngine {
         report_driven_momentum: cfg!(windows),
@@ -654,6 +821,8 @@ fn run_worker(
             &mut cancellations,
             &mut engine,
             emit_smooth,
+            #[cfg(target_os = "windows")]
+            vsync,
         ) {
             return;
         }
@@ -672,8 +841,16 @@ fn run_worker(
             // can no longer protect anything. A delayed old-generation control
             // is also ignored above instead of recreating it.
             engine.cancel_all(emit_smooth);
+            #[cfg(target_os = "windows")]
+            if let Some(vsync) = vsync {
+                vsync.reset_all();
+            }
         } else if toggled {
             engine.cancel_all(emit_smooth);
+            #[cfg(target_os = "windows")]
+            if let Some(vsync) = vsync {
+                vsync.reset_all();
+            }
             if !smoothing {
                 openlogi_inject::reset_scroll_quantizer();
             }
@@ -681,40 +858,31 @@ fn run_worker(
 
         match command {
             Ok(ScrollCommand::Input(input)) if cancellations.accepts(&input) => {
-                match input.output_under(smoothing) {
-                    ScrollOutputMode::Smooth { at } => {
-                        engine.impulse(input.source, input.impulse, at, emit_smooth);
-                    }
-                    ScrollOutputMode::Eased {
-                        at,
-                        notches,
-                        momentum,
-                    } => {
-                        engine.wheel_impulse(
-                            input.source,
-                            input.impulse,
-                            notches,
-                            momentum,
-                            at,
-                            emit_smooth,
-                        );
-                    }
-                    ScrollOutputMode::Phased { at } => {
-                        engine.phased_impulse(input.source, input.impulse, at, emit_smooth);
-                    }
-                    ScrollOutputMode::Direct => {
-                        engine.cancel_source(&input.source, emit_smooth);
-                        emit_direct(input.impulse);
-                    }
-                }
+                dispatch_worker_input(
+                    &mut engine,
+                    input,
+                    smoothing,
+                    emit_smooth,
+                    emit_direct,
+                    #[cfg(target_os = "windows")]
+                    vsync,
+                );
             }
             Ok(ScrollCommand::CancelMainWheel(session)) => {
                 let source = ScrollSource::Hidpp(session, HidppWheel::Main);
                 engine.cancel_source(&source, emit_smooth);
+                #[cfg(target_os = "windows")]
+                if let Some(vsync) = vsync {
+                    vsync.reset_vertical();
+                }
                 openlogi_inject::reset_scroll_quantizer();
             }
             Ok(ScrollCommand::CancelSession(session)) => {
                 engine.cancel_session(&session, emit_smooth);
+                #[cfg(target_os = "windows")]
+                if let Some(vsync) = vsync {
+                    vsync.reset_all();
+                }
             }
             Ok(ScrollCommand::Input(_) | ScrollCommand::Wake) => {}
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -722,6 +890,10 @@ fn run_worker(
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 engine.cancel_all(emit_smooth);
+                #[cfg(target_os = "windows")]
+                if let Some(vsync) = vsync {
+                    vsync.reset_all();
+                }
                 return;
             }
         }
