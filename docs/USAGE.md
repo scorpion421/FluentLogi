@@ -16,7 +16,7 @@ that card; use **Unpair** on that row to drop only that slot.
 Bolt and Unifying receivers show all slots up to their fixed capacity (six on
 both families). When the receiver family does not publish a fixed slot count,
 the page lists only the occupied slots. A device on a direct USB or Bluetooth
-link does not appear here — it has no receiver behind it.
+link does not appear here - it has no receiver behind it.
 
 `openlogi list` remains the CLI view of receiver slots; the Settings page is the
 same inventory in the GUI.
@@ -44,7 +44,7 @@ Running `openlogi` with no subcommand defaults to `list`. Set
 
 `openlogi diag mouse-buttons` starts the HID++ `0x8110` button spy of a G-series mouse and prints the held slots on every press and release, with the G number G HUB shows for each slot. This is the slot order a new model's button layout needs. In onboard mode the active profile drives the buttons, and a button it leaves unbound may report nothing, so the command puts a mouse with `0x8100` in host mode for the watch, where every slot reports and each slot sends the HID button the printed mapping gives it (`0` sends nothing). It listens for `--duration SECS` (default 60), then stops the spy and restores onboard mode. Ctrl-C skips the restore; switch the mouse off and on to leave host mode. The command refuses to run while the OpenLogi agent runs, because the agent arms host mode itself. It also refuses a mouse already in host mode, or one whose mode it cannot read, because G HUB or another program owns the spy then. A mouse left in host mode by an interrupted watch, or by a program that quit without restoring it, leaves host mode only when it is switched off and on.
 
-`openlogi diag hidpp` calls one HID++ 2.0 feature of a device, by feature id, and prints what each call answers: the 16-byte response, or the error the feature returned. `--call "FN HEX"` gives the function number (0–15) and up to sixteen hex parameter bytes, missing bytes zero; repeat it for several calls, sent in order over one connection. A call that gets no answer stops the rest, after the answers before it are printed. Without `--call`, calls are asked for one per line until `:q`. `--device NAME` selects a device; otherwise the first online device that offers the feature is used. The command does not know what a function does, and a call can change the device as easily as read it, so it is for learning undocumented features. It refuses to run while the OpenLogi agent runs, and keeps the agent from starting until it exits.
+`openlogi diag hidpp` calls one HID++ 2.0 feature of a device, by feature id, and prints what each call answers: the 16-byte response, or the error the feature returned. `--call "FN HEX"` gives the function number (0-15) and up to sixteen hex parameter bytes, missing bytes zero; repeat it for several calls, sent in order over one connection. A call that gets no answer stops the rest, after the answers before it are printed. Without `--call`, calls are asked for one per line until `:q`. `--device NAME` selects a device; otherwise the first online device that offers the feature is used. The command does not know what a function does, and a call can change the device as easily as read it, so it is for learning undocumented features. It refuses to run while the OpenLogi agent runs, and keeps the agent from starting until it exits.
 
 `openlogi diag zones` lights each HID++ `0x8081` zone of a keyboard alone, in zone-id order, and asks which key lit. Type the key and press Enter; Enter alone records that nothing visible lit, `:b` goes back one zone, and `:q` or the end of input stops; any other answer, a single `q` or `<` included, is a key label. The answers go to `--output FILE` (default `zones.tsv`) as tab-separated zone ids and keys, saved after every answer; a destination that cannot be written stops the walk at the first answer. `--color RRGGBB` sets the lit colour (default white). With an `0x8071` effect engine the walk takes software control of the lighting and hands it back at the end, so the keyboard returns to its own effect. Ctrl-C skips the hand-back; switch the keyboard off and on, or reconnect it, to return it to its own effect, or stop with `:q` instead. The command refuses to run while the OpenLogi agent runs.
 
@@ -127,6 +127,12 @@ openlogi api report-rate --device "$DEVICE_ID"
 openlogi api report-rate --device "$DEVICE_ID" --set 1000 --save
 openlogi api easy-switch --device "$DEVICE_ID"
 openlogi api easy-switch --device "$DEVICE_ID" --channel 2 --name "Work laptop"
+openlogi api scroll-policy get
+openlogi api scroll-policy set-mode selective --include-builtin-browsers true
+openlogi api scroll-policy allow "vivaldi.exe"
+openlogi api scroll-policy exclude "chrome.exe" --device "$DEVICE_ID"
+openlogi api scroll-policy remove "notepad.exe"
+openlogi api scroll-policy eval "firefox.exe"
 ```
 
 Run `openlogi api reload` after editing `config.toml` outside OpenLogi to ask
@@ -160,11 +166,14 @@ stdout cannot provide a JSON envelope.
 | `devices` | `inventory`, `devices`: array of `id`, `name`, `kind`, `online`, `battery`, `capabilities`, `light_capabilities` |
 | `reload` | `reloaded` (true when the agent acknowledges the reload) |
 | `dpi` | `device`, `persistence`, `current` (integer), `supported` (array of integers) |
-| `smartshift` | `device`, `persistence`, `mode` (`free` or `ratchet`), `auto_disengage` (integer), `tunable_torque` (1–100, percent of the wheel's maximum force, or null) |
+| `smartshift` | `device`, `persistence`, `mode` (`free` or `ratchet`), `auto_disengage` (integer), `tunable_torque` (1-100, percent of the wheel's maximum force, or null) |
 | `fn-lock` | `device`, `persistence`, `fn_lock`, `default_fn_lock` (boolean, or null when the keyboard reports no firmware default) |
 | `os-layout` | `device`, `persistence`, `keep_os_layout` (boolean) |
 | `report-rate` | `device`, `persistence`, `current` (integer, hertz), `supported` (array of integers in hertz, for the current connection) |
 | `easy-switch` | `device`, `persistence`, `current_channel` (integer from 1, or null), `can_rename` (boolean), `channels`: array of `channel` (integer from 1), `paired` (boolean), `connection` (`unknown`, `unifying`, `usb`, `bluetooth`, or `bolt`), `name` (string or null), `name_max_len` (integer, UTF-8 bytes), `os` (string such as `macOS 15.2`, or null) |
+| `scroll-policy get` | `scope` (`global` or `device:<key>`), `mode` (`off`, `selective`, or `always`), `include_builtin_browsers`, `builtin_browsers`, `enabled_apps`, `disabled_apps` |
+| `scroll-policy set-mode` / `allow` / `exclude` / `remove` | Same fields as `scroll-policy get`, plus `agent_reloaded` (boolean) |
+| `scroll-policy eval` | `scope`, `target`, `verdict` (`smooth_hi_dpi` or `standard120`), `reason` (`tier` and optional `rule`) |
 
 `inventory` is `scanning`, `ready`, or `unavailable`. Only `ready` with an empty
 device array means enumeration completed and found no peripherals. Device
@@ -217,8 +226,8 @@ as it is; it does not restore an earlier layout. A keyboard whose measured
 capabilities lack `os_layout` returns `unsupported_feature`.
 
 `report-rate --set` accepts only a rate in `supported`. That list belongs to
-the device's current connection — a gaming mouse can offer more rates over its
-receiver or a cable than over Bluetooth — so any other value fails with
+the device's current connection - a gaming mouse can offer more rates over its
+receiver or a cable than over Bluetooth - so any other value fails with
 `invalid_value` before anything is written. A saved rate is re-applied on
 reconnect only over a connection that lists it. A device without HID++
 `0x8060` or `0x8061` returns `unsupported_feature`.
@@ -240,6 +249,16 @@ tab and renames a paired channel under the same name rules. Neither the CLI
 nor the app renames a channel on its own: unlike Logi Options+, OpenLogi does
 not write this computer's name or OS onto the current channel when it starts.
 
+`scroll-policy` reads, edits, and evaluates per-application smooth-scrolling
+policies directly in `config.toml` (global when `--device` is omitted, or
+per-device when `--device` names an opaque `api devices` ID or a persistent
+config key such as `unit:<hex>`). Mutations commit atomically and notify the
+running agent via `reload_config` when online (`agent_reloaded: true`), while
+also succeeding offline (`agent_reloaded: false`). Switching to `selective`
+when both `enabled_apps` and `disabled_apps` are empty seeds the default
+application list (`vivaldi.exe`, `brave.exe`, `opera.exe`, `notepad.exe`,
+`code.exe`).
+
 Hardware writes, file persistence, and reload are separate steps, not an atomic
 transaction. The config revision is checked under a writer lock; concurrent edits
 are not overwritten. A lock conflict is reported immediately, without waiting.
@@ -257,11 +276,11 @@ hardware outcomes after a failed write/readback may still be uncertain.
 
 DPI must be in the device-reported supported list; values are never silently
 rounded. SmartShift preserves unspecified fields, including wheel torque.
-`auto_disengage` is 1–254 in firmware units of 0.25 turn/s; 255 means permanent
+`auto_disengage` is 1-254 in firmware units of 0.25 turn/s; 255 means permanent
 ratchet, and 0 is rejected. `--mode ratchet` alone does not disable automatic
 release: use `--auto-disengage 255` as well. Fn lock `on` means bare function keys
-send F1–F12; `off` means the printed media functions.
-With `--save`, SmartShift must use the configuration-supported range 8–255;
+send F1-F12; `off` means the printed media functions.
+With `--save`, SmartShift must use the configuration-supported range 8-255;
 this also validates a threshold retained from the device when only mode changes.
 
 DPI and SmartShift are read back after writes; Fn lock returns the firmware

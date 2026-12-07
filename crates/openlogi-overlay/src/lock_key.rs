@@ -7,15 +7,17 @@
 //! when the agent reports nothing showing.
 
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Context, FontWeight, Hsla, IntoElement,
-    ParentElement, Render, Size, Styled, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowHandle, WindowKind, WindowOptions, div, px, svg,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, Hsla, IntoElement, ParentElement,
+    Render, Size, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
+    WindowKind, WindowOptions, div, px, svg,
 };
 use openlogi_core::device::LockKey;
 use openlogi_ipc::LockKeyChange;
 use openlogi_ui::action_icons::LOCK_KEY_ICON;
 use openlogi_ui::color::{self, neutral};
 use tracing::warn;
+
+use crate::fluent;
 
 /// Wide enough for the longest translated title on one line.
 const WIDTH: f32 = 360.0;
@@ -50,7 +52,7 @@ pub(crate) struct LockKeyView {
 
 impl Render for LockKeyView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        fluent::apply_overlay_font(div())
             .flex()
             .flex_row()
             .items_center()
@@ -59,9 +61,11 @@ impl Render for LockKeyView {
             .w(px(WIDTH))
             .h(px(HEIGHT))
             .px(px(20.0))
-            .rounded(px(12.0))
-            .bg(neutral(0.08, 0.94))
-            .text_color(neutral(0.96, 1.0))
+            .rounded(px(fluent::OVERLAY_RADIUS))
+            .bg(fluent::SURFACE_DARK)
+            .border_1()
+            .border_color(fluent::BORDER_DARK)
+            .text_color(fluent::TEXT_PRIMARY_DARK)
             .child(
                 svg()
                     .path(LOCK_KEY_ICON)
@@ -73,7 +77,8 @@ impl Render for LockKeyView {
                 div()
                     .min_w_0()
                     .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_sm()
+                    .font_weight(fluent::TITLE_WEIGHT)
                     .child(rust_i18n::t!(title_key(self.change)).into_owned()),
             )
     }

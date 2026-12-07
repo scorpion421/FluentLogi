@@ -12,11 +12,12 @@
 )]
 
 // `t!` resolves against a backend the invoking crate must generate itself, so
-// both binaries expand `i18n!` over the one catalog in `openlogi-ui` — the same
+// both binaries expand `i18n!` over the one catalog in `openlogi-ui` - the same
 // crate this one already depends on for locale negotiation.
 rust_i18n::i18n!("../openlogi-ui/locales", fallback = "en");
 
 mod backlight;
+mod fluent;
 mod ipc;
 mod lock_key;
 mod notice;

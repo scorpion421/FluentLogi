@@ -6,9 +6,10 @@ use gpui::{
 };
 use openlogi_core::hid::backlight::max_backlight_level;
 use openlogi_ipc::BacklightObservation;
-use openlogi_ui::color::{self, neutral};
+use openlogi_ui::color;
 use tracing::debug;
 
+use crate::fluent;
 use crate::platform::{self, IndicatorBackend};
 
 pub(crate) struct BacklightView {
@@ -32,7 +33,7 @@ impl Render for BacklightView {
             self.observation.current_level,
             max_level
         );
-        div()
+        fluent::apply_overlay_font(div())
             .flex()
             .flex_col()
             .items_center()
@@ -40,16 +41,23 @@ impl Render for BacklightView {
             .gap_2()
             .w(px(280.0))
             .h(px(88.0))
-            .rounded(px(12.0))
-            .bg(neutral(0.08, 0.94))
-            .text_color(neutral(0.96, 1.0))
-            .child(level)
+            .rounded(px(fluent::OVERLAY_RADIUS))
+            .bg(fluent::SURFACE_DARK)
+            .border_1()
+            .border_color(fluent::BORDER_DARK)
+            .text_color(fluent::TEXT_PRIMARY_DARK)
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(fluent::TITLE_WEIGHT)
+                    .child(level),
+            )
             .child(
                 div()
                     .w(px(220.0))
-                    .h(px(8.0))
-                    .rounded(px(4.0))
-                    .bg(neutral(0.25, 1.0))
+                    .h(px(fluent::PROGRESS_TRACK_HEIGHT))
+                    .rounded(px(fluent::PROGRESS_TRACK_RADIUS))
+                    .bg(fluent::PROGRESS_TRACK_DARK)
                     .child(
                         div()
                             .h_full()
@@ -58,7 +66,7 @@ impl Render for BacklightView {
                                     self.observation.current_level,
                                     max_level,
                                 )))
-                            .rounded(px(4.0))
+                            .rounded(px(fluent::PROGRESS_TRACK_RADIUS))
                             // The brand accent, as the settings app and the
                             // lock-key glyph paint it.
                             .bg(color::accent()),

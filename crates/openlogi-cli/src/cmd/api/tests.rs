@@ -20,6 +20,7 @@ use super::*;
 mod easy_switch;
 mod persistence;
 mod report_rate;
+mod scroll_policy;
 
 type Step = Box<dyn FnOnce(AgentRequest) -> AgentResponse + Send>;
 

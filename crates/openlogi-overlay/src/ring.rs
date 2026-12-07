@@ -21,6 +21,7 @@ use openlogi_ui::color::{self, neutral};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
+use crate::fluent;
 use crate::ipc::OverlayCommand;
 use crate::session::{self, ClickAwaySession, ShowingRing};
 
@@ -142,25 +143,34 @@ struct RingColors {
     cancel_border: Hsla,
     cancel_hover: Hsla,
     cancel_glyph: Hsla,
+    label_fill: Hsla,
+    label_border: Hsla,
+    label_text: Hsla,
 }
 
 impl RingColors {
     const LIGHT: Self = Self {
-        slot: neutral(0.94, 0.78),
-        glyph: neutral(0.20, 1.0),
-        cancel: neutral(0.93, 0.94),
-        cancel_border: neutral(0.0, 0.10),
-        cancel_hover: neutral(0.86, 0.96),
-        cancel_glyph: neutral(0.30, 1.0),
+        slot: neutral(0.94, 0.80),
+        glyph: fluent::TEXT_PRIMARY_LIGHT,
+        cancel: fluent::SURFACE_LIGHT,
+        cancel_border: fluent::BORDER_LIGHT,
+        cancel_hover: neutral(0.92, 0.96),
+        cancel_glyph: fluent::TEXT_PRIMARY_LIGHT,
+        label_fill: fluent::SURFACE_LIGHT,
+        label_border: fluent::BORDER_LIGHT,
+        label_text: fluent::TEXT_PRIMARY_LIGHT,
     };
 
     const DARK: Self = Self {
-        slot: neutral(0.20, 0.70),
-        glyph: neutral(0.92, 1.0),
-        cancel: neutral(0.26, 0.92),
-        cancel_border: neutral(1.0, 0.12),
-        cancel_hover: neutral(0.33, 0.95),
-        cancel_glyph: neutral(0.80, 1.0),
+        slot: neutral(44.0 / 255.0, 0.82),
+        glyph: fluent::TEXT_PRIMARY_DARK,
+        cancel: fluent::SURFACE_DARK,
+        cancel_border: fluent::BORDER_DARK,
+        cancel_hover: neutral(58.0 / 255.0, 0.96),
+        cancel_glyph: fluent::TEXT_SECONDARY_DARK,
+        label_fill: fluent::SURFACE_DARK,
+        label_border: fluent::BORDER_DARK,
+        label_text: fluent::TEXT_PRIMARY_DARK,
     };
 
     const fn for_appearance(appearance: WindowAppearance) -> Self {
@@ -181,10 +191,7 @@ const SELECTED_GLYPH: Hsla = neutral(1.0, 1.0);
 /// The selected slot's glow at its edge, as a share of the fill.
 const SELECTED_GLOW_ALPHA: f32 = 0.55;
 
-/// A label is a white speech bubble in either appearance, lifted off a white
-/// page by a soft shadow.
-const LABEL_FILL: Hsla = neutral(1.0, 1.0);
-const LABEL_TEXT: Hsla = neutral(0.10, 1.0);
+/// Soft drop shadow separating the label speech bubble from desktop surfaces.
 const LABEL_SHADOW: Hsla = neutral(0.0, 0.22);
 
 /// See [`Geometry::footprint`].
@@ -565,7 +572,7 @@ impl RingView {
             .filter_map(|slot| self.slot_element(slot, colors))
             .collect::<Vec<_>>();
 
-        div()
+        fluent::apply_overlay_font(div())
             .relative()
             .size(px(window))
             .child(
@@ -591,7 +598,7 @@ impl RingView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_full()
+                    .rounded(px(fluent::OVERLAY_RADIUS))
                     .border_1()
                     .border_color(colors.cancel_border)
                     .bg(colors.cancel)
@@ -611,6 +618,7 @@ impl RingView {
                     LabelPlace::of(slot, geometry),
                     label,
                     geometry,
+                    colors,
                 ))
             })
     }
@@ -622,10 +630,15 @@ impl RingView {
 /// drop shadow's bounds end where its blur begins: the selected slot's glow
 /// reaches past them and would paint over the label's near edge. A layer
 /// spanning the panel overlaps the glow, so everything in it lands on top.
-fn label_element(place: LabelPlace, label: SharedString, geometry: Geometry) -> impl IntoElement {
+fn label_element(
+    place: LabelPlace,
+    label: SharedString,
+    geometry: Geometry,
+    colors: RingColors,
+) -> impl IntoElement {
     canvas(
         move |panel, window, cx| {
-            let mut bubble = label_bubble(place, label).into_any_element();
+            let mut bubble = label_bubble(place, label, colors).into_any_element();
             let origin = panel.origin + point(px(place.left), px(place.top));
             let space = Size::new(px(place.width), px(LABEL_MAX_HEIGHT));
             bubble.prepaint_as_root(origin, space.into(), window, cx);
@@ -643,17 +656,19 @@ fn label_element(place: LabelPlace, label: SharedString, geometry: Geometry) -> 
 
 /// A label as a speech bubble, kept to the edges of its [`LabelPlace`] that
 /// touch the slot. Long labels wrap once and then end in an ellipsis.
-fn label_bubble(place: LabelPlace, label: SharedString) -> Div {
+fn label_bubble(place: LabelPlace, label: SharedString, colors: RingColors) -> Div {
     // The tail leaves the bubble on the side facing the slot. It comes after
     // the bubble so it paints over the bubble's shadow, and a bubble that
     // grows downward reverses the column to put the tail on top.
     let points_up = place.vertical == Grow::After;
-    let bubble = div()
+    let bubble = fluent::apply_overlay_font(div())
         .max_w(px(place.width))
         .px(px(LABEL_PADDING_X))
         .py(px(LABEL_PADDING_Y))
-        .rounded_lg()
-        .bg(LABEL_FILL)
+        .rounded(px(fluent::OVERLAY_RADIUS))
+        .bg(colors.label_fill)
+        .border_1()
+        .border_color(colors.label_border)
         .shadow(vec![BoxShadow {
             color: LABEL_SHADOW,
             offset: point(px(0.0), px(1.0)),
@@ -662,8 +677,9 @@ fn label_bubble(place: LabelPlace, label: SharedString) -> Div {
             inset: false,
         }])
         .text_xs()
+        .font_weight(fluent::BODY_WEIGHT)
         .line_height(px(LABEL_LINE_HEIGHT))
-        .text_color(LABEL_TEXT)
+        .text_color(colors.label_text)
         .line_clamp(LABEL_LINES)
         .text_ellipsis()
         .child(label);
@@ -697,14 +713,14 @@ fn label_bubble(place: LabelPlace, label: SharedString) -> Div {
                     Grow::After => column.items_start(),
                 })
                 .child(bubble)
-                .child(label_tail(place.horizontal, points_up)),
+                .child(label_tail(place.horizontal, points_up, colors.label_fill)),
         )
 }
 
 /// A label's tail: a triangle whose base sinks a pixel into the bubble, so no
 /// seam shows, and whose tip leans toward the slot when the bubble sits off to
 /// one side of it.
-fn label_tail(horizontal: Grow, points_up: bool) -> impl IntoElement {
+fn label_tail(horizontal: Grow, points_up: bool, fill: Hsla) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, (), window, _| {
@@ -724,7 +740,7 @@ fn label_tail(horizontal: Grow, points_up: bool) -> impl IntoElement {
             path.line_to(point(tip_x, tip));
             path.close();
             if let Ok(path) = path.build() {
-                window.paint_path(path, LABEL_FILL);
+                window.paint_path(path, fill);
             }
         },
     )

@@ -18,8 +18,12 @@ use crate::agent;
 
 mod output;
 mod persistence;
+mod scroll_policy;
 use output::{ApiError, devices, envelope, inventory_health, select_device, virtual_keyboard};
 use persistence::Save;
+pub use scroll_policy::ScrollPolicyArgs;
+#[cfg(test)]
+use scroll_policy::{ScrollPolicyCommand, ScrollPolicyModeArg};
 
 /// Options shared by the JSON automation commands.
 #[derive(Debug, Args)]
@@ -57,7 +61,7 @@ pub enum ApiCommand {
         /// Exact opaque ID returned by `api devices`.
         #[arg(long)]
         device: String,
-        /// On means bare function keys send F1–F12; off means media keys.
+        /// On means bare function keys send F1-F12; off means media keys.
         #[arg(long, value_enum)]
         set: Option<Switch>,
     },
@@ -93,6 +97,8 @@ pub enum ApiCommand {
         #[arg(long, requires = "channel")]
         name: Option<String>,
     },
+    /// Inspect, edit, or evaluate per-application smooth-scrolling policies.
+    ScrollPolicy(ScrollPolicyArgs),
 }
 
 /// A partial SmartShift update; omitted fields are read from the device.
@@ -104,7 +110,7 @@ pub struct SmartshiftArgs {
     /// Wheel mode. Unspecified fields retain their current values.
     #[arg(long, value_enum)]
     mode: Option<WheelMode>,
-    /// Auto-release threshold (1–254), or 255 for permanent ratchet.
+    /// Auto-release threshold (1-254), or 255 for permanent ratchet.
     #[arg(long)]
     auto_disengage: Option<NonZeroU8>,
 }
@@ -146,18 +152,27 @@ impl Switch {
 
 /// Emit one JSON envelope and a matching process status, including runtime failures.
 pub async fn run(args: ApiArgs) -> Result<ExitCode> {
-    let result = match agent::connect().await {
-        Ok(client) => {
-            let path = args
-                .save
-                .then(openlogi_core::paths::config_path)
-                .transpose();
-            match path {
-                Ok(path) => execute(&client, args.command, path.as_deref()).await,
-                Err(error) => Err(ApiError::new("config_error", error.to_string())),
+    let result = match args.command {
+        ApiCommand::ScrollPolicy(scroll_args) => match openlogi_core::paths::config_path() {
+            Ok(path) => {
+                let client = agent::connect().await.ok();
+                scroll_policy::execute(&scroll_args, &path, client.as_ref()).await
             }
-        }
-        Err(error) => Err(ApiError::from(error)),
+            Err(error) => Err(ApiError::new("config_error", error.to_string())),
+        },
+        command => match agent::connect().await {
+            Ok(client) => {
+                let path = args
+                    .save
+                    .then(openlogi_core::paths::config_path)
+                    .transpose();
+                match path {
+                    Ok(path) => execute(&client, command, path.as_deref()).await,
+                    Err(error) => Err(ApiError::new("config_error", error.to_string())),
+                }
+            }
+            Err(error) => Err(ApiError::from(error)),
+        },
     };
     let success = result.is_ok();
     let mut stdout = io::stdout().lock();
@@ -265,6 +280,20 @@ async fn execute(
                 channel.zip(name),
             )
             .await
+        }
+        ApiCommand::ScrollPolicy(args) => {
+            let resolved = match path {
+                Some(path) => path.to_path_buf(),
+                None => openlogi_core::paths::config_path()
+                    .map_err(|error| ApiError::new("config_error", error.to_string()))?,
+            };
+            return scroll_policy::execute_with_snapshot(
+                &args,
+                &resolved,
+                Some(client),
+                Some(&snapshot),
+            )
+            .await;
         }
     }?;
     if let Some(save) = save {

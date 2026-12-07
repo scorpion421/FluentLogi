@@ -1,5 +1,5 @@
 //! Notices: one card per notice, stacked at the bottom of the screen, telling
-//! the user something the agent saw — today, that a device's battery is low.
+//! the user something the agent saw - today, that a device's battery is low.
 //!
 //! The agent decides what is showing and for how long
 //! ([`openlogi_ipc::NoticeObservation`]); this module only draws it. The window
@@ -13,16 +13,16 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Context, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, SharedString, Size, StatefulInteractiveElement as _, Styled,
-    Window, WindowBackgroundAppearance, WindowHandle, WindowKind, WindowOptions, div,
+    App, AppContext as _, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Render, SharedString, Size, StatefulInteractiveElement as _, Styled, Window,
+    WindowBackgroundAppearance, WindowHandle, WindowKind, WindowOptions, div,
     prelude::FluentBuilder as _, px, size, svg,
 };
 use openlogi_ipc::{Notice, NoticeKind};
 use openlogi_ui::action_icons::LOW_BATTERY_ICON;
-use openlogi_ui::color::neutral;
 use tracing::warn;
 
+use crate::fluent;
 use crate::platform::NoticePlacement;
 
 /// The most cards shown at once. Older ones wait out their time unseen rather
@@ -41,13 +41,14 @@ pub(crate) const BOTTOM_MARGIN: f32 = 48.0;
 pub(crate) const NOTICE_APP_ID: &str = "openlogi-notice";
 
 /// Card colours. Like the ring, a notice floats over whatever is on screen, so
-/// it commits to a dark card instead of following the OS appearance.
-const CARD: Hsla = neutral(0.10, 0.94);
+/// it commits to the Fluent 2 dark charcoal surface instead of following the OS
+/// appearance.
+const CARD: Hsla = fluent::SURFACE_DARK;
 /// A hairline at the card's edge: over a dark desktop the shadow alone does
 /// not separate the card from what it floats on.
-const EDGE: Hsla = neutral(1.0, 0.10);
-const TITLE: Hsla = neutral(0.98, 1.0);
-const DETAIL: Hsla = neutral(0.78, 1.0);
+const EDGE: Hsla = fluent::BORDER_DARK;
+const TITLE: Hsla = fluent::TEXT_PRIMARY_DARK;
+const DETAIL: Hsla = fluent::TEXT_SECONDARY_DARK;
 /// The battery glyph: amber, the colour of a warning that needs no action yet.
 const WARNING: Hsla = Hsla {
     h: 38.0 / 360.0,
@@ -157,7 +158,7 @@ pub(crate) fn notice_window_options() -> WindowOptions {
 
 /// The text of a card: what happened, to which device, and at what charge.
 /// The charge stays apart from the name so a long name truncates without
-/// taking the number — the part worth reading — with it.
+/// taking the number - the part worth reading - with it.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct NoticeText {
     pub(crate) title: SharedString,
@@ -276,7 +277,7 @@ impl NoticeView {
         } = notice_text(&notice.kind);
         let id = notice.id;
         let notice_shelf = Rc::clone(&self.shelf);
-        div()
+        fluent::apply_overlay_font(div())
             .id(("notice", id))
             .debug_selector(move || format!("notice-{id}"))
             .w(px(CARD_WIDTH))
@@ -286,7 +287,7 @@ impl NoticeView {
             .items_center()
             .gap(px(12.0))
             .px(px(16.0))
-            .rounded(px(14.0))
+            .rounded(px(fluent::OVERLAY_RADIUS))
             .bg(CARD)
             .border_1()
             .border_color(EDGE)
@@ -308,7 +309,7 @@ impl NoticeView {
                     .child(
                         div()
                             .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(fluent::TITLE_WEIGHT)
                             .text_color(TITLE)
                             .child(title),
                     )
@@ -318,6 +319,7 @@ impl NoticeView {
                             .flex_row()
                             .gap(px(6.0))
                             .text_xs()
+                            .font_weight(fluent::BODY_WEIGHT)
                             .text_color(DETAIL)
                             // The name gives way; the charge never does.
                             .child(
