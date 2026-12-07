@@ -577,6 +577,7 @@ fn mouse_pairing_click_icon_resolves_text_color() {
         border: gpui::hsla(0., 0., 0., 1.),
         text_primary,
         text_muted: gpui::hsla(0., 0., 0., 1.),
+        accent: gpui::hsla(0., 0., 0., 1.),
         card_radius: gpui::px(8.),
         control_radius: gpui::px(4.),
         ring: gpui::hsla(0., 0., 0., 1.),

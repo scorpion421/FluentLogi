@@ -20,7 +20,7 @@ fn mx_keypad() -> Option<&'static KeypadDescriptor> {
     .keypad()
 }
 
-/// The F-row the fallback shows: Esc then F1–F19.
+/// The F-row the fallback shows: Esc then F1-F19.
 const FUNCTION_KEYS: [FunctionKey; 20] = FunctionKey::ALL;
 
 fn key_points(asset: Option<&ResolvedAsset>) -> Vec<KeyPoint> {
@@ -83,7 +83,7 @@ fn fallback_key_positions_cover_the_full_top_row() {
     assert_eq!(slots[1].legend, "F1");
 }
 
-/// A keypad has no F-row to bind — that row belongs to keyboards, and a
+/// A keypad has no F-row to bind - that row belongs to keyboards, and a
 /// chip of it would write a global binding for a key that exists on neither
 /// the device nor the plane. What a markerless keypad shows is what it has:
 /// its nine grid keys, then the paging controls OpenLogi catalogued.
@@ -145,7 +145,7 @@ fn keypad_keycaps_follow_the_device_layout() {
 
 /// A keypad depot that marks only its paging keys has not answered what the
 /// tab asks: the photo path would show two bubbles and hide the nine grid
-/// keys it exists to bind. The device-model keycap map — every key, always —
+/// keys it exists to bind. The device-model keycap map - every key, always -
 /// stays until the grid is marked too.
 #[test]
 fn paging_markers_alone_leave_the_keypad_on_the_keycap_map() {
@@ -160,7 +160,7 @@ fn paging_markers_alone_leave_the_keypad_on_the_keycap_map() {
 
 /// Logi's own keypad depot marks no key, so the stock render carries the
 /// centres OpenLogi measured off it: every key the schematic shows, in the
-/// same order and binding the same targets, but on the photo — and on the
+/// same order and binding the same targets, but on the photo - and on the
 /// keys the OpenLogi-authored markers name, two independent measurements of
 /// one render.
 #[test]
@@ -209,8 +209,8 @@ fn a_restaged_keypad_render_falls_back_to_the_keycap_map() {
 
 /// The OpenLogi-authored c354 depot marks every key on the front render:
 /// the nine grid keys by `_g<index>` (wire order, row-major) and the two
-/// paging controls by their CIDs. Those caps go onto the render — positions
-/// as authored, since keypad markers need no Logitech canvas correction —
+/// paging controls by their CIDs. Those caps go onto the render - positions
+/// as authored, since keypad markers need no Logitech canvas correction -
 /// in physical reading order.
 #[test]
 fn grid_markers_put_the_keypad_caps_on_the_photo() {
@@ -278,10 +278,10 @@ fn photo_keys_keep_the_render_gaps_between_them() {
     }
 }
 
-/// A Logi depot with control markers shows the keyboard's own controls —
-/// one per marked control, named by the catalog, in physical reading order —
+/// A Logi depot with control markers shows the keyboard's own controls -
+/// one per marked control, named by the catalog, in physical reading order -
 /// and never the OS-hook F-row. This is the MX Keys Mini: Easy-Switch takes
-/// F1–F3, so the first marked key is F4's backlight control (#711).
+/// F1-F3, so the first marked key is F4's backlight control (#711).
 #[test]
 fn control_markers_become_control_slots_in_reading_order() {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
@@ -594,7 +594,7 @@ fn cards_sit_straight_above_or_beside_their_keys_when_there_is_room() {
 
 #[test]
 fn a_crowded_row_pushes_cards_apart_without_crossing() {
-    // A G513-class render packs Esc–F12 into the left half of the image.
+    // A G513-class render packs Esc-F12 into the left half of the image.
     let markers: Vec<(f32, f32)> = (0..13u8)
         .map(|i| (0.05 + f32::from(i) * 0.035, 0.12))
         .collect();
@@ -1024,7 +1024,7 @@ impl Render for OverviewOf {
 }
 
 /// MX Keys' seventeen controls in Russian, the language with the longest
-/// key names, plus the longest name any shipped catalog has — the K380's
+/// key names, plus the longest name any shipped catalog has - the K380's
 /// "Клавиша переключения приложений (мультиплатформенная)". Every row shows
 /// its whole key name and binding: the column widens for them, and a name
 /// too long for its widest wraps onto a second line instead of losing its
@@ -1082,8 +1082,9 @@ fn every_key_name_shows_whole_in_the_longest_translation(cx: &mut gpui::TestAppC
                     .map(|line| u16::try_from(line.wrap_boundaries().len()).unwrap() + 1)
                     .sum()
             });
+            // Fluent 2 `text_caption` is 12/16 epx (`px(16.)` per line at 100%).
             assert!(
-                px(16.8) * f32::from(lines) <= shown.size.height + px(0.5),
+                px(16.) * f32::from(lines) <= shown.size.height + px(0.5),
                 "{text}: {lines} lines cut to {shown:?}"
             );
         }
@@ -1091,7 +1092,7 @@ fn every_key_name_shows_whole_in_the_longest_translation(cx: &mut gpui::TestAppC
     rust_i18n::set_locale("en");
 }
 
-/// An unbound keyboard key does what it always did — "Off" read as though
+/// An unbound keyboard key does what it always did - "Off" read as though
 /// every key were switched off. Only a keypad grid key, which has no
 /// function of its own, is off until something is bound to it.
 #[test]

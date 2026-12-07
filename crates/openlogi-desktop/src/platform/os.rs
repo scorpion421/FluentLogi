@@ -1,7 +1,11 @@
 //! Best-effort host OS version string for the diagnostics report, plus syncing
-//! the native window chrome (titlebar) to the in-app appearance preference.
+//! the native window chrome (titlebar, DWM dark mode, rounded corners, and
+//! Windows 11 Mica backdrop) to the in-app appearance preference.
 
+use gpui::Window;
 use openlogi_core::config::Appearance;
+
+use super::windows_fluent;
 
 /// The OS product version (e.g. `"15.5"` on macOS), or `None` when unavailable.
 #[must_use]
@@ -33,8 +37,8 @@ pub fn os_version() -> Option<String> {
 /// the appearance preference, so a forced light/dark theme isn't betrayed by a
 /// titlebar that still tracks the OS. `System` clears the override (the chrome
 /// follows the OS, matching the resolved theme); `Light` / `Dark` pin the
-/// matching `NSAppearance`. No-op off macOS, where window chrome isn't ours to
-/// paint this way.
+/// matching `NSAppearance`. Per-window Win32 DWM attributes are synced via
+/// [`sync_window_chrome`].
 #[cfg(target_os = "macos")]
 #[expect(
     unsafe_code,
@@ -53,12 +57,12 @@ pub fn set_app_appearance(appearance: Appearance) {
         Appearance::System => None,
         // SAFETY: `NSAppearanceNameAqua` is an AppKit `extern static` typed
         // `&'static NSAppearanceName`; its non-lazy binding is resolved when the
-        // framework loads, before `main`, and AppKit never reassigns it — so
+        // framework loads, before `main`, and AppKit never reassigns it - so
         // this is a shared read of a live `&'static` of the declared type.
         Appearance::Light => NSAppearance::appearanceNamed(unsafe { NSAppearanceNameAqua }),
         // SAFETY: `NSAppearanceNameDarkAqua` is an AppKit `extern static` typed
         // `&'static NSAppearanceName`; its non-lazy binding is resolved when the
-        // framework loads, before `main`, and AppKit never reassigns it — so
+        // framework loads, before `main`, and AppKit never reassigns it - so
         // this is a shared read of a live `&'static` of the declared type.
         Appearance::Dark => NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }),
     };
@@ -67,3 +71,9 @@ pub fn set_app_appearance(appearance: Appearance) {
 
 #[cfg(not(target_os = "macos"))]
 pub fn set_app_appearance(_appearance: Appearance) {}
+
+/// Synchronize per-window native chrome (Windows DWM dark mode, rounded corners,
+/// and conditional Mica backdrop) for `window`.
+pub fn sync_window_chrome(window: &mut Window, is_dark: bool, mica_eligible: bool) -> bool {
+    windows_fluent::sync_window_chrome(window, is_dark, mica_eligible)
+}

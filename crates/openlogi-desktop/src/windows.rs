@@ -1,5 +1,5 @@
-//! Application windows — the main window plus the auxiliary ones (Settings,
-//! Add Device, …) — and a registry that keeps each one a singleton. About and
+//! Application windows - the main window plus the auxiliary ones (Settings,
+//! Add Device, …) - and a registry that keeps each one a singleton. About and
 //! Updates are pages inside Settings, not their own windows.
 //!
 //! macOS apps open exactly one Settings window: re-triggering the menu item, ⌘,
@@ -52,7 +52,7 @@ const FRAME_ALLOWANCE: Size<Pixels> = Size {
 /// work area of the display it opens on.
 ///
 /// Each window is authored for a preferred size and a content floor. When the
-/// work area — the display less the taskbar, dock or menu bar — cannot hold
+/// work area - the display less the taskbar, dock or menu bar - cannot hold
 /// them with the native frame, both shrink to what fits, centred in that area.
 /// A 1920×1080 laptop at 150 % scaling offers only 1280×680 logical px above
 /// the Windows taskbar, and a window opened taller than that has its titlebar
@@ -67,7 +67,7 @@ pub struct WindowFit {
 
 impl WindowFit {
     /// Fit a window authored for `preferred`, with a floor of `min_size`, onto
-    /// the primary display — where gpui opens a window that names no display.
+    /// the primary display - where gpui opens a window that names no display.
     /// With no display reported, the window keeps its authored geometry.
     pub fn on_primary_display(preferred: Size<Pixels>, min_size: Size<Pixels>, cx: &App) -> Self {
         match cx.primary_display() {
@@ -124,7 +124,7 @@ impl Global for WindowRegistry {}
 ///
 /// Only when the compositor actually declined server-side decorations. GNOME's
 /// Mutter does not implement `xdg-decoration`, so gpui falls back to
-/// client-side and nothing paints the chrome unless we do — which is why the
+/// client-side and nothing paints the chrome unless we do - which is why the
 /// titlebar used to be drawn on Linux unconditionally. KWin *does* implement
 /// it and hands back a real server-side titlebar, so that blanket rule put a
 /// second one underneath it (#890).
@@ -219,7 +219,7 @@ pub fn retitle_open(cx: &mut App) {
 }
 
 /// Implemented by every auxiliary root view so [`open_or_focus`] can hand it
-/// the appearance observer to hold onto — dropping the [`Subscription`] would
+/// the appearance observer to hold onto - dropping the [`Subscription`] would
 /// detach the OS light/dark tracking and leave the window stuck on one theme.
 pub trait AuxWindow: Render + Sized {
     fn set_appearance_obs(&mut self, sub: Subscription);
@@ -255,7 +255,7 @@ pub fn open_or_focus<V: AuxWindow + 'static>(
     }
 
     // Aux windows are fixed-content dialogs authored for `size`; that makes it
-    // the floor too, the way the main window sets one in `main_window` — below
+    // the floor too, the way the main window sets one in `main_window` - below
     // it rows clip their trailing controls. Only a work area too small to hold
     // `size` lowers it.
     let fit = WindowFit::on_primary_display(size, size, cx);
@@ -276,7 +276,7 @@ pub fn open_or_focus<V: AuxWindow + 'static>(
             crate::ui::theme::apply_from_settings(Some(window), cx);
         });
         view.update(cx, |v, _| v.set_appearance_obs(appearance_obs));
-        cx.new(|cx| Root::new(view, window, cx).bg(cx.theme().background))
+        cx.new(|cx| Root::new(view, window, cx))
     });
 
     match opened {

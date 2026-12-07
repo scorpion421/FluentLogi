@@ -1,4 +1,4 @@
-//! The Settings window — a standalone OS window (⌘, / menu bar / the right
+//! The Settings window - a standalone OS window (⌘, / menu bar / the right
 //! panel's Configuration card) exposing the app-wide preferences in
 //! [`openlogi_core::config::AppSettings`].
 //!
@@ -58,8 +58,8 @@ mod assets;
 mod diagnostics;
 mod general;
 mod language;
-// Windows needs no privacy grants — the WH_MOUSE_LL hook and raw HID access
-// work without one — so there the page would render empty; register it only
+// Windows needs no privacy grants - the WH_MOUSE_LL hook and raw HID access
+// work without one - so there the page would render empty; register it only
 // where it has content. `SettingsPage::index` tracks the shift.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod permissions;
@@ -80,7 +80,7 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    /// Sidebar index — must track the `.page(...)` order in `render`.
+    /// Sidebar index - must track the `.page(...)` order in `render`.
     fn index(self) -> usize {
         match self {
             Self::General => 0,
@@ -146,7 +146,7 @@ pub struct SettingsView {
     /// Bumped on each copy so a stale reset timer can't clear a newer confirmation.
     copied_gen: u64,
     /// Asset-cache size blurb, computed once when the window opens rather than
-    /// re-walking the cache on every render. A snapshot — reopen to refresh
+    /// re-walking the cache on every render. A snapshot - reopen to refresh
     /// after a Clear.
     asset_cache_desc: SharedString,
     /// Snapshot of the agent service's registration status, taken when the
@@ -422,9 +422,9 @@ pub fn open(cx: &mut App) {
 }
 
 /// Open the Settings window on a specific page, or focus it if it's already
-/// open. The page only steers a *fresh* open — an already-open window is just
+/// open. The page only steers a *fresh* open - an already-open window is just
 /// focused on whatever page it last showed (the Settings widget owns selection).
-/// The window's native title — one definition for open and the live-language
+/// The window's native title - one definition for open and the live-language
 /// retitle ([`windows::retitle_open`]), so the two cannot drift.
 pub(crate) fn window_title() -> SharedString {
     tr!("app.settings")
@@ -493,7 +493,7 @@ impl Render for SettingsView {
                 self.registration_status,
             ))
             .page(updates::updates_page(self.updater.clone()));
-        // Registered only where grants exist to manage — see the `mod
+        // Registered only where grants exist to manage - see the `mod
         // permissions` cfg for why Windows skips it.
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let settings = settings.page(permissions::permissions_page(view.clone(), has_camera));
@@ -517,15 +517,19 @@ impl Render for SettingsView {
         #[cfg(target_os = "macos")]
         let settings = settings.page(diagnostics::diagnostics_page());
 
+        let canvas_bg = theme::window_canvas_bg(window, pal);
+        let ui_font = cx.theme().font_family.clone();
+
         div()
             .size_full()
             .relative()
-            .bg(pal.page)
+            .font_family(ui_font)
+            .bg(canvas_bg)
             .text_color(pal.text_primary)
             .track_focus(&self.focus_handle)
             // Only where the compositor left the chrome to us, and as an
             // absolute overlay (with matching top padding) rather than a
-            // flex-column row — the `Settings` sidebar uses `h_resizable`
+            // flex-column row - the `Settings` sidebar uses `h_resizable`
             // percentage sizing, which a flex column would break.
             .when(windows::needs_client_titlebar(window), |this| {
                 this.pt(TITLE_BAR_HEIGHT).child(

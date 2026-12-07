@@ -445,7 +445,7 @@ impl RenderOnce for WorkflowStepRow {
                     .child(
                         div()
                             .text_caption()
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_muted)
                             .child(type_label),
                     )
@@ -462,7 +462,7 @@ impl RenderOnce for WorkflowStepRow {
     }
 }
 
-/// The step's visible/announced payload preview — a text step's content, a
+/// The step's visible/announced payload preview - a text step's content, a
 /// key combo's rendered label, or a delay's duration. Shared by
 /// [`step_preview`] (sighted) and [`WorkflowStepRow`]'s accessible name
 /// (screen readers), so both stay in sync.

@@ -194,7 +194,6 @@ pub(super) fn detail_content(
                 .min_h_0()
                 .w_full()
                 .items_stretch()
-                .bg(pal.page)
                 .child(navigation)
                 .child(content),
         )
@@ -600,16 +599,16 @@ fn pointer_grid_card(card: impl IntoElement) -> impl IntoElement {
         .child(card)
 }
 
-/// What the scrolling card shows for the selected device — `Default` is the
+/// What the scrolling card shows for the selected device - `Default` is the
 /// no-device (or unreadable-state) blank.
 #[derive(Default)]
 struct ScrollingFacts {
     /// The persisted inversion setting. Independent of
-    /// `inversion_supported` — a configured inversion on a link without
-    /// support still renders, checked and disabled — so these are two named
+    /// `inversion_supported` - a configured inversion on a link without
+    /// support still renders, checked and disabled - so these are two named
     /// fields, not a sum type.
     inverted: bool,
-    /// Whether the current link reports HID++ inversion support — native or
+    /// Whether the current link reports HID++ inversion support - native or
     /// software (see `inversion_is_software`).
     inversion_supported: bool,
     /// Whether `inversion_supported` is true only because OpenLogi reverses
@@ -633,7 +632,7 @@ enum HiresWheel {
 }
 
 /// Explains the scrolling card's inversion toggle for the three cases a
-/// device can be in — and the middle one has to say so: a device whose
+/// device can be in - and the middle one has to say so: a device whose
 /// firmware has no invert bit is reversed by OpenLogi's own capture layer,
 /// which is a different guarantee from the device doing it itself.
 fn inversion_description(supported: bool, is_software: bool) -> gpui::SharedString {
@@ -645,7 +644,7 @@ fn inversion_description(supported: bool, is_software: bool) -> gpui::SharedStri
 }
 
 /// Scrolling card: per-device inversion, wheel-resolution and smooth-wheel controls.
-/// Pure config — no hardware read — so it is a plain settings block rather than
+/// Pure config - no hardware read - so it is a plain settings block rather than
 /// an `Entity` panel like DPI / SmartShift.
 fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
     let ScrollingFacts {
@@ -827,7 +826,7 @@ fn wheel_resolution_control(
         })
 }
 
-/// Audio tab: the headset's sidetone in one untitled card — the rail already
+/// Audio tab: the headset's sidetone in one untitled card - the rail already
 /// names the page "Audio", as with Lighting.
 fn audio_tab(audio_panel: &gpui::Entity<AudioPanel>) -> impl IntoElement {
     tab_body(
@@ -842,9 +841,9 @@ fn audio_tab(audio_panel: &gpui::Entity<AudioPanel>) -> impl IntoElement {
 }
 
 /// Lighting tab: the RGB controls (swatches, on/off, brightness) in an
-/// untitled card — the rail already names the page "Lighting", so a card
+/// untitled card - the rail already names the page "Lighting", so a card
 /// title would only repeat it. Shown when the device reports a lighting
-/// capability — see [`DetailTab::tabs_for`].
+/// capability - see [`DetailTab::tabs_for`].
 fn lighting_tab(lighting_panel: &gpui::Entity<LightingPanel>) -> impl IntoElement {
     tab_body(
         DetailTab::Lighting,
@@ -1007,7 +1006,7 @@ fn device_tab(
 
 /// What the keyboard card knows: whether the keyboard has an Fn-lock control
 /// and which state to show (the keyboard's own reading once it lands, else the
-/// persisted preference — see `AppState::current_fn_lock_shown`), and whether
+/// persisted preference - see `AppState::current_fn_lock_shown`), and whether
 /// its key layout can be kept on the host OS and is.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[expect(
@@ -1232,7 +1231,7 @@ fn device_summary(
 }
 
 fn device_description_list(record: DeviceRecord, pal: Palette) -> impl IntoElement {
-    // Cameras are plain UVC over the cable — no HID++ route, and their slot is
+    // Cameras are plain UVC over the cable - no HID++ route, and their slot is
     // a synthetic 0 that would only mislead next to real receiver slots.
     let is_camera = matches!(record.kind, DeviceKind::Camera);
     let connection = if is_camera {
@@ -1558,8 +1557,8 @@ mod tests {
         }
     }
 
-    /// Installs the known mouse over `config` — its link measuring `0x2121`
-    /// when `link_hires` says so — and opens the smooth-wheel row for it as
+    /// Installs the known mouse over `config` - its link measuring `0x2121`
+    /// when `link_hires` says so - and opens the smooth-wheel row for it as
     /// `hires` describes. Callers hold `LOCALE_LOCK`, so no other test
     /// reflows the row between a click's mouse-down and mouse-up.
     fn smooth_wheel_row_view(

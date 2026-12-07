@@ -67,7 +67,7 @@ impl BatteryIndicator {
         }
     }
 
-    /// The tersest readout — glyph and value only — for a card corner whose
+    /// The tersest readout - glyph and value only - for a card corner whose
     /// context rides a hover tip (see [`Self::status`]).
     pub(crate) fn glance(battery: &BatteryInfo) -> Self {
         Self {
@@ -115,7 +115,7 @@ fn inline_readout(battery: &BatteryInfo, pal: Palette) -> impl IntoElement {
         .child(battery_glyph(battery, pal, GlyphSize::Compact, pal.page))
         .child(
             gpui::div()
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(pal.text_primary)
                 .child(ValueSlot::new(battery)),
         )
@@ -127,12 +127,12 @@ fn glance_readout(battery: &BatteryInfo, pal: Palette) -> impl IntoElement {
         .gap_2()
         .text_caption()
         .child(battery_glyph(battery, pal, GlyphSize::Compact, pal.panel))
-    // The number is hidden for now — the glyph's fill carries it, and
+    // The number is hidden for now - the glyph's fill carries it, and
     // [`glance_hint`] repeats it on hover. Re-enable if the glyph alone
     // proves too coarse.
     // .child(
     //     gpui::div()
-    //         .font_weight(FontWeight::MEDIUM)
+    //         .font_weight(FontWeight::SEMIBOLD)
     //         .text_color(pal.text_primary)
     //         .child(value_label(battery)),
     // )
@@ -147,7 +147,7 @@ fn status_readout(battery: &BatteryInfo, online: bool, pal: Palette) -> impl Int
         .child(battery_glyph(battery, pal, GlyphSize::Compact, pal.panel))
         .child(
             gpui::div()
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(pal.text_primary)
                 .child(ValueSlot::new(battery)),
         )
@@ -236,7 +236,7 @@ pub(crate) fn value_label(battery: &BatteryInfo) -> String {
             if is_charging(battery.status) {
                 tr!("device.charging").to_string()
             } else {
-                "—".to_owned()
+                "--".to_owned()
             }
         }
     }
@@ -256,8 +256,8 @@ fn secondary_label(battery: &BatteryInfo) -> Option<gpui::SharedString> {
     label.filter(|label| label.as_ref() != value_label(battery))
 }
 
-/// Everything a [`BatteryIndicator::glance`] does not show — the value plus
-/// the status and last-known words — for its caller's hover tip.
+/// Everything a [`BatteryIndicator::glance`] does not show - the value plus
+/// the status and last-known words - for its caller's hover tip.
 pub(crate) fn glance_hint(battery: &BatteryInfo, online: bool) -> String {
     match context_label(battery, online) {
         Some(context) => format!("{} · {context}", value_label(battery)),

@@ -1,9 +1,9 @@
-//! The keyboard key remapper view — the Keys tab body.
+//! The keyboard key remapper view - the Keys tab body.
 //!
 //! A two-pane inspector model (the "pro-tool" layout): the keyboard photo,
 //! with an icon callout over each key, beside a fixed inspector column. With
 //! no key selected the column lists every key by its full name with what it
-//! does now — the callouts have one key pitch of room, the list has the
+//! does now - the callouts have one key pitch of room, the list has the
 //! column's. Clicking a key **selects** it (no popover) and the column fades
 //! in its config panel in place, so the board never moves under the pointer.
 //! Only one key is selected at a time.
@@ -122,7 +122,7 @@ const PANEL_ENTER: std::time::Duration = std::time::Duration::from_millis(160);
 /// How far the config panel travels while it fades in: out of the gap beside
 /// the board, never over the board itself.
 const PANEL_ENTER_SHIFT: f32 = 12.;
-/// Maximum keyboard render width in the Keys inspector — with the inspector
+/// Maximum keyboard render width in the Keys inspector - with the inspector
 /// column, the Keys tab's full content width.
 const KEYBOARD_W: f32 = 700.;
 /// Narrowest the board pane gets to keep the inspector beside it; a narrower
@@ -133,7 +133,7 @@ const FALLBACK_KEYBOARD_SIZE: (f32, f32) = (KEYBOARD_W, 220.);
 /// Space above the keyboard reserved for function-key callouts.
 const CALLOUT_BAND_H: f32 = 84.;
 /// Vertical chrome around the keyboard pane (header, tab strip, screen
-/// padding, footer) — the viewport height minus this and the callout band is
+/// padding, footer) - the viewport height minus this and the callout band is
 /// what the render may occupy before it scales down to fit.
 const KEYS_VERTICAL_RESERVE: f32 = 224.;
 /// Horizontal chrome around the Keys tab body: the device rail and the tab's
@@ -144,7 +144,7 @@ const KEYBOARD_MIN_IMG_H: f32 = 160.;
 /// A callout carries one icon: a key pitch holds no readable name.
 const KEY_CALLOUT_H: f32 = 28.;
 const KEY_CALLOUT_ICON: f32 = 14.;
-/// The quiet mark a callout carries while its key keeps its own function —
+/// The quiet mark a callout carries while its key keeps its own function -
 /// the glyph printed on the key already says what that is.
 const KEY_CALLOUT_DOT: f32 = 5.;
 const KEY_CALLOUT_TOP_UPPER: f32 = 2.;
@@ -261,17 +261,17 @@ pub struct FunctionRowView {
     hovered_key: Option<usize>,
     /// Unified Power User editor state mutated solely through [`Self::transition_editor`].
     editor: EditorState,
-    /// The keypad binding page the grid keys are being edited on — this
+    /// The keypad binding page the grid keys are being edited on - this
     /// editor's own choice, independent of the page the keypad is showing.
     keypad_page: KeypadPage,
-    /// The M profile whose G-key bindings are being edited — this editor's
+    /// The M profile whose G-key bindings are being edited - this editor's
     /// own choice, independent of the profile the keyboard is on.
     g_profile: GKeyProfile,
-    /// Whether the selected key is an M1–M3 card in profile mode, as of the
+    /// Whether the selected key is an M1-M3 card in profile mode, as of the
     /// last render: such a card makes its profile the edited one.
     selected_profile_card: bool,
     /// The gaming-key mode of the last render. A mode change reorders the
-    /// G-series keys (nine-button mode adds MR before G1–G5), so the selected
+    /// G-series keys (nine-button mode adds MR before G1-G5), so the selected
     /// index and any open draft would land on another key.
     gaming_mode: GamingKeyMode,
     /// The device and app profile being edited: another device starts back
@@ -286,7 +286,7 @@ pub struct FunctionRowView {
     _state_obs: Subscription,
 }
 
-/// Which device's bindings, in which app profile, the view edits — beside
+/// Which device's bindings, in which app profile, the view edits - beside
 /// the key and the page, what a draft was started for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct EditScope {
@@ -327,7 +327,7 @@ impl FunctionRowView {
     }
 
     /// Close the open editor and discard its drafts. Every change of the key
-    /// being edited — another key, page, device, or app profile — calls
+    /// being edited - another key, page, device, or app profile - calls
     /// this, or a draft started for one would save onto the next.
     fn drop_editor(&mut self) {
         let _ = self.transition_editor(EditorTransition::Close);
@@ -397,8 +397,8 @@ impl FunctionRowView {
         (inspector, inspector_height(self.overview_h, room))
     }
 
-    /// Follow the selected device and the open app profile — dropping a
-    /// draft started for another, and starting a new device on page 1 — keep
+    /// Follow the selected device and the open app profile - dropping a
+    /// draft started for another, and starting a new device on page 1 - keep
     /// the edited page on the device's pages (clamped when pages were
     /// removed), and answer the device's last page and whether removing it
     /// would drop bindings (so removal asks).
@@ -492,7 +492,7 @@ impl FunctionRowView {
     }
 
     /// Edit the G-keys of `profile`, dropping any open editor when it moves.
-    /// A selected M1–M3 card is deselected: it names the profile it selects,
+    /// A selected M1-M3 card is deselected: it names the profile it selects,
     /// and would switch the editor straight back on the next render.
     pub(crate) fn set_g_profile(&mut self, profile: GKeyProfile, cx: &mut Context<Self>) {
         if self.g_profile != profile {
@@ -973,8 +973,8 @@ impl Render for FunctionRowView {
     }
 }
 
-/// The Keys tab's content — a keypad's page bar over the device and its
-/// inspector column — reporting to `view` the room the tab's visible height
+/// The Keys tab's content - a keypad's page bar over the device and its
+/// inspector column - reporting to `view` the room the tab's visible height
 /// leaves the column once this frame laid it out: the tab body clips to that
 /// height, inset by its padding. The next frame fits the column to it.
 fn keys_tab_content(
@@ -1056,8 +1056,8 @@ fn binding_line(
         )
 }
 
-/// The widest the render may get. The whole pane — the render and any band
-/// of cards beside the board — keeps to what [`KEYS_CONTENT_W`] leaves beside
+/// The widest the render may get. The whole pane - the render and any band
+/// of cards beside the board - keeps to what [`KEYS_CONTENT_W`] leaves beside
 /// a `column_w` inspector column, so the column always fits beside it in the
 /// Keys tab, and shrinks further to keep the inspector beside it in a
 /// narrower window. Below [`KEYBOARD_MIN_BESIDE_W`] the inspector wraps
@@ -1074,8 +1074,8 @@ fn keyboard_max_width(viewport_w: f32, side_bands_w: f32, column_w: f32) -> f32 
     pane_w - side_bands_w
 }
 
-/// The inspector column's width: what the widest overview row — key name,
-/// binding icon and binding — takes on one line, from [`PANEL_W`] up to
+/// The inspector column's width: what the widest overview row - key name,
+/// binding icon and binding - takes on one line, from [`PANEL_W`] up to
 /// [`PANEL_MAX_W`]. Measured in the rows' own text style, so a language's
 /// long key names widen the column instead of being cut off.
 fn inspector_width(slots: &[KeySlot], window: &Window) -> f32 {
@@ -1098,7 +1098,7 @@ fn inspector_width(slots: &[KeySlot], window: &Window) -> f32 {
         .iter()
         .map(|slot| {
             let binding_weight = if slot.bound {
-                FontWeight::MEDIUM
+                FontWeight::SEMIBOLD
             } else {
                 style.font_weight
             };
@@ -1119,7 +1119,7 @@ fn inspector_height(overview_h: Option<f32>, room: f32) -> f32 {
 /// The keyboard render size: the actual PNG aspect at up to `max_w` wide,
 /// shrunk to fit the viewport height. Sizing off the real aspect keeps
 /// `ObjectFit::Contain` from letterboxing and keeps the marker overlays
-/// registered with the rendered keys — the G513 render (with wrist rest) is
+/// registered with the rendered keys - the G513 render (with wrist rest) is
 /// nearly twice as tall as an MX Keys render at the same width.
 fn keyboard_render_size(asset: Option<&ResolvedAsset>, viewport_h: f32, max_w: f32) -> (f32, f32) {
     let Some(asset) = asset.filter(|a| a.png_height > 0) else {
@@ -1145,7 +1145,7 @@ struct KeySlot {
     /// Whether an action is bound, rather than the key doing what it does
     /// unbound.
     bound: bool,
-    /// The glyph the keypad's LCD shows for this key's binding — the agent
+    /// The glyph the keypad's LCD shows for this key's binding - the agent
     /// paints exactly this icon on the device, so the render mirrors it.
     lcd_icon: Option<&'static str>,
 }
@@ -1164,12 +1164,12 @@ impl KeySlot {
 struct KeyEditScope {
     page: KeypadPage,
     g_profile: GKeyProfile,
-    /// What M1–M3 do on a G-series keyboard.
+    /// What M1-M3 do on a G-series keyboard.
     gaming_mode: GamingKeyMode,
 }
 
 /// One [`KeySlot`] per displayed key, each carrying the action it is bound
-/// to right now — the panes and the config panel render the same truth
+/// to right now - the panes and the config panel render the same truth
 /// from the same source. Grid keys are read on the scope's page, G-keys in
 /// its profile.
 fn key_slots_from_layouts(
@@ -1191,7 +1191,7 @@ fn key_slots_from_layouts(
             if matches!(layout.target, KeyTarget::GKey(_)) {
                 layout.legend = layout.target.label();
             }
-            // In profile mode M1–M3 switch profiles and bind nothing; the
+            // In profile mode M1-M3 switch profiles and bind nothing; the
             // one being edited reads as the active one.
             if let Some(profile) = profile_key(&layout.target, scope.gaming_mode) {
                 return KeySlot {
@@ -1257,7 +1257,7 @@ pub(super) fn bound_action(state: &AppState, target: &KeyTarget) -> Option<Actio
     }
 }
 
-/// The profile `target` switches to when it is M1–M3 in profile mode, where
+/// The profile `target` switches to when it is M1-M3 in profile mode, where
 /// it binds nothing.
 fn profile_key(target: &KeyTarget, mode: GamingKeyMode) -> Option<GKeyProfile> {
     match target {
@@ -1373,7 +1373,7 @@ impl RenderOnce for InspectorRow {
     }
 }
 
-/// Every key the tab shows with what it does now, by full name — the room
+/// Every key the tab shows with what it does now, by full name - the room
 /// the callouts over the board do not have. A row shares the hover highlight
 /// with its key's callout and leader, and opens the key like a click on
 /// either.
@@ -1500,7 +1500,7 @@ fn overview_row(
                         .line_clamp(2)
                         .text_caption()
                         .text_color(binding_color)
-                        .when(slot.bound, |text| text.font_weight(FontWeight::MEDIUM))
+                        .when(slot.bound, |text| text.font_weight(FontWeight::SEMIBOLD))
                         .debug_selector(move || format!("key-overview-binding-{idx}"))
                         .child(slot.binding.clone()),
                 ),
@@ -1593,7 +1593,7 @@ impl RenderOnce for KeyboardPane {
                 .h(px(img_h))
                 // The keyboard's RGB paints *behind* the render, so the opaque
                 // keys occlude it and the colour only reads through the
-                // inter-key gaps — same treatment as the home gallery and the
+                // inter-key gaps - same treatment as the home gallery and the
                 // mouse model.
                     .when_some(self.glow, |this, (geom, color)| {
                     this.child(glow_canvas(geom, color))
@@ -1772,7 +1772,7 @@ fn key_click_target(
 }
 
 /// What an unbound key does, as its binding line reads: a keyboard key keeps
-/// its own function, the way the panel's Native function row puts it — not
+/// its own function, the way the panel's Native function row puts it - not
 /// "Off", which reads as if every key were switched off; a keypad grid key
 /// has no function of its own and does nothing until something is bound.
 fn unbound_binding(target: &KeyTarget) -> (SharedString, &'static str) {
@@ -1788,7 +1788,7 @@ fn unbound_binding(target: &KeyTarget) -> (SharedString, &'static str) {
 }
 
 /// The panel row that removes a key's assignment: back to its native
-/// function, or — for a G-key or M key OpenLogi runs, which has none left —
+/// function, or - for a G-key or M key OpenLogi runs, which has none left -
 /// off.
 fn resting_row(target: &KeyTarget) -> (SharedString, &'static str) {
     match target {
@@ -1991,8 +1991,8 @@ fn binding_app(state: &AppState, target: &KeyTarget) -> Option<String> {
     }
 }
 
-/// The panel of M1–M3 in profile mode, or `None` for any other key: they
-/// bind nothing, they switch which profile G1–G5 run, selecting one edits
+/// The panel of M1-M3 in profile mode, or `None` for any other key: they
+/// bind nothing, they switch which profile G1-G5 run, selecting one edits
 /// that profile's G-keys, and the panel names the profile.
 fn profile_key_panel(
     state: &AppState,
@@ -2031,7 +2031,7 @@ fn profile_key_panel(
     Some(panel)
 }
 
-/// The panel's title — which key is selected, e.g. "F1" or "Screen Capture
+/// The panel's title - which key is selected, e.g. "F1" or "Screen Capture
 /// Key", and the app profile it binds in when one is open.
 fn title_header(key_name: &SharedString, app: Option<&str>, pal: &Palette) -> impl IntoElement {
     let title = match app {

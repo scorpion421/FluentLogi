@@ -6148,6 +6148,7 @@ dependencies = [
  "openlogi-ipc",
  "openlogi-permissions",
  "openlogi-ui",
+ "raw-window-handle",
  "rust-i18n",
  "serde",
  "serde_json",
@@ -6160,6 +6161,7 @@ dependencies = [
  "tracing",
  "url",
  "walkdir",
+ "windows-sys 0.61.2",
  "winreg",
 ]
 

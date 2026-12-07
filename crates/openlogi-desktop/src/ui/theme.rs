@@ -1,28 +1,30 @@
-//! OpenLogi UI theme and shared sizes.
+//! FluentLogi UI theme, Fluent 2 typography, dual focus ring, and shared sizes.
 //!
 //! Two layers:
 //!
-//! - **Brand / status** colours are fixed `u32` constants. They're saturated
-//!   enough to read on both light and dark backgrounds, so they don't change
-//!   with the OS appearance (the OpenLogi accent blue, the connectivity dots).
-//! - **Surface / text** colours flip with the appearance and live in
+//! - **Brand / status** colors are fixed `u32` constants. They are saturated
+//!   enough to read on both light and dark backgrounds, so they stay crisp across
+//!   OS appearances (the FluentLogi accent blue, the connectivity dots).
+//! - **Surface / text** colors flip with the appearance and live in
 //!   [`Palette`], chosen by [`palette`] from the active gpui-component theme
-//!   mode. The bespoke surfaces (window, cards, mouse model)
-//!   read these so they track the same light/dark switch as gpui-component's
-//!   own widgets - which is what keeps a popover from rendering white under
-//!   an otherwise dark UI (see `main.rs`'s appearance wiring).
+//!   mode (plus Windows DWM System Accent and High Contrast overrides when active).
+
+use std::sync::OnceLock;
 
 #[cfg(test)]
 use gpui::rgb;
 use gpui::{
-    App, BoxShadow, FontWeight, Hsla, Pixels, Rems, Rgba, StatefulInteractiveElement, Styled,
-    Window, hsla, px, relative, rems,
+    App, BoxShadow, FontWeight, Global, Hsla, Pixels, Rems, Rgba, SharedString,
+    StatefulInteractiveElement, Styled, Window, px, rems,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Theme, ThemeMode, ThemeRegistry, scroll::ScrollbarMode,
 };
 use openlogi_core::config::{Appearance, UiScale};
 
+use crate::platform::windows_fluent::{
+    WindowsSystemStyle, derive_fluent_accent, window_has_mica,
+};
 use crate::state::AppState;
 
 use super::spacing::DynamicSpacing;
@@ -33,26 +35,112 @@ use super::spacing::DynamicSpacing;
 // off `theme::`, beside the status hues and the appearance-derived [`Palette`].
 pub use openlogi_ui::color::{ACCENT_BLUE, accent};
 
-/// Status colours for the connectivity readouts. Fixed like the accent, but the
-/// overlay draws no status, so they stay with the app that does.
+/// Status colors for the connectivity readouts. Fixed like the accent, while the
+/// overlay draws no status, so they stay with the desktop app.
 pub const STATUS_CONNECTED: u32 = 0x0022_c55e;
 pub const STATUS_CONNECTING: u32 = 0x00ea_b308;
 pub const STATUS_OFFLINE: u32 = 0x006b_7280;
 /// Ring color for a device the user disabled ("Manage this device" off).
 pub const STATUS_DISABLED: u32 = 0x00ef_4444;
 
-/// Sizes that several components need to agree on.
+/// Sizes that several components need to agree on (strict 4px Fluent 2 grid).
 pub const HEADER_H: f32 = 48.;
 pub const FOOTER_H: f32 = 40.;
 pub const DETAIL_RAIL_W: f32 = 168.;
-/// Height of standalone form controls: buttons, text inputs, tabs.
-/// gpui-component's `.small()` maps to a 24 px `h_6`, which reads undersized
-/// against this 30 px control rhythm - small controls pin the height
-/// explicitly (single-line `Input`s via `min_h`; their inherent `h` is
-/// multi-line-only and would be ignored).
-pub const CONTROL_H: f32 = 30.;
+/// Minimum interactive hit height of standalone form controls on the 4px grid:
+/// buttons, text inputs, selects, and tabs (`32px`).
+pub const CONTROL_H: f32 = 32.;
+
+/// Fluent 2 semantic corner-radius bounds.
+///
+/// - `DEFAULT_CONTROL_RADIUS` (`4px`): `ControlCornerRadius` for buttons, inputs,
+///   selects, list rows, and segmented items.
+/// - `DEFAULT_CARD_RADIUS` (`8px`): `OverlayCornerRadius` for cards, panels,
+///   dialogs, and menus.
+/// - `MAX_CARD_RADIUS` (`12px`, strictly `< 16px`): caps any user `ui_radius`
+///   preference or third-party theme so cards never become oversized pills.
+pub const DEFAULT_CONTROL_RADIUS: f32 = 4.;
+pub const DEFAULT_CARD_RADIUS: f32 = 8.;
+pub const MAX_CONTROL_RADIUS: f32 = 8.;
+pub const MAX_CARD_RADIUS: f32 = 12.;
 
 const BASE_REM_SIZE: f32 = 16.;
+
+/// Tracks whether a Windows High Contrast theme is currently applied on this
+/// GPUI [`App`] context, isolated per app/test instance.
+#[derive(Clone, Copy, Debug, Default)]
+struct HighContrastState(bool);
+
+impl Global for HighContrastState {}
+
+/// Platform monospace font family reserved for paths, IDs, endpoints, and logs.
+#[must_use]
+pub const fn mono_font_family() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "Cascadia Mono"
+    } else {
+        "monospace"
+    }
+}
+
+fn select_windows_ui_font(installed: &[String]) -> &'static str {
+    if installed.is_empty() {
+        return "Segoe UI";
+    }
+    for candidate in ["Segoe UI Variable", "Segoe UI Variable Text", "Segoe UI"] {
+        if installed.iter().any(|name| name == candidate) {
+            return candidate;
+        }
+    }
+    ".SystemUIFont"
+}
+
+fn select_windows_mono_font(installed: &[String]) -> &'static str {
+    let preferred = mono_font_family();
+    if installed.is_empty() {
+        return preferred;
+    }
+    for candidate in [preferred, "Consolas", "Courier New"] {
+        if installed.iter().any(|name| name == candidate) {
+            return candidate;
+        }
+    }
+    ".SystemUIFont"
+}
+
+fn cached_installed_fonts(cx: &App) -> Vec<String> {
+    static FONTS: OnceLock<Vec<String>> = OnceLock::new();
+    let probe = cx.text_system().all_font_names();
+    if probe.is_empty() {
+        // Headless `NoopTextSystem` reports an empty font list; avoid caching
+        // that empty vector across tests that use real fonts.
+        return probe;
+    }
+    FONTS.get_or_init(|| probe).clone()
+}
+
+/// Preferred UI font family for the host OS (`Segoe UI Variable` on Windows 11,
+/// falling back cleanly to `Segoe UI` on Windows 10).
+#[must_use]
+pub fn ui_font_family(cx: &App) -> SharedString {
+    if cfg!(target_os = "windows") {
+        let installed = cached_installed_fonts(cx);
+        SharedString::new_static(select_windows_ui_font(&installed))
+    } else {
+        cx.theme().font_family.clone()
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn resolved_non_windows_mono_font() -> &'static str {
+    mono_font_family()
+}
+
+#[cfg(target_os = "windows")]
+fn resolved_windows_mono_font(cx: &App) -> SharedString {
+    let installed = cached_installed_fonts(cx);
+    SharedString::new_static(select_windows_mono_font(&installed))
+}
 
 /// Maximum-width scale for detail-tab content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,92 +174,78 @@ impl ContentWidth {
     }
 }
 
-/// Semantic spacing tokens, so surfaces that must agree share one value
-/// instead of each call site hand-picking a `p_*` / `gap_*` step.
-///
-/// - `SCREEN_PAD` - the inset around a detail-tab body. Uniform across tabs so
-///   the content's start doesn't shift when switching tabs (the pointer tab's
-///   two-column grid is sized against this exact value; see its card min-width).
-/// - `CARD_PAD` / `CARD_GAP` - a card's inner padding and its title-to-content
-///   gap, so every [`panel_card`](crate::app) reads the same.
+/// Semantic spacing tokens on the 4px Fluent 2 grid.
 pub const SCREEN_PAD: DynamicSpacing = DynamicSpacing::Base20;
 pub const CARD_PAD: DynamicSpacing = DynamicSpacing::Base16;
 pub const CARD_GAP: DynamicSpacing = DynamicSpacing::Base12;
 
-/// Apple HIG / WCAG minimum contrast for normal text up to 17pt.
+/// WCAG / Fluent 2 minimum contrast for normal body and caption text (`4.5:1`).
 const MIN_TEXT_CONTRAST: f32 = 4.5;
 
-/// WCAG minimum contrast for a non-text indicator, such as the fill marking a
-/// selected segment against the surface it rests on.
+/// WCAG / Fluent 2 minimum contrast for non-text indicators and focus rings (`3.0:1`).
 const MIN_NON_TEXT_CONTRAST: f32 = 3.;
 
-/// Chroma below which a theme's `primary` is a neutral (slate, near black, near
-/// white) rather than a hue that can mark a selection. Solarized Light's
-/// `#586e75` sits at about 0.11; the palest bundled accent, Harper's lavender
-/// `#b196c6`, at about 0.19.
+/// Chroma below which a theme's `primary` is a neutral rather than a chromatic
+/// accent that can mark selection.
 const MIN_ACCENT_CHROMA: f32 = 0.15;
 
-/// Responsive bounds for a device card in the Home grid. At standard scale,
-/// two cards fit the 720 px minimum window after the screen inset and gap; at
-/// the normal wide window, three grow to [`GALLERY_CARD_MAX_W`].
-/// `GALLERY_PHOTO_H` is the fixed product-image stage above the scalable
-/// identity and status rows.
+/// Responsive bounds for a device card in the Home grid.
 pub const GALLERY_CARD_MIN_W: Rems = rems(19.375);
 pub const GALLERY_CARD_MAX_W: Rems = rems(25.3125);
 pub const GALLERY_PHOTO_H: f32 = 196.;
 
-/// Appearance-dependent surface + text colours for the bespoke (non
-/// gpui-component) surfaces. Resolved once per render via [`palette`] and
-/// passed down to the free helper builders.
-///
-/// These are now *derived from the active gpui-component theme's semantic
-/// tokens* (see [`palette`]), so the hand-painted surfaces re-skin with whatever
-/// theme the user selects in Settings → Appearance - the same `cx.theme()` the
-/// framework widgets read. The bundled "OpenLogi" theme (`themes/openlogi.json`)
-/// provides the default values for those roles.
+/// Appearance-dependent surface, text, accent, and geometry tokens for bespoke
+/// desktop surfaces. Resolved per render via [`palette`].
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
-    /// Window and page background.
+    /// Opaque window and page background (`#F3F3F3` Light / `#202020` Dark).
     pub page: Hsla,
-    /// Raised card / panel fill.
+    /// Elevated card and panel surface (`#FFFFFF` Light / `#2C2C2C` Dark).
     pub panel: Hsla,
     /// Resting fill for bespoke interactive controls.
     pub control: Hsla,
     /// Hover fill for bespoke interactive controls.
     pub control_hover: Hsla,
-    /// Pressed fill for bespoke interactive controls, deeper than hover, so a
-    /// press shows before the button is released.
+    /// Pressed fill for bespoke interactive controls.
     pub control_active: Hsla,
     /// Muted, non-interactive fill for tracks and disabled illustrations.
     pub muted: Hsla,
-    /// Hairline border between cards and surface.
+    /// Crisp 1px hairline border between cards, controls, and canvas.
     pub border: Hsla,
-    /// Foreground text.
+    /// Primary foreground text (`#1A1A1A` Light / `#FFFFFF` Dark).
     pub text_primary: Hsla,
-    /// De-emphasised labels / metadata.
+    /// Secondary labels and metadata (`#5C5C5C` Light / `#CFCFCF` Dark).
     pub text_muted: Hsla,
-    /// Corner radius for the bespoke card / panel surfaces. Derived from the
-    /// active gpui-component theme radius (`cx.theme().radius`) so the
-    /// hand-painted cards follow the Appearance → radius slider - which the old
-    /// hard-coded `rounded_*` helpers (fixed px, blind to the slider) could not.
-    ///
-    /// Scaled `× 1.5` above the base control radius so a card reads as rounder
-    /// than the small controls nested inside it - the concentric-corner
-    /// relationship (outer radius > inner radius) that a single flat radius
-    /// can't express.
+    /// Active theme / Windows DWM / High Contrast accent color.
+    pub accent: Hsla,
+    /// Corner radius for cards, panels, dialogs, and popovers (`8px` default,
+    /// strictly capped `< 16px`).
     pub card_radius: Pixels,
-    /// Corner radius for the small controls nested inside cards - chips, pills,
-    /// segmented items, toggles. The base `cx.theme().radius`, i.e. the same
-    /// radius the framework's own controls use, and smaller than
-    /// [`Palette::card_radius`] so a control's corner sits concentrically inside
-    /// its card's.
+    /// Corner radius for buttons, inputs, rows, and chips (`4px` default).
     pub control_radius: Pixels,
-    /// The theme's keyboard-focus colour; see [`FocusRingStyle::focus_ring`].
+    /// Keyboard focus outer stroke token; see [`FocusRingStyle::focus_ring`].
     pub ring: Hsla,
-    /// Error text: the theme's `danger` hue, darkened or lightened until it
-    /// reads at 4.5:1 on both the page and a card. `danger` itself is tuned as
-    /// a fill and fails as caption text on the light page.
+    /// Error caption text adjusted to clear `4.5:1` on both `page` and `panel`.
     pub text_danger: Hsla,
+}
+
+/// Active UI font family currently installed on the global [`Theme`].
+#[must_use]
+pub fn active_ui_font(cx: &App) -> SharedString {
+    cx.theme().font_family.clone()
+}
+
+/// Root window canvas background: transparent when native Windows 11 DWM Mica
+/// is active behind `window` so the Mica backdrop tints the window frame and
+/// navigation layer, falling back to solid `pal.page` (`#F3F3F3` / `#202020`)
+/// whenever opaque or in headless GPUI tests.
+#[must_use]
+pub fn window_canvas_bg(window: &Window, pal: Palette) -> Hsla {
+    if window_has_mica(window) {
+        gpui::transparent_black()
+    } else {
+        pal.page
+    }
 }
 
 fn contrast_ratio(foreground: Hsla, background: Hsla) -> f32 {
@@ -200,25 +274,25 @@ fn contrast_ratio(foreground: Hsla, background: Hsla) -> f32 {
     (lighter + 0.05) / (darker + 0.05)
 }
 
-fn minimum_text_contrast(color: Hsla, background: Hsla, surface: Hsla) -> f32 {
+fn minimum_surface_contrast(color: Hsla, background: Hsla, surface: Hsla) -> f32 {
     contrast_ratio(color, background).min(contrast_ratio(color, surface))
 }
 
 fn accessible_muted_text(muted: Hsla, foreground: Hsla, background: Hsla, surface: Hsla) -> Hsla {
-    if minimum_text_contrast(muted, background, surface) >= MIN_TEXT_CONTRAST {
+    if minimum_surface_contrast(muted, background, surface) >= MIN_TEXT_CONTRAST {
         return muted;
     }
 
     let softened = foreground.opacity(0.6);
-    if minimum_text_contrast(softened, background, surface) >= MIN_TEXT_CONTRAST {
+    if minimum_surface_contrast(softened, background, surface) >= MIN_TEXT_CONTRAST {
         return softened;
     }
 
     [foreground, Hsla::black(), Hsla::white()]
         .into_iter()
         .max_by(|a, b| {
-            minimum_text_contrast(*a, background, surface)
-                .total_cmp(&minimum_text_contrast(*b, background, surface))
+            minimum_surface_contrast(*a, background, surface)
+                .total_cmp(&minimum_surface_contrast(*b, background, surface))
         })
         .unwrap_or(foreground)
 }
@@ -228,7 +302,7 @@ fn accessible_muted_text(muted: Hsla, foreground: Hsla, background: Hsla, surfac
 fn legible_tint(color: Hsla, background: Hsla, surface: Hsla) -> Hsla {
     let step = if background.l > 0.5 { -0.02 } else { 0.02 };
     let mut tint = color;
-    while minimum_text_contrast(tint, background, surface) < MIN_TEXT_CONTRAST
+    while minimum_surface_contrast(tint, background, surface) < MIN_TEXT_CONTRAST
         && (0.0..=1.0).contains(&(tint.l + step))
     {
         tint.l += step;
@@ -236,11 +310,14 @@ fn legible_tint(color: Hsla, background: Hsla, surface: Hsla) -> Hsla {
     tint
 }
 
-/// Repair the contrast the active theme leaves too low. Run after every
-/// `Theme::change`, which re-resolves every token from the theme file.
+fn color_chroma(color: Hsla) -> f32 {
+    (1. - (2. * color.l - 1.).abs()) * color.s
+}
+
+/// Repair the contrast the active theme leaves too low.
 fn normalize_theme_contrast(theme: &mut Theme) {
     normalize_theme_text_contrast(theme);
-    normalize_theme_accent(theme);
+    normalize_theme_accent(theme, false);
 }
 
 fn normalize_theme_text_contrast(theme: &mut Theme) {
@@ -252,35 +329,22 @@ fn normalize_theme_text_contrast(theme: &mut Theme) {
     );
 }
 
-/// Replace an `accent` that blends into the theme's surfaces.
-///
-/// `accent` is the fill a checked `Toggle` and
-/// [`SelectableStyle::selected_segment`] paint, so it must clear 3:1 against
-/// `secondary` (an unselected segment) and `background` (the page). Most
-/// bundled third-party themes ship a neutral accent at about 1:1 to both.
-///
-/// The replacement keeps the hue of the theme's `primary`, or of the brand
-/// blue when `primary` is a neutral, and searches its lightness. A candidate
-/// must clear 3:1 against both surfaces yet stand out from the page no more
-/// than `foreground` does, so it stays a tint between page and text rather
-/// than an inverted black or white block. A Select dropdown paints its
-/// highlighted row in `foreground` on `accent`, so the search takes the
-/// candidate on which `foreground` reads best, up to 4.5:1, and among equals
-/// the one nearest the base lightness. Where a theme's `foreground` sits too
-/// close to its surfaces, that row stays below 4.5:1. Only `accent` (with its
-/// `tokens.accent` mirror) and `accent_foreground` change.
-fn normalize_theme_accent(theme: &mut Theme) {
+/// Ensure `theme.accent` stands out at `>= 3.0:1` against `secondary` and
+/// `background` while keeping `accent_foreground` at `>= 4.5:1`. When
+/// `realign_to_primary` is `true` (e.g. after applying a live Windows DWM
+/// `AccentColor` to `theme.primary`), `accent` is re-derived along `primary`'s
+/// hue even if the JSON fallback accent already stood out.
+fn normalize_theme_accent(theme: &mut Theme, realign_to_primary: bool) {
     let stands_out = |fill: Hsla| {
         contrast_ratio(fill, theme.secondary).min(contrast_ratio(fill, theme.background))
             >= MIN_NON_TEXT_CONTRAST
     };
-    if stands_out(theme.accent) {
+    if !realign_to_primary && stands_out(theme.accent) {
         return;
     }
 
     let primary = theme.primary;
-    let chroma = (1. - (2. * primary.l - 1.).abs()) * primary.s;
-    let base = if chroma >= MIN_ACCENT_CHROMA {
+    let base = if color_chroma(primary) >= MIN_ACCENT_CHROMA {
         primary
     } else {
         accent()
@@ -306,8 +370,6 @@ fn normalize_theme_accent(theme: &mut Theme) {
         return;
     };
 
-    // White or black reads at 4.5:1 on any opaque fill: where both are
-    // weakest, each still reaches about 4.58:1.
     theme.accent_foreground = [
         theme.accent_foreground,
         theme.primary_foreground,
@@ -317,20 +379,139 @@ fn normalize_theme_accent(theme: &mut Theme) {
     .find(|label| contrast_ratio(*label, fill) >= MIN_TEXT_CONTRAST)
     .unwrap_or(Hsla::black());
     theme.accent = fill;
-    // The resolved mirror `Toggle` and the Select row paint from.
     theme.tokens.accent = fill.into();
 }
 
-/// Derive the app palette from the active gpui-component theme's semantic
-/// tokens, so the hand-painted surfaces (window, cards, mouse model) re-skin
-/// with the selected theme exactly as the framework widgets do.
+/// Apply Windows High Contrast colors or live DWM `AccentColor` to `theme`.
 ///
-/// - `page` ← `background` (window and page canvas)
-/// - `panel` ← `group_box` (content cards)
-/// - `control` / `control_hover` / `control_active` ← `secondary` /
-///   `secondary_hover` / `secondary_active`
-/// - `muted` ← `muted` (non-interactive tracks and disabled illustrations)
-/// - `border`, `text_primary` ← `foreground`, `text_muted` ← `muted_foreground`.
+/// - When `style.high_contrast` is `Some(hc)`, system contrast colors override
+///   surfaces, borders, text, and selection fills with 100% opaque brushes.
+/// - Otherwise, when `is_fluent_default` is `true` and `style.accent_color` is
+///   present, `primary`, `ring`, links, sliders, and `accent` adopt the live
+///   Windows system accent (lightness-adjusted for Light/Dark contrast).
+pub(crate) fn apply_windows_system_style(
+    theme: &mut Theme,
+    style: &WindowsSystemStyle,
+    is_fluent_default: bool,
+) {
+    if let Some(hc) = style.high_contrast {
+        theme.background = hc.window;
+        theme.group_box = hc.window;
+        theme.group_box_foreground = hc.window_text;
+        theme.accordion = hc.window;
+        theme.sidebar = hc.window;
+        theme.sidebar_foreground = hc.window_text;
+        theme.sidebar_border = hc.window_text;
+        theme.sidebar_accent = hc.highlight;
+        theme.sidebar_accent_foreground = hc.highlight_text;
+        theme.sidebar_primary = hc.highlight;
+        theme.sidebar_primary_foreground = hc.highlight_text;
+        theme.title_bar = hc.window;
+        theme.title_bar_border = hc.window_text;
+        theme.popover = hc.window;
+        theme.popover_foreground = hc.window_text;
+        theme.colors.list = hc.window;
+        theme.list_hover = hc.button_face;
+        theme.table = hc.window;
+        theme.table_hover = hc.button_face;
+        theme.tab_bar = hc.window;
+        theme.tab_active = hc.button_face;
+        theme.tab_active_foreground = hc.button_text;
+        theme.foreground = hc.window_text;
+        theme.caret = hc.window_text;
+        theme.muted = hc.button_face;
+        theme.muted_foreground =
+            if minimum_surface_contrast(hc.gray_text, hc.window, hc.button_face) >= MIN_TEXT_CONTRAST
+            {
+                hc.gray_text
+            } else {
+                hc.window_text
+            };
+        theme.border = hc.window_text;
+        theme.window_border = hc.window_text;
+        theme.input = hc.button_text;
+        theme.secondary = hc.button_face;
+        theme.secondary_hover = hc.button_face;
+        theme.secondary_active = hc.button_face;
+        theme.secondary_foreground = hc.button_text;
+        theme.primary = hc.highlight;
+        theme.primary_hover = hc.highlight;
+        theme.primary_active = hc.highlight;
+        theme.primary_foreground = hc.highlight_text;
+        theme.accent = hc.highlight;
+        theme.accent_foreground = hc.highlight_text;
+        theme.tokens.accent = hc.highlight.into();
+        theme.ring = hc.highlight;
+        theme.selection = hc.highlight;
+        theme.link = hc.highlight;
+        theme.link_hover = hc.highlight;
+        theme.link_active = hc.highlight;
+        theme.progress_bar = hc.highlight;
+        theme.slider_bar = hc.highlight;
+        theme.slider_thumb = hc.window_text;
+        return;
+    }
+
+    if is_fluent_default && style.accent_color.is_some() {
+        let tokens = derive_fluent_accent(style.accent_color, theme.is_dark());
+        theme.primary = tokens.primary;
+        theme.primary_hover = tokens.primary_hover;
+        theme.primary_active = tokens.primary_active;
+        theme.primary_foreground = tokens.primary_foreground;
+        theme.ring = tokens.primary;
+        theme.link = tokens.primary;
+        theme.link_hover = tokens.primary_hover;
+        theme.link_active = tokens.primary_active;
+        theme.progress_bar = tokens.primary;
+        theme.slider_bar = tokens.primary;
+        theme.drag_border = tokens.primary;
+        theme.sidebar_primary = tokens.primary;
+        theme.sidebar_primary_foreground = tokens.primary_foreground;
+        normalize_theme_accent(theme, true);
+    }
+}
+
+/// Apply an optional user `ui_radius` override while enforcing concentricity
+/// (`card_radius >= control_radius`) and the Fluent 2 `< 16px` anti-pill cap.
+fn apply_radius_override(theme: &mut Theme, ui_radius: Option<u8>, is_fluent_default: bool) {
+    if let Some(r) = ui_radius {
+        if r == 0 {
+            theme.radius = px(0.);
+            theme.radius_lg = px(0.);
+        } else {
+            let control = f32::from(r).min(MAX_CONTROL_RADIUS);
+            let card = (f32::from(r) * 2.)
+                .max(control)
+                .min(MAX_CARD_RADIUS);
+            theme.radius = px(control);
+            theme.radius_lg = px(card);
+        }
+    } else if is_fluent_default {
+        theme.radius = px(DEFAULT_CONTROL_RADIUS);
+        theme.radius_lg = px(DEFAULT_CARD_RADIUS);
+    } else {
+        theme.radius = theme.radius.min(px(MAX_CONTROL_RADIUS));
+        theme.radius_lg = theme.radius_lg.min(px(MAX_CARD_RADIUS));
+    }
+}
+
+/// Resolve the active theme's chromatic accent (or High Contrast highlight),
+/// falling back to [`accent`] when `primary` is an achromatic neutral.
+#[must_use]
+pub fn active_accent(cx: &App) -> Hsla {
+    let t = cx.theme();
+    let high_contrast = cx
+        .try_global::<HighContrastState>()
+        .is_some_and(|state| state.0);
+    if high_contrast || color_chroma(t.primary) >= MIN_ACCENT_CHROMA {
+        t.primary
+    } else {
+        accent()
+    }
+}
+
+/// Derive the app palette from the active gpui-component theme's semantic
+/// tokens so bespoke surfaces re-skin seamlessly with framework widgets.
 #[must_use]
 pub fn palette(cx: &App) -> Palette {
     let t = cx.theme();
@@ -344,19 +525,15 @@ pub fn palette(cx: &App) -> Palette {
         border: t.border,
         text_primary: t.foreground,
         text_muted: t.muted_foreground,
-        card_radius: t.radius * 1.5,
-        control_radius: t.radius,
+        accent: active_accent(cx),
+        card_radius: t.radius_lg.min(px(MAX_CARD_RADIUS)),
+        control_radius: t.radius.min(px(MAX_CONTROL_RADIUS)),
         ring: t.ring,
         text_danger: legible_tint(t.danger, t.background, t.group_box),
     }
 }
 
-/// Our brand theme (light + dark), encoding the original tuned surfaces. Kept as
-/// a readable, committed JSON. The upstream gpui-component themes are *not*
-/// vendored into this repo - `build.rs` copies them from the pinned dependency
-/// checkout into `OUT_DIR` and generates the `UPSTREAM_THEME_JSON` list included
-/// just below (gpui-component doesn't ship them inside its compiled crate, so
-/// they must be embedded to be selectable).
+/// Bundled FluentLogi theme JSON (Light + Dark).
 const OPENLOGI_THEME_JSON: &str = include_str!("../../themes/openlogi.json");
 
 // Defines `static UPSTREAM_THEME_JSON: &[&str]` from build-time-embedded copies.
@@ -367,8 +544,7 @@ pub const OPENLOGI_LIGHT: &str = "FluentLogi Light";
 pub const OPENLOGI_DARK: &str = "FluentLogi Dark";
 
 /// Register every bundled theme into the [`ThemeRegistry`]. Call once at
-/// startup, after `gpui_kit::init` (which seeds the registry global). Our
-/// brand theme loads first; the upstream themes follow.
+/// startup, after `gpui_kit::init`.
 pub fn register_builtin_themes(cx: &mut App) {
     let registry = ThemeRegistry::global_mut(cx);
     for json in std::iter::once(OPENLOGI_THEME_JSON).chain(UPSTREAM_THEME_JSON.iter().copied()) {
@@ -380,11 +556,6 @@ pub fn register_builtin_themes(cx: &mut App) {
 
 /// Show scrollbars the way the platform setting asks. Call once at startup,
 /// after `gpui_kit::init`.
-///
-/// gpui-kit maps a platform that keeps scrollbars visible to `Hover`, which
-/// still hides the bar until the pointer reaches its track. macOS "Show scroll
-/// bars: Always", Windows "Always show scrollbars" and a Linux desktop without
-/// overlay scrolling all ask for a bar that stays drawn.
 pub fn sync_scrollbar_mode(cx: &mut App) {
     Theme::set_scrollbar_mode(scrollbar_mode(cx.should_auto_hide_scrollbars()), cx);
 }
@@ -407,10 +578,6 @@ pub(crate) fn apply_scale(window: &mut Window, scale: UiScale) {
 }
 
 /// Apply the stored interface scale to one desktop window.
-///
-/// Root views call this before building their elements so text and every
-/// rem-based layout token change together. The Actions Ring is a separate
-/// process and deliberately keeps its cursor-centred pixel geometry.
 pub fn apply_ui_scale(window: &mut Window, cx: &App) {
     let scale =
         AppState::try_read(cx).map_or_else(UiScale::default, |state| state.app_settings().ui_scale);
@@ -418,18 +585,9 @@ pub fn apply_ui_scale(window: &mut Window, cx: &App) {
 }
 
 /// Resolve the user's stored appearance preference and apply it to the global
-/// [`Theme`]. Reads [`AppState`] live, so it is the single entry point for first
-/// paint, OS-appearance changes, and live edits on the Appearance page:
-///
-/// - the chosen named themes fill the light / dark slots (falling back to the
-///   OpenLogi brand theme);
-/// - `System` follows the OS appearance, `Light` / `Dark` force it;
-/// - a chosen corner radius is applied last (after `Theme::change`, which would
-///   otherwise reset it to the theme's own radius).
-///
-/// Pass the window being built (first paint / appearance observer) so its OS
-/// appearance is read directly and it repaints; pass `None` from a settings
-/// edit (no window in hand) - every open window is refreshed instead.
+/// [`Theme`], synchronizing native window chrome (DWM dark mode, rounded
+/// corners, and conditional Windows 11 Mica backdrop) and Windows System
+/// Accent / High Contrast overrides.
 pub fn apply_from_settings(window: Option<&mut Window>, cx: &mut App) {
     let (appearance, light_name, dark_name, radius) = AppState::try_read(cx).map_or_else(
         || (Appearance::default(), None, None, None),
@@ -444,24 +602,12 @@ pub fn apply_from_settings(window: Option<&mut Window>, cx: &mut App) {
         },
     );
 
-    // Sync the native window chrome (titlebar) to the pref first, so the
-    // `System` branch below reads the *real* OS appearance rather than a stale
-    // forced override.
     crate::platform::os::set_app_appearance(appearance);
-    // Read the OS appearance from the window in hand (a borrow-free field read)
-    // rather than `cx.window_appearance()`. On Linux the latter routes through
-    // the platform client's `RefCell` (`with_common`), and this is called from
-    // the window-appearance observer, which gpui fires from inside its
-    // xdg-desktop-portal handler while that same `RefCell` is already borrowed -
-    // querying it there panics with "RefCell already borrowed". With no window
-    // (a settings edit), the platform query is safe and gives every window's
-    // shared appearance.
+
     let os_appearance = window
         .as_ref()
         .map_or_else(|| cx.window_appearance(), |w| w.appearance());
 
-    // Pull the chosen configs out of the registry before borrowing the Theme
-    // mutably (both live as globals).
     let (light, dark) = {
         let registry = ThemeRegistry::global(cx);
         let pick = |name: Option<&str>, fallback: &str| {
@@ -488,54 +634,136 @@ pub fn apply_from_settings(window: Option<&mut Window>, cx: &mut App) {
         Appearance::Light => ThemeMode::Light,
         Appearance::Dark => ThemeMode::Dark,
     };
-    Theme::change(mode, window, cx);
+    Theme::change(mode, None, cx);
 
-    let theme = Theme::global_mut(cx);
-    normalize_theme_contrast(theme);
-    if let Some(radius) = radius {
-        theme.radius = px(f32::from(radius));
+    #[cfg(all(target_os = "windows", not(test)))]
+    let win_style = Some(crate::platform::windows_fluent::query_windows_system_style());
+    #[cfg(not(all(target_os = "windows", not(test))))]
+    let win_style: Option<WindowsSystemStyle> = None;
+
+    let preferred_ui_font = ui_font_family(cx);
+    #[cfg(target_os = "windows")]
+    let preferred_mono_font = resolved_windows_mono_font(cx);
+
+    let (is_dark, is_fluent_default, high_contrast) = Theme::update(cx, |theme| {
+        let active_config = if theme.is_dark() {
+            &theme.dark_theme
+        } else {
+            &theme.light_theme
+        };
+        let is_fluent = active_config.name.as_ref() == OPENLOGI_LIGHT
+            || active_config.name.as_ref() == OPENLOGI_DARK;
+
+        if cfg!(target_os = "windows") && active_config.font_family.is_none() {
+            theme.font_family = preferred_ui_font;
+        }
+        #[cfg(target_os = "windows")]
+        if active_config.mono_font_family.is_none() {
+            theme.mono_font_family = preferred_mono_font;
+        }
+
+        normalize_theme_contrast(theme);
+
+        let mut hc_active = false;
+        if let Some(style) = &win_style {
+            hc_active = style.high_contrast.is_some();
+            apply_windows_system_style(theme, style, is_fluent);
+        }
+
+        apply_radius_override(theme, radius, is_fluent);
+        (theme.is_dark(), is_fluent, hc_active)
+    });
+
+    cx.set_global(HighContrastState(high_contrast));
+
+    let mica_eligible = is_fluent_default && !high_contrast;
+    if let Some(win) = window {
+        crate::platform::os::sync_window_chrome(win, is_dark, mica_eligible);
     }
-    // Theme tokens are app-global and consumed by every open window.
-    cx.refresh_windows();
+
+    // Also update DWM chrome across every open window (and defer any window
+    // currently borrowed out of GPUI's storage while dispatching a click).
+    let mut deferred = Vec::new();
+    for handle in cx.windows() {
+        if handle
+            .update(cx, |_, win, _| {
+                crate::platform::os::sync_window_chrome(win, is_dark, mica_eligible);
+            })
+            .is_err()
+        {
+            deferred.push(handle);
+        }
+    }
+    if !deferred.is_empty() {
+        cx.defer(move |cx| {
+            for handle in deferred {
+                let _ = handle.update(cx, |_, win, _| {
+                    crate::platform::os::sync_window_chrome(win, is_dark, mica_eligible);
+                    win.refresh();
+                });
+            }
+        });
+    }
 }
 
-/// Faint accent fill marking a *selected* row / chip - tinted, not painted, so
-/// it reads on both palettes while the label stays in `text_primary` (a blue
-/// label fails AA contrast on the light surface). Hand-matched to [`accent`]
-/// (hue 0.6 / sat 0.9 / light 0.6); the `accent_tint_matches_accent` test pins
-/// that it stays derived from the brand colour.
+/// Faint `12%` accent fill for `base` marking a selected row, chip, or pill.
+#[must_use]
+pub fn accent_tint_for(base: Hsla) -> Hsla {
+    base.opacity(0.12)
+}
+
+/// [`accent_tint_for`] deepened to `18%` for hover on an already-selected item.
+#[must_use]
+pub fn accent_tint_hover_for(base: Hsla) -> Hsla {
+    base.opacity(0.18)
+}
+
+/// [`accent_tint_hover_for`] deepened to `24%` while a selected item is pressed.
+#[must_use]
+pub fn accent_tint_active_for(base: Hsla) -> Hsla {
+    base.opacity(0.24)
+}
+
+/// Faint accent fill derived from the active theme accent (`cx.theme().primary`
+/// or [`accent`] fallback).
+#[must_use]
+#[expect(
+    dead_code,
+    reason = "exposed for Milestone 4 theme-aware selection surfaces"
+)]
+pub fn active_accent_tint(cx: &App) -> Hsla {
+    accent_tint_for(active_accent(cx))
+}
+
+/// Faint brand-accent fill (`12%` opacity) derived directly from [`accent`].
 #[must_use]
 pub fn accent_tint() -> Hsla {
-    hsla(0.6, 0.9, 0.6, 0.12)
+    accent_tint_for(accent())
 }
 
-/// [`accent_tint`] deepened for hover on an already-selected row.
+/// [`accent_tint`] deepened (`18%` opacity) for hover on a selected row.
 #[must_use]
 pub fn accent_tint_hover() -> Hsla {
-    hsla(0.6, 0.9, 0.6, 0.18)
+    accent_tint_hover_for(accent())
 }
 
-/// [`accent_tint_hover`] deepened again while a selected row is held down.
+/// [`accent_tint_hover`] deepened (`24%` opacity) while a selected row is pressed.
+#[cfg(test)]
 fn accent_tint_active() -> Hsla {
-    hsla(0.6, 0.9, 0.6, 0.24)
+    accent_tint_active_for(accent())
 }
 
-/// The feedback a bespoke pressable control gives under the pointer: a deeper
-/// fill while hovered, deeper still while held, so a press shows before it is
-/// released. A GPUI element cannot scale, so the fill is the only press
-/// feedback a control has, and the two fills are one decision: a control that
-/// hovers without pressing reads as stuck. A control marking a *selection*
-/// keeps its accent tint and deepens that instead, so the choice stays
-/// readable under the pointer. Blanket-implemented for every stateful element,
-/// like [`SelectableStyle`]; the `gui-press-feedback-owner` guard keeps the
-/// palette's hover and pressed fills out of hand-rolled `.hover()` closures.
+/// Hover and pressed feedback for bespoke interactive controls.
 pub trait PressableStyle: StatefulInteractiveElement + Sized {
     /// The hover and pressed fills of a control whose resting fill is
-    /// [`Palette::control`], or [`accent_tint`] when `selected`.
+    /// [`Palette::control`], or the active accent tint when `selected`.
     #[must_use]
     fn pressable_fill(self, selected: bool, pal: Palette) -> Self {
         let (hover, active) = if selected {
-            (accent_tint_hover(), accent_tint_active())
+            (
+                accent_tint_hover_for(pal.accent),
+                accent_tint_active_for(pal.accent),
+            )
         } else {
             (pal.control_hover, pal.control_active)
         };
@@ -546,19 +774,13 @@ pub trait PressableStyle: StatefulInteractiveElement + Sized {
 
 impl<E: StatefulInteractiveElement> PressableStyle for E {}
 
-/// Chaining helpers expressing the single "selected" decision - accent border
-/// plus a faint accent fill - instead of every pill / chip / row hand-rolling
-/// the `if selected { accent } else { border }` ternary (which had drifted into
-/// three inconsistent dialects, one of them blue-on-white). Segments of one
-/// joined control take [`SelectableStyle::selected_segment`] instead, since
-/// they have no border of their own to colour. Blanket-implemented for every
-/// [`Styled`] element, the way gpui-component extends styling.
+/// Chaining helpers expressing the single "selected" visual state.
 pub trait SelectableStyle: Styled + Sized {
     /// A 1px accent border when `selected`, the neutral hairline otherwise.
     #[must_use]
     fn selected_border(self, selected: bool, pal: Palette) -> Self {
         self.border_1()
-            .border_color(if selected { accent() } else { pal.border })
+            .border_color(if selected { pal.accent } else { pal.border })
     }
 
     /// A faint accent fill when `selected`; leaves the background untouched
@@ -572,12 +794,18 @@ pub trait SelectableStyle: Styled + Sized {
         }
     }
 
-    /// The theme's solid `accent` fill and its foreground when `selected`: the
-    /// look gpui-component's `Toggle` takes when checked, for a `ButtonGroup`
-    /// segment, whose stock selected fill barely differs from its resting one.
-    /// Segments share their borders, so the fill alone marks the choice. Pass
-    /// `false` while the group is disabled: the stock disabled look replays
-    /// caller styles, and a disabled group has no choice to mark.
+    /// A faint accent fill derived from `pal.accent` when `selected`.
+    #[must_use]
+    fn selected_palette_fill(self, selected: bool, pal: Palette) -> Self {
+        if selected {
+            self.bg(accent_tint_for(pal.accent))
+        } else {
+            self
+        }
+    }
+
+    /// The theme's solid `accent` fill and its foreground when `selected`, used
+    /// for `ButtonGroup` segments.
     #[must_use]
     fn selected_segment(self, selected: bool, cx: &App) -> Self {
         if selected {
@@ -591,80 +819,99 @@ pub trait SelectableStyle: Styled + Sized {
 
 impl<E: Styled> SelectableStyle for E {}
 
-/// Width of the halo [`FocusRingStyle::focus_ring`] paints outside the
-/// border, matching gpui-component's own `focus_ring_style`.
-const FOCUS_RING_WIDTH: Pixels = px(3.);
+/// Fluent 2 dual-ring focus stroke geometry:
+/// - inner `1px` contrast separator (`pal.panel`), painted over
+/// - outer `2px` high-contrast stroke (`3px` total spread) clearing `>= 3.0:1`.
+const FOCUS_RING_INNER_SPREAD: Pixels = px(1.);
+const FOCUS_RING_OUTER_SPREAD: Pixels = px(3.);
 
-/// The one keyboard-focus look for bespoke controls, so focus never reads as
-/// hover or selection. It matches the ring gpui-component's `Button` draws: the
-/// border takes the theme's `ring` colour and a half-opacity halo surrounds it.
-/// The halo is a spread shadow rather than the framework's extra child, so it
-/// fits inside a `focus_visible` refinement and never shifts layout.
+/// Resolve the outer `2px` focus stroke color so it clears `>= 3.0:1` on both
+/// `pal.page` and `pal.panel`.
+#[must_use]
+pub fn focus_outer_color(pal: Palette) -> Hsla {
+    let mut ring = pal.ring;
+    ring.a = 1.;
+    if minimum_surface_contrast(ring, pal.page, pal.panel) >= MIN_NON_TEXT_CONTRAST {
+        ring
+    } else {
+        let mut fallback = pal.text_primary;
+        fallback.a = 1.;
+        fallback
+    }
+}
+
+/// Fluent 2 dual-ring keyboard-focus look (`FocusStrokeColorInner` +
+/// `FocusStrokeColorOuter`) for bespoke controls, without layout shift.
 pub trait FocusRingStyle: Styled + Sized {
-    /// Style a `focus_visible` refinement with the shared focus ring.
+    /// Style a `focus_visible` refinement with the Fluent 2 dual focus ring.
     #[must_use]
     fn focus_ring(self, pal: Palette) -> Self {
-        self.border_color(pal.ring).shadow(vec![BoxShadow {
-            color: pal.ring.opacity(0.5),
-            offset: gpui::point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: FOCUS_RING_WIDTH,
-            inset: false,
-        }])
+        let outer = focus_outer_color(pal);
+        let mut inner = pal.panel;
+        inner.a = 1.;
+        self.border_color(outer).shadow(vec![
+            BoxShadow {
+                color: outer,
+                offset: gpui::point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: FOCUS_RING_OUTER_SPREAD,
+                inset: false,
+            },
+            BoxShadow {
+                color: inner,
+                offset: gpui::point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: FOCUS_RING_INNER_SPREAD,
+                inset: false,
+            },
+        ])
     }
 }
 
 impl<E: Styled> FocusRingStyle for E {}
 
-/// The app's type ramp as semantic roles, so a heading is `.text_heading()`
-/// everywhere instead of each call site re-picking a `text_*` size and a
-/// `font_weight`. Sizes, weights, and line heights live here once - an
-/// Apple-HIG-inspired scale, more generous and higher-contrast than the raw
-/// Tailwind steps it replaces - and every screen re-skins by editing this trait.
-///
-/// Blanket-implemented for every [`Styled`] element, the same way
-/// [`SelectableStyle`] extends styling. Colour stays a separate axis (the caller
-/// still picks `pal.text_primary` / `text_muted`); this trait only fixes size,
-/// weight, and leading.
+/// Microsoft Learn Windows 11 Fluent 2 type ramp (`Segoe UI Variable`),
+/// strictly using `Regular (400)` and `Semibold (600)` weights only (zero
+/// `FontWeight::BOLD`).
 pub trait Typography: Styled + Sized {
-    /// Page / dialog hero title (empty states, connection notices). The
-    /// heaviest, largest step - the one place Bold is used.
+    /// Primary page header: Fluent 2 `Title` (`28 / 36 epx`, Semibold `600`).
     #[must_use]
     fn text_title(self) -> Self {
-        self.text_size(rems(1.625))
-            .font_weight(FontWeight::BOLD)
-            .line_height(relative(1.2))
+        self.text_size(rems(1.75))
+            .line_height(rems(2.25))
+            .font_weight(FontWeight::SEMIBOLD)
     }
 
-    /// Screen / section heading - the Home title, a device name, a window's
-    /// primary heading.
+    /// Section heading / sub-view title: Fluent 2 `Subtitle` (`20 / 28 epx`, Semibold `600`).
     #[must_use]
     fn text_heading(self) -> Self {
         self.text_size(rems(1.25))
+            .line_height(rems(1.75))
             .font_weight(FontWeight::SEMIBOLD)
-            .line_height(relative(1.3))
     }
 
-    /// Card / group title and item names - a heading one rung down, sitting
-    /// inside a card rather than titling a screen.
+    /// Card title / field group label: Fluent 2 `Body Strong` (`14 / 20 epx`, Semibold `600`).
     #[must_use]
     fn text_subheading(self) -> Self {
         self.text_size(rems(0.875))
+            .line_height(rems(1.25))
             .font_weight(FontWeight::SEMIBOLD)
-            .line_height(relative(1.4))
     }
 
-    /// Default body copy - control labels, descriptions, values.
+    /// Primary prose, table cells, and form labels: Fluent 2 `Body` (`14 / 20 epx`, Regular `400`).
     #[must_use]
     fn text_body(self) -> Self {
-        self.text_size(rems(0.875)).line_height(relative(1.45))
+        self.text_size(rems(0.875))
+            .line_height(rems(1.25))
+            .font_weight(FontWeight::NORMAL)
     }
 
-    /// De-emphasised metadata and helper text - the muted line under a label,
-    /// battery readouts, hints. Pair with `pal.text_muted`.
+    /// Captions, footnotes, and secondary metadata: Fluent 2 `Caption` (`12 / 16 epx`, Regular `400`).
     #[must_use]
     fn text_caption(self) -> Self {
-        self.text_size(rems(0.75)).line_height(relative(1.4))
+        self.text_size(rems(0.75))
+            .line_height(rems(1.0))
+            .font_weight(FontWeight::NORMAL)
     }
 }
 
@@ -672,7 +919,10 @@ impl<E: Styled> Typography for E {}
 
 #[cfg(test)]
 mod tests {
+    use gpui::{div, point};
     use gpui_kit::component::button::Button;
+
+    use crate::platform::windows_fluent::{WindowsContrastColors, decode_abgr_rgb};
 
     use super::*;
 
@@ -693,17 +943,12 @@ mod tests {
         });
     }
 
-    /// A platform that keeps scrollbars visible gets a bar that stays drawn,
-    /// not one that waits for the pointer; one that hides them shows the bar
-    /// while scrolling.
     #[test]
     fn scrollbar_mode_follows_the_platform_setting() {
         assert_eq!(scrollbar_mode(false), ScrollbarMode::Always);
         assert_eq!(scrollbar_mode(true), ScrollbarMode::Scrolling);
     }
 
-    /// The test platform keeps scrollbars visible. The synced mode reaches the
-    /// base layer that draws the bar and holds across a theme change.
     #[gpui::test]
     fn the_synced_scrollbar_mode_holds_across_a_theme_change(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
@@ -746,10 +991,10 @@ mod tests {
     #[test]
     fn openlogi_theme_text_pairs_meet_normal_text_contrast() {
         let Ok(theme_set) = serde_json::from_str::<serde_json::Value>(OPENLOGI_THEME_JSON) else {
-            panic!("OpenLogi theme JSON should parse");
+            panic!("FluentLogi theme JSON should parse");
         };
         let Some(themes) = theme_set["themes"].as_array() else {
-            panic!("OpenLogi theme JSON should contain themes");
+            panic!("FluentLogi theme JSON should contain themes");
         };
 
         for theme in themes {
@@ -775,12 +1020,213 @@ mod tests {
         }
     }
 
-    /// A segment marked by [`SelectableStyle::selected_segment`] must stand out
-    /// from the surfaces an unselected segment rests on by WCAG's 3:1 non-text
-    /// minimum, and keep its label readable, under every bundled theme as
-    /// [`apply_from_settings`] leaves it. The fill is the `accent` token
-    /// gpui-component's `Toggle` paints when checked, so this also holds the
-    /// home view switcher and every toggle to it (#2046).
+    #[test]
+    fn fluent_2_light_and_dark_surfaces_radii_and_contrast_match_spec() {
+        assert_eq!(CONTROL_H, 32.);
+
+        let Ok(theme_set) = serde_json::from_str::<serde_json::Value>(OPENLOGI_THEME_JSON) else {
+            panic!("FluentLogi theme JSON should parse");
+        };
+        let themes = theme_set["themes"].as_array().expect("themes array");
+        assert_eq!(themes.len(), 2);
+
+        let light = &themes[0];
+        assert_eq!(light["name"].as_str(), Some(OPENLOGI_LIGHT));
+        assert_eq!(light["radius"].as_u64(), Some(4));
+        assert_eq!(light["radius.lg"].as_u64(), Some(8));
+        assert_eq!(light["colors"]["background"].as_str(), Some("#f3f3f3"));
+        assert_eq!(light["colors"]["group_box.background"].as_str(), Some("#ffffff"));
+        assert_eq!(light["colors"]["border"].as_str(), Some("#e3e3e3"));
+        assert_eq!(light["colors"]["foreground"].as_str(), Some("#1a1a1a"));
+        assert_eq!(light["colors"]["muted.foreground"].as_str(), Some("#5c5c5c"));
+        assert_eq!(light["colors"]["primary.background"].as_str(), Some("#005fb8"));
+
+        let dark = &themes[1];
+        assert_eq!(dark["name"].as_str(), Some(OPENLOGI_DARK));
+        assert_eq!(dark["radius"].as_u64(), Some(4));
+        assert_eq!(dark["radius.lg"].as_u64(), Some(8));
+        assert_eq!(dark["colors"]["background"].as_str(), Some("#202020"));
+        assert_eq!(dark["colors"]["group_box.background"].as_str(), Some("#2c2c2c"));
+        assert_eq!(dark["colors"]["border"].as_str(), Some("#383838"));
+        assert_eq!(dark["colors"]["foreground"].as_str(), Some("#ffffff"));
+        assert_eq!(dark["colors"]["muted.foreground"].as_str(), Some("#cfcfcf"));
+        assert_eq!(dark["colors"]["secondary.background"].as_str(), Some("#323232"));
+        assert_eq!(dark["colors"]["primary.background"].as_str(), Some("#60cdff"));
+        assert_eq!(dark["colors"]["primary.foreground"].as_str(), Some("#141414"));
+
+        // Verify primary/muted text contrast >= 4.5:1 on both page and card in Light and Dark.
+        for entry in [light, dark] {
+            let name = entry["name"].as_str().unwrap_or("theme");
+            let c = &entry["colors"];
+            let page = theme_color(c, "background");
+            let card = theme_color(c, "group_box.background");
+            let fg = theme_color(c, "foreground");
+            let muted = theme_color(c, "muted.foreground");
+            let primary = theme_color(c, "primary.background");
+            let ring = theme_color(c, "ring");
+
+            assert!(
+                minimum_surface_contrast(fg, page, card) >= MIN_TEXT_CONTRAST,
+                "{name}: foreground fails 4.5:1"
+            );
+            assert!(
+                minimum_surface_contrast(muted, page, card) >= MIN_TEXT_CONTRAST,
+                "{name}: muted.foreground fails 4.5:1"
+            );
+            assert!(
+                minimum_surface_contrast(primary, page, card) >= MIN_NON_TEXT_CONTRAST,
+                "{name}: primary fails 3.0:1 non-text contrast"
+            );
+            assert!(
+                minimum_surface_contrast(ring, page, card) >= MIN_NON_TEXT_CONTRAST,
+                "{name}: focus ring fails 3.0:1 non-text contrast"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn palette_enforces_8px_4px_radii_anti_pill_cap_and_dual_focus_ring(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_builtin_themes(cx);
+
+            let registry = ThemeRegistry::global(cx);
+            let light = registry.themes().get(OPENLOGI_LIGHT).cloned().unwrap();
+            let dark = registry.themes().get(OPENLOGI_DARK).cloned().unwrap();
+            {
+                let theme = Theme::global_mut(cx);
+                theme.light_theme = light;
+                theme.dark_theme = dark;
+            }
+            Theme::change(ThemeMode::Light, None, cx);
+
+            let pal = palette(cx);
+            assert_eq!(pal.card_radius, px(8.));
+            assert_eq!(pal.control_radius, px(4.));
+            assert!(pal.card_radius < px(16.), "anti-pill invariant (< 16px)");
+
+            // Oversized user `ui_radius` is capped strictly below 16px.
+            Theme::update(cx, |theme| apply_radius_override(theme, Some(32), true));
+            let capped = palette(cx);
+            assert_eq!(capped.card_radius, px(12.));
+            assert_eq!(capped.control_radius, px(8.));
+            assert!(capped.card_radius < px(16.));
+
+            // Dual focus ring paints outer 3px spread + inner 1px panel separator.
+            let mut focused = div().focus_ring(pal);
+            let shadows = focused
+                .style()
+                .box_shadow
+                .as_ref()
+                .expect("dual focus ring shadows");
+            assert_eq!(shadows.len(), 2);
+            assert_eq!(shadows[0].spread_radius, px(3.));
+            assert_eq!(shadows[0].offset, point(px(0.), px(0.)));
+            assert_eq!(shadows[1].spread_radius, px(1.));
+            assert!(
+                minimum_surface_contrast(shadows[0].color, pal.page, pal.panel)
+                    >= MIN_NON_TEXT_CONTRAST
+            );
+        });
+    }
+
+    #[test]
+    fn fluent_2_typography_uses_exact_microsoft_ramp_without_bold() {
+        let rem = px(BASE_REM_SIZE);
+        let check = |el: gpui::Div, expected_px: f32, expected_lh: f32, expected_weight: FontWeight| {
+            let mut el = el;
+            let text = &el.style().text;
+            assert_eq!(text.font_size.unwrap().to_pixels(rem), px(expected_px));
+            assert_eq!(
+                text.line_height.unwrap().to_pixels(px(expected_px).into(), rem),
+                px(expected_lh)
+            );
+            assert_eq!(text.font_weight, Some(expected_weight));
+            assert_ne!(text.font_weight, Some(FontWeight::BOLD));
+        };
+
+        check(div().text_title(), 28., 36., FontWeight::SEMIBOLD);
+        check(div().text_heading(), 20., 28., FontWeight::SEMIBOLD);
+        check(div().text_subheading(), 14., 20., FontWeight::SEMIBOLD);
+        check(div().text_body(), 14., 20., FontWeight::NORMAL);
+        check(div().text_caption(), 12., 16., FontWeight::NORMAL);
+    }
+
+    #[test]
+    fn windows_font_selection_prefers_segoe_ui_variable_and_cascadia_mono() {
+        let win11 = vec![
+            "Segoe UI".to_string(),
+            "Segoe UI Variable".to_string(),
+            "Consolas".to_string(),
+            "Cascadia Mono".to_string(),
+        ];
+        assert_eq!(select_windows_ui_font(&win11), "Segoe UI Variable");
+        assert_eq!(select_windows_mono_font(&win11), "Cascadia Mono");
+
+        let win10 = vec!["Segoe UI".to_string(), "Consolas".to_string()];
+        assert_eq!(select_windows_ui_font(&win10), "Segoe UI");
+        assert_eq!(select_windows_mono_font(&win10), "Consolas");
+    }
+
+    #[gpui::test]
+    fn windows_system_accent_and_high_contrast_override_fluent_theme(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_builtin_themes(cx);
+            let dark = ThemeRegistry::global(cx)
+                .themes()
+                .get(OPENLOGI_DARK)
+                .cloned()
+                .unwrap();
+            Theme::global_mut(cx).dark_theme = dark;
+            Theme::change(ThemeMode::Dark, None, cx);
+
+            // Custom plum DWM accent (`0xFF981788` -> `#881798`) lifts for dark contrast.
+            let accent_style = WindowsSystemStyle {
+                high_contrast: None,
+                transparency_enabled: true,
+                accent_color: Some(decode_abgr_rgb(0xFF98_1788)),
+            };
+            Theme::update(cx, |theme| {
+                apply_windows_system_style(theme, &accent_style, true);
+            });
+            let pal = palette(cx);
+            assert!(
+                minimum_surface_contrast(pal.accent, pal.page, pal.panel) >= MIN_TEXT_CONTRAST
+            );
+
+            // High Contrast overrides surfaces, borders, and text with 100% opaque colors.
+            let hc_yellow: Hsla = rgb(0x00ff_ff00).into();
+            let hc_style = WindowsSystemStyle {
+                high_contrast: Some(WindowsContrastColors {
+                    window: Hsla::black(),
+                    window_text: Hsla::white(),
+                    highlight: hc_yellow,
+                    highlight_text: Hsla::black(),
+                    button_face: Hsla::black(),
+                    button_text: Hsla::white(),
+                    gray_text: rgb(0x003f_f23f).into(),
+                }),
+                transparency_enabled: true,
+                accent_color: None,
+            };
+            Theme::update(cx, |theme| {
+                apply_windows_system_style(theme, &hc_style, false);
+            });
+            cx.set_global(HighContrastState(true));
+            let hc_pal = palette(cx);
+            assert_eq!(hc_pal.page, Hsla::black());
+            assert_eq!(hc_pal.panel, Hsla::black());
+            assert_eq!(hc_pal.text_primary, Hsla::white());
+            assert_eq!(hc_pal.border, Hsla::white());
+            assert_eq!(hc_pal.accent, hc_yellow);
+        });
+    }
+
     #[gpui::test]
     fn selected_segment_stands_out_in_every_bundled_theme(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
@@ -820,7 +1266,7 @@ mod tests {
                     panic!("{name}: a selected segment should take a solid fill");
                 };
                 let Some(label) = style.text.color else {
-                    panic!("{name}: a selected segment should set its label colour");
+                    panic!("{name}: a selected segment should set its label color");
                 };
                 let theme = cx.theme();
                 let on_surfaces = contrast_ratio(fill, theme.secondary)
@@ -844,16 +1290,13 @@ mod tests {
         });
     }
 
-    /// Error captions sit on the page and on cards in both bundled themes. The
-    /// raw `danger` red fails there (3.45:1 on the light page, 4.2:1 on a dark
-    /// card), so the derived text colour must pass on both and stay red.
     #[test]
     fn danger_text_reads_on_page_and_card_in_both_openlogi_themes() {
         let Ok(theme_set) = serde_json::from_str::<serde_json::Value>(OPENLOGI_THEME_JSON) else {
-            panic!("OpenLogi theme JSON should parse");
+            panic!("FluentLogi theme JSON should parse");
         };
         let Some(themes) = theme_set["themes"].as_array() else {
-            panic!("OpenLogi theme JSON should contain themes");
+            panic!("FluentLogi theme JSON should contain themes");
         };
 
         for theme in themes {
@@ -883,7 +1326,7 @@ mod tests {
         let background: Hsla = rgb(0xff_ffff).into();
         let surface: Hsla = rgb(0xf5_f5f5).into();
         let muted: Hsla = rgb(0x73_7373).into();
-        let foreground: Hsla = rgb(0x0a_0a0a).into();
+        let foreground: Hsla = rgb(0x1a_1a1a).into();
 
         let adjusted = accessible_muted_text(muted, foreground, background, surface);
 
@@ -897,10 +1340,10 @@ mod tests {
 
     #[test]
     fn compliant_muted_text_is_preserved() {
-        let background: Hsla = rgb(0xf4_f4f6).into();
+        let background: Hsla = rgb(0xf3_f3f3).into();
         let surface: Hsla = rgb(0xff_ffff).into();
-        let muted: Hsla = rgb(0x6b_6b73).into();
-        let foreground: Hsla = rgb(0x1a_1a1d).into();
+        let muted: Hsla = rgb(0x5c_5c5c).into();
+        let foreground: Hsla = rgb(0x1a_1a1a).into();
 
         assert_eq!(
             accessible_muted_text(muted, foreground, background, surface),
@@ -918,10 +1361,6 @@ mod tests {
         color.into()
     }
 
-    /// `accent_tint` is hand-written `hsla` (gpui's `rgb→hsla` isn't `const`),
-    /// so pin that it stays derived from `ACCENT_BLUE` rather than drifting into
-    /// an arbitrary blue - selected chips must match the accent borders and text
-    /// they sit beside.
     #[test]
     fn accent_tint_matches_accent() {
         let a = accent();
@@ -931,8 +1370,6 @@ mod tests {
         assert!((a.l - t.l).abs() < 0.05, "light {} vs {}", a.l, t.l);
     }
 
-    /// `accent_tint_hover` is also a hand-written `hsla`; pin that it stays
-    /// derived from `ACCENT_BLUE` and sits deeper than the resting `accent_tint`.
     #[test]
     fn accent_tint_hover_matches_accent() {
         let a = accent();
@@ -946,9 +1383,6 @@ mod tests {
         );
     }
 
-    /// The pressed tint is the third hand-written `hsla`; pin that it is the
-    /// same accent, deeper than hover, so a press on a selected row reads as a
-    /// press and not as a colour change.
     #[test]
     fn accent_tint_active_sits_deeper_than_hover() {
         let a = accent();

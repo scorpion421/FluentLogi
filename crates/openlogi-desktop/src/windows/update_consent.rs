@@ -80,9 +80,13 @@ impl Render for UpdateConsentView {
             Err(error) => tr!("updates.update_failed_message", error => error.to_string()),
         };
 
+        let canvas_bg = theme::window_canvas_bg(window, pal);
+        let ui_font = theme::active_ui_font(cx);
+
         v_flex()
             .size_full()
-            .bg(pal.page)
+            .font_family(ui_font)
+            .bg(canvas_bg)
             .text_color(pal.text_primary)
             .key_context(DIALOG_KEY_CONTEXT)
             .track_focus(&self.focus_handle)

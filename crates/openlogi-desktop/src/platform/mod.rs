@@ -7,3 +7,4 @@ pub mod os;
 pub(crate) mod permission_guide;
 pub mod registration;
 pub mod updater;
+pub mod windows_fluent;

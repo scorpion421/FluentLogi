@@ -53,7 +53,7 @@ pub(crate) use home::{glow_canvas, keyboard_glow};
 /// [`AppState::current_record`] is functional (it drives the hook bindings,
 /// DPI, and persisted selection). The detail route is keyed by the record's
 /// user-facing identity rather than an index so a hot-plug that reorders
-/// or drops the device list can't silently swap the user onto another device —
+/// or drops the device list can't silently swap the user onto another device -
 /// including a same-model camera that shares its settings key. Render validates
 /// the key against the live selection and pops back to [`Route::Home`] when it
 /// no longer matches.
@@ -68,7 +68,7 @@ enum Route {
 /// The active section of the device-detail screen. Backs the detail `TabBar`;
 /// reset to the device's first tab whenever a device is opened.
 ///
-/// The tab *set* depends on the device kind — see [`DetailTab::tabs_for`]. A
+/// The tab *set* depends on the device kind - see [`DetailTab::tabs_for`]. A
 /// mouse gets button-mapping + pointer tuning; a wired keyboard gets RGB
 /// lighting; every device gets the info tab. Tailoring the tabs is what keeps a
 /// keyboard from rendering a mouse silhouette and an irrelevant DPI panel
@@ -81,15 +81,15 @@ enum DetailTab {
     ActionsRing,
     /// The keyboard function-row remapper with clickable F-key bubbles.
     Keys,
-    /// Pointer tuning — DPI and presets.
+    /// Pointer tuning - DPI and presets.
     Pointer,
-    /// RGB lighting — color, brightness, on/off.
+    /// RGB lighting - color, brightness, on/off.
     Lighting,
     /// Live webcam preview (UVC cameras only).
     Camera,
     /// Standalone light controls driven by a raw-HID device driver.
     Light,
-    /// Headset audio — sidetone.
+    /// Headset audio - sidetone.
     Audio,
     /// Device info and configuration.
     Device,
@@ -105,8 +105,8 @@ impl DetailTab {
     /// The detail sections shown for `record`, in tab order. Always non-empty:
     /// every device gets at least the info tab.
     ///
-    /// Each panel is gated on the device's actual [`Capabilities`] — the HID++
-    /// features it announced — not on its [`DeviceKind`]. A panel shows iff the
+    /// Each panel is gated on the device's actual [`Capabilities`] - the HID++
+    /// features it announced - not on its [`DeviceKind`]. A panel shows iff the
     /// device can do that thing, so a misclassified device can't lose its
     /// panels (issue #127). Devices we never probed (offline at startup) have no
     /// measured capabilities; we presume a set from their kind so a sleeping
@@ -121,13 +121,13 @@ impl DetailTab {
     /// [`Capabilities`]: openlogi_core::device::Capabilities
     fn tabs_for(record: &DeviceRecord) -> Vec<Self> {
         let caps = record.capabilities_or_presumed();
-        // Buttons panel is a mouse-model silhouette — only for pointer devices.
+        // Buttons panel is a mouse-model silhouette - only for pointer devices.
         // Keyboards get the Keys panel instead, even when they expose ReprogControls.
         // `caps.pointer` (a measured HID++ DPI feature) settles it on its own
         // when kind resolution itself is wrong (#1699: a Bluetooth-direct MX
         // Master 3S measured buttons+pointer capabilities but still carried
         // kind=Keyboard, so this function picked Keys over Buttons despite
-        // its own stated "gated on Capabilities, not DeviceKind" design) — a
+        // its own stated "gated on Capabilities, not DeviceKind" design) - a
         // real keyboard never reports a pointer sensor, so trusting a
         // positive measured reading here can't misfire the other way.
         let can_show_mouse_model =
@@ -149,10 +149,10 @@ impl DetailTab {
         // The Keys tab needs something to bind: HID++ controls (measured, or
         // last-good for a sleeping keyboard) or the OS-hook F-row a depot
         // without control markers falls back to. A keyboard with neither
-        // capability data nor a depot — a receiver slot never probed — gets
+        // capability data nor a depot - a receiver slot never probed - gets
         // nothing to configure yet, so no tab. A measured pointer capability
-        // rules out Keys even for a kind=Keyboard record — see
-        // `can_show_mouse_model` above — so a misclassified mouse gets only
+        // rules out Keys even for a kind=Keyboard record - see
+        // `can_show_mouse_model` above - so a misclassified mouse gets only
         // the Buttons panel, not both.
         let shows_keys_tab = record.kind.is_keyboard_family()
             && !caps.pointer
@@ -166,7 +166,7 @@ impl DetailTab {
         // A key can be bound to the Actions Ring action from the Keys panel
         // (it's in the generic action catalog, not gated on haptics or a
         // mouse model), so any keyboard that gets a Keys tab needs the ring
-        // editor too — otherwise the ring opens but has nothing configured
+        // editor too - otherwise the ring opens but has nothing configured
         // in it and no way to configure it (#1833).
         // A G-series mouse gets no ring: its buttons are for games.
         if caps.haptic_panel || (buttons && can_show_mouse_model && !gaming) || shows_keys_tab {
@@ -196,7 +196,7 @@ impl DetailTab {
         tabs
     }
 
-    /// The first (default) tab for `record` — what a freshly opened device shows.
+    /// The first (default) tab for `record` - what a freshly opened device shows.
     fn default_for(record: &DeviceRecord) -> Self {
         Self::tabs_for(record)
             .first()
@@ -273,7 +273,7 @@ pub struct AppView {
     active_tab: DetailTab,
 }
 
-/// Open the dialog that says why a pairing the user asked to remove stayed —
+/// Open the dialog that says why a pairing the user asked to remove stayed -
 /// a forgotten device's, or a leftover slot's.
 fn explain_refused_removals(
     state: &Entity<AppState>,
@@ -327,7 +327,7 @@ impl AppView {
             } else {
                 info!(
                     root = ?user_cache_root(),
-                    "no devices with HID++ model info — using synthetic silhouette"
+                    "no devices with HID++ model info - using synthetic silhouette"
                 );
             }
         }
@@ -476,7 +476,7 @@ impl AppView {
         });
         AppState::load_current_device_reads(cx);
         self.route = Route::Device { record_key };
-        // Land on the device's first relevant tab — Buttons for a mouse,
+        // Land on the device's first relevant tab - Buttons for a mouse,
         // Lighting for a wired keyboard, Device for everything else.
         self.active_tab = AppState::try_global(cx)
             .map(|state| state.read(cx))
@@ -486,7 +486,7 @@ impl AppView {
     }
 
     /// Return to the device gallery. Leaves the active-device selection
-    /// untouched — the route is purely presentational.
+    /// untouched - the route is purely presentational.
     fn go_home(&mut self, cx: &mut Context<Self>) {
         self.route = Route::Home;
         cx.notify();
@@ -494,7 +494,7 @@ impl AppView {
 
     /// Attach the window-level back-navigation listeners to `root`: a mouse
     /// configurator should honor the hardware it configures. Two routes reach
-    /// us — the native navigate button (its default binding never diverts, so
+    /// us - the native navigate button (its default binding never diverts, so
     /// the OS still sees it), and the contextual [`NavigateBack`] action, bound
     /// to Alt+Left (what a rebound BrowserBack action injects on Linux and what
     /// keyboard users expect).
@@ -518,7 +518,6 @@ impl AppView {
         let pal = theme::palette(cx);
         v_flex()
             .size_full()
-            .bg(pal.page)
             .text_color(pal.text_primary)
             .items_center()
             .justify_center()
@@ -580,7 +579,7 @@ impl AppView {
 
 fn request_accessibility(origin: &ClickEvent, window: &mut Window, cx: &mut App) {
     // Ask the *agent* to fire the prompt (it owns the hook, so the system dialog
-    // must name and authorize openlogi-agent — prompting in the GUI would grant
+    // must name and authorize openlogi-agent - prompting in the GUI would grant
     // the wrong binary), then open the System Settings pane so the user can flip
     // the switch, or drag the agent in when its row is missing. Shared by the
     // gate button, the footer, and the Settings window.
@@ -601,9 +600,9 @@ fn request_accessibility(origin: &ClickEvent, window: &mut Window, cx: &mut App)
 
 /// Client-side main-window titlebar: window controls (minimize / maximize /
 /// close on Linux + Windows), the drag region, and the app name centred.
-/// Replaces the native titlebar so Linux — where the compositor declines
+/// Replaces the native titlebar so Linux - where the compositor declines
 /// server-side decorations and gpui falls back to client-side ones it doesn't
-/// paint — still gets a titlebar and window controls. On macOS the widget
+/// paint - still gets a titlebar and window controls. On macOS the widget
 /// reserves the traffic-light space.
 fn app_title_bar(cx: &App) -> impl IntoElement {
     let pal = theme::palette(cx);
@@ -643,15 +642,18 @@ impl AppView {
     fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         theme::apply_ui_scale(window, cx);
         let pal = theme::palette(cx);
+        let canvas_bg = theme::window_canvas_bg(window, pal);
+        let ui_font = theme::active_ui_font(cx);
 
         let root = v_flex()
             .size_full()
-            .bg(pal.page)
+            .font_family(ui_font)
+            .bg(canvas_bg)
             .text_color(pal.text_primary)
             .tab_group()
             .track_focus(&self.focus_handle)
             .key_context(APP_KEY_CONTEXT)
-            // Drawn only where the compositor left the chrome to us — as the
+            // Drawn only where the compositor left the chrome to us - as the
             // first row of every frame, including the pre-connection and error
             // frames, so it is present from the first frame on. A compositor
             // that decorates the window itself (KWin, and macOS / Windows)
@@ -685,7 +687,7 @@ impl AppView {
         // Until the first snapshot lands, hold a neutral connecting frame:
         // rendering the permission gate (and then the empty state) off
         // assumed-denied defaults flashed both screens at every already-set-up
-        // user on launch. A missing global reads the same way — "nothing is
+        // user on launch. A missing global reads the same way - "nothing is
         // known yet".
         let link = AppState::try_global(cx)
             .map(|state| state.read(cx))
@@ -748,8 +750,8 @@ impl AppView {
 
         let (header_el, content_el) = if show_device {
             // Resolve the active section once for both the navigation rail and
-            // its workspace. The stored tab may not belong to this device — it
-            // can linger across a hot-plug onto a different kind — so fall back
+            // its workspace. The stored tab may not belong to this device - it
+            // can linger across a hot-plug onto a different kind - so fall back
             // to the device's first tab without mutating `active_tab`.
             let record = AppState::try_read(cx)
                 .and_then(AppState::current_record)
@@ -764,7 +766,7 @@ impl AppView {
             };
             // Run the camera only while its live-preview tab is the one on screen;
             // any other tab, device, or Home tears the session down (LED off).
-            // Use capture_id (OS open id), not config_key — the latter prefers
+            // Use capture_id (OS open id), not config_key - the latter prefers
             // the port-stable USB serial and is not a valid AVFoundation id.
             let camera_target = if active == DetailTab::Camera {
                 record

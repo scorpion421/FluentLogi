@@ -671,7 +671,7 @@ fn filter_chip(
         .py_1()
         .rounded_full()
         .selected_border(selected, pal)
-        .selected_fill(selected)
+        .selected_palette_fill(selected, pal)
         .text_caption()
         .cursor_pointer()
         .map(|this| {

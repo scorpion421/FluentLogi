@@ -1,4 +1,4 @@
-//! The "Add device" window — drives a wireless pairing session.
+//! The "Add device" window - drives a wireless pairing session.
 //!
 //! Pairing runs in the **agent** (it owns device I/O, so it opens the receiver,
 //! not the GUI). This window is a thin state machine that talks to the agent
@@ -6,7 +6,7 @@
 //!
 //! - The buttons send [`StartPairing`] / [`PairDevice`] / [`CancelPairing`]
 //!   through the agent IPC client.
-//! - [`PairingUi`] — the latest session state, taken from the agent's observed
+//! - [`PairingUi`] - the latest session state, taken from the agent's observed
 //!   state by the runtime via [`apply_state`], or a refusal the agent never
 //!   turned into a session via [`apply_undeliverable`]. The view observes it
 //!   and repaints on change.
@@ -91,13 +91,13 @@ pub fn open(cx: &mut App) {
     );
 }
 
-/// The window's native title — one definition for open and the live-language
+/// The window's native title - one definition for open and the live-language
 /// retitle ([`windows::retitle_open`]), so the two cannot drift.
 pub(crate) fn window_title() -> SharedString {
     tr!("pairing.add_device")
 }
 
-/// Show the agent's pairing session. `None` is no session — including after a
+/// Show the agent's pairing session. `None` is no session - including after a
 /// cancel, and after an agent restart, which is why a window left mid-flow no
 /// longer needs a terminal event synthesized on its behalf.
 ///
@@ -440,9 +440,13 @@ impl Render for AddDeviceView {
         let target = selected.as_ref().and_then(receiver_selector);
         self.reveal_focused_row(window);
 
+        let canvas_bg = theme::window_canvas_bg(window, pal);
+        let ui_font = theme::active_ui_font(cx);
+
         v_flex()
             .size_full()
-            .bg(pal.page)
+            .font_family(ui_font)
+            .bg(canvas_bg)
             .text_color(pal.text_primary)
             .key_context(DIALOG_KEY_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -543,7 +547,7 @@ fn pairing_body(
     }
 }
 
-/// Escape: what the step's leading button does — close the window before a
+/// Escape: what the step's leading button does - close the window before a
 /// receiver is chosen, otherwise end the search and return to the picker.
 fn dismiss(window: &mut Window, cx: &mut App) {
     match cx.try_global::<PairingUi>().cloned().unwrap_or_default() {
@@ -738,7 +742,7 @@ fn spoken_click_sequence(clicks: &[Click]) -> String {
 fn status_line(text: impl Into<SharedString>) -> impl IntoElement {
     div()
         .text_body()
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(FontWeight::SEMIBOLD)
         .child(text.into())
 }
 

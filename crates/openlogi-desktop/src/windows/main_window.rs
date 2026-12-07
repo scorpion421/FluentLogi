@@ -6,8 +6,8 @@
 //! duplicate - and a window closed while the app kept running in the menu bar
 //! can be brought back.
 
-use gpui::{App, AppContext as _, Context, Pixels, Size, Styled as _, WindowOptions, px};
-use gpui_kit::component::{ActiveTheme as _, Root};
+use gpui::{App, AppContext as _, Context, Pixels, Size, WindowOptions, px};
+use gpui_kit::component::Root;
 use openlogi_core::brand::APP_ID;
 use tracing::warn;
 
@@ -73,7 +73,7 @@ pub fn open(cx: &mut App) {
         });
         view.update(cx, |v, _| v.set_appearance_obs(appearance_obs));
 
-        cx.new(|cx| Root::new(view, window, cx).bg(cx.theme().background))
+        cx.new(|cx| Root::new(view, window, cx))
     });
 
     match opened {

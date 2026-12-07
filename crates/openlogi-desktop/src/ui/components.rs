@@ -32,7 +32,7 @@ use super::theme::{self, PressableStyle as _, SelectableStyle as _, Typography a
 /// 30 px control rhythm, and this rev's custom `Size::Size` is broken for
 /// heights (`input_h` falls through to 24 px, and the text scales with the
 /// size). Standalone form controls therefore take `.small()` typography and
-/// pin [`theme::CONTROL_H`] explicitly — construct them through these
+/// pin [`theme::CONTROL_H`] explicitly - construct them through these
 /// helpers; a bare `.small()` on one is a bug. Ghost and link affordances,
 /// pills, and icon-only toggles stay on the stock ladder on purpose.
 pub(crate) fn control_button(id: impl Into<ElementId>) -> gpui_kit::component::button::Button {
@@ -76,7 +76,7 @@ pub(crate) fn save_cancel_footer() -> DialogFooter {
 /// Re-derive an input's placeholder from the current locale.
 ///
 /// Placeholders are stored inside [`InputState`] at construction, so a live
-/// language switch leaves them stale — the owning view calls this from render
+/// language switch leaves them stale - the owning view calls this from render
 /// with a fresh `tr!` string to keep them current. Guarded, because
 /// `set_placeholder` notifies unconditionally and a bare per-render call would
 /// re-render forever.
@@ -101,7 +101,7 @@ pub(crate) fn control_select<D: SearchableListDelegate + 'static>(
 /// A controlled on/off switch.
 ///
 /// It carries no "On" / "Off" word: the row or heading beside it names the
-/// setting, and the switch's position says the state — the word shifted the
+/// setting, and the switch's position says the state - the word shifted the
 /// switch sideways as its length changed between states and languages, and a
 /// screen reader took it for the switch's name. A [`Toggle::label`] is for a
 /// word the position alone cannot say, such as "Unavailable". The name a
@@ -136,7 +136,7 @@ impl Toggle {
         }
     }
 
-    /// A word shown beside the switch that its position cannot say —
+    /// A word shown beside the switch that its position cannot say -
     /// "Unavailable" on a disabled switch, or the setting's own name where no
     /// row names it. Not the state: the switch shows that itself.
     #[must_use]
@@ -251,8 +251,8 @@ pub(crate) fn toggle_row(
 }
 
 /// A [`toggle_row`] whose control sits under the caption instead of beside it,
-/// for a control too wide to share a narrow column with its text — a segmented
-/// choice in the Actions Ring's 320 px column, say — so the caption keeps the
+/// for a control too wide to share a narrow column with its text - a segmented
+/// choice in the Actions Ring's 320 px column, say - so the caption keeps the
 /// full width and the control starts at the leading edge. Same selectors.
 pub(crate) fn stacked_row(
     selector: &'static str,
@@ -437,7 +437,7 @@ impl RenderOnce for MenuRow {
             .rounded(pal.control_radius)
             .text_body()
             .text_color(pal.text_primary)
-            .selected_fill(selected)
+            .selected_palette_fill(selected, pal)
             .pressable_fill(selected, pal)
             .focus_visible(move |style| style.focus_ring(pal))
             .children(self.children)
@@ -657,7 +657,7 @@ impl RenderOnce for PresetChip {
             .rounded(pal.control_radius)
             .selected_border(selected, pal)
             .bg(pal.control)
-            .selected_fill(selected)
+            .selected_palette_fill(selected, pal)
             .pressable_fill(selected, pal)
             .children(self.children)
     }
@@ -706,7 +706,8 @@ impl Pill {
             .selected(self.selected)
             .disabled(self.disabled)
             .when(marked, |pill| {
-                pill.selected_border(true, pal).selected_fill(true)
+                pill.selected_border(true, pal)
+                    .selected_palette_fill(true, pal)
             })
     }
 }

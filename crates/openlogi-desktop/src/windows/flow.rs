@@ -45,7 +45,7 @@ pub fn open(cx: &mut App) {
     );
 }
 
-/// The window's native title — one definition for open and the live-language
+/// The window's native title - one definition for open and the live-language
 /// retitle ([`windows::retitle_open`]), so the two cannot drift.
 pub(crate) fn window_title() -> SharedString {
     tr!("flow.title")
@@ -177,9 +177,13 @@ impl Render for FlowView {
             self.selected = FlowHost::This;
         }
 
+        let canvas_bg = theme::window_canvas_bg(window, pal);
+        let ui_font = theme::active_ui_font(cx);
+
         v_flex()
             .size_full()
-            .bg(pal.page)
+            .font_family(ui_font)
+            .bg(canvas_bg)
             .text_color(pal.text_primary)
             .track_focus(&self.focus_handle)
             .when(windows::needs_client_titlebar(window), |this| {

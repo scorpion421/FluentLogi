@@ -1,9 +1,9 @@
 //! About settings page.
 
 use super::{
-    App, Button, ButtonVariants, ClipboardItem, Entity, FontWeight, HELP_URL, Icon, IconName,
-    ParentElement, RELEASES_URL, REPO_URL, SettingGroup, SettingItem, SettingPage, SettingsView,
-    SharedString, Sizable, Styled, div, h_flex, img, px, v_flex,
+    ActiveTheme, App, Button, ButtonVariants, ClipboardItem, Entity, FontWeight, HELP_URL, Icon,
+    IconName, ParentElement, RELEASES_URL, REPO_URL, SettingGroup, SettingItem, SettingPage,
+    SettingsView, SharedString, Sizable, Styled, div, h_flex, img, px, v_flex,
 };
 use crate::app::menu::open_config_folder;
 use crate::ui::theme::Typography as _;
@@ -178,11 +178,12 @@ fn about_config(cx: &App) -> gpui::Div {
                 .min_w_0()
                 .child(
                     div()
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(FontWeight::SEMIBOLD)
                         .child(openlogi_core::paths::CONFIG_FILE),
                 )
                 .child(
                     div()
+                        .font_family(cx.theme().mono_font_family.clone())
                         .text_caption()
                         .text_color(pal.text_muted)
                         .truncate()
