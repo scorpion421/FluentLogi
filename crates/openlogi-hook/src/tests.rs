@@ -19,7 +19,7 @@ fn hook_error_display() {
     }
 }
 
-/// `MouseEvent` is `Clone + Debug` — both variants exercise without panic.
+/// `MouseEvent` is `Clone + Debug` - both variants exercise without panic.
 #[test]
 fn mouse_event_clone_and_debug() {
     let events = [
@@ -47,7 +47,7 @@ fn mouse_event_clone_and_debug() {
 }
 
 /// `negate_scroll_y` flips only a scroll event's vertical delta, and leaves
-/// every other `MouseEvent` variant untouched — the shared fix for #1737.
+/// every other `MouseEvent` variant untouched - the shared fix for #1737.
 #[test]
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn negate_scroll_y_flips_only_scroll_events() {
@@ -156,7 +156,7 @@ fn source_is_remappable_policy() {
     assert!(source_is_remappable(Some(&logi_by_name)));
 
     // A Logitech touchpad exposing a mouse HID interface must stay excluded
-    // by name even though its vendor id alone would make `is_logitech` true —
+    // by name even though its vendor id alone would make `is_logitech` true -
     // trackpad exclusion has to be checked before, not instead of, brand.
     let logi_trackpad = EventDevice {
         vendor_id: Some(LOGITECH_VENDOR_ID),
@@ -167,7 +167,7 @@ fn source_is_remappable_policy() {
 }
 
 /// On unsupported targets (not macOS, Linux, or Windows), `Hook::start`
-/// returns `Unsupported`. The cfg predates the Windows port (#167) — Windows
+/// returns `Unsupported`. The cfg predates the Windows port (#167) - Windows
 /// belongs with the supported targets below, where this stale form made
 /// `cargo test` fail on every real Windows box.
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
@@ -180,7 +180,7 @@ fn unsupported_start_returns_unsupported() {
     assert_matches!(result.err(), Some(HookError::Unsupported));
 }
 
-/// On Linux and Windows, `Hook::start` never returns `Unsupported` — it either
+/// On Linux and Windows, `Hook::start` never returns `Unsupported` - it either
 /// succeeds (`WH_MOUSE_LL` needs no grant on Windows) or returns a
 /// platform-specific error (e.g. `NoDeviceFound` in a headless Linux CI env).
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -248,4 +248,13 @@ fn known_input_conflict_matches_curated_list() {
         tap(None, TapLocation::Hid, true, true).known_input_conflict(),
         None
     );
+}
+
+#[test]
+fn scroll_hook_passthrough_roundtrips_and_defaults_false() {
+    assert!(!scroll_hook_passthrough());
+    set_scroll_hook_passthrough(true);
+    assert!(scroll_hook_passthrough());
+    set_scroll_hook_passthrough(false);
+    assert!(!scroll_hook_passthrough());
 }

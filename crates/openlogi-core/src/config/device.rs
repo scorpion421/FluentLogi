@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use super::button_map::{deserialize_button_map, deserialize_button_maps_by_app};
 use super::settings::{
     CameraControls, CameraStreamMode, GKeyOwner, GamingKeyMode, GestureOwner, LightSettings,
-    Lighting, MomentumScrolling, OnboardMemory, ScrollResolution, SmartShift,
-    ThumbwheelSensitivity, deserialize_gesture_owner,
+    Lighting, MomentumScrolling, OnboardMemory, ScrollResolution, SmartShift, SmoothWheelMode,
+    SmoothWheelPolicy, ThumbwheelSensitivity, deserialize_gesture_owner,
 };
 use crate::binding::{
     Action, ActionRingConfig, Binding, ButtonId, GKeyProfile, GestureDirection, KeypadPage,
@@ -69,16 +69,16 @@ impl DisableKey {
 
 /// Last-known identity of a device, captured while it was online so the UI can
 /// render its card and the *correct* config panels before any live HID++ probe
-/// completes — or while the device is asleep and can't be probed at all.
+/// completes - or while the device is asleep and can't be probed at all.
 ///
 /// Every field is a **static property of the model**, not of the current
 /// connection: an MX Master 3S has adjustable DPI whether or not it is awake.
-/// That is what makes this safe to persist — it never goes stale. It is also
+/// That is what makes this safe to persist - it never goes stale. It is also
 /// free of any per-unit identifier (no serial number, no unit id), so caching
 /// it adds no privacy surface beyond the `config_key` already used as the map
 /// key. Persisting identity is what stops a sleeping/just-booted mouse from
 /// vanishing from the device list (and losing its Pointer/Buttons panels)
-/// until a cold probe happens to win its race — see issue #159.
+/// until a cold probe happens to win its race - see issue #159.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeviceIdentity {
@@ -150,8 +150,8 @@ impl DeviceIdentity {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LinkConfig {
     /// Capabilities measured on this link. A device may genuinely expose
-    /// different features per transport — a G502 LIGHTSPEED publishes
-    /// `0x2121 HiResWheel` over its receiver and not over USB — so this is
+    /// different features per transport - a G502 LIGHTSPEED publishes
+    /// `0x2121 HiResWheel` over its receiver and not over USB - so this is
     /// recorded per link rather than per device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<Capabilities>,
@@ -194,8 +194,8 @@ impl LinkOverrides {
 /// Settings scoped to a single physical device.
 ///
 /// Deserialization goes through `RawDeviceConfig` (`#[serde(from)]`) so
-/// pre-v2 files — which split bindings across `button_bindings` +
-/// `gesture_bindings` — fold into the unified [`Self::bindings`] map. Only
+/// pre-v2 files - which split bindings across `button_bindings` +
+/// `gesture_bindings` - fold into the unified [`Self::bindings`] map. Only
 /// `bindings` is ever serialized, so a migrated file is rewritten to the v2
 /// shape on its next save.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -216,7 +216,7 @@ pub struct DeviceConfig {
     /// Legacy owner-lock carrier, deserialize-only: the v3-and-older
     /// `gesture_owner` field, held here just long enough for the version-gated
     /// load migration (`Config::migrate_owner_locked_gestures`) to consume it.
-    /// Never serialized — since v4 the binding shape is the whole truth
+    /// Never serialized - since v4 the binding shape is the whole truth
     /// (gesture mode is per-button; see
     /// [`Config::set_gesture_mode`](crate::config::Config::set_gesture_mode)).
     #[serde(skip_serializing)]
@@ -226,8 +226,8 @@ pub struct DeviceConfig {
     // `dead_code` stays quiet because the derived `PartialEq` reads it.
     pub(super) gesture_owner: Option<GestureOwner>,
     /// Last-known identity (name / kind / capabilities), captured while the
-    /// device was online. Lets the UI render this device — with the right
-    /// config panels — on a cold start before any probe, or while it sleeps.
+    /// device was online. Lets the UI render this device - with the right
+    /// config panels - on a cold start before any probe, or while it sleeps.
     /// `None` for configs written before this field existed or by hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<DeviceIdentity>,
@@ -238,12 +238,12 @@ pub struct DeviceConfig {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub links: BTreeMap<String, LinkConfig>,
     /// Every rebindable button's binding: a single [`Action`], an independent
-    /// short/long action pair, or — for a button in gesture mode — a
+    /// short/long action pair, or - for a button in gesture mode - a
     /// [`Binding::Gesture`] per-direction map.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bindings: BTreeMap<ButtonId, Binding>,
     /// Direction maps of buttons whose gesture mode is currently OFF, keyed by
-    /// button — pure UX memory so re-enabling restores the user's customized
+    /// button - pure UX memory so re-enabling restores the user's customized
     /// arms exactly
     /// (see [`Config::set_gesture_mode`](crate::config::Config::set_gesture_mode)).
     /// Never dispatched: the runtime reads only `bindings`, where a demoted
@@ -263,7 +263,7 @@ pub struct DeviceConfig {
     pub action_ring: ActionRingConfig,
     /// Ordered list of DPI presets cycled through by
     /// [`Action::CycleDpiPresets`] and indexed by
-    /// [`Action::SetDpiPreset`]. Empty means "no presets configured" —
+    /// [`Action::SetDpiPreset`]. Empty means "no presets configured" -
     /// the cycle action becomes a no-op until the user adds at least one.
     #[serde(
         default,
@@ -334,6 +334,10 @@ pub struct DeviceConfig {
     /// native, and is omitted from `config.toml`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub smooth_wheel: bool,
+    /// Per-device selective smooth-scrolling policy for this device's diverted
+    /// main wheel. When set, supersedes [`Self::smooth_wheel`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth_wheel_policy: Option<SmoothWheelPolicy>,
     /// Per-device momentum-scrolling override for the smoothed main wheel.
     /// `None` falls back to the app-wide
     /// [`AppSettings::momentum_scrolling`](crate::config::AppSettings::momentum_scrolling).
@@ -347,11 +351,11 @@ pub struct DeviceConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub host_switch_targets: Vec<String>,
     /// Keyboard Fn-lock state (HID++ fn inversion, `0x40a2`/`0x40a3`): `true`
-    /// means the F-row sends F1–F12 without holding Fn. Multi-host keyboards
+    /// means the F-row sends F1-F12 without holding Fn. Multi-host keyboards
     /// store it per Easy-Switch slot and the user can flip it from the
     /// keyboard (Fn+Esc), so the agent writes it on config reload and
     /// re-applies it when the keyboard reconnects, like [`Self::dpi`]. `None`
-    /// means "never set — leave the keyboard alone".
+    /// means "never set - leave the keyboard alone".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fn_lock: Option<bool>,
     /// Keep a multi-platform keyboard's key layout (HID++ `0x4531`) on the
@@ -363,8 +367,8 @@ pub struct DeviceConfig {
     pub keep_os_layout: Option<bool>,
     /// Report rate (HID++ `0x8060` / `0x8061`), in hertz. The agent re-applies
     /// it when the device reconnects, like [`Self::dpi`], but only where the
-    /// device lists it for the connection it is on — a wired-only rate is
-    /// left alone while the mouse is wireless. `None` means "never set —
+    /// device lists it for the connection it is on - a wired-only rate is
+    /// left alone while the mouse is wireless. `None` means "never set -
     /// leave the device's rate alone".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_rate: Option<ReportRate>,
@@ -372,16 +376,16 @@ pub struct DeviceConfig {
     /// see [`PointerSpeed`]). The agent writes it when the mouse reconnects
     /// and when a reload changes it, like [`Self::fn_lock`]. While precision
     /// mode is on, the mouse moves at [`PointerSpeed::MIN`] instead, and this
-    /// is the speed precision mode returns to. `None` means "never set —
+    /// is the speed precision mode returns to. `None` means "never set -
     /// leave the mouse's speed alone".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pointer_speed: Option<PointerSpeed>,
-    /// Press force of a force-sensing button — the MX Master 4's Haptic
-    /// Sense Panel (reverse-engineered HID++ `0x19c0`) — as a raw device
+    /// Press force of a force-sensing button - the MX Master 4's Haptic
+    /// Sense Panel (reverse-engineered HID++ `0x19c0`) - as a raw device
     /// value: lower is a lighter press. The range differs from unit to unit,
     /// so the agent clamps it into the one the device reports before writing.
     /// The agent writes it when the device reconnects and when a reload
-    /// changes it, like [`Self::fn_lock`]. `None` means "never set — leave the
+    /// changes it, like [`Self::fn_lock`]. `None` means "never set - leave the
     /// device's force alone".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub force_sensing: Option<u16>,
@@ -395,20 +399,20 @@ pub struct DeviceConfig {
     /// Bindings used while G-Shift is held.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub gshift_bindings: BTreeMap<ButtonId, Action>,
-    /// The last of a keypad's binding pages — its page count. Grid bindings
+    /// The last of a keypad's binding pages - its page count. Grid bindings
     /// on later pages are dropped when it shrinks (see
     /// [`Config::set_keypad_pages`](crate::config::Config::set_keypad_pages)).
     /// One page is the default and is omitted from `config.toml`.
     #[serde(default, skip_serializing_if = "is_first_page")]
     pub keypad_pages: KeypadPage,
-    /// Who runs a G-series keyboard's G1–G5. The keyboard's onboard actions
+    /// Who runs a G-series keyboard's G1-G5. The keyboard's onboard actions
     /// are the default and are omitted from `config.toml`.
     #[serde(default, skip_serializing_if = "is_default_g_key_owner")]
     pub g_key_owner: GKeyOwner,
-    /// What M1–M3 and MR do while OpenLogi owns the gaming cluster.
+    /// What M1-M3 and MR do while OpenLogi owns the gaming cluster.
     #[serde(default, skip_serializing_if = "is_default_gaming_key_mode")]
     pub gaming_key_mode: GamingKeyMode,
-    /// The names the user gave the M1–M3 G-key profiles, shown in place of
+    /// The names the user gave the M1-M3 G-key profiles, shown in place of
     /// the profile's key. Local to this device's config; nothing reaches the
     /// keyboard.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -461,6 +465,23 @@ impl DeviceConfig {
             .or(self.smartshift)
     }
 
+    /// Effective smooth-wheel policy for this device, resolving legacy
+    /// `smooth_wheel = true` to [`SmoothWheelMode::Always`] when
+    /// [`Self::smooth_wheel_policy`] is `None`.
+    #[must_use]
+    pub fn effective_smooth_wheel_policy(&self) -> SmoothWheelPolicy {
+        if let Some(policy) = &self.smooth_wheel_policy {
+            policy.clone()
+        } else if self.smooth_wheel {
+            SmoothWheelPolicy {
+                mode: SmoothWheelMode::Always,
+                ..SmoothWheelPolicy::default()
+            }
+        } else {
+            SmoothWheelPolicy::default()
+        }
+    }
+
     fn link_overrides(&self, route_key: &str) -> Option<&LinkOverrides> {
         self.links.get(route_key).map(|link| &link.overrides)
     }
@@ -490,7 +511,7 @@ impl Default for DeviceConfig {
     fn default() -> Self {
         Self {
             // A fresh entry (e.g. created by a first DPI write) must stay
-            // managed — `enabled: false` is an explicit user choice only.
+            // managed - `enabled: false` is an explicit user choice only.
             enabled: true,
             custom_name: None,
             gesture_owner: None,
@@ -513,6 +534,7 @@ impl Default for DeviceConfig {
             invert_scroll: false,
             scroll_resolution: None,
             smooth_wheel: false,
+            smooth_wheel_policy: None,
             momentum_scrolling: None,
             host_switch_targets: Vec::new(),
             fn_lock: None,
@@ -635,7 +657,7 @@ struct RawDeviceConfig {
     /// See [`DeviceConfig::links`].
     #[serde(default)]
     links: BTreeMap<String, LinkConfig>,
-    /// v2 shape — present on already-migrated files; wins on any key collision.
+    /// v2 shape - present on already-migrated files; wins on any key collision.
     #[serde(default, deserialize_with = "deserialize_button_map")]
     bindings: BTreeMap<ButtonId, Binding>,
     /// v4 stash of turned-off gesture maps (see [`DeviceConfig::disabled_gestures`]).
@@ -677,6 +699,8 @@ struct RawDeviceConfig {
     scroll_resolution: Option<ScrollResolution>,
     #[serde(default)]
     smooth_wheel: bool,
+    #[serde(default)]
+    smooth_wheel_policy: Option<SmoothWheelPolicy>,
     #[serde(default)]
     momentum_scrolling: Option<MomentumScrolling>,
     #[serde(default)]
@@ -727,9 +751,9 @@ impl From<RawDeviceConfig> for DeviceConfig {
             // A legacy `button_bindings[GestureButton]` is vestigial and must not
             // become a `Binding::Single`: the gesture button never dispatched
             // through the per-button map (it is not an OS-hook button, and its
-            // plain press routes through the gesture `Click` slot — see
-            // agent-core `bindings_for`). A `Single` here would be unreachable —
-            // the GUI hides it and the runtime ignores it — while folding it into
+            // plain press routes through the gesture `Click` slot - see
+            // agent-core `bindings_for`). A `Single` here would be unreachable -
+            // the GUI hides it and the runtime ignores it - while folding it into
             // `Click` would resurrect a dead binding as a behavior change. Drop
             // it: the gesture map (re-homed above) already owns this button, and
             // an absent entry falls back to the canonical default, exactly as
@@ -763,6 +787,7 @@ impl From<RawDeviceConfig> for DeviceConfig {
             invert_scroll: raw.invert_scroll,
             scroll_resolution: raw.scroll_resolution,
             smooth_wheel: raw.smooth_wheel,
+            smooth_wheel_policy: raw.smooth_wheel_policy,
             momentum_scrolling: raw.momentum_scrolling,
             host_switch_targets: raw.host_switch_targets,
             fn_lock: raw.fn_lock,
@@ -830,7 +855,7 @@ mod tests {
     }
 
     /// Every device entry written before binding pages existed omits
-    /// `keypad_pages`, and must still load — as one page.
+    /// `keypad_pages`, and must still load - as one page.
     #[test]
     fn a_device_without_keypad_pages_loads_with_one_page() -> Result<(), Box<dyn std::error::Error>>
     {

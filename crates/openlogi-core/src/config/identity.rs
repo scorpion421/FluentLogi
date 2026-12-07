@@ -1,6 +1,6 @@
 //! Resolving a device's configuration key from its route and its own identity.
 //!
-//! A device's entry is keyed by what it *is* — its unit id or serial — so
+//! A device's entry is keyed by what it *is* - its unit id or serial - so
 //! settings follow the device when it moves between a receiver and a cable.
 //! When the device is asleep its identity is unreadable and only the route is
 //! known, so the entry's `links` table doubles as a route index.
@@ -101,15 +101,15 @@ impl Config {
     /// The configuration key to *read and write* for a device reached by
     /// `stable`, given whatever `identity` the current probe could read.
     ///
-    /// Prefers the device's own identity — that is the whole point of the
-    /// schema-5 model — but only once the settings are actually there. A
+    /// Prefers the device's own identity - that is the whole point of the
+    /// schema-5 model - but only once the settings are actually there. A
     /// `receiver:`/`raw:` entry is not renamed by the load-time migration
     /// (nothing on disk says which device occupies a pairing slot), so
     /// immediately after an upgrade every such device's settings still live
     /// under its route-derived key while its identity key holds nothing.
     /// Answering with the identity key there would silently apply defaults to
     /// every receiver-paired device until the GUI next ran
-    /// [`Self::adopt_route`] — which happens only when the user opens the GUI,
+    /// [`Self::adopt_route`] - which happens only when the user opens the GUI,
     /// and the agent runs unattended from login. So the pre-upgrade key wins
     /// for exactly as long as it is the one holding the settings.
     ///
@@ -170,10 +170,10 @@ impl Config {
     /// receiver and not over USB only differs in the config once both links
     /// have been sighted. Stored on every online sighting, so a link whose
     /// capabilities genuinely change stops reporting the old ones. `None`
-    /// leaves whatever the link already recorded — an unprobed sighting is
+    /// leaves whatever the link already recorded - an unprobed sighting is
     /// not evidence the capability went away.
     ///
-    /// Returns whether anything actually changed — a route was newly
+    /// Returns whether anything actually changed - a route was newly
     /// registered in the entry's `links` index, its measured capabilities
     /// differ from what was recorded, a stale link pointing a re-paired
     /// route at its previous device was removed, or a legacy entry
@@ -184,7 +184,7 @@ impl Config {
     /// therefore be attributed to it with confidence.
     ///
     /// Consuming a legacy entry is a rename, and a device key lives in three
-    /// places — the `devices` map, [`Config::selected_device`], and every
+    /// places - the `devices` map, [`Config::selected_device`], and every
     /// entry of some keyboard's [`DeviceConfig::host_switch_targets`]. All
     /// three are re-pointed here, exactly as
     /// [`Config::migrate_transport_scoped_keys`] does for the keys it renames
@@ -216,7 +216,7 @@ impl Config {
         }
         let link = device.links.entry(route_key.to_string()).or_default();
         // Only a probe that actually answered may overwrite the record, and
-        // only when it says something new — rewriting an identical value on
+        // only when it says something new - rewriting an identical value on
         // every poll would persist the config on every tick.
         if capabilities.is_some() && link.capabilities != capabilities {
             link.capabilities = capabilities;
@@ -230,8 +230,8 @@ impl Config {
         true
     }
 
-    /// Rewrite every reference to `old` — the carousel selection and any
-    /// host-switch target — to `new`, after `old`'s entry was consumed.
+    /// Rewrite every reference to `old` - the carousel selection and any
+    /// host-switch target - to `new`, after `old`'s entry was consumed.
     fn repoint_references(&mut self, old: &str, new: &str) {
         if self.selected_device.as_deref() == Some(old) {
             self.selected_device = Some(new.to_string());
@@ -258,8 +258,8 @@ impl Config {
 /// Routes `legacy` itself indexed come along, so folding is closed over the
 /// `links` map: a route the canonical entry already knows keeps the canonical
 /// link (its overrides are the ones expressed against the canonical
-/// defaults). At runtime that map is always empty — `links` did not exist
-/// before schema 5, so a route-keyed entry on disk cannot carry one — but
+/// defaults). At runtime that map is always empty - `links` did not exist
+/// before schema 5, so a route-keyed entry on disk cannot carry one - but
 /// [`Config::migrate_transport_scoped_keys`] folds two *renamed* entries that
 /// each already carry the route they were renamed out of.
 pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_key: &str) {
@@ -285,7 +285,7 @@ pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_ke
     // to the route it was set on.
     macro_rules! fold_field {
         ($field:ident) => {
-            match (&device.$field, legacy.$field) {
+            match (&device.$field, legacy.$field.take()) {
                 (None, Some(value)) => device.$field = Some(value),
                 (Some(ours), Some(theirs)) if *ours != theirs => {
                     link.overrides.$field = Some(theirs);
@@ -319,51 +319,12 @@ pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_ke
         device.gaming_key_mode = legacy.gaming_key_mode;
     }
 
-    // Scalar values with no per-link override slot: take the legacy value
-    // when the canonical side is unset. A genuine disagreement keeps the
-    // canonical value — there is nowhere to park the legacy one — and is
-    // logged so the loss is visible instead of silent.
-    macro_rules! fold_option_field {
-        ($field:ident) => {
-            match (&device.$field, legacy.$field) {
-                (None, Some(value)) => device.$field = Some(value),
-                (Some(ours), Some(theirs)) if *ours != theirs => {
-                    tracing::warn!(
-                        %route_key,
-                        field = stringify!($field),
-                        "value differs between merged entries; keeping the canonical one"
-                    );
-                }
-                _ => {}
-            }
-        };
-    }
-    fold_option_field!(light);
-    fold_option_field!(camera_controls);
-    fold_option_field!(camera_profile);
-    fold_option_field!(camera_stream_mode);
-    fold_option_field!(thumbwheel_sensitivity);
-    fold_option_field!(momentum_scrolling);
-    fold_option_field!(fn_lock);
-    fold_option_field!(keep_os_layout);
-    fold_option_field!(onboard_memory);
-    fold_option_field!(report_rate);
-    fold_option_field!(pointer_speed);
-    fold_option_field!(force_sensing);
-    fold_option_field!(disabled_keys);
-    // The user-assigned alias. Without this a legacy entry carrying a name
-    // folded into a canonical entry with none would drop it silently — the
-    // one field here a user typed by hand, so the loss is the most visible.
-    fold_option_field!(custom_name);
-
-    if device.identity.is_none() {
-        device.identity = legacy.identity.take();
-    }
+    fold_scalars(device, &mut legacy, route_key);
 
     // Collections with no natural per-item override: take the legacy value
     // wholesale when the canonical side is empty (i.e. never configured).
-    // Merging two curated lists is not a safe default — a DPI cycle is
-    // ordered and a host-switch list is positional — so a populated
+    // Merging two curated lists is not a safe default - a DPI cycle is
+    // ordered and a host-switch list is positional - so a populated
     // canonical side wins, and the list it displaces is logged.
     macro_rules! fold_if_empty {
         ($field:ident) => {
@@ -383,7 +344,7 @@ pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_ke
     fold_if_empty!(gshift_bindings);
 
     // `ActionRingConfig` has its own notion of "unset". Two configured rings
-    // cannot be merged — the slots are positional — so the canonical one wins
+    // cannot be merged - the slots are positional - so the canonical one wins
     // and the displaced one is logged, as elsewhere.
     if device.action_ring.is_default() {
         device.action_ring = legacy.action_ring.clone();
@@ -400,6 +361,48 @@ pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_ke
     // that must not be lost under a canonical entry that never opted out.
     if device.enabled && !legacy.enabled {
         device.enabled = false;
+    }
+}
+
+/// The scalar optional halves of [`fold`], split out to keep [`fold`] inside
+/// the workspace's line budget.
+fn fold_scalars(device: &mut DeviceConfig, legacy: &mut DeviceConfig, route_key: &str) {
+    macro_rules! fold_option_field {
+        ($field:ident) => {
+            match (&device.$field, legacy.$field.take()) {
+                (None, Some(value)) => device.$field = Some(value),
+                (Some(ours), Some(theirs)) if *ours != theirs => {
+                    tracing::warn!(
+                        %route_key,
+                        field = stringify!($field),
+                        "value differs between merged entries; keeping the canonical one"
+                    );
+                }
+                _ => {}
+            }
+        };
+    }
+    fold_option_field!(light);
+    fold_option_field!(camera_controls);
+    fold_option_field!(camera_profile);
+    fold_option_field!(camera_stream_mode);
+    fold_option_field!(thumbwheel_sensitivity);
+    fold_option_field!(smooth_wheel_policy);
+    fold_option_field!(momentum_scrolling);
+    if device.smooth_wheel_policy.is_some() {
+        device.smooth_wheel = false;
+    }
+    fold_option_field!(fn_lock);
+    fold_option_field!(keep_os_layout);
+    fold_option_field!(onboard_memory);
+    fold_option_field!(report_rate);
+    fold_option_field!(pointer_speed);
+    fold_option_field!(force_sensing);
+    fold_option_field!(disabled_keys);
+    fold_option_field!(custom_name);
+
+    if device.identity.is_none() {
+        device.identity = legacy.identity.take();
     }
 }
 
@@ -565,7 +568,7 @@ mod tests {
     #[test]
     fn a_canonical_entry_with_settings_wins_over_a_legacy_one() {
         // Once adoption (or a plain first-run write) has put real settings
-        // under the identity key, that is the answer — the legacy entry is a
+        // under the identity key, that is the answer - the legacy entry is a
         // leftover the next fold will consume.
         let mut config = Config::default();
         config.devices.insert(
@@ -768,7 +771,7 @@ mod tests {
     #[test]
     fn adopting_a_route_folds_the_legacy_entry_in() {
         // The lighting configured over the receiver has to survive onto the
-        // cable — that is the user-visible bug this whole change exists for.
+        // cable - that is the user-visible bug this whole change exists for.
         let mut config = Config::default();
         let legacy = DeviceConfig {
             lighting: Some(Lighting::default()),
@@ -832,8 +835,8 @@ mod tests {
 
     #[test]
     fn a_conflicting_value_becomes_a_per_link_override() {
-        // Both sides set a DPI and they disagree. Neither is wrong — the user
-        // set each one — so the legacy value survives as an override on its
+        // Both sides set a DPI and they disagree. Neither is wrong - the user
+        // set each one - so the legacy value survives as an override on its
         // own link rather than being overwritten.
         let mut config = Config::default();
         let legacy = DeviceConfig {
@@ -866,7 +869,7 @@ mod tests {
     #[test]
     fn adopting_an_unseen_route_registers_it_and_reports_a_change() {
         // No legacy entry to fold in, but a new route in the links index is
-        // itself a change worth persisting — the return value means "did
+        // itself a change worth persisting - the return value means "did
         // anything change", not "was a legacy entry folded".
         let mut config = Config::default();
         config
@@ -885,7 +888,7 @@ mod tests {
     #[test]
     fn adopting_an_already_indexed_route_reports_no_change() {
         // The route is already recorded and there is no legacy entry to
-        // fold — calling `adopt_route` again must be a safe no-op that
+        // fold - calling `adopt_route` again must be a safe no-op that
         // reports nothing changed, so a caller polling every refresh does
         // not persist and reload on every tick.
         let mut config = Config::default();
@@ -933,7 +936,7 @@ mod tests {
     #[test]
     fn per_app_bindings_merge_key_by_key() {
         // A route-keyed entry could carry an app overlay the canonical side
-        // never bound — the fold must not silently drop it.
+        // never bound - the fold must not silently drop it.
         let mut config = Config::default();
         let legacy = DeviceConfig {
             per_app_bindings: std::collections::BTreeMap::from([(
@@ -966,7 +969,7 @@ mod tests {
     #[test]
     fn light_is_taken_when_the_canonical_side_has_none() {
         // `light` (standalone-light settings) has no per-link override slot,
-        // unlike `lighting` — it must still be taken rather than dropped.
+        // unlike `lighting` - it must still be taken rather than dropped.
         let mut config = Config::default();
         let legacy = DeviceConfig {
             light: Some(LightSettings::default()),

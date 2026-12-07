@@ -8,20 +8,20 @@
 //!
 //! Unlike the GUI, the agent never runs lazy DPI-capability discovery, so
 //! [`DpiCycleState::capabilities`] stays `None` and presets cycle at their raw
-//! (still valid) values — exactly the GUI's "window never opened" behaviour.
+//! (still valid) values - exactly the GUI's "window never opened" behaviour.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
-use openlogi_core::app::ForegroundApp;
+use openlogi_core::app::{ForegroundApp, SmoothVerdict};
 use openlogi_core::binding::{
     ActionRingIcon, Binding, ButtonId, GamingButtons, GamingLayout, GridKey, KeypadPage, ModeKey,
 };
 use openlogi_core::bindings::{bindings_on_page, button_bindings_for, oshook_gestures_for};
 use openlogi_core::config::{
     AppSettings, Config, ConfigRevision, GKeyOwner, GamingKeyMode, LightSettings,
-    MouseProfileTarget, canonical_device_key,
+    MouseProfileTarget, VerticalScrollSensitivity, canonical_device_key,
 };
 use openlogi_core::device::{
     BatteryInfo, Capabilities, ChangedOnLight, DeviceInventory, DeviceKind, LightCapabilities,
@@ -89,7 +89,7 @@ use devices::{
 /// The minimal per-device facts the agent needs: the config key (binding /
 /// preset lookup), the HID++ route (DPI/SmartShift writes + capture target), and
 /// the identity fields the canonical ordering keys on (so the no-selection
-/// fallback agrees with the GUI carousel — see [`openlogi_core::device_order`]).
+/// fallback agrees with the GUI carousel - see [`openlogi_core::device_order`]).
 struct AgentDevice {
     config_key: String,
     model_key: String,
@@ -98,13 +98,13 @@ struct AgentDevice {
     serial: Option<String>,
     unit_id: [u8; 4],
     capabilities: Option<Capabilities>,
-    /// HID++-reported device kind — identity only (capability decisions come
+    /// HID++-reported device kind - identity only (capability decisions come
     /// from the feature table). Used to find the keyboard the key-capture
     /// watcher should target.
     kind: DeviceKind,
     light_capabilities: Option<LightCapabilities>,
     /// Live link state from the inventory snapshot. An offline→online
-    /// transition is a reconnect — the device may have power-cycled, so its
+    /// transition is a reconnect - the device may have power-cycled, so its
     /// volatile settings need re-applying (#189).
     online: bool,
     /// [`PairedDevice::settings_revision`](openlogi_core::device::PairedDevice::settings_revision):
@@ -227,7 +227,7 @@ impl SharedHandles {
         self.hardware.clone()
     }
 
-    /// Device access through the mouse/pointer capture channel — the
+    /// Device access through the mouse/pointer capture channel - the
     /// registry-confirmed capture channel or the exact current inventory
     /// channel that every device write already resolves through.
     #[must_use]
@@ -235,7 +235,7 @@ impl SharedHandles {
         self.access_through(&self.capture_channel)
     }
 
-    /// Same, but through the keyboard capture channel — Fn-lock writes run on
+    /// Same, but through the keyboard capture channel - Fn-lock writes run on
     /// the keyboard's own capture session, not the mouse-oriented
     /// [`Self::capture_channel`].
     #[must_use]
@@ -635,7 +635,7 @@ impl SharedHandles {
     /// starts with a full scan, so there is then nothing to ask.
     pub fn request_receiver_rescan(&self) {
         let Ok(refresh) = self.inventory_refresh.read() else {
-            warn!("inventory refresh handle poisoned — receiver rescan skipped");
+            warn!("inventory refresh handle poisoned - receiver rescan skipped");
             return;
         };
         if let Some(refresh) = refresh.as_ref() {
@@ -674,7 +674,7 @@ pub struct Orchestrator {
     /// The latest inventory snapshot, kept so the IPC server can answer the
     /// GUI's `inventory()` polls without re-enumerating (the agent owns all
     /// device I/O). The enum keeps "nothing checked yet" and "enumeration
-    /// broken" distinct from "checked and empty" — the IPC `status` reports
+    /// broken" distinct from "checked and empty" - the IPC `status` reports
     /// the distinction (as [`InventoryHealth`]) so the GUI can tell them
     /// apart.
     inventory: InventoryState,
@@ -734,7 +734,7 @@ pub struct Orchestrator {
     /// the last cookie byte seen for each keyboard. Shared with the cookie
     /// writes, which return a clear that does not finish.
     follower_cookies: Arc<Mutex<FollowerCookieState>>,
-    /// Each keypad's current binding page, by config key — runtime state the
+    /// Each keypad's current binding page, by config key - runtime state the
     /// page actions move and nothing persists: a fresh agent starts every
     /// keypad on page 1. Read through [`Self::keypad_page`], which clamps a
     /// page the config has since removed.
@@ -746,6 +746,8 @@ pub struct Orchestrator {
     os_mouse_hook_available: bool,
     #[cfg(test)]
     published_scroll_inversion: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    published_scroll_hook_passthrough: std::sync::atomic::AtomicBool,
     /// Private producer halves for the read-only runtime projections in
     /// `shared`, keeping the orchestrator's single-writer contract structural.
     capture_plans_tx: watch::Sender<Arc<CapturePublication>>,
@@ -756,18 +758,18 @@ pub struct Orchestrator {
     shared: SharedHandles,
     /// The state the GUI observes. Every mutator below that changes one of its
     /// facts republishes here, so the cell cannot go stale behind a new code
-    /// path — see [`ObservableState`].
+    /// path - see [`ObservableState`].
     observable: Arc<ObservableState>,
     /// Which devices' low batteries have been announced.
     low_battery: LowBatteryWatch,
 }
 
-/// See [`Orchestrator::inventory`] (the field) — the agent-side superset of
+/// See [`Orchestrator::inventory`] (the field) - the agent-side superset of
 /// the wire-level [`InventoryHealth`], carrying the snapshot itself.
 enum InventoryState {
     /// No enumeration has completed yet; the device set is unknown.
     Pending,
-    /// The latest completed snapshot — empty means "checked, no devices".
+    /// The latest completed snapshot - empty means "checked, no devices".
     Ready {
         inventories: Vec<DeviceInventory>,
         standalone: Vec<StandaloneDevice>,
@@ -787,8 +789,8 @@ enum InventoryState {
 /// refresh drains the latch back to [`Self::Quiet`] (its `Default`).
 ///
 /// Only the transitions below write a pending variant, and the refresh reads
-/// both of its decisions — [`Self::budget`] and [`Self::rearms_every_capture`]
-/// — off the one drained value. The `agent-forced-reapply-owner` ast-grep rule
+/// both of its decisions ([`Self::budget`] and [`Self::rearms_every_capture`])
+/// off the one drained value. The `agent-forced-reapply-owner` ast-grep rule
 /// keeps every other path from naming a variant.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum ForcedReapply {
@@ -901,10 +903,7 @@ impl Orchestrator {
             hardware,
             hook_maps: Arc::new(RwLock::new(HookMaps::default())),
             keyboard_bindings: Arc::new(RwLock::new(config.keyboard.bindings.clone())),
-            scroll_preferences: Arc::new(ScrollPreferences::new(
-                config.app_settings.smooth_scroll,
-                config.app_settings.vertical_scroll_sensitivity,
-            )),
+            scroll_preferences: initial_scroll_preferences(&config.app_settings),
             dpi_cycle: Arc::new(RwLock::new(DpiCycles::default())),
             capture_plans,
             capture_channel: Arc::new(RwLock::new(None)),
@@ -961,6 +960,8 @@ impl Orchestrator {
             os_mouse_hook_available: false,
             #[cfg(test)]
             published_scroll_inversion: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            published_scroll_hook_passthrough: std::sync::atomic::AtomicBool::new(false),
             capture_plans_tx,
             keyboard_specs_tx,
             key_display_specs_tx,
@@ -1038,7 +1039,7 @@ impl Orchestrator {
     /// Build the OS-hook callback's maps for the `selected` device and its mouse
     /// context. Both hook sub-maps are app-scoped (a per-app override can demote
     /// the gesture owner), so they're built together here and published under
-    /// one lock — keeping `rebuild` and `set_current_app` from drifting into a
+    /// one lock - keeping `rebuild` and `set_current_app` from drifting into a
     /// half-populated write.
     fn hook_maps_for(&self, selected: Option<&AgentDevice>) -> HookMaps {
         let key = selected.map(|device| device.config_key.as_str());
@@ -1110,7 +1111,7 @@ impl Orchestrator {
                 *current = maps;
             }
             Err(error) => {
-                warn!(%error, lock = "hook_maps", "lock poisoned — keeping stale value");
+                warn!(%error, lock = "hook_maps", "lock poisoned - keeping stale value");
             }
         }
     }
@@ -1118,7 +1119,7 @@ impl Orchestrator {
     /// The key-capture spec of every enabled keyboard-family device that
     /// binds a key in some profile (an unbound key must never be diverted),
     /// at most one per route: each gets its own capture session, so an MX
-    /// Keys and an MX Creative Keypad — or two keyboards on one receiver —
+    /// Keys and an MX Creative Keypad - or two keyboards on one receiver -
     /// capture at once.
     ///
     /// A keyboard that binds keys only for some apps still holds its session
@@ -1132,7 +1133,7 @@ impl Orchestrator {
     /// those the device's own control table reports as divertable. No fixed key
     /// table sits in between, so a keyboard OpenLogi has never seen is
     /// remappable the day it ships. [`ButtonId::Grid`] bindings join the same
-    /// session as the observed keypad grid keys — same binding gate, no
+    /// session as the observed keypad grid keys - same binding gate, no
     /// firmware writes.
     ///
     /// A stale receiver slot for the same model (#1581) carries no bindings,
@@ -1142,11 +1143,11 @@ impl Orchestrator {
     /// probe timeouts can flap it offline, and tearing its capture session
     /// down on every nap would hand the diverted keys back to the firmware
     /// (dead bindings) until the re-arm races through. The session instead
-    /// stays up across sleeps — its channel is to the always-present receiver
-    /// — and re-arms diversion on the device's `0x1d4b` reconnection
+    /// stays up across sleeps (its channel is to the always-present receiver)
+    /// and re-arms diversion on the device's `0x1d4b` reconnection
     /// broadcast.
     ///
-    /// Two inventory entries can share a route — a direct route names a
+    /// Two inventory entries can share a route - a direct route names a
     /// VID/PID, so two identical wired devices are indistinguishable there.
     /// One that captures keys for the app in front wins that route over one
     /// that captures keys only for other apps, then the online one, then
@@ -1200,7 +1201,7 @@ impl Orchestrator {
                 warn!(
                     cid = format_args!("{cid:#06x}"),
                     key = %chosen.dev.config_key,
-                    "binding names a control OpenLogi never diverts as a key — left native"
+                    "binding names a control OpenLogi never diverts as a key - left native"
                 );
             }
             specs.push(KeyboardSpec {
@@ -1238,7 +1239,7 @@ impl Orchestrator {
     }
 
     /// The binding page `config_key`'s keypad is on: the last page turned to,
-    /// or page 1 — also when the config has since removed that page.
+    /// or page 1 - also when the config has since removed that page.
     fn keypad_page(&self, config_key: &str) -> KeypadPage {
         self.keypad_pages
             .get(config_key)
@@ -1252,12 +1253,12 @@ impl Orchestrator {
     /// show. A device with a single page (or no key) has nothing to turn.
     pub fn turn_keypad_page(&mut self, device_key: Option<&str>, turn: PageTurn) {
         let Some(key) = device_key else {
-            debug!("keypad page turn without a device — ignored");
+            debug!("keypad page turn without a device - ignored");
             return;
         };
         let last = self.config.keypad_pages(key);
         if last == KeypadPage::FIRST {
-            debug!(key, "keypad page turn on a single-page device — ignored");
+            debug!(key, "keypad page turn on a single-page device - ignored");
             return;
         }
         let current = self.keypad_page(key);
@@ -1281,7 +1282,7 @@ impl Orchestrator {
     /// never carries these actions (`Action::needs_firing_device`).
     pub fn switch_host_for_action(&self, device_key: Option<&str>, slot: u8) {
         let Some(key) = device_key.or_else(|| self.current_key()) else {
-            debug!(slot, "Easy-Switch action without a device — ignored");
+            debug!(slot, "Easy-Switch action without a device - ignored");
             return;
         };
         let Some((route, unit_id)) = self
@@ -1292,7 +1293,7 @@ impl Orchestrator {
         else {
             debug!(
                 key,
-                slot, "Easy-Switch action for an offline device — ignored"
+                slot, "Easy-Switch action for an offline device - ignored"
             );
             return;
         };
@@ -1315,7 +1316,39 @@ impl Orchestrator {
         let key = self.current_key();
         self.publish_hook_maps(self.hook_maps_for(self.current_device()));
         self.publish_scroll_inversion(key);
+        self.publish_scroll_policy();
         self.publish_device_runtime();
+    }
+
+    /// Evaluate the app-wide smooth-scroll policy against the active mouse
+    /// context and publish both the scroll worker preferences and the OS hook's
+    /// lock-free wheel pass-through flag.
+    fn publish_scroll_policy(&self) {
+        let smooth_active = self
+            .config
+            .app_settings
+            .effective_smooth_scroll_policy()
+            .allows_smooth(self.mouse_context().0)
+            == SmoothVerdict::SmoothHiDpi;
+        let sensitivity = self.config.app_settings.vertical_scroll_sensitivity;
+        self.shared
+            .scroll_preferences
+            .publish(smooth_active, sensitivity);
+        #[cfg(not(test))]
+        {
+            let passthrough = !smooth_active
+                && !openlogi_hook::scroll_inversion()
+                && sensitivity == VerticalScrollSensitivity::DEFAULT;
+            openlogi_hook::set_scroll_hook_passthrough(passthrough);
+        }
+        #[cfg(test)]
+        {
+            let passthrough = !smooth_active
+                && !self.published_scroll_inversion.load(Ordering::Relaxed)
+                && sensitivity == VerticalScrollSensitivity::DEFAULT;
+            self.published_scroll_hook_passthrough
+                .store(passthrough, Ordering::Relaxed);
+        }
     }
 
     /// Tell the capture layer whether to reverse the wheel for the selected
@@ -1354,7 +1387,7 @@ impl Orchestrator {
     /// Republish the runtime views derived from the device set + config: the
     /// capture plans and the per-device DPI-cycle map. One method so the
     /// inventory fast path (same set, fresh online flags) can't update one and
-    /// forget the other — a waking device needs both its capture session and
+    /// forget the other - a waking device needs both its capture session and
     /// its DPI-cycle slot.
     fn publish_device_runtime(&self) {
         self.publish_capture_plans();
@@ -1381,7 +1414,7 @@ impl Orchestrator {
     }
 
     /// What each online, enabled keypad's LCD keys should show: the glyph of
-    /// the action each grid key is bound to, or nothing for an unbound key —
+    /// the action each grid key is bound to, or nothing for an unbound key -
     /// the same effective bindings (per-app overlay included) the keyboard
     /// capture session dispatches, under the same "bound" rule.
     ///
@@ -1446,11 +1479,11 @@ impl Orchestrator {
 
     /// Rewrite the per-device DPI-cycle map for every online device,
     /// preserving a device's live cycle index (and lazily discovered
-    /// capabilities) across rebuilds whose presets did not change — a config
+    /// capabilities) across rebuilds whose presets did not change - a config
     /// reload must not snap DPI back to `preset[0]`.
     fn rebuild_dpi_cycles(&self, selected: Option<&str>) {
         let Ok(mut guard) = self.shared.dpi_cycle.write() else {
-            warn!("dpi_cycle lock poisoned — rebuild skipped");
+            warn!("dpi_cycle lock poisoned - rebuild skipped");
             return;
         };
         let mut by_key = std::collections::HashMap::new();
@@ -1622,12 +1655,13 @@ impl Orchestrator {
             self.publish_scroll_inversion(key);
             self.apply_native_wheel_modes();
         }
+        self.publish_scroll_policy();
     }
 
     /// Apply a fresh inventory snapshot. Always refreshes the snapshot the IPC
     /// `inventory()` poll serves (battery / online state changes without
     /// altering the device *set*), but only re-picks the selection and rebuilds
-    /// the shared maps when the device set or runtime selection changed —
+    /// the shared maps when the device set or runtime selection changed -
     /// `rebuild()` is driven by `config_key` + route and resets the live
     /// DPI-cycle index, so running it on every steady reconciliation
     /// would snap DPI back to `preset[0]` (and burn three `RwLock` writes)
@@ -1661,8 +1695,8 @@ impl Orchestrator {
         hid_open_failures: bool,
         confirm_reapply: bool,
     ) {
-        // Even an empty snapshot is a *completed* enumeration — the watcher
-        // skips failed ticks — so the device set is now known either way (and
+        // Even an empty snapshot is a *completed* enumeration - the watcher
+        // skips failed ticks - so the device set is now known either way (and
         // a recovered backend upgrades `Unavailable` back to live data).
         self.inventory = InventoryState::Ready {
             inventories: inventories.to_vec(),
@@ -1693,7 +1727,7 @@ impl Orchestrator {
         // wheel mode) live in device RAM and reset on a power cycle. Every
         // reconnect shape re-applies the persisted values (#189): a first
         // sighting, a replug (new route), a wake from device sleep
-        // (offline→online), or — via the forced budget — a system wake, a
+        // (offline→online), or - via the forced budget - a system wake, a
         // device's own `0x1d4b` reconnect broadcast, or a channel the
         // enumerator replaced after retiring it, where none of those
         // transitions are observable.
@@ -1756,7 +1790,7 @@ impl Orchestrator {
                     || a.light_capabilities != b.light_capabilities
             });
         if !changed {
-            // Same set, routes, and runtime selection — but keep the fresh
+            // Same set, routes, and runtime selection - but keep the fresh
             // `online` flags, or a device that woke this tick would read as a
             // transition forever. The runtime views key on `online`, so
             // republish them even here or a woken device would get neither its
@@ -1890,8 +1924,8 @@ impl Orchestrator {
     }
 
     /// Move the panel epoch of every device whose volatile settings re-apply
-    /// on this snapshot — a new identity, an offline→online transition, or,
-    /// when `forced`, every online device — so the key-display watcher
+    /// on this snapshot - a new identity, an offline→online transition, or,
+    /// when `forced`, every online device - so the key-display watcher
     /// repaints a panel that may have reset. Confirming re-applies repaint
     /// nothing: the first write already did.
     fn repaint_panels(&mut self, devices: &[AgentDevice], forced: bool) {
@@ -1950,7 +1984,7 @@ impl Orchestrator {
     /// [`Self::refresh_inventory`] runs: there `dev` and the keyboards that
     /// came online with it would still look offline.
     fn reapply_volatile_settings(&self, dev: &AgentDevice, devices: &[AgentDevice]) {
-        // A disabled device is left fully native — no writes of any kind.
+        // A disabled device is left fully native - no writes of any kind.
         if !self.config.device_enabled(&dev.config_key) {
             return;
         }
@@ -2125,7 +2159,7 @@ impl Orchestrator {
 
     /// Store a transient manual power choice for a known light route. The IPC
     /// write can race the config reload that first enabled camera automation,
-    /// so route/capability identity—not the possibly-stale config bit—is the
+    /// so route/capability identity-not the possibly-stale config bit-is the
     /// acceptance condition. A reload retains it only while the new config is
     /// camera-linked.
     pub fn set_manual_light_power(&mut self, route: &DeviceRoute, enabled: bool) -> bool {
@@ -2144,7 +2178,7 @@ impl Orchestrator {
     /// foreground-app changes) because the HID++ write is only needed when
     /// config or device presence changes. The write short-circuits at the
     /// `0x2121` layer when the wheel already holds the desired state, so calling
-    /// it on every reload costs at most one wheel-mode read per device — and
+    /// it on every reload costs at most one wheel-mode read per device - and
     /// still recovers a device whose earlier write timed out while it was waking.
     fn apply_native_wheel_modes(&self) {
         for dev in self.devices.iter().filter(|dev| dev.online) {
@@ -2152,7 +2186,7 @@ impl Orchestrator {
                 continue;
             };
             let Some(change) = self.wheel_mode_change(dev) else {
-                debug!("no configured wheel mode fields — write skipped");
+                debug!("no configured wheel mode fields - write skipped");
                 continue;
             };
             crate::hardware::write_scroll_wheel_mode_in_background(
@@ -2178,7 +2212,7 @@ impl Orchestrator {
     }
 
     /// The latest inventory snapshot (for the IPC `inventory()` poll). Empty
-    /// until the first enumeration completes — pair it with
+    /// until the first enumeration completes - pair it with
     /// [`Self::inventory_health`] to tell "unknown" from "none".
     #[must_use]
     pub fn inventory(&self) -> Vec<DeviceInventory> {
@@ -2293,7 +2327,7 @@ impl Orchestrator {
     /// Record that enumeration has never worked and has stopped being treated
     /// as "still starting" (persistent initial failure, or the watcher died).
     /// Downgrades only the pending state: once a snapshot exists the
-    /// last good device set stays authoritative — the same policy as the
+    /// last good device set stays authoritative - the same policy as the
     /// watcher skipping failed mid-session ticks.
     pub fn mark_inventory_unavailable(&mut self) {
         if matches!(self.inventory, InventoryState::Pending) {
@@ -2307,14 +2341,14 @@ impl Orchestrator {
     /// per-app effective too (HID++ dispatch reads them at event time). Both
     /// hook maps are recomputed: a per-app override of the gesture owner turns
     /// it into a single action for that app, dropping it from the OS-hook
-    /// gesture set — so the gesture map is app-scoped too. The dedicated HID++
+    /// gesture set - so the gesture map is app-scoped too. The dedicated HID++
     /// gesture map is not app-scoped and stays untouched.
     ///
     /// Only the identifier decides whether any of that runs: an application
     /// that merely changed its localized name resolves to the same bindings,
     /// and republishing for it could restart a capture session (a plan's
     /// divert set is part of its identity) over nothing. The observable cell
-    /// still gets the whole value — it dedupes on its own, and its recent list
+    /// still gets the whole value - it dedupes on its own, and its recent list
     /// is the only source a client has for these identifiers. Returns whether
     /// the app changed in a way that alters bindings (the old or new app has a
     /// per-app override), so active button lifecycles must be canceled.
@@ -2326,6 +2360,7 @@ impl Orchestrator {
         }
         let previous = std::mem::replace(&mut self.current_app, id);
         self.publish_hook_maps(self.hook_maps_for(self.current_device()));
+        self.publish_scroll_policy();
         // Capture plans are app-scoped (per-app binding overlays); republish
         // them with the keyboard's effective bindings.
         self.publish_device_runtime();
@@ -2356,6 +2391,7 @@ impl Orchestrator {
             return false;
         }
         self.publish_hook_maps(self.hook_maps_for(self.current_device()));
+        self.publish_scroll_policy();
         self.publish_capture_plans();
         previous != self.mouse_context().1
     }
@@ -2415,10 +2451,7 @@ impl Orchestrator {
         self.forget_saved_light_changes(&previous, source);
         // Parameter-only edits must not erase a transient manual choice while
         // the light remains camera-linked. Changing the policy invalidates it.
-        self.shared.scroll_preferences.publish(
-            self.config.app_settings.smooth_scroll,
-            self.config.app_settings.vertical_scroll_sensitivity,
-        );
+        self.publish_scroll_policy();
         openlogi_inject::set_desktop_switch(desktop_switch(&self.config.app_settings));
         self.observable
             .set_launch_at_login(self.config.app_settings.launch_at_login);
@@ -2475,8 +2508,8 @@ impl Orchestrator {
         self.changed_lights(&previous_lights)
     }
 
-    /// Put each keyboard whose "keep OS layout" just took effect — turned on,
-    /// or its device re-enabled — on the host OS's layout. Turning it off
+    /// Put each keyboard whose "keep OS layout" just took effect - turned on,
+    /// or its device re-enabled - on the host OS's layout. Turning it off
     /// leaves the keyboard's layout where it is, as in Logi Options+, and
     /// withdraws a layout write still queued for it.
     fn apply_enabled_os_layouts(&self, previous: &Config) {
@@ -2521,7 +2554,7 @@ impl Orchestrator {
     }
 
     /// Push a changed press force to the online, enabled force-sensing
-    /// device it belongs to — [`changed_force_sensing`] picks the writes. The
+    /// device it belongs to - [`changed_force_sensing`] picks the writes. The
     /// GUI also writes directly through [`SharedHandles::set_force_sensing`];
     /// both writes are ordered per device, so the newest request is the one
     /// that stays.
@@ -2592,7 +2625,7 @@ impl Orchestrator {
     /// The online lights a config reload has to write: those whose effective
     /// settings now send other commands than they did in `previous`. Only a
     /// changed light is written, so an unrelated save never undoes a change
-    /// made on the light itself — the same rule as
+    /// made on the light itself - the same rule as
     /// [`Self::apply_changed_fn_locks`]. A flipped camera policy or a dropped
     /// manual override changes the effective power, so it is written too.
     fn changed_lights(&self, previous: &HashMap<String, LightSettings>) -> Vec<LightWrite> {
@@ -2640,6 +2673,15 @@ fn desktop_switch(settings: &AppSettings) -> openlogi_inject::DesktopSwitch {
     }
 }
 
+fn initial_scroll_preferences(settings: &AppSettings) -> Arc<ScrollPreferences> {
+    let smooth_active =
+        settings.effective_smooth_scroll_policy().allows_smooth(None) == SmoothVerdict::SmoothHiDpi;
+    Arc::new(ScrollPreferences::new(
+        smooth_active,
+        settings.vertical_scroll_sensitivity,
+    ))
+}
+
 fn configured_disabled_keys(config: &Config, device_key: &str) -> Option<DisableKeysMask> {
     if !config.device_enabled(device_key) {
         return None;
@@ -2651,11 +2693,11 @@ fn configured_disabled_keys(config: &Config, device_key: &str) -> Option<Disable
 }
 /// Replace the value behind an `RwLock`, logging (not panicking) on poison so a
 /// background thread that panicked while holding the lock can't take the agent
-/// down — it just keeps the stale value until the next successful rebuild.
+/// down - it just keeps the stale value until the next successful rebuild.
 fn write_value<T>(lock: &RwLock<T>, value: T, name: &str) {
     match lock.write() {
         Ok(mut guard) => *guard = value,
-        Err(e) => warn!(error = %e, lock = name, "lock poisoned — keeping stale value"),
+        Err(e) => warn!(error = %e, lock = name, "lock poisoned - keeping stale value"),
     }
 }
 
@@ -2711,16 +2753,16 @@ fn key_face(binding: Option<&Binding>) -> KeyFace {
 /// "suppress this key," not "leave native"):
 /// `button_bindings_for` seeds no default for a [`ButtonId::Control`], so
 /// presence here is always an explicit user choice (#1747). A keypad grid key
-/// is only observed — the session never diverts it, so it cannot suppress the
-/// key — and joins the set only when it carries a real action
+/// is only observed - the session never diverts it, so it cannot suppress the
+/// key - and joins the set only when it carries a real action
 /// ([`is_bound_key`]).
 fn keyboard_divert_set(bindings: &BTreeMap<ButtonId, Binding>) -> KeyboardDivertSet {
     let mut set = KeyboardDivertSet::default();
     for (button, binding) in bindings {
         // A grid key's identity is its position, and the session observes it
         // without writing anything. Bound on any page, the physical key joins
-        // the observed set, so a page turn — which only changes what a press
-        // dispatches — never changes the capture identity and never restarts
+        // the observed set, so a page turn - which only changes what a press
+        // dispatches - never changes the capture identity and never restarts
         // the session.
         if let Some(slot) = button.grid_slot() {
             if is_bound_key(binding) {
@@ -2741,8 +2783,8 @@ fn keyboard_divert_set(bindings: &BTreeMap<ButtonId, Binding>) -> KeyboardDivert
 }
 
 /// What `dev`'s capture session does with a G-series gaming cluster: nothing
-/// until the user hands G1–G5 to OpenLogi on this device, then the whole
-/// `0x8010` row, plus M1–M3 when the device has them, plus MR in
+/// until the user hands G1-G5 to OpenLogi on this device, then the whole
+/// `0x8010` row, plus M1-M3 when the device has them, plus MR in
 /// [`GamingKeyMode::NineButtons`]. Bound or not, every G-key is then
 /// OpenLogi's, so the takeover is an explicit per-device choice.
 fn gaming_wanted(config: &Config, dev: &AgentDevice) -> GamingWanted {

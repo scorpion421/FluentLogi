@@ -31,7 +31,7 @@ mod browser;
 /// Desktop, Launchpad).
 ///
 /// These are driven by the Dock, and synthesising their keyboard shortcut is
-/// unreliable — the WindowServer matcher needs the exact configured key
+/// unreliable - the WindowServer matcher needs the exact configured key
 /// (incl. the Fn flag) and Show Desktop's in particular doesn't respond. So
 /// we post the action straight to the Dock via the private
 /// `CoreDockSendNotification` SPI, which fires it regardless of the user's
@@ -57,8 +57,8 @@ mod main_thread;
 )]
 mod menu_shortcut;
 mod scroll;
-/// Space switches — DockSwipe events, instant or a timed slide, or the user's
-/// Space shortcut for a slide — with read-only, per-display Space
+/// Space switches - DockSwipe events, instant or a timed slide, or the user's
+/// Space shortcut for a slide - with read-only, per-display Space
 /// confirmation.
 #[expect(
     unsafe_code,
@@ -90,7 +90,9 @@ pub(super) use keycode::pressed_usage;
 use menu_shortcut::{MenuPress, MenuShortcut};
 use scroll::dispatch_scroll;
 pub use scroll::zoom_gesture_engaged;
-pub(super) use scroll::{post_phased_scroll, post_scroll, post_smooth_scroll};
+pub(super) use scroll::{
+    post_phased_scroll, post_scroll, post_smooth_scroll, reset_scroll_quantizer,
+};
 pub(super) use spaces::{natural_scrolling, set_desktop_switch};
 use spaces::{next_desktop, previous_desktop};
 use symbolic_hotkey::{capture_region, screenshot};
@@ -112,7 +114,7 @@ pub(super) fn execute(action: &Action) {
         Effect::None => {}
         // Remapping a *different* button to a click lands here (e.g. Back →
         // MiddleClick). A button left on its own native click never reaches
-        // this — the hook passes it straight through to the OS.
+        // this - the hook passes it straight through to the OS.
         Effect::Click(button) => dispatch_click(button),
         Effect::Shortcut(shortcut) if MENU_SHORTCUTS.contains(&shortcut) => {
             press_menu_shortcut(&combo(shortcut));
@@ -176,7 +178,7 @@ fn press_menu_shortcut(combo: &KeyCombo) {
         MenuPress::TargetChanged => {
             tracing::debug!(
                 ?localized,
-                "frontmost app changed during the menu search — shortcut dropped"
+                "frontmost app changed during the menu search - shortcut dropped"
             );
             return;
         }
@@ -199,13 +201,13 @@ fn press_menu_shortcut(combo: &KeyCombo) {
     else {
         tracing::debug!(
             ?shortcut,
-            "no key types the remapped shortcut — nothing pressed"
+            "no key types the remapped shortcut - nothing pressed"
         );
         return;
     };
     tracing::debug!(
         ?shortcut,
-        "no menu item shows the shortcut — pressing its remapped keys"
+        "no menu item shows the shortcut - pressing its remapped keys"
     );
     post_key(vk, modifier_flags(shortcut.modifiers));
 }
@@ -228,7 +230,7 @@ fn modifier_flags(modifiers: menu_shortcut::Modifiers) -> CGEventFlags {
 /// The macOS chord for each named [`Shortcut`].
 ///
 /// Parsed through [`KeyCombo`]'s existing, tested `FromStr` rather than
-/// hand-built modifier bits — the table stays a flat, auditable list of
+/// hand-built modifier bits - the table stays a flat, auditable list of
 /// chord strings instead of a second bit-packing call site.
 fn combo(shortcut: Shortcut) -> KeyCombo {
     let text = match shortcut {
@@ -262,7 +264,7 @@ const LOCK_SCREEN_CHORD: &str = "Cmd+Ctrl+Q";
 ///
 /// Window-manager actions and screenshots go straight to the Dock or
 /// WindowServer through private SPIs rather than a synthesised keyboard chord
-/// — see the module docs on [`mission_control`] and friends for why. Lock
+/// (see the module docs on [`mission_control`] and friends for why). Lock
 /// Screen is an Apple menu item, reachable only by its chord.
 fn dispatch_native(native: NativeAction) {
     match native {
@@ -572,7 +574,7 @@ fn post_held_key(key: HeldKey, phase: KeyPhase, modifiers: &mut HeldModifiers) {
         if let HeldKey::Key(usage) = key {
             tracing::warn!(
                 usage = usage.code(),
-                "held shortcut usage has no macOS mapping — edge ignored"
+                "held shortcut usage has no macOS mapping - edge ignored"
             );
         }
         return;
@@ -677,7 +679,7 @@ pub(super) fn run_shell_command(cmd: &str) {
 ///
 /// Runs on the hook/gesture dispatch threads, which have no run loop to
 /// drain autorelease pools, and both `NSEvent` creation and the `CGEvent`
-/// getter autorelease temporaries — so the exchange sits inside an
+/// getter autorelease temporaries - so the exchange sits inside an
 /// explicit `autoreleasepool`, same as the hook's `frontmost_application`.
 fn post_media_key(nx_key: i32) {
     use objc2::rc::autoreleasepool;
@@ -722,7 +724,7 @@ fn post_media_key(nx_key: i32) {
     });
 }
 
-/// Put the system to sleep via `pmset sleepnow` — sleep has no CGEvent
+/// Put the system to sleep via `pmset sleepnow` - sleep has no CGEvent
 /// equivalent, and `pmset` performs the console user's sleep request
 /// without privileges. Fire-and-forget; a spawn failure is logged. The
 /// child is reaped on a detached thread so it can't linger as a zombie

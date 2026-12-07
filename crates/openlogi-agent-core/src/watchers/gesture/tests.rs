@@ -1032,3 +1032,108 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
     scroll.shutdown();
     actions.shutdown();
 }
+
+#[tokio::test]
+async fn smooth_to_standard_transition_flushes_main_wheel_without_cancelling_held_buttons() {
+    use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
+    use std::num::NonZeroU8;
+    use std::sync::Mutex;
+
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let (ring, _ring_rx) = mpsc::unbounded_channel();
+    let device_access = DeviceAccess {
+        channel: CaptureChannelSlot::default(),
+        registry: openlogi_hid::ChannelRegistry::default(),
+        receiver_access: ReceiverAccess::default(),
+        device_io,
+        transport_turns: crate::hardware::TransportTurns::default(),
+    };
+    let mut actions =
+        crate::runtime::ActionRuntime::new(Arc::default(), Arc::default(), device_access, ring)
+            .unwrap();
+    let mut scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
+        false,
+        VerticalScrollSensitivity::default(),
+    )))
+    .unwrap();
+
+    let notches = Arc::new(Mutex::new(Vec::new()));
+    let notches_sink = Arc::clone(&notches);
+    let flushed = Arc::new(Mutex::new(Vec::new()));
+    let outputs = GestureOutputs::new(actions.dispatcher(), scroll.input(), Arc::default())
+        .with_standard_wheel_probes(
+            Arc::new(move |delta| notches_sink.lock().unwrap().push(delta)),
+            Arc::clone(&flushed),
+        );
+    let mut dispatcher = InputDispatcher::new(outputs);
+
+    let mut smooth_plan = plan();
+    smooth_plan.dispatch.smooth_wheel_verdict = SmoothVerdict::SmoothHiDpi;
+    smooth_plan.dispatch.gesture_bindings.insert(
+        ButtonId::GestureButton,
+        [(GestureDirection::Left, Action::PreviousDesktop)].into(),
+    );
+
+    let mut session = live_session_from_plan(7, smooth_plan.clone());
+    let id = session.id().clone();
+    let res = NonZeroU8::new(8).expect("non-zero multiplier");
+
+    // Hold a gesture button while spinning the wheel in a smooth-enabled app.
+    dispatcher.dispatch(
+        &id,
+        session.dispatch(),
+        CapturedInput::ButtonDown(ButtonId::GestureButton),
+    );
+    assert!(dispatcher.holds_gesture_press(&id, ButtonId::GestureButton));
+    dispatcher.dispatch(
+        &id,
+        session.dispatch(),
+        CapturedInput::MainWheel {
+            delta: 4,
+            per_notch: res,
+        },
+    );
+
+    // Cross into a Standard120 window: smooth wheel must flush immediately,
+    // while the held gesture button remains active.
+    let mut standard_plan = smooth_plan.clone();
+    standard_plan.dispatch.smooth_wheel_verdict = SmoothVerdict::Standard120;
+    standard_plan.dispatch.pointer = Some(crate::runtime::PointerSelection::new(
+        openlogi_hook::PointerTarget::Desktop,
+        std::collections::BTreeSet::new(),
+    ));
+    reconcile_session(
+        &mut session,
+        Some((&standard_plan.target, &standard_plan.dispatch)),
+        &mut dispatcher,
+    );
+
+    assert!(
+        dispatcher.holds_gesture_press(&id, ButtonId::GestureButton),
+        "SmoothHiDpi -> Standard120 transition must never cancel held buttons or gestures"
+    );
+    assert_eq!(*flushed.lock().unwrap(), vec![id.clone()]);
+
+    // Subsequent wheel reports accumulate from a clean zero remainder.
+    dispatcher.dispatch(
+        &id,
+        session.dispatch(),
+        CapturedInput::MainWheel {
+            delta: 5,
+            per_notch: res,
+        },
+    );
+    assert!(notches.lock().unwrap().is_empty());
+    dispatcher.dispatch(
+        &id,
+        session.dispatch(),
+        CapturedInput::MainWheel {
+            delta: 3,
+            per_notch: res,
+        },
+    );
+    assert_eq!(notches.lock().unwrap().len(), 1);
+
+    scroll.shutdown();
+    actions.shutdown();
+}

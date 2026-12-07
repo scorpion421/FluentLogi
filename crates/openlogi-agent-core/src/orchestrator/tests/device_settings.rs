@@ -112,11 +112,12 @@ fn configured_wheel_mode_gates_resolution_and_inversion_independently() {
     assert_eq!(configured_wheel_mode(&config, &device, true, None), None);
 }
 
-/// Momentum scrolling measures the diverted wheel's speed, so with it on for
-/// the device the divert asks for high-resolution reports; off, the wheel
-/// reports as before.
+/// Diverted main wheels always request high-resolution sub-notch increments in
+/// both `Always` and `Selective` smooth-wheel modes, regardless of whether
+/// momentum glide is enabled, so `Selective` can feed fractional reports to
+/// smooth apps and accumulate whole 120-delta notches for standard apps.
 #[test]
-fn momentum_scrolling_diverts_the_wheel_in_high_resolution() {
+fn smooth_wheel_modes_always_divert_the_wheel_in_high_resolution() {
     let mut config = Config::default();
     config.set_smooth_wheel("a", true);
     let mut device = dev("a", 1, true);
@@ -129,15 +130,23 @@ fn momentum_scrolling_diverts_the_wheel_in_high_resolution() {
             .expect("the wheel is diverted")
             .high_resolution
     };
-    assert!(!divert(&config));
+    assert!(divert(&config));
     config.app_settings.momentum_scrolling.enabled = true;
     assert!(divert(&config));
-    // The device's own setting wins over the app-wide default.
     config.set_device_momentum_scrolling(
         "a",
         Some(openlogi_core::config::MomentumScrolling::default()),
     );
-    assert!(!divert(&config), "this mouse turned it off for itself");
+    assert!(divert(&config));
+
+    config.set_smooth_wheel_policy(
+        "a",
+        Some(openlogi_core::config::SmoothWheelPolicy::selective_with_defaults()),
+    );
+    assert!(divert(&config));
+
+    config.set_smooth_wheel_policy("a", None);
+    assert_eq!(main_wheel_divert(&config, &device, true), None);
 }
 
 /// Smooth scrolling diverts the wheel only with the device's opt-in, its
@@ -162,7 +171,7 @@ fn the_main_wheel_is_diverted_only_with_every_gate_open() {
         Some(MainWheelDivert {
             resolution: Some(ScrollResolution::High),
             inverted: Some(true),
-            high_resolution: false,
+            high_resolution: true,
         })
     );
     assert_eq!(
@@ -1065,7 +1074,7 @@ fn keyboard(key: &str, slot: u8, online: bool) -> AgentDevice {
 #[test]
 fn keyboard_spec_diverts_exactly_the_bound_controls() {
     let mut config = Config::default();
-    // A catalogued key and a key OpenLogi has no catalog row for — both
+    // A catalogued key and a key OpenLogi has no catalog row for - both
     // stored, both diverted by their CID. A key explicitly bound to
     // `Action::None` is stored too, and is diverted just the same: presence
     // in the config is the user's explicit choice to suppress it (#1747),
@@ -1110,7 +1119,7 @@ fn keyboard_spec_diverts_exactly_the_bound_controls() {
 }
 
 /// Bound keypad grid keys carry the same gate as controls but change no
-/// firmware: they publish the spec — the observed set is capture identity —
+/// firmware: they publish the spec - the observed set is capture identity -
 /// keyed by their wire index, and an `Action::None` one is left native like
 /// any other unbound key.
 #[test]
@@ -1199,7 +1208,7 @@ fn a_taken_over_g_key_row_captures_without_bindings() {
     assert_eq!(
         spec.gaming.mode_keys.iter().copied().collect::<Vec<_>>(),
         [ModeKey::M1, ModeKey::M2, ModeKey::M3],
-        "MR keeps recording macros while M1–M3 switch profiles"
+        "MR keeps recording macros while M1-M3 switch profiles"
     );
 
     config.set_gaming_key_mode("g915", GamingKeyMode::NineButtons);
@@ -1218,7 +1227,7 @@ fn a_taken_over_g_key_row_captures_without_bindings() {
 }
 
 /// Every bound keyboard-family device captures at once, each on its own
-/// route with its own keys and bindings — asleep or not — so a keyboard and
+/// route with its own keys and bindings - asleep or not - so a keyboard and
 /// a keypad never compete for one session.
 #[test]
 fn every_bound_keyboard_publishes_its_own_spec() {
@@ -1259,7 +1268,7 @@ fn every_bound_keyboard_publishes_its_own_spec() {
     );
 }
 
-/// Two inventory entries on one route — a direct route names only a VID/PID —
+/// Two inventory entries on one route - a direct route names only a VID/PID -
 /// still reach one device, so they publish one spec: the online entry's, and
 /// with both asleep the first in inventory order.
 #[test]
@@ -1373,7 +1382,7 @@ fn wired_keypad(key: &str, online: bool) -> AgentDevice {
 }
 
 /// Each grid key shows its bound action's glyph, and a key that does nothing
-/// — unbound, or bound to `None` — shows nothing: the same "bound" rule the
+/// (unbound, or bound to `None`) shows nothing: the same "bound" rule the
 /// capture set uses, so a lit key always does something.
 #[test]
 fn keypad_key_faces_follow_the_bound_actions() {
@@ -1408,8 +1417,8 @@ fn keypad_key_faces_follow_the_bound_actions() {
     assert_eq!(spec.display.key_size, 118);
 }
 
-/// Only a device whose panel the registry describes gets a spec — a bound
-/// numpad-kind device on another route does not — and a keypad that is
+/// Only a device whose panel the registry describes gets a spec - a bound
+/// numpad-kind device on another route does not - and a keypad that is
 /// offline or disabled publishes nothing to paint.
 #[test]
 fn key_display_specs_need_a_present_enabled_display_keypad() {
@@ -1456,7 +1465,7 @@ fn panel_generation(orch: &Orchestrator) -> u64 {
 }
 
 /// The panel repaints whenever the keypad's volatile settings re-apply: on
-/// coming back online, and on a reconnect the snapshot cannot show — its own
+/// coming back online, and on a reconnect the snapshot cannot show - its own
 /// `0x1d4b` broadcast or a replaced channel, which arrive as a forced
 /// re-apply. A steady snapshot and its confirming re-applies repaint nothing.
 #[test]
@@ -1564,7 +1573,7 @@ fn paged_keypad() -> Orchestrator {
 }
 
 /// The capture session observes every key bound on any page, so turning the
-/// page swaps only what a press dispatches — the capture identity, and with
+/// page swaps only what a press dispatches - the capture identity, and with
 /// it the running session, stays put.
 #[test]
 fn a_page_turn_swaps_dispatch_without_changing_the_observed_keys() {

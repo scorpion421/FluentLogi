@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU8;
 use std::time::Instant;
 
+use openlogi_core::app::SmoothVerdict;
 use openlogi_core::binding::{Action, Binding, ButtonId, HeldWheel, default_binding};
 use openlogi_core::config::ThumbwheelSensitivity;
 use openlogi_core::scroll::ScrollDelta;
@@ -53,8 +54,8 @@ impl WheelConfiguration {
     }
 }
 
-/// Correlates what happens during a held press — a completed HID++ gesture,
-/// or wheel movement under a wheel-hold button — with the exact physical
+/// Correlates what happens during a held press - a completed HID++ gesture,
+/// or wheel movement under a wheel-hold button - with the exact physical
 /// press token admitted by the shared button runtime. The runtime remains the
 /// sole authority on whether the token is still active.
 #[derive(Default)]
@@ -96,12 +97,48 @@ impl SessionWheels {
     }
 }
 
+/// Accumulates high-resolution HID++ `0x2121` sub-notch increments into whole
+/// discrete detents for `Standard120` target applications.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct MainWheelNotchAccumulator {
+    remainder: i32,
+    per_notch: Option<NonZeroU8>,
+}
+
+impl MainWheelNotchAccumulator {
+    /// Add `delta` sub-notch increments at `per_notch` resolution and return
+    /// the signed number of whole notches crossed.
+    ///
+    /// Reversing scroll direction immediately discards any stale sub-notch
+    /// remainder in the opposite direction so the first physical detent after a
+    /// reversal fires without slack.
+    fn accumulate(&mut self, delta: i16, per_notch: NonZeroU8) -> i32 {
+        if delta == 0 {
+            return 0;
+        }
+        if self.per_notch != Some(per_notch) {
+            self.remainder = 0;
+            self.per_notch = Some(per_notch);
+        }
+        let delta = i32::from(delta);
+        if (self.remainder > 0 && delta < 0) || (self.remainder < 0 && delta > 0) {
+            self.remainder = 0;
+        }
+        let step = i32::from(per_notch.get());
+        let total = self.remainder + delta;
+        let notches = total / step;
+        self.remainder = total % step;
+        notches
+    }
+}
+
 /// Input routing plus the per-session state retained between
 /// captured events. Capture-session lifecycle remains owned by the parent.
 pub(super) struct InputDispatcher {
     hook_maps: SharedHookMaps,
     outputs: GestureOutputs,
     wheels: SessionWheels,
+    main_wheel_notches: HashMap<HidppSessionId, MainWheelNotchAccumulator>,
     held_presses: HeldPresses,
     shift_held: HeldShift,
 }
@@ -113,6 +150,7 @@ impl InputDispatcher {
             hook_maps: outputs.hook_maps.clone(),
             outputs,
             wheels: SessionWheels::default(),
+            main_wheel_notches: HashMap::new(),
             held_presses: HeldPresses::default(),
             shift_held: HeldShift::default(),
         }
@@ -128,9 +166,22 @@ impl InputDispatcher {
     pub(super) fn cancel_session(&mut self, session: &HidppSessionId) {
         self.outputs.cancel_session(session);
         self.wheels.cancel_session(session);
+        self.main_wheel_notches.remove(session);
         self.held_presses.cancel_session(session);
         self.shift_held.0.remove(session);
         self.publish_shift(session);
+    }
+
+    /// Flush active smooth/momentum main-wheel output and reset sub-notch state
+    /// when `session` transitions from `SmoothHiDpi` to `Standard120`.
+    pub(super) fn flush_main_wheel_to_standard(&mut self, session: &HidppSessionId) {
+        self.main_wheel_notches.remove(session);
+        self.outputs.flush_main_wheel_to_standard(session);
+    }
+
+    /// Clear any partial sub-notch remainder stored for `session`.
+    pub(super) fn reset_main_wheel_notches(&mut self, session: &HidppSessionId) {
+        self.main_wheel_notches.remove(session);
     }
 
     /// Tell the OS hook whether `session`'s device has G-Shift held, so its
@@ -207,7 +258,7 @@ impl InputDispatcher {
         match input {
             CapturedInput::Gesture(button, direction) => {
                 let Some(press) = self.held_presses.get(session, button) else {
-                    debug!(key, %button, ?direction, "gesture from a canceled button lifecycle — ignored");
+                    debug!(key, %button, ?direction, "gesture from a canceled button lifecycle - ignored");
                     return;
                 };
                 if let Some(action) = plan
@@ -222,10 +273,10 @@ impl InputDispatcher {
                         .actions
                         .try_dispatch_while_pressed(press, action)
                     {
-                        debug!(key, %button, ?direction, "gesture press no longer active — ignored");
+                        debug!(key, %button, ?direction, "gesture press no longer active - ignored");
                     }
                 } else {
-                    debug!(key, %button, ?direction, "gesture with no binding — ignored");
+                    debug!(key, %button, ?direction, "gesture with no binding - ignored");
                 }
             }
             CapturedInput::ButtonDown(button) => {
@@ -242,7 +293,7 @@ impl InputDispatcher {
                 if let Some(binding) = binding {
                     debug!(key, ?button, action = %binding.click_action().label(), "HID++ button → binding");
                 } else {
-                    debug!(key, ?button, "HID++ button with no binding — ignored");
+                    debug!(key, ?button, "HID++ button with no binding - ignored");
                 }
                 let press = self
                     .outputs
@@ -273,20 +324,48 @@ impl InputDispatcher {
                 delta,
                 per_notch,
             } => self.dispatch_held_wheel(session, plan, button, delta, per_notch),
-            CapturedInput::MainWheel { delta, per_notch } => self.outputs.post_main_wheel_scroll(
-                session,
-                main_wheel_scroll(
-                    delta,
-                    per_notch,
-                    plan.invert_wheel,
-                    openlogi_inject::natural_scrolling(),
-                ),
-                plan.momentum.resolve(),
-            ),
+            CapturedInput::MainWheel { delta, per_notch } => {
+                self.dispatch_main_wheel(session, plan, delta, per_notch);
+            }
             CapturedInput::Interrupted => self.cancel_session(session),
             CapturedInput::HostModeEntered => self.outputs.actions.host_mode_entered(key),
             CapturedInput::ButtonDiverted(_) => {
                 unreachable!("the session's forwarder records diverted buttons instead")
+            }
+        }
+    }
+
+    /// Route one diverted `0x2121` main-wheel report according to the active
+    /// target window's smooth-wheel verdict.
+    fn dispatch_main_wheel(
+        &mut self,
+        session: &HidppSessionId,
+        plan: &DispatchPlan,
+        delta: i16,
+        per_notch: NonZeroU8,
+    ) {
+        let natural = openlogi_inject::natural_scrolling();
+        match plan.smooth_wheel_verdict {
+            SmoothVerdict::SmoothHiDpi => {
+                self.outputs.post_main_wheel_scroll(
+                    session,
+                    main_wheel_scroll(delta, per_notch, plan.invert_wheel, natural),
+                    plan.momentum.resolve(),
+                );
+            }
+            SmoothVerdict::Standard120 => {
+                let notches = self
+                    .main_wheel_notches
+                    .entry(session.clone())
+                    .or_default()
+                    .accumulate(delta, per_notch);
+                if notches == 0 {
+                    return;
+                }
+                let tick = standard_wheel_tick(notches, plan.invert_wheel, natural);
+                for _ in 0..notches.unsigned_abs() {
+                    self.outputs.post_standard_wheel_notch(tick);
+                }
             }
         }
     }
@@ -304,7 +383,7 @@ impl InputDispatcher {
         if let Some(binding) = binding {
             debug!(key, ?button, action = %binding.click_action().label(), "HID++ button pulse → binding");
         } else {
-            debug!(key, ?button, "HID++ button pulse with no binding — ignored");
+            debug!(key, ?button, "HID++ button pulse with no binding - ignored");
         }
         self.outputs.actions.dispatch_hidpp_button_pulse(
             session,
@@ -327,15 +406,15 @@ impl InputDispatcher {
     ) {
         let key = session.device_key();
         let Some(press) = self.held_presses.get(session, button) else {
-            debug!(key, %button, delta, "held wheel from a canceled button lifecycle — ignored");
+            debug!(key, %button, delta, "held wheel from a canceled button lifecycle - ignored");
             return;
         };
         if !self.outputs.actions.try_wheel_while_pressed(press) {
-            debug!(key, %button, delta, "held wheel after the press ended — ignored");
+            debug!(key, %button, delta, "held wheel after the press ended - ignored");
             return;
         }
         let Some(Binding::WheelHold(binding)) = plan.bindings.get(&button) else {
-            debug!(key, %button, "held wheel without a wheel-hold binding — ignored");
+            debug!(key, %button, "held wheel without a wheel-hold binding - ignored");
             return;
         };
         match binding.wheel() {
@@ -413,6 +492,18 @@ fn main_wheel_scroll(
         notches
     } else {
         -notches
+    };
+    ScrollDelta::wheel_ticks(0.0, upward)
+}
+
+/// One discrete `+/-1.0` wheel-tick step (`+/-120` `WHEEL_DELTA`) matching the
+/// direction of `notches` after device inversion and OS natural scrolling.
+fn standard_wheel_tick(notches: i32, inverted: bool, natural: bool) -> ScrollDelta {
+    debug_assert_ne!(notches, 0);
+    let upward = if (notches > 0) == (inverted == natural) {
+        1.0
+    } else {
+        -1.0
     };
     ScrollDelta::wheel_ticks(0.0, upward)
 }

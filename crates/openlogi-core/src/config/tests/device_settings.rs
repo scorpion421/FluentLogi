@@ -56,7 +56,7 @@ fn invert_scroll_roundtrips_per_device() {
 #[test]
 fn default_invert_scroll_is_omitted_from_toml() {
     // A device block with only the default (false) invert_scroll must not
-    // emit the field — `skip_serializing_if` keeps configs clean.
+    // emit the field - `skip_serializing_if` keeps configs clean.
     let mut cfg = Config::default();
     cfg.set_binding("2b042", ButtonId::Back, Binding::Single(Action::Copy));
     cfg.set_invert_scroll("2b042", false);
@@ -113,11 +113,87 @@ fn a_smooth_wheel_opt_in_survives_route_adoption() {
     config.set_smooth_wheel(route, true);
     let canonical = crate::device_order::PhysicalDeviceKey::parse("unit:4f4c4403").expect("valid");
     assert!(config.adopt_route(&canonical, route, None));
-    assert!(
-        !config.devices.contains_key(route),
-        "sanity: the route entry folded"
-    );
+    assert!(!config.devices.contains_key(route));
     assert!(config.smooth_wheel("unit:4f4c4403"));
+}
+
+#[test]
+fn smooth_wheel_policy_normalizes_roundtrips_and_survives_route_adoption() {
+    use crate::config::{SmoothWheelMode, SmoothWheelPolicy};
+
+    let mut cfg = Config::default();
+    assert_eq!(cfg.smooth_wheel_policy("mouse"), SmoothWheelPolicy::default());
+    assert!(!cfg.smooth_wheel("mouse"));
+
+    let raw_policy = SmoothWheelPolicy {
+        mode: SmoothWheelMode::Selective,
+        include_builtin_browsers: false,
+        enabled_apps: vec![
+            "  Vivaldi ".to_string(),
+            "exe:vivaldi.exe".to_string(),
+            r"C:\Program Files\Code\Code.exe".to_string(),
+            String::new(),
+        ],
+        disabled_apps: vec!["\"Explorer\"".to_string(), "explorer.exe".to_string()],
+    };
+    cfg.set_smooth_wheel_policy("receiver:82839805:slot:2", Some(raw_policy));
+    assert!(cfg.smooth_wheel("receiver:82839805:slot:2"));
+    assert!(cfg.devices["receiver:82839805:slot:2"].holds_settings());
+
+    let body = toml::to_string_pretty(&cfg).expect("serialize");
+    assert!(body.contains("mode = \"selective\""), "{body}");
+    assert!(body.contains("include_builtin_browsers = false"), "{body}");
+    assert!(!body.contains("smooth_wheel ="), "{body}");
+
+    let mut restored = write_and_read(&cfg);
+    assert_eq!(
+        restored.smooth_wheel_policy("receiver:82839805:slot:2"),
+        SmoothWheelPolicy {
+            mode: SmoothWheelMode::Selective,
+            include_builtin_browsers: false,
+            enabled_apps: vec!["vivaldi.exe".to_string(), "code.exe".to_string()],
+            disabled_apps: vec!["explorer.exe".to_string()],
+        }
+    );
+
+    let canonical = crate::device_order::PhysicalDeviceKey::parse("unit:4f4c4409").expect("valid");
+    assert!(restored.adopt_route(&canonical, "receiver:82839805:slot:2", None));
+    assert_eq!(
+        restored.smooth_wheel_policy("unit:4f4c4409").mode,
+        SmoothWheelMode::Selective
+    );
+    assert!(restored.smooth_wheel("unit:4f4c4409"));
+
+    restored.set_smooth_wheel_policy("unit:4f4c4409", None);
+    assert!(!restored.smooth_wheel("unit:4f4c4409"));
+    assert_eq!(
+        restored.smooth_wheel_policy("unit:4f4c4409"),
+        SmoothWheelPolicy::default()
+    );
+}
+
+#[test]
+fn app_settings_effective_smooth_scroll_policy_resolves_legacy_and_explicit_policy() {
+    use crate::config::{SmoothWheelMode, SmoothWheelPolicy};
+
+    let mut settings = AppSettings::default();
+    assert_eq!(
+        settings.effective_smooth_scroll_policy(),
+        SmoothWheelPolicy::default()
+    );
+
+    settings.smooth_scroll = true;
+    assert_eq!(
+        settings.effective_smooth_scroll_policy(),
+        SmoothWheelPolicy {
+            mode: SmoothWheelMode::Always,
+            ..SmoothWheelPolicy::default()
+        }
+    );
+
+    let selective = SmoothWheelPolicy::selective_with_defaults();
+    settings.smooth_scroll_policy = Some(selective.clone());
+    assert_eq!(settings.effective_smooth_scroll_policy(), selective);
 }
 
 #[test]
@@ -372,7 +448,7 @@ fn empty_dpi_presets_skip_serialization() {
 }
 
 /// `KeyScreenCapture` and `control:0x010a` are one control. TOML cannot see
-/// that collision, so the config layer must — a last-wins map would drop one
+/// that collision, so the config layer must - a last-wins map would drop one
 /// binding and save the loss.
 #[test]
 fn a_control_named_under_two_spellings_is_rejected() {

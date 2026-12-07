@@ -3,7 +3,7 @@
 //!
 //! Per-device state (button bindings, …) lives under the
 //! [`Config::devices`] map, keyed by the device's own identity such as
-//! `"unit:6be9d300"` — or, for a device that reports none, by the route it was
+//! `"unit:6be9d300"` - or, for a device that reports none, by the route it was
 //! reached on, such as `"receiver:abc123:slot:2"`. Schema migrations branch on
 //! [`Config::schema_version`].
 
@@ -57,8 +57,8 @@ pub use settings::{
     AppIcon, AppSettings, Appearance, AssetSourcePreference, CameraControls, CameraStreamMode,
     DeviceViewMode, GKeyOwner, GamingKeyMode, GlideShape, Lighting, MomentumParams,
     MomentumScrolling, MouseProfileTarget, OnboardMemory, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT,
-    SMARTSHIFT_MIN_AUTO_DISENGAGE, ScrollResolution, SmartShift, ThumbwheelSensitivity, UiScale,
-    VerticalScrollSensitivity, WheelMode,
+    SMARTSHIFT_MIN_AUTO_DISENGAGE, ScrollResolution, SmartShift, SmoothWheelMode,
+    SmoothWheelPolicy, ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity, WheelMode,
 };
 
 use crate::app::AppAliases;
@@ -68,6 +68,11 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// The schema version the current build produces. Bumped whenever the
 /// persisted shape or enum vocabulary changes; readers inspect this value
 /// before consuming the rest of the file.
+///
+/// v12 adds selective per-application smooth-scrolling policies
+/// ([`SmoothWheelPolicy`] and [`SmoothWheelMode`]) on devices and app settings.
+/// Pre-v12 device `smooth_wheel = true` flags migrate on load to an explicit
+/// `mode = "always"` policy.
 ///
 /// v11 adds the `[flow]` section for cross-machine device handoff. Nothing
 /// older needs migrating, and a file without it loads as disabled Flow. The
@@ -101,8 +106,8 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// names the mouse *and the cable it was plugged into*, so a device moved to a
 /// different route was silently orphaned from its settings.
 /// [`Config::migrate_transport_scoped_keys`] rewrites such a key to its bare
-/// identity fragment (`unit:6be9d300`) — including `selected_device` and every
-/// `host_switch_targets` entry — and keeps the dropped route as a
+/// identity fragment (`unit:6be9d300`) - including `selected_device` and every
+/// `host_switch_targets` entry - and keeps the dropped route as a
 /// [`DeviceConfig::links`] entry. `receiver:` keys are left alone: nothing on
 /// disk says which device occupies a pairing slot, so those are folded at
 /// runtime instead, on the next online sighting (see `adopt_route`).
@@ -132,7 +137,7 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// next save; [`Config::load_from_path`] accepts supported versions `1` through
 /// [`SCHEMA_VERSION`] so an invalid or forward file fails loudly instead of
 /// silently losing bindings.
-pub const SCHEMA_VERSION: u32 = 11;
+pub const SCHEMA_VERSION: u32 = 12;
 
 /// Top-level config document.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -201,7 +206,7 @@ impl Default for Config {
 
 impl Config {
     /// A config that never touches the on-disk file: [`Self::save_atomic`] is
-    /// a no-op. For tests that drive the state layer's persistence paths —
+    /// a no-op. For tests that drive the state layer's persistence paths -
     /// with a default config those would overwrite the developer's real
     /// `config.toml` with test fixtures.
     #[must_use]
@@ -213,8 +218,8 @@ impl Config {
     }
 
     /// Records (or, with `action = None`, clears) the F-key `trigger` binding
-    /// in the global `[keyboard]` map. Keyboard bindings are device-agnostic —
-    /// one map applies across all keyboards — so this mirrors [`Self::set_binding`]
+    /// in the global `[keyboard]` map. Keyboard bindings are device-agnostic -
+    /// one map applies across all keyboards - so this mirrors [`Self::set_binding`]
     /// minus the device key.
     pub fn set_keyboard_binding(&mut self, trigger: KeyTrigger, action: Option<Action>) {
         match action {

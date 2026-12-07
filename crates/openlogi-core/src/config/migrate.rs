@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 #[cfg(feature = "fs")]
-use super::settings::GestureOwner;
+use super::settings::{GestureOwner, SmoothWheelMode, SmoothWheelPolicy};
 use super::{Config, identity};
 #[cfg(feature = "fs")]
 use crate::binding::{
@@ -19,7 +19,7 @@ use crate::device_order::PhysicalDeviceKey;
 
 impl Config {
     /// The single button the pre-v4 owner-locked runtime would have dispatched
-    /// gestures from, inferred from the binding shapes — the owner-lock-era
+    /// gestures from, inferred from the binding shapes - the owner-lock-era
     /// resolution rule, retained solely for
     /// [`Self::migrate_owner_locked_gestures`]. `None` means gestures were off.
     #[cfg(feature = "fs")]
@@ -48,8 +48,8 @@ impl Config {
     /// Under the owner lock at most one button dispatched gestures; every other
     /// gesture-capable button could keep a dormant direction map awaiting
     /// re-selection, with [`DeviceConfig::gesture_owner`] recording the choice
-    /// (absent = infer). The shape-driven model has no dormant state — a stored
-    /// [`Binding::Gesture`] IS gesture mode — so this resolves the old owner
+    /// (absent = infer). The shape-driven model has no dormant state - a stored
+    /// [`Binding::Gesture`] IS gesture mode - so this resolves the old owner
     /// and rewrites the shapes to dispatch exactly what the old config did:
     ///
     /// - the owner keeps its gesture map. A HID++ owner whose stored binding
@@ -57,18 +57,18 @@ impl Config {
     ///   materialized: the v3 runtime seeded at projection time and dispatched
     ///   that map regardless of the stored shape, so leaving the shape
     ///   non-gesture would silently lose gestures in the rewritten file. (An
-    ///   OS-hook owner is different — the v3 hook only dispatched a stored
+    ///   OS-hook owner is different - the v3 hook only dispatched a stored
     ///   gesture map, so a `Single` owner stays single.)
     /// - every other gesture-shaped binding is stashed into
-    ///   [`DeviceConfig::disabled_gestures`] — keeping the owner-lock model's
-    ///   restore-on-reselection promise — and demotes to a [`Binding::Single`]
+    ///   [`DeviceConfig::disabled_gestures`] - keeping the owner-lock model's
+    ///   restore-on-reselection promise - and demotes to a [`Binding::Single`]
     ///   of its `Click`, the only part of a dormant map the old runtime
     ///   dispatched;
     /// - a non-owner dedicated gesture button with no stored binding is pinned
     ///   with an explicit `Single` at its canonical default (absence would
     ///   re-enter gesture mode under the gesture-shaped default), which the
     ///   capture layer leaves native;
-    /// - the consumed `gesture_owner` never serializes again — the shape is
+    /// - the consumed `gesture_owner` never serializes again - the shape is
     ///   the whole truth from here on.
     ///
     /// [`DeviceConfig::gesture_owner`]: super::DeviceConfig::gesture_owner
@@ -131,18 +131,18 @@ impl Config {
     /// `direct:046d:c08d:unit:6be9d300` names one mouse *and the cable it was
     /// plugged into*; `unit:6be9d300` names the mouse. The route it came from
     /// is kept as a link so the index survives the rename. Receiver keys are
-    /// left alone — nothing on disk says which device is in a pairing slot, so
+    /// left alone - nothing on disk says which device is in a pairing slot, so
     /// they are folded at runtime instead (see `adopt_route`).
     ///
     /// A `direct:` key can appear three ways: as a device's own map key, as
-    /// `selected_device`, or inside another device's `host_switch_targets` —
+    /// `selected_device`, or inside another device's `host_switch_targets` -
     /// and the last of those can name a device with no `[devices.…]` table of
     /// its own (nothing but the reference survives). The rename is computed
     /// once over every occurrence so all three are rewritten consistently,
     /// not just the ones that also own a device entry.
     ///
-    /// Two entries can rename onto the same key — one mouse reached over both
-    /// USB and Bluetooth-direct has a v4 entry per route — so the second one
+    /// Two entries can rename onto the same key - one mouse reached over both
+    /// USB and Bluetooth-direct has a v4 entry per route - so the second one
     /// is folded in rather than inserted over the first. That is the one case
     /// where this pass would otherwise not be lossless.
     pub fn migrate_transport_scoped_keys(&mut self) {
@@ -180,8 +180,8 @@ impl Config {
                 continue;
             };
             device.links.entry(route.clone()).or_default();
-            // One device reached on two direct routes — an MX Master 3S over
-            // USB and over Bluetooth-direct — has two v4 entries that rename
+            // One device reached on two direct routes - an MX Master 3S over
+            // USB and over Bluetooth-direct - has two v4 entries that rename
             // to the same identity key. Inserting would drop whichever lost
             // the `BTreeMap` ordering, bindings and all; folding is what
             // makes this phase lossless, and it is the same merge adoption
@@ -269,6 +269,24 @@ impl Config {
                 {
                     *action = new_down.clone();
                 }
+            }
+        }
+    }
+
+    /// Upgrade persisted pre-v12 `device.smooth_wheel = true` flags into an
+    /// explicit `SmoothWheelPolicy` with `mode = "always"` and clear the legacy
+    /// boolean field.
+    #[cfg(feature = "fs")]
+    pub(super) fn migrate_smooth_wheel_policies(&mut self) {
+        for device in self.devices.values_mut() {
+            if device.smooth_wheel {
+                if device.smooth_wheel_policy.is_none() {
+                    device.smooth_wheel_policy = Some(SmoothWheelPolicy {
+                        mode: SmoothWheelMode::Always,
+                        ..SmoothWheelPolicy::default()
+                    });
+                }
+                device.smooth_wheel = false;
             }
         }
     }

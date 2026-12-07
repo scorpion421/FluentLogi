@@ -101,7 +101,7 @@ fn query_image_path(process: HANDLE, buf: &mut [u16]) -> Result<usize, u32> {
 
 thread_local! {
     /// Cursor position carried by the previous mouse message of any kind,
-    /// differenced into the relative delta [`MouseEvent::Moved`] carries — see
+    /// differenced into the relative delta [`MouseEvent::Moved`] carries - see
     /// [`translate_event`] and [`motion_delta`].
     ///
     /// Thread-local rather than a `static`: `WH_MOUSE_LL` callbacks run on the
@@ -210,11 +210,11 @@ impl HookBackend for Backend {
         }
         // `GetCursorPos` reports physical pixels, but every consumer of
         // `CursorPosition` (currently the overlay, matching cursor against
-        // GPUI's own display bounds) works in DIPs — GPUI's Windows backend
+        // GPUI's own display bounds) works in DIPs - GPUI's Windows backend
         // divides every display and window bounds by the monitor's DPI scale.
         // Left un-normalized, the ring drifts away from the cursor by exactly
         // the scale factor on any monitor above 100% scaling.
-        // SAFETY: `MonitorFromPoint` takes `point` by value and never fails —
+        // SAFETY: `MonitorFromPoint` takes `point` by value and never fails -
         // `MONITOR_DEFAULTTONEAREST` guarantees a valid `HMONITOR` even when
         // `point` sits outside every monitor.
         let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) };
@@ -302,7 +302,7 @@ fn hook_thread(
     }
 
     // SAFETY: same contract as the mouse hook above, with `keyboard_proc` as
-    // the HOOKPROC — the documented usage for WH_KEYBOARD_LL.
+    // the HOOKPROC - the documented usage for WH_KEYBOARD_LL.
     let keyboard_hook = unsafe {
         SetWindowsHookExW(
             WH_KEYBOARD_LL,
@@ -381,7 +381,7 @@ pub(super) fn message_loop(mut handle_thread_message: impl FnMut(&MSG) -> bool) 
         }
         // SAFETY: `msg` was just populated by GetMessageW and outlives the call.
         unsafe { TranslateMessage(&raw const msg) };
-        // SAFETY: as above — `msg` is a live, initialized MSG.
+        // SAFETY: as above - `msg` is a live, initialized MSG.
         unsafe { DispatchMessageW(&raw const msg) };
     }
 }
@@ -392,7 +392,7 @@ fn clear_callback() {
     }
 }
 
-/// Forward the event to the next hook in the chain — the default disposition
+/// Forward the event to the next hook in the chain - the default disposition
 /// for any event we don't suppress.
 fn call_next(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // SAFETY: a null `hhk` is the documented way to invoke the next hook in the
@@ -412,10 +412,14 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         return call_next(code, wparam, lparam);
     }
     // Wake the pointer-context watcher before any early return: injected input
-    // still moves the cursor, and a click can put a new window under a resting
-    // pointer. Only the wheel never changes which window is there.
-    if wparam != WM_MOUSEWHEEL as WPARAM && wparam != WM_MOUSEHWHEEL as WPARAM {
-        note_activity();
+    // still moves the cursor, a click can put a new window under a resting
+    // pointer, and spinning the wheel refreshes PointerContext immediately.
+    note_activity();
+
+    if (wparam == WM_MOUSEWHEEL as WPARAM || wparam == WM_MOUSEHWHEEL as WPARAM)
+        && crate::scroll_hook_passthrough()
+    {
+        return call_next(code, wparam, lparam);
     }
 
     // SAFETY: `mouse_proc` is only installed as a WH_MOUSE_LL hook and this is
@@ -453,7 +457,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
 ///
 /// # Safety
 /// `lparam` must be the `lParam` the OS passes to a `WH_MOUSE_LL` hook
-/// procedure for an `HC_ACTION` event — i.e. it points to a live
+/// procedure for an `HC_ACTION` event - i.e. it points to a live
 /// `MSLLHOOKSTRUCT` (or is 0). Any other non-zero value is undefined behavior.
 unsafe fn hook_data(lparam: LPARAM) -> Option<MSLLHOOKSTRUCT> {
     if lparam == 0 {
@@ -510,7 +514,7 @@ fn translate_event(wparam: WPARAM, data: MSLLHOOKSTRUCT) -> Option<MouseEvent> {
     match wparam as u32 {
         // A positive high word means the wheel was rotated forward (away from the
         // user). Pass the sign through unchanged so `delta_y > 0` is "scroll up" on
-        // every platform — matching macOS (`SCROLL_WHEEL_EVENT_DELTA_AXIS_1`) and
+        // every platform - matching macOS (`SCROLL_WHEEL_EVENT_DELTA_AXIS_1`) and
         // Linux (`REL_WHEEL`), whose deltas feed the same direction-sensitive
         // bindings. Negating here flipped scroll-up/-down only on Windows.
         // `from_trackpad` is always false on Windows: the wheel arrives as
@@ -541,7 +545,7 @@ fn translate_event(wparam: WPARAM, data: MSLLHOOKSTRUCT) -> Option<MouseEvent> {
 }
 
 /// Relative motion between two cursor points, or `None` for a report that
-/// didn't move the cursor — the accumulator downstream sums these deltas
+/// didn't move the cursor - the accumulator downstream sums these deltas
 /// against a threshold, so a non-move must not count.
 ///
 /// # Limitation
@@ -595,7 +599,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
 ///
 /// # Safety
 /// `lparam` must be the `lParam` the OS passes to a `WH_KEYBOARD_LL` hook
-/// procedure for an `HC_ACTION` event — i.e. it points to a live
+/// procedure for an `HC_ACTION` event - i.e. it points to a live
 /// `KBDLLHOOKSTRUCT` (or is 0). Any other non-zero value is undefined behavior.
 unsafe fn key_hook_data(lparam: LPARAM) -> Option<KBDLLHOOKSTRUCT> {
     if lparam == 0 {
@@ -610,7 +614,7 @@ unsafe fn key_hook_data(lparam: LPARAM) -> Option<KBDLLHOOKSTRUCT> {
 
 /// Translate a `WH_KEYBOARD_LL` message into a [`KeyEvent`]. Returns `None`
 /// for injected input (our own `SendInput` synthesis must not re-enter the
-/// remapper) and for keys outside the remapper's Esc/F1–F19 vocabulary, which
+/// remapper) and for keys outside the remapper's Esc/F1-F19 vocabulary, which
 /// pass through without ever reaching the callback. `modifiers` is read only
 /// for a key that survives both filters, so ordinary typing system-wide never
 /// pays for the `GetAsyncKeyState` snapshot.
@@ -641,8 +645,8 @@ fn translate_key(
 }
 
 /// Map a Windows virtual-key code to the macOS keycode [`KeyEvent`] carries
-/// on every platform — [`FunctionKey`]'s — or `None` for keys outside the
-/// Esc/F1–F19 set. Windows numbers `VK_F1`.. consecutively.
+/// on every platform - [`FunctionKey`]'s - or `None` for keys outside the
+/// Esc/F1-F19 set. Windows numbers `VK_F1`.. consecutively.
 fn mac_keycode(vk: u32) -> Option<u16> {
     let vk = u16::try_from(vk).ok()?;
     let key = if vk == VK_ESCAPE {
@@ -653,7 +657,7 @@ fn mac_keycode(vk: u32) -> Option<u16> {
     Some(key.keycode())
 }
 
-/// Snapshot the modifier state via `GetAsyncKeyState` — `WH_KEYBOARD_LL`
+/// Snapshot the modifier state via `GetAsyncKeyState` - `WH_KEYBOARD_LL`
 /// events carry no modifier flags of their own.
 fn current_modifiers() -> KeyModifiers {
     KeyModifiers {
@@ -805,8 +809,8 @@ mod tests {
         assert!(translate_key(WM_KEYDOWN as WPARAM, data, KeyModifiers::default).is_none());
     }
 
-    /// Ordinary typing keys are outside the Esc/F1–F19 vocabulary and must
-    /// never reach the callback — their raw VK codes would otherwise collide
+    /// Ordinary typing keys are outside the Esc/F1-F19 vocabulary and must
+    /// never reach the callback - their raw VK codes would otherwise collide
     /// with the macOS keycode space (e.g. VK 0x41 'A' vs kVK 0x41 keypad-.).
     #[test]
     fn translate_key_passes_unmapped_keys_through() {

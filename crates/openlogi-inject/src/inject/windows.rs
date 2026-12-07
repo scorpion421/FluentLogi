@@ -238,7 +238,7 @@ pub(super) fn execute(action: &Action) {
 /// `BrowserBack`/`BrowserForward` are Windows' one exception: they fire a
 /// dedicated virtual key (`VK_BROWSER_BACK`/`_FORWARD`) with no modifier,
 /// which isn't a USB HID keyboard usage and so has no [`KeyCombo`]
-/// representation — unlike on macOS/Linux, where the same shortcuts are
+/// representation - unlike on macOS/Linux, where the same shortcuts are
 /// ordinary modifier+key chords. [`press_shortcut`] posts the `Err` case
 /// directly instead of routing it through [`press_combo`].
 fn combo(shortcut: Shortcut) -> Result<KeyCombo, u16> {
@@ -291,10 +291,10 @@ fn dispatch_native(native: NativeAction) {
         // same (#1864).
         NativeAction::CaptureRegion => post_vk(VK_S, &[VK_LWIN, VK_SHIFT]),
         // Suspending reliably needs `SetSuspendState` (powrprof.dll), which
-        // hibernates instead when hibernation is enabled — no clean win from
+        // hibernates instead when hibernation is enabled - no clean win from
         // a background agent, so the action is skipped on Windows for now.
         NativeAction::Sleep => {
-            tracing::debug!("Sleep has no Windows synthesis yet — action skipped");
+            tracing::debug!("Sleep has no Windows synthesis yet - action skipped");
         }
     }
 }
@@ -494,6 +494,14 @@ fn dispatch_scroll(dx: i8, dy: i8) {
     }
 }
 
+pub(super) fn reset_scroll_quantizer() {
+    let Ok(mut quantizer) = SCROLL_QUANTIZER.lock() else {
+        tracing::warn!("Windows scroll quantizer mutex poisoned");
+        return;
+    };
+    *quantizer = ScrollQuantizer::default();
+}
+
 pub(super) fn post_scroll(delta: ScrollDelta) {
     let ScrollDelta::WheelTicks { .. } = delta else {
         tracing::debug!("pixel scroll output is unsupported on Windows");
@@ -593,7 +601,7 @@ fn held_key(key: HeldKey, layout: ForegroundLayout) -> Option<Key> {
     if key.is_none() {
         tracing::warn!(
             usage = usage.code(),
-            "held shortcut usage has no Windows mapping — edge ignored"
+            "held shortcut usage has no Windows mapping - edge ignored"
         );
     }
     key
@@ -1063,7 +1071,7 @@ mod tests {
     /// edit to the table can't silently change what Ctrl+C sends.
     /// `Redo` differs from macOS/Linux by design (see the module doc on
     /// `combo`), and `BrowserBack`/`BrowserForward` have no `KeyCombo`
-    /// representation on Windows at all — see `combo`'s doc.
+    /// representation on Windows at all - see `combo`'s doc.
     #[test]
     fn combo_table_pins_representative_shortcuts() {
         assert_eq!(
@@ -1390,7 +1398,7 @@ mod tests {
         downs > ups
     }
 
-    /// Whether Num Lock is on — the state the "Shift cancels Num Lock"
+    /// Whether Num Lock is on - the state the "Shift cancels Num Lock"
     /// behaviour depends on.
     ///
     /// The low-order bit of `GetKeyState` is the toggle state, which the system
@@ -1418,7 +1426,7 @@ mod tests {
         original
     }
 
-    /// The pre-fix form: the keyboard `INPUT` this backend built before #1895 —
+    /// The pre-fix form: the keyboard `INPUT` this backend built before #1895 -
     /// the virtual key, scan code 0, and no extended flag.
     ///
     /// The production key constructors cannot produce it. The regression
@@ -1472,8 +1480,8 @@ mod tests {
     /// The end-to-end guard for #1895: an injected `Shift+Right` has to reach
     /// the application with the Shift modifier still down.
     ///
-    /// Windows releases the Shift around a key it cannot identify by scan code —
-    /// the "Shift temporarily cancels Num Lock" behaviour — so the arrow has to
+    /// Windows releases the Shift around a key it cannot identify by scan code -
+    /// the "Shift temporarily cancels Num Lock" behaviour - so the arrow has to
     /// carry the extended prefix the dedicated arrow cluster sends. The test
     /// drives the crate's own injection path and watches the system-wide
     /// keyboard hook, which sees injected keys whether or not an application
@@ -1540,5 +1548,27 @@ mod tests {
             u32::from(layout.scan_code(VK_RIGHT)),
             "the arrow has to carry its scan code"
         );
+    }
+
+    #[test]
+    fn reset_scroll_quantizer_clears_retained_fractional_residual() {
+        use openlogi_core::scroll::ScrollDelta;
+
+        {
+            let mut quantizer = super::SCROLL_QUANTIZER.lock().expect("quantizer mutex");
+            *quantizer = super::ScrollQuantizer::default();
+            // 0.254 * 120.0 = 30.48 -> emits 30 and retains +0.48 residual.
+            let step = quantizer.quantize(ScrollDelta::wheel_ticks(0.0, 0.254), 120.0);
+            assert_eq!(step.y, 30);
+        }
+
+        crate::reset_scroll_quantizer();
+
+        let mut quantizer = super::SCROLL_QUANTIZER.lock().expect("quantizer mutex");
+        // 0.004 * 120.0 = 0.48 -> would round to 1 if +0.48 residual remained,
+        // and rounds to 0 after reset.
+        let after_reset = quantizer.quantize(ScrollDelta::wheel_ticks(0.0, 0.004), 120.0);
+        assert_eq!(after_reset.y, 0);
+        *quantizer = super::ScrollQuantizer::default();
     }
 }

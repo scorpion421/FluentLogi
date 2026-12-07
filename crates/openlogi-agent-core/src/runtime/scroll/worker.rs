@@ -126,6 +126,7 @@ impl ScrollOutputMode {
 
 struct ScrollInput {
     generation: u64,
+    sequence: u64,
     source: ScrollSource,
     impulse: WheelDelta,
     output: ScrollOutputMode,
@@ -169,6 +170,8 @@ impl ScrollInput {
 
 enum ScrollCommand {
     Input(ScrollInput),
+    /// Cancel only the main wheel of a HID++ capture session.
+    CancelMainWheel(HidppSessionId),
     /// Cancel both wheels of a HID++ capture session.
     CancelSession(HidppSessionId),
     Wake,
@@ -180,6 +183,11 @@ struct ShutdownRequest {
 
 /// Lossless fallback for overflow cancellation and graceful shutdown.
 enum ScrollControl {
+    CancelOverflowMainWheel {
+        session: HidppSessionId,
+        generation: u64,
+        sequence: u64,
+    },
     CancelOverflowSession {
         session: HidppSessionId,
         generation: u64,
@@ -193,6 +201,7 @@ enum ScrollControl {
 struct OverflowCancellations {
     generation: u64,
     sessions: HashMap<String, u64>,
+    main_wheels: HashMap<HidppSessionId, u64>,
 }
 
 impl OverflowCancellations {
@@ -200,6 +209,7 @@ impl OverflowCancellations {
         Self {
             generation,
             sessions: HashMap::new(),
+            main_wheels: HashMap::new(),
         }
     }
 
@@ -211,6 +221,23 @@ impl OverflowCancellations {
             .entry(session.device_key().to_owned())
             .and_modify(|epoch| *epoch = (*epoch).max(session.epoch()))
             .or_insert_with(|| session.epoch());
+        self.main_wheels.remove(session);
+        true
+    }
+
+    fn cancel_main_wheel(
+        &mut self,
+        session: &HidppSessionId,
+        generation: u64,
+        sequence: u64,
+    ) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        self.main_wheels
+            .entry(session.clone())
+            .and_modify(|cutoff| *cutoff = (*cutoff).max(sequence))
+            .or_insert(sequence);
         true
     }
 
@@ -220,6 +247,7 @@ impl OverflowCancellations {
         }
         self.generation = generation;
         self.sessions.clear();
+        self.main_wheels.clear();
         true
     }
 
@@ -227,10 +255,18 @@ impl OverflowCancellations {
         input.generation == self.generation
             && match &input.source {
                 ScrollSource::OsHook(_) => true,
-                ScrollSource::Hidpp(session, _) => self
-                    .sessions
-                    .get(session.device_key())
-                    .is_none_or(|cancelled_epoch| session.epoch() > *cancelled_epoch),
+                ScrollSource::Hidpp(session, wheel) => {
+                    let session_ok = self
+                        .sessions
+                        .get(session.device_key())
+                        .is_none_or(|cancelled_epoch| session.epoch() > *cancelled_epoch);
+                    let main_wheel_ok = *wheel != HidppWheel::Main
+                        || self
+                            .main_wheels
+                            .get(session)
+                            .is_none_or(|cutoff| input.sequence > *cutoff);
+                    session_ok && main_wheel_ok
+                }
             }
     }
 }
@@ -244,6 +280,7 @@ pub struct ScrollInputHandle {
     commands: mpsc::SyncSender<ScrollCommand>,
     controls: mpsc::Sender<ScrollControl>,
     generation: Arc<AtomicU64>,
+    sequence: Arc<AtomicU64>,
     accepting: Arc<AtomicBool>,
     preferences: Arc<ScrollPreferences>,
 }
@@ -358,6 +395,10 @@ impl ScrollInputHandle {
     ) -> bool {
         let input = ScrollInput {
             generation: self.generation.load(Ordering::Acquire),
+            sequence: self
+                .sequence
+                .fetch_add(1, Ordering::AcqRel)
+                .wrapping_add(1),
             source,
             impulse,
             output,
@@ -365,11 +406,11 @@ impl ScrollInputHandle {
         match self.commands.try_send(ScrollCommand::Input(input)) {
             Ok(()) => true,
             Err(mpsc::TrySendError::Full(_)) => {
-                warn!("scroll output queue full — input rejected");
+                warn!("scroll output queue full - input rejected");
                 false
             }
             Err(mpsc::TrySendError::Disconnected(_)) => {
-                warn!("scroll output worker unavailable — input rejected");
+                warn!("scroll output worker unavailable - input rejected");
                 false
             }
         }
@@ -378,6 +419,32 @@ impl ScrollInputHandle {
     /// Invalidate every accepted OS-hook animation without blocking.
     pub fn cancel_hooks(&self) {
         self.cancel_all();
+    }
+
+    /// Cancel active smooth/glide output for only the main wheel of `session`
+    /// without affecting its thumb wheel or admitting trailing glide frames.
+    pub(crate) fn cancel_hidpp_main_wheel(&self, session: &HidppSessionId) {
+        let generation = self.generation.load(Ordering::Acquire);
+        let sequence = self.sequence.load(Ordering::Acquire);
+        match self
+            .commands
+            .try_send(ScrollCommand::CancelMainWheel(session.clone()))
+        {
+            Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => {}
+            Err(mpsc::TrySendError::Full(_)) => {
+                if self
+                    .controls
+                    .send(ScrollControl::CancelOverflowMainWheel {
+                        session: session.clone(),
+                        generation,
+                        sequence,
+                    })
+                    .is_ok()
+                {
+                    self.wake();
+                }
+            }
+        }
     }
 
     /// Cancel output belonging to one HID++ capture-session incarnation.
@@ -439,10 +506,12 @@ impl ScrollRuntime {
         let (commands, command_rx) = mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
         let (controls, control_rx) = mpsc::channel();
         let generation = Arc::new(AtomicU64::new(0));
+        let sequence = Arc::new(AtomicU64::new(0));
         let input = ScrollInputHandle {
             commands,
             controls: controls.clone(),
             generation: Arc::clone(&generation),
+            sequence,
             accepting: Arc::new(AtomicBool::new(true)),
             preferences: Arc::clone(&preferences),
         };
@@ -511,6 +580,57 @@ impl Drop for ScrollRuntime {
     }
 }
 
+fn drain_controls(
+    controls: &mpsc::Receiver<ScrollControl>,
+    shared_generation: &AtomicU64,
+    cancellations: &mut OverflowCancellations,
+    engine: &mut ScrollEngine,
+    emit_smooth: &mut impl FnMut(ScrollFrame),
+) -> bool {
+    while let Ok(control) = controls.try_recv() {
+        match control {
+            ScrollControl::CancelOverflowMainWheel {
+                session,
+                generation: cancelled_generation,
+                sequence,
+            } => {
+                if cancelled_generation > cancellations.generation
+                    && cancellations.advance_to(shared_generation.load(Ordering::Acquire))
+                {
+                    engine.cancel_all(emit_smooth);
+                }
+                if cancellations.cancel_main_wheel(&session, cancelled_generation, sequence) {
+                    let source = ScrollSource::Hidpp(session, HidppWheel::Main);
+                    engine.cancel_source(&source, emit_smooth);
+                    openlogi_inject::reset_scroll_quantizer();
+                }
+            }
+            ScrollControl::CancelOverflowSession {
+                session,
+                generation: cancelled_generation,
+            } => {
+                // A control from a generation this worker has not observed
+                // yet is not stale: catch up first, or it is dropped and
+                // the cancelled session's queued input is accepted below.
+                if cancelled_generation > cancellations.generation
+                    && cancellations.advance_to(shared_generation.load(Ordering::Acquire))
+                {
+                    engine.cancel_all(emit_smooth);
+                }
+                if cancellations.cancel(&session, cancelled_generation) {
+                    engine.cancel_session(&session, emit_smooth);
+                }
+            }
+            ScrollControl::Shutdown(request) => {
+                engine.cancel_all(emit_smooth);
+                let _ = request.done.send(());
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn run_worker(
     mut receive: impl FnMut(Option<Instant>) -> Result<ScrollCommand, mpsc::RecvTimeoutError>,
     controls: &mpsc::Receiver<ScrollControl>,
@@ -528,30 +648,14 @@ fn run_worker(
     // was already queued when control overtook the saturated queue is ignored.
     let mut cancellations = OverflowCancellations::new(shared_generation.load(Ordering::Acquire));
     loop {
-        while let Ok(control) = controls.try_recv() {
-            match control {
-                ScrollControl::CancelOverflowSession {
-                    session,
-                    generation: cancelled_generation,
-                } => {
-                    // A control from a generation this worker has not observed
-                    // yet is not stale: catch up first, or it is dropped and
-                    // the cancelled session's queued input is accepted below.
-                    if cancelled_generation > cancellations.generation
-                        && cancellations.advance_to(shared_generation.load(Ordering::Acquire))
-                    {
-                        engine.cancel_all(emit_smooth);
-                    }
-                    if cancellations.cancel(&session, cancelled_generation) {
-                        engine.cancel_session(&session, emit_smooth);
-                    }
-                }
-                ScrollControl::Shutdown(request) => {
-                    engine.cancel_all(emit_smooth);
-                    let _ = request.done.send(());
-                    return;
-                }
-            }
+        if drain_controls(
+            controls,
+            shared_generation,
+            &mut cancellations,
+            &mut engine,
+            emit_smooth,
+        ) {
+            return;
         }
 
         let command = receive(engine.next_deadline());
@@ -570,6 +674,9 @@ fn run_worker(
             engine.cancel_all(emit_smooth);
         } else if toggled {
             engine.cancel_all(emit_smooth);
+            if !smoothing {
+                openlogi_inject::reset_scroll_quantizer();
+            }
         }
 
         match command {
@@ -600,6 +707,11 @@ fn run_worker(
                         emit_direct(input.impulse);
                     }
                 }
+            }
+            Ok(ScrollCommand::CancelMainWheel(session)) => {
+                let source = ScrollSource::Hidpp(session, HidppWheel::Main);
+                engine.cancel_source(&source, emit_smooth);
+                openlogi_inject::reset_scroll_quantizer();
             }
             Ok(ScrollCommand::CancelSession(session)) => {
                 engine.cancel_session(&session, emit_smooth);
@@ -647,6 +759,7 @@ mod tests {
                 commands,
                 controls,
                 generation: Arc::new(AtomicU64::new(0)),
+                sequence: Arc::new(AtomicU64::new(0)),
                 accepting: Arc::new(AtomicBool::new(true)),
                 preferences,
             },
@@ -1085,6 +1198,7 @@ mod tests {
         let hook = ScrollSource::current_hook();
         let input = |source: &ScrollSource, x, y, output| ScrollInput {
             generation: 0,
+            sequence: 1,
             source: source.clone(),
             impulse: WheelDelta { x, y },
             output,
@@ -1186,7 +1300,7 @@ mod tests {
 
     /// The thumb wheel and the diverted main wheel of one session are
     /// separate sources, so one's momentum and easing never reach the
-    /// other's motion — and both belong to the session its cancellation
+    /// other's motion - and both belong to the session its cancellation
     /// ends.
     #[test]
     fn the_main_and_thumb_wheels_are_separate_sources_of_one_session() {
@@ -1290,6 +1404,7 @@ mod tests {
         let successor = HidppSessionId::with_epoch("mouse-a", 8);
         let input = |session: &HidppSessionId, generation| ScrollInput {
             generation,
+            sequence: 1,
             source: ScrollSource::Hidpp(session.clone(), HidppWheel::Thumb),
             impulse: WheelDelta { x: 0.0, y: 1.0 },
             output: ScrollOutputMode::Direct,
@@ -1345,6 +1460,7 @@ mod tests {
         commands
             .send(ScrollCommand::Input(ScrollInput {
                 generation: 1,
+                sequence: 1,
                 source: ScrollSource::Hidpp(session.clone(), HidppWheel::Thumb),
                 impulse: WheelDelta { x: 0.0, y: 1.0 },
                 output: ScrollOutputMode::Smooth { at: Instant::now() },
@@ -1399,6 +1515,7 @@ mod tests {
         let direct = |session: &HidppSessionId, generation, y| {
             Ok(ScrollCommand::Input(ScrollInput {
                 generation,
+                sequence: 1,
                 source: ScrollSource::Hidpp(session.clone(), HidppWheel::Thumb),
                 impulse: WheelDelta { x: 0.0, y },
                 output: ScrollOutputMode::Direct,
@@ -1523,6 +1640,77 @@ mod tests {
             }
             assert_eq!(phase, openlogi_inject::SmoothScrollPhase::Changed);
         }
+        runtime.shutdown();
+    }
+
+    #[test]
+    fn cancelling_hidpp_main_wheel_stops_it_without_blocking_thumb_or_future_spins() {
+        let (frames, received) = mpsc::channel();
+        let mut runtime = ScrollRuntime::spawn_with(
+            preferences(true, 14),
+            move |frame| {
+                frames
+                    .send(frame)
+                    .expect("test frame receiver remains open");
+            },
+            |_| {},
+        )
+        .expect("spawn scroll worker");
+        let input = runtime.input();
+        let session = HidppSessionId::with_epoch("mouse-a", 7);
+
+        // Start a vertical main-wheel easing and a horizontal thumb-wheel easing.
+        assert_eq!(
+            input.try_hidpp_wheel_scroll(&session, ScrollDelta::wheel_ticks(0.0, 4.0), None),
+            Ok(())
+        );
+        assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(2.0, 0.0)));
+
+        // Cancel only the main wheel (as on SmoothHiDpi -> Standard120 transition).
+        input.cancel_hidpp_main_wheel(&session);
+
+        let mut horizontal_sum = 0.0;
+        let mut vertical_sum = 0.0;
+        loop {
+            let frame = received
+                .recv_timeout(Duration::from_secs(1))
+                .expect("thumb wheel completes");
+            horizontal_sum += frame.delta.x;
+            vertical_sum += frame.delta.y;
+            if frame.phase == openlogi_inject::SmoothScrollPhase::Ended {
+                break;
+            }
+        }
+        assert!(
+            (horizontal_sum - 2.0).abs() < 1.0e-9,
+            "thumb wheel must finish its full 2.0 tick distance, got {horizontal_sum}"
+        );
+        assert!(
+            vertical_sum < 4.0,
+            "cancelled main wheel must stop without emitting its full 4.0 tick target, got {vertical_sum}"
+        );
+
+        // Returning to a SmoothHiDpi window on the same session epoch must accept
+        // fresh main-wheel ticks again.
+        assert_eq!(
+            input.try_hidpp_wheel_scroll(&session, ScrollDelta::wheel_ticks(0.0, 1.0), None),
+            Ok(())
+        );
+        let mut resumed_vertical = 0.0;
+        loop {
+            let frame = received
+                .recv_timeout(Duration::from_secs(1))
+                .expect("resumed main wheel completes");
+            resumed_vertical += frame.delta.y;
+            if frame.phase == openlogi_inject::SmoothScrollPhase::Ended {
+                break;
+            }
+        }
+        assert!(
+            (resumed_vertical - 1.0).abs() < 1.0e-9,
+            "resumed main wheel must emit its full 1.0 tick distance, got {resumed_vertical}"
+        );
+
         runtime.shutdown();
     }
 }

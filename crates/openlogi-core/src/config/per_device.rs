@@ -9,9 +9,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    CameraControls, CameraStreamMode, Config, DeviceIdentity, DisableKey, GKeyOwner, GamingKeyMode,
-    LightSettings, Lighting, MomentumScrolling, OnboardMemory, ScrollResolution, SmartShift,
-    ThumbwheelSensitivity,
+    CameraControls, CameraStreamMode, Config, DeviceConfig, DeviceIdentity, DisableKey, GKeyOwner,
+    GamingKeyMode, LightSettings, Lighting, MomentumScrolling, OnboardMemory, ScrollResolution,
+    SmartShift, SmoothWheelMode, SmoothWheelPolicy, ThumbwheelSensitivity,
 };
 use crate::binding::{
     Action, ActionRingConfig, ActionRingIcon, ActionRingSize, ActionRingSlot, Binding, ButtonId,
@@ -147,7 +147,7 @@ impl Config {
             .identity = Some(identity.without_unit_identifiers());
     }
 
-    /// Drop everything recorded for `device_key` — identity, custom name, and
+    /// Drop everything recorded for `device_key` - identity, custom name, and
     /// per-device settings. Returns whether an entry existed.
     pub fn remove_device(&mut self, device_key: &str) -> bool {
         self.devices.remove(device_key).is_some()
@@ -457,7 +457,7 @@ impl Config {
             .force_sensing = Some(force);
     }
 
-    /// Who runs `device_key`'s G1–G5.
+    /// Who runs `device_key`'s G1-G5.
     #[must_use]
     pub fn g_key_owner(&self, device_key: &str) -> GKeyOwner {
         self.devices
@@ -465,7 +465,7 @@ impl Config {
             .map_or_else(Default::default, |device| device.g_key_owner)
     }
 
-    /// Record who runs `device_key`'s G1–G5.
+    /// Record who runs `device_key`'s G1-G5.
     pub fn set_g_key_owner(&mut self, device_key: &str, owner: GKeyOwner) {
         self.devices
             .entry(device_key.to_string())
@@ -473,7 +473,7 @@ impl Config {
             .g_key_owner = owner;
     }
 
-    /// What `device_key`'s M1–M3 and MR do while OpenLogi owns its gaming
+    /// What `device_key`'s M1-M3 and MR do while OpenLogi owns its gaming
     /// cluster.
     #[must_use]
     pub fn gaming_key_mode(&self, device_key: &str) -> GamingKeyMode {
@@ -505,7 +505,7 @@ impl Config {
         };
     }
 
-    /// Record what `device_key`'s M1–M3 and MR do. The bindings of the other
+    /// Record what `device_key`'s M1-M3 and MR do. The bindings of the other
     /// mode stay stored.
     pub fn set_gaming_key_mode(&mut self, device_key: &str, mode: GamingKeyMode) {
         self.devices
@@ -650,7 +650,7 @@ impl Config {
             .enabled = enabled;
     }
 
-    /// The last of `device_key`'s keypad binding pages — its page count.
+    /// The last of `device_key`'s keypad binding pages - its page count.
     /// One page for any device that never had more.
     #[must_use]
     pub fn keypad_pages(&self, device_key: &str) -> KeypadPage {
@@ -660,7 +660,7 @@ impl Config {
     }
 
     /// Give `device_key` pages `1..=last`. Shrinking drops every grid binding
-    /// on a removed page — device-wide and in each per-app overlay — so a
+    /// on a removed page - device-wide and in each per-app overlay - so a
     /// page re-added later starts empty instead of resurrecting old keys.
     pub fn set_keypad_pages(&mut self, device_key: &str, last: KeypadPage) {
         let device = self.devices.entry(device_key.to_string()).or_default();
@@ -673,8 +673,8 @@ impl Config {
         }
     }
 
-    /// Whether any grid key on `page` of `device_key` is bound — device-wide
-    /// or in any per-app overlay — i.e. whether shrinking past `page`
+    /// Whether any grid key on `page` of `device_key` is bound - device-wide
+    /// or in any per-app overlay - i.e. whether shrinking past `page`
     /// ([`Self::set_keypad_pages`]) would drop a binding.
     #[must_use]
     pub fn keypad_page_binds(&self, device_key: &str, page: KeypadPage) -> bool {
@@ -739,21 +739,48 @@ impl Config {
             .momentum_scrolling = momentum;
     }
 
-    /// Whether `device_key`'s main wheel is smoothed through its diverted
-    /// HID++ reports
-    /// ([`DeviceConfig::smooth_wheel`](super::DeviceConfig::smooth_wheel)).
-    /// Unconfigured devices keep a native wheel.
+    /// Whether `device_key`'s main wheel is diverted under an active smooth
+    /// wheel policy (`Selective` or `Always`). Unconfigured devices keep a
+    /// native wheel (`false`).
     #[must_use]
     pub fn smooth_wheel(&self, device_key: &str) -> bool {
-        self.devices.get(device_key).is_some_and(|d| d.smooth_wheel)
+        self.smooth_wheel_policy(device_key).mode != SmoothWheelMode::Off
     }
 
-    /// Turn `device_key`'s diverted smooth wheel on or off.
+    /// Turn `device_key`'s diverted smooth wheel on or off via the legacy
+    /// boolean toggle, clearing an active [`SmoothWheelPolicy`] when turned off.
     pub fn set_smooth_wheel(&mut self, device_key: &str, enabled: bool) {
-        self.devices
-            .entry(device_key.to_string())
-            .or_default()
-            .smooth_wheel = enabled;
+        let device = self.devices.entry(device_key.to_string()).or_default();
+        device.smooth_wheel = enabled;
+        if !enabled {
+            device.smooth_wheel_policy = None;
+        } else if let Some(policy) = &mut device.smooth_wheel_policy
+            && policy.mode == SmoothWheelMode::Off
+        {
+            policy.mode = SmoothWheelMode::Always;
+        }
+    }
+
+    /// Effective per-application smooth-wheel policy for `device_key`.
+    #[must_use]
+    pub fn smooth_wheel_policy(&self, device_key: &str) -> SmoothWheelPolicy {
+        self.devices.get(device_key).map_or_else(
+            SmoothWheelPolicy::default,
+            DeviceConfig::effective_smooth_wheel_policy,
+        )
+    }
+
+    /// Set or clear `device_key`'s per-application smooth-wheel policy,
+    /// normalizing application patterns and clearing any legacy `smooth_wheel`
+    /// boolean flag.
+    pub fn set_smooth_wheel_policy(
+        &mut self,
+        device_key: &str,
+        policy: Option<SmoothWheelPolicy>,
+    ) {
+        let device = self.devices.entry(device_key.to_string()).or_default();
+        device.smooth_wheel = false;
+        device.smooth_wheel_policy = policy.map(|p| p.normalized());
     }
 }
 

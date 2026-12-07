@@ -129,7 +129,7 @@ impl ZoomGesture {
     }
 
     /// Whether `held` zooms: exactly the gesture's modifiers, as with a
-    /// hardware wheel — another modifier on top scrolls instead.
+    /// hardware wheel - another modifier on top scrolls instead.
     fn engaged_by(self, held: NSEventModifierFlags) -> bool {
         held.intersection(Self::KEYS) == self.modifiers
     }
@@ -163,6 +163,18 @@ pub(super) fn dispatch_scroll(dx: i8, dy: i8) {
     };
     tag_synthetic(&ev);
     post_wheel_event(&ev, None);
+}
+
+pub(in crate::inject) fn reset_scroll_quantizer() {
+    for quantizer in [
+        &*PIXEL_SCROLL_QUANTIZER,
+        &*SMOOTH_SCROLL_QUANTIZER,
+        &*WHEEL_TICK_QUANTIZER,
+    ] {
+        if let Ok(mut guard) = quantizer.lock() {
+            *guard = ScrollQuantizer::default();
+        }
+    }
 }
 
 pub(in crate::inject) fn post_scroll(delta: ScrollDelta) {
@@ -200,7 +212,7 @@ pub(in crate::inject) fn post_phased_scroll(delta: ScrollDelta, phase: SmoothScr
 ///
 /// Phaseless is the default for smoothed wheel output: continuous events with
 /// zeroed gesture/momentum phases scroll everywhere a wheel does, while a
-/// Began/Changed/Ended stream declares a trackpad gesture — which switches
+/// Began/Changed/Ended stream declares a trackpad gesture - which switches
 /// AppKit/WebKit into gesture handling (rubber-band overscroll appears on
 /// wheel scrolls, and WebKit's gesture latching can starve sites that scroll
 /// from JS wheel handlers). A phase is stamped only where a gesture is the
@@ -284,7 +296,7 @@ fn wheel_ticks(x: f64, y: f64) -> QuantizedScroll {
 /// lines.
 ///
 /// `ticks` fills the integer line delta, which a device's wheel events always
-/// carry: Chromium reads it — not the fixed-point distance — as the event's
+/// carry: Chromium reads it - not the fixed-point distance - as the event's
 /// `wheel_ticks` (`WebMouseWheelEventBuilder::Build`), and Blink derives the
 /// legacy `wheelDelta` VS Code scrolls by from it, so a zero there leaves VS
 /// Code still. It is written before the fixed-point delta so the fractional
@@ -359,7 +371,7 @@ fn set_continuous_axis(
     let points = i64::from(points);
     // Write order is load-bearing: a scroll CGEvent keeps one canonical
     // distance, and writing the coarse integer *line* field makes it the
-    // canonical value — the point delta is then re-derived from it at 8
+    // canonical value - the point delta is then re-derived from it at 8
     // points per line, discarding pixel precision (measured on macOS 15.7:
     // frames under 10 points arrived as zero and the rest quantized to
     // 8-point steps). Writing the point delta last keeps it authoritative.
@@ -536,7 +548,7 @@ mod tests {
         assert_eq!(ZoomGesture::with_modifiers(M::empty()), None);
     }
 
-    /// A zoom is the scroll event retyped: its deltas — which Zoom reads —
+    /// A zoom is the scroll event retyped: its deltas - which Zoom reads -
     /// and the synthetic tag survive the stamp, and a scroll stays a scroll.
     /// Core Graphics converts a 16.16 field to a double only for a scroll's
     /// type, so the zoom's fixed-point distance is checked as stored.

@@ -188,7 +188,7 @@ ThumbwheelScrollDown = \"HorizontalScrollLeft\"
 fn migration_gesture_map_wins_over_legacy_single_gesture_button_entry() {
     // The data-loss guard: when a legacy single button_bindings[GestureButton]
     // entry coexists with a gesture_bindings map (reachable via hand-edited
-    // or very old configs), the gesture map must survive — not be shadowed by
+    // or very old configs), the gesture map must survive - not be shadowed by
     // the single entry. Mirrors the pre-v2 "gesture entries win" rule.
     let v1 = "\
 schema_version = 1
@@ -219,8 +219,8 @@ Down = \"Paste\"
 fn migration_drops_vestigial_lone_gesture_button_single() {
     // A v1 file with only `button_bindings[GestureButton]` and no
     // `gesture_bindings` (the pre-gesture-picker shape). That entry never
-    // dispatched in v1 — the gesture button's plain press routes through the
-    // gesture `Click` slot, not the per-button map — so migrating it to a
+    // dispatched in v1 - the gesture button's plain press routes through the
+    // gesture `Click` slot, not the per-button map - so migrating it to a
     // `Binding::Single` would leave an unreachable entry the GUI hides and the
     // runtime ignores. It must be dropped, not shadow the gesture path.
     let v1 = "\
@@ -275,7 +275,7 @@ MiddleClick = { Up = \"MissionControl\", Click = \"MiddleClick\" }
         Some(&Binding::Single(Action::Paste)),
         "the dormant map demotes to its Click choice"
     );
-    // The legacy field is gone on save — the binding shape is the whole truth.
+    // The legacy field is gone on save - the binding shape is the whole truth.
     let body = toml::to_string_pretty(&cfg).expect("serialize");
     assert!(!body.contains("gesture_owner"), "got: {body}");
 }
@@ -470,7 +470,7 @@ fn migrating_two_direct_routes_of_one_device_folds_instead_of_dropping_one() {
     // An MX Master 3S reached over USB *and* over Bluetooth-direct has two v4
     // entries whose keys both rename to `unit:6be9d300`. Inserting would let
     // whichever came later in `BTreeMap` order silently delete the other's
-    // bindings, DPI and lighting — the one case where phase A of the
+    // bindings, DPI and lighting - the one case where phase A of the
     // migration is neither mechanical nor lossless.
     let source = r#"
 schema_version = 4
@@ -631,7 +631,7 @@ fn a_v4_file_with_no_direct_entries_is_untouched() {
 
 #[test]
 fn migrating_v4_drops_the_transport_prefix_from_serial_keyed_direct_keys() {
-    // The identity fragment is not always `unit:<hex>` — a device that
+    // The identity fragment is not always `unit:<hex>` - a device that
     // reports a serial keys as `serial:<s>` instead, and the brief names
     // both halves of the mapping equally.
     let source = r#"
@@ -660,7 +660,7 @@ invert_scroll = true
 #[test]
 fn migrating_leaves_a_direct_key_with_no_physical_identity_untouched() {
     // An all-zero unit id is not a physical identity (see
-    // `PhysicalDeviceKey::parse`), so this key must not be rewritten — doing
+    // `PhysicalDeviceKey::parse`), so this key must not be rewritten - doing
     // so would collide every never-identified direct device onto one
     // `unit:00000000` entry.
     let source = "schema_version = 4\n\n[devices.\"direct:046d:c08d:unit:00000000\"]\ninvert_scroll = true\n";
@@ -674,4 +674,42 @@ fn migrating_leaves_a_direct_key_with_no_physical_identity_untouched() {
         "a non-physical identity is left keyed exactly as it was loaded"
     );
     assert!(!config.devices.contains_key("unit:00000000"));
+}
+
+#[test]
+fn migrating_v11_upgrades_device_smooth_wheel_true_to_always_policy() {
+    use crate::config::{SmoothWheelMode, SmoothWheelPolicy};
+
+    let v11 = "\
+schema_version = 11
+
+[devices.\"unit:11111111\"]
+smooth_wheel = true
+
+[devices.\"unit:22222222\"]
+smooth_wheel = false
+dpi = 1600
+";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    fs::write(&path, v11).expect("write v11 config");
+
+    let cfg = Config::load_from_path(&path).expect("load v11");
+    assert_eq!(cfg.schema_version, SCHEMA_VERSION);
+    assert!(!cfg.devices["unit:11111111"].smooth_wheel);
+    assert_eq!(
+        cfg.devices["unit:11111111"].smooth_wheel_policy,
+        Some(SmoothWheelPolicy {
+            mode: SmoothWheelMode::Always,
+            ..SmoothWheelPolicy::default()
+        })
+    );
+    assert!(cfg.smooth_wheel("unit:11111111"));
+    assert_eq!(cfg.devices["unit:22222222"].smooth_wheel_policy, None);
+    assert!(!cfg.smooth_wheel("unit:22222222"));
+
+    let saved = toml::to_string_pretty(&cfg).expect("serialize migrated config");
+    assert!(saved.contains("[devices.\"unit:11111111\".smooth_wheel_policy]"), "{saved}");
+    assert!(saved.contains("mode = \"always\""), "{saved}");
+    assert!(!saved.contains("smooth_wheel = true"), "{saved}");
 }

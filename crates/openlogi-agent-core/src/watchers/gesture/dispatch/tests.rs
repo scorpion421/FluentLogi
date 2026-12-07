@@ -187,3 +187,143 @@ fn shift_layer_stays_on_until_every_shift_button_is_released() {
     assert!(held.release(&session, ButtonId::Forward));
     assert!(!held.active(&session));
 }
+
+#[test]
+fn main_wheel_notch_accumulator_collects_whole_notches_and_resets_on_reversal() {
+    let mut acc = MainWheelNotchAccumulator::default();
+    let res = per_notch(8);
+
+    // Sub-notch increments accumulate until crossing +/-8.
+    assert_eq!(acc.accumulate(3, res), 0);
+    assert_eq!(acc.accumulate(3, res), 0);
+    assert_eq!(acc.accumulate(3, res), 1);
+    assert_eq!(acc.remainder, 1);
+    assert_eq!(acc.accumulate(7, res), 1);
+    assert_eq!(acc.remainder, 0);
+
+    // Multi-notch fast spin emits multiple whole notches and keeps remainder.
+    assert_eq!(acc.accumulate(21, res), 2);
+    assert_eq!(acc.remainder, 5);
+
+    // Reversing direction immediately discards the +5 remainder so the first
+    // full -8 detent fires without slack.
+    assert_eq!(acc.accumulate(-8, res), -1);
+    assert_eq!(acc.remainder, 0);
+
+    // Partial negative remainder (-6) resets immediately on positive reversal (+3).
+    assert_eq!(acc.accumulate(-6, res), 0);
+    assert_eq!(acc.remainder, -6);
+    assert_eq!(acc.accumulate(3, res), 0);
+    assert_eq!(acc.remainder, 3);
+    assert_eq!(acc.accumulate(5, res), 1);
+    assert_eq!(acc.remainder, 0);
+
+    // Zero delta leaves state untouched; changing multiplier resets stale remainder.
+    assert_eq!(acc.accumulate(4, res), 0);
+    assert_eq!(acc.accumulate(0, res), 0);
+    assert_eq!(acc.remainder, 4);
+    assert_eq!(acc.accumulate(1, per_notch(1)), 1);
+    assert_eq!(acc.remainder, 0);
+}
+
+#[tokio::test]
+async fn standard_verdict_emits_discrete_whole_notches_bypassing_scroll_engine() {
+    use std::sync::{Arc, Mutex};
+
+    use crate::hardware::DeviceAccess;
+    use crate::receiver_access::ReceiverAccess;
+    use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
+    use openlogi_core::app::SmoothVerdict;
+    use openlogi_core::config::VerticalScrollSensitivity;
+    use openlogi_hid::CaptureChannelSlot;
+
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let (ring, _ring_rx) = tokio::sync::mpsc::unbounded_channel();
+    let device_access = DeviceAccess {
+        channel: CaptureChannelSlot::default(),
+        registry: openlogi_hid::ChannelRegistry::default(),
+        receiver_access: ReceiverAccess::default(),
+        device_io,
+        transport_turns: crate::hardware::TransportTurns::default(),
+    };
+    let mut actions =
+        crate::runtime::ActionRuntime::new(Arc::default(), Arc::default(), device_access, ring)
+            .unwrap();
+    let mut scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
+        false,
+        VerticalScrollSensitivity::default(),
+    )))
+    .unwrap();
+
+    let emitted = Arc::new(Mutex::new(Vec::new()));
+    let emitted_sink = Arc::clone(&emitted);
+    let flushed = Arc::new(Mutex::new(Vec::new()));
+    let outputs = GestureOutputs::new(actions.dispatcher(), scroll.input(), Arc::default())
+        .with_standard_wheel_probes(
+            Arc::new(move |delta| emitted_sink.lock().unwrap().push(delta)),
+            flushed,
+        );
+    let mut dispatcher = InputDispatcher::new(outputs);
+
+    let mut plan = crate::capture_plan::plan_for_device(
+        &openlogi_core::config::Config::default(),
+        crate::capture_plan::PlanDevice {
+            physical_key: openlogi_core::device_order::PhysicalDeviceKey::parse(
+                "receiver:cafe:slot:1",
+            )
+            .expect("physical key"),
+            config_key: "mouse-a",
+            route: openlogi_hid::DeviceRoute::Bolt {
+                receiver_uid: "cafe".into(),
+                slot: 1,
+            },
+            layout: None,
+        },
+        None,
+        0,
+        true,
+    )
+    .dispatch;
+    plan.smooth_wheel_verdict = SmoothVerdict::Standard120;
+    plan.invert_wheel = false;
+
+    let session = HidppSessionId::with_epoch("mouse-a", 1);
+    let res = per_notch(8);
+    let expected_sign = if openlogi_inject::natural_scrolling() {
+        -1.0
+    } else {
+        1.0
+    };
+
+    dispatcher.dispatch(&session, &plan, CapturedInput::MainWheel { delta: 4, per_notch: res });
+    assert!(emitted.lock().unwrap().is_empty());
+
+    dispatcher.dispatch(&session, &plan, CapturedInput::MainWheel { delta: 4, per_notch: res });
+    assert_eq!(
+        *emitted.lock().unwrap(),
+        vec![ScrollDelta::wheel_ticks(0.0, expected_sign)]
+    );
+
+    // Fast 2-notch downward spin after partial +5 upward remainder resets remainder
+    // immediately and emits two discrete -1.0 * expected_sign ticks.
+    emitted.lock().unwrap().clear();
+    dispatcher.dispatch(&session, &plan, CapturedInput::MainWheel { delta: 5, per_notch: res });
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::MainWheel {
+            delta: -18,
+            per_notch: res,
+        },
+    );
+    assert_eq!(
+        *emitted.lock().unwrap(),
+        vec![
+            ScrollDelta::wheel_ticks(0.0, -expected_sign),
+            ScrollDelta::wheel_ticks(0.0, -expected_sign),
+        ]
+    );
+
+    scroll.shutdown();
+    actions.shutdown();
+}

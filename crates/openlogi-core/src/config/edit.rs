@@ -2,8 +2,8 @@
 //! app.
 //!
 //! The settings app keeps one [`ConfigFile`] for as long as it runs. Every
-//! other writer — `openlogi api --save`, Flow pairing, and the agent's own
-//! device settings — reads the file, changes it, and saves it here: only
+//! other writer - `openlogi api --save`, Flow pairing, and the agent's own
+//! device settings - reads the file, changes it, and saves it here: only
 //! while the file is still at the revision it read, so another writer's edit
 //! is never overwritten, and only after waiting out a save another writer
 //! is in the middle of.
@@ -14,7 +14,9 @@ use std::time::Duration;
 
 use thiserror::Error;
 
-use super::{Config, ConfigError, ConfigFile, ConfigRevision, DisableKey, SmartShift};
+use super::{
+    Config, ConfigError, ConfigFile, ConfigRevision, DisableKey, SmartShift, SmoothWheelPolicy,
+};
 use crate::device_order::{DeviceIdentity, DeviceStableId};
 use crate::hid::{DisableKeysMask, Dpi, LightCommand, ReportRate};
 
@@ -75,7 +77,7 @@ impl ConfigEdit {
 }
 
 /// One saved setting of one device, for [`DeviceEdit::set`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceSetting {
     /// [`DeviceConfig::dpi`](super::DeviceConfig::dpi).
     Dpi(Dpi),
@@ -99,6 +101,9 @@ pub enum DeviceSetting {
     /// with no saved settings keeps none: the agent applies nothing to it when
     /// it reconnects, so the light holds the command on its own.
     Light(LightCommand),
+    /// Per-application smooth-wheel policy:
+    /// [`DeviceConfig::smooth_wheel_policy`](super::DeviceConfig::smooth_wheel_policy).
+    SmoothWheelPolicy(Option<SmoothWheelPolicy>),
 }
 
 /// Why a device setting cannot be saved.
@@ -133,7 +138,7 @@ pub struct DeviceEdit {
 
 impl DeviceEdit {
     /// Read the config at `path` for a change to the device reached as
-    /// `stable`, whose probe read `identity` — `None` while it is offline.
+    /// `stable`, whose probe read `identity` - `None` while it is offline.
     /// The settings go where the agent reads them for that device
     /// ([`Config::resolve_device_key`]).
     pub fn load(
@@ -161,6 +166,18 @@ impl DeviceEdit {
         })
     }
 
+    /// The resolved configuration key for the target device.
+    #[must_use]
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// Read-only view of the loaded configuration including staged edits.
+    #[must_use]
+    pub fn config(&self) -> &Config {
+        self.edit.config()
+    }
+
     /// Change `setting`. A device-wide DPI or SmartShift that the device's
     /// current link overrides is refused, since the override would replace
     /// it at the next reconnect, and so is a SmartShift threshold no config
@@ -172,7 +189,7 @@ impl DeviceEdit {
             .get(&self.key)
             .and_then(|device| device.links.get(&self.link))
             .map(|link| &link.overrides);
-        let overridden = match setting {
+        let overridden = match &setting {
             DeviceSetting::Dpi(_) => overrides.is_some_and(|overrides| overrides.dpi.is_some()),
             DeviceSetting::SmartShift(_) => {
                 overrides.is_some_and(|overrides| overrides.smartshift.is_some())
@@ -182,7 +199,8 @@ impl DeviceEdit {
             | DeviceSetting::KeepOsLayout(_)
             | DeviceSetting::ReportRate(_)
             | DeviceSetting::DisabledKeys(_)
-            | DeviceSetting::Light(_) => false,
+            | DeviceSetting::Light(_)
+            | DeviceSetting::SmoothWheelPolicy(_) => false,
         };
         if overridden {
             return Err(DeviceEditError::LinkOverride);
@@ -208,6 +226,9 @@ impl DeviceEdit {
                     light.apply(command);
                     config.set_light(key, light);
                 }
+            }
+            DeviceSetting::SmoothWheelPolicy(policy) => {
+                config.set_smooth_wheel_policy(key, policy);
             }
         }
         Ok(())

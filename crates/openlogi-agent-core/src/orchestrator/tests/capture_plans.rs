@@ -195,7 +195,7 @@ fn published_plans_divert_the_main_wheel_only_while_the_hook_runs() {
         Some(openlogi_hid::session::gesture::MainWheelDivert {
             resolution: None,
             inverted: None,
-            high_resolution: false,
+            high_resolution: true,
         })
     );
     orch.set_os_mouse_hook_available(false);
@@ -206,8 +206,8 @@ fn published_plans_divert_the_main_wheel_only_while_the_hook_runs() {
 #[test]
 fn app_switch_republishes_capture_plans() {
     // HID++ dispatch reads `plan.dispatch.bindings` at event time, so a
-    // foreground-app change must republish the capture plans — their
-    // binding maps and divert sets are per-app effective — or every
+    // foreground-app change must republish the capture plans - their
+    // binding maps and divert sets are per-app effective - or every
     // diverted button keeps firing the previous app's actions.
     let mut config = Config::default();
     config.app_settings.mouse_profile_target = openlogi_core::config::MouseProfileTarget::Focused;
@@ -750,7 +750,7 @@ fn a_control_the_keyboard_session_owns_leaves_the_keyboard_capture_plan() {
 }
 
 /// Without a competing key binding, a hand-edited `Back` on a keyboard keeps
-/// its whole family in the mouse plan — the release is per owned control,
+/// its whole family in the mouse plan - the release is per owned control,
 /// not a blanket ban on keyboards.
 #[test]
 fn a_back_binding_alone_keeps_its_whole_family_on_a_keyboard() {
@@ -960,5 +960,146 @@ fn two_mouse_hidpp_plans_are_device_scoped_while_hook_fallback_is_selected_devic
     assert!(
         hook_maps.gestures.contains_key(&ButtonId::Forward),
         "the passive Windows fallback is one selected-device map, not a per-source map"
+    );
+}
+
+#[test]
+fn pointer_context_evaluates_selective_smooth_scrolling_without_rearming_capture() {
+    use std::sync::atomic::Ordering;
+
+    use openlogi_core::app::SmoothVerdict;
+    use openlogi_core::config::SmoothWheelPolicy;
+    use openlogi_hook::{PointerContext, PointerTarget};
+
+    let mut device_policy = SmoothWheelPolicy::selective_with_defaults();
+    device_policy.disabled_apps.push("vivaldi.exe".to_owned());
+
+    let mut config = Config::default();
+    config.app_settings.smooth_scroll_policy = Some(SmoothWheelPolicy::selective_with_defaults());
+    config.set_smooth_wheel_policy("a", Some(device_policy));
+
+    let mut mouse = dev("a", 1, true);
+    mouse.capabilities = Some(Capabilities {
+        hires_wheel: true,
+        ..Capabilities::default()
+    });
+    let mut orch = orchestrator(config);
+    orch.devices = vec![mouse];
+    orch.set_os_mouse_hook_available(true);
+    orch.rebuild();
+
+    let window = |id: u64, app: &str| PointerContext {
+        app: Some(ForegroundApp::unnamed(app.to_owned())),
+        target: PointerTarget::Window {
+            process_id: 100,
+            window_id: id,
+        },
+    };
+    let current_verdict_and_target = |orch: &Orchestrator| {
+        let published = orch.shared.capture_plans.borrow();
+        let plan = published.plans().first().expect("mouse plan");
+        (plan.dispatch.smooth_wheel_verdict, plan.target.clone())
+    };
+
+    orch.set_current_app(Some(ForegroundApp::unnamed(
+        r"C:\Games\Quake\quake.exe".into(),
+    )));
+    orch.set_pointer_context(window(
+        1,
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    ));
+    let (verdict_chrome, target_chrome) = current_verdict_and_target(&orch);
+    assert_eq!(verdict_chrome, SmoothVerdict::SmoothHiDpi);
+    assert!(target_chrome.spec.divert_main_wheel.is_some());
+    assert!(orch.shared.scroll_preferences.smooth_scroll_enabled());
+    assert!(
+        !orch
+            .published_scroll_hook_passthrough
+            .load(Ordering::Relaxed)
+    );
+
+    orch.set_pointer_context(window(2, r"C:\Games\Quake\quake.exe"));
+    let (verdict_game, target_game) = current_verdict_and_target(&orch);
+    assert_eq!(verdict_game, SmoothVerdict::Standard120);
+    assert_eq!(
+        target_game, target_chrome,
+        "crossing windows must never cycle 0x2121 firmware diversion"
+    );
+    assert!(!orch.shared.scroll_preferences.smooth_scroll_enabled());
+    assert!(
+        orch.published_scroll_hook_passthrough
+            .load(Ordering::Relaxed)
+    );
+
+    orch.set_pointer_context(window(3, r"C:\Apps\Vivaldi\Application\vivaldi.exe"));
+    assert_eq!(
+        current_verdict_and_target(&orch).0,
+        SmoothVerdict::Standard120
+    );
+    assert!(orch.shared.scroll_preferences.smooth_scroll_enabled());
+    assert!(
+        !orch
+            .published_scroll_hook_passthrough
+            .load(Ordering::Relaxed)
+    );
+}
+
+#[test]
+fn focused_profile_target_and_sensitivity_govern_smooth_scroll_publication() {
+    use std::sync::atomic::Ordering;
+
+    use openlogi_core::app::SmoothVerdict;
+    use openlogi_core::config::{MouseProfileTarget, SmoothWheelMode, SmoothWheelPolicy};
+    use openlogi_hook::{PointerContext, PointerTarget};
+
+    let mut config = Config::default();
+    config.app_settings.smooth_scroll_policy = Some(SmoothWheelPolicy::selective_with_defaults());
+    config.set_smooth_wheel_policy("a", Some(SmoothWheelPolicy::selective_with_defaults()));
+
+    let mut mouse = dev("a", 1, true);
+    mouse.capabilities = Some(Capabilities {
+        hires_wheel: true,
+        ..Capabilities::default()
+    });
+    let mut orch = orchestrator(config.clone());
+    orch.devices = vec![mouse];
+    orch.set_os_mouse_hook_available(true);
+    orch.rebuild();
+
+    orch.set_current_app(Some(ForegroundApp::unnamed("chrome.exe".into())));
+    orch.set_pointer_context(PointerContext {
+        app: None,
+        target: PointerTarget::Desktop,
+    });
+    assert_eq!(
+        orch.shared.capture_plans.borrow().plans()[0]
+            .dispatch
+            .smooth_wheel_verdict,
+        SmoothVerdict::Standard120
+    );
+
+    config.app_settings.mouse_profile_target = MouseProfileTarget::Focused;
+    orch.reload_config(config.clone());
+    assert_eq!(
+        orch.shared.capture_plans.borrow().plans()[0]
+            .dispatch
+            .smooth_wheel_verdict,
+        SmoothVerdict::SmoothHiDpi
+    );
+    assert!(orch.shared.scroll_preferences.smooth_scroll_enabled());
+
+    config.app_settings.smooth_scroll_policy = Some(SmoothWheelPolicy {
+        mode: SmoothWheelMode::Off,
+        ..SmoothWheelPolicy::default()
+    });
+    config.app_settings.vertical_scroll_sensitivity =
+        VerticalScrollSensitivity::try_new(7).expect("valid sensitivity");
+    orch.reload_config(config);
+    assert!(!orch.shared.scroll_preferences.smooth_scroll_enabled());
+    assert!(
+        !orch
+            .published_scroll_hook_passthrough
+            .load(Ordering::Relaxed),
+        "non-default vertical scroll sensitivity requires hook interception"
     );
 }

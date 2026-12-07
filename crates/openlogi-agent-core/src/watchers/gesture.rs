@@ -2,8 +2,8 @@
 //!
 //! Runs [`openlogi_hid::run_capture_session`] concurrently for every device in
 //! the shared capture-plan list (not just the GUI's selection), restarts a
-//! session when its device's plan — route, diverted controls, thumb-wheel
-//! arming — changes, and dispatches each captured input against the binding
+//! session when its device's plan - route, diverted controls, thumb-wheel
+//! arming - changes, and dispatches each captured input against the binding
 //! maps of the device it arrived on:
 //!
 //! - a gesture swipe through the gesture binding map,
@@ -11,12 +11,12 @@
 //! - thumb-wheel rotation through the
 //!   [`ThumbwheelScrollUp`](openlogi_core::binding::ButtonId::ThumbwheelScrollUp) /
 //!   [`ThumbwheelScrollDown`](openlogi_core::binding::ButtonId::ThumbwheelScrollDown)
-//!   bindings — either re-synthesised as continuous, sensitivity-scaled scroll
+//!   bindings - either re-synthesised as continuous, sensitivity-scaled scroll
 //!   or accumulated into a custom action,
 //!
 //! all via the common [`crate::runtime::ActionDispatcher`].
 //!
-//! Unlike the CGEventTap hook, this needs no macOS Accessibility permission —
+//! Unlike the CGEventTap hook, this needs no macOS Accessibility permission -
 //! the events arrive over HID++, and the bound action is synthesised the same
 //! way regardless.
 
@@ -25,6 +25,7 @@ mod dispatch;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use openlogi_core::app::SmoothVerdict;
 use openlogi_core::binding::ButtonId;
 use openlogi_core::config::MomentumParams;
 use openlogi_core::device_order::PhysicalDeviceKey;
@@ -53,12 +54,19 @@ use crate::runtime::hook::SharedHookMaps;
 use crate::runtime::scroll::ScrollInputHandle;
 use crate::runtime::{ActionDispatcher, HidppSessionId};
 
+#[cfg(test)]
+type StandardNotchSink = Arc<dyn Fn(ScrollDelta) + Send + Sync>;
+
 /// Output capabilities shared by every HID++ gesture capture session.
 #[derive(Clone)]
 pub struct GestureOutputs {
     actions: ActionDispatcher,
     scroll: ScrollInputHandle,
     hook_maps: SharedHookMaps,
+    #[cfg(test)]
+    standard_notch_sink: Option<StandardNotchSink>,
+    #[cfg(test)]
+    flushed_sessions: Option<Arc<std::sync::Mutex<Vec<HidppSessionId>>>>,
 }
 
 impl GestureOutputs {
@@ -73,12 +81,59 @@ impl GestureOutputs {
             actions,
             scroll,
             hook_maps,
+            #[cfg(test)]
+            standard_notch_sink: None,
+            #[cfg(test)]
+            flushed_sessions: None,
         }
+    }
+
+    #[cfg(test)]
+    fn with_standard_wheel_probes(
+        mut self,
+        standard_notch_sink: StandardNotchSink,
+        flushed_sessions: Arc<std::sync::Mutex<Vec<HidppSessionId>>>,
+    ) -> Self {
+        self.standard_notch_sink = Some(standard_notch_sink);
+        self.flushed_sessions = Some(flushed_sessions);
+        self
     }
 
     fn cancel_session(&self, session: &HidppSessionId) {
         self.actions.cancel_hidpp_session(session);
         self.scroll.cancel_hidpp_session(session);
+    }
+
+    /// Stop any in-flight smooth or momentum main-wheel animation for `session`
+    /// and discard retained fractional quantizer residue when entering a
+    /// `Standard120` target window.
+    fn flush_main_wheel_to_standard(&self, session: &HidppSessionId) {
+        #[cfg(test)]
+        if let Some(flushed) = &self.flushed_sessions
+            && let Ok(mut guard) = flushed.lock()
+        {
+            guard.push(session.clone());
+        }
+        self.scroll.cancel_hidpp_main_wheel(session);
+        openlogi_inject::reset_scroll_quantizer();
+    }
+
+    /// Synthesise one discrete `+/-120` `WHEEL_DELTA` whole notch directly,
+    /// bypassing `ScrollEngine`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::unused_self,
+            reason = "unit tests intercept standard wheel notches through a per-instance sink"
+        )
+    )]
+    fn post_standard_wheel_notch(&self, delta: ScrollDelta) {
+        #[cfg(test)]
+        if let Some(sink) = &self.standard_notch_sink {
+            sink(delta);
+            return;
+        }
+        openlogi_inject::post_scroll(delta);
     }
 
     fn post_scroll(&self, session: &HidppSessionId, delta: ScrollDelta) {
@@ -304,6 +359,7 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
         thumbwheel_sensitivity,
         invert_wheel,
         momentum,
+        smooth_wheel_verdict: _,
         pointer: _,
         shift_bindings,
     } = a;
@@ -325,10 +381,19 @@ fn reconcile_session(
     // A swipe that switches desktops moves the pointer onto another window,
     // republishing an otherwise identical plan. Keep the hold so the same
     // press can chain further swipes (#1634).
+    let prev_verdict = session.dispatch().smooth_wheel_verdict;
     let pointer_only = wanted.is_some_and(|(_, plan)| same_bindings(session.dispatch(), plan));
     if session.reconcile_with(wanted, stop_for_target_change) == ReconcileAction::DispatchChanged {
+        let next_verdict = session.dispatch().smooth_wheel_verdict;
         if !pointer_only {
             dispatcher.cancel_session(session.id());
+        }
+        if prev_verdict == SmoothVerdict::SmoothHiDpi
+            && next_verdict == SmoothVerdict::Standard120
+        {
+            dispatcher.flush_main_wheel_to_standard(session.id());
+        } else if prev_verdict != next_verdict {
+            dispatcher.reset_main_wheel_notches(session.id());
         }
         let config_key = session.dispatch().config_key.clone();
         session.rekey(&config_key);
@@ -594,7 +659,7 @@ impl GestureManagerState {
                     debug!(
                         key = key.as_str(),
                         epoch = event.session.epoch(),
-                        "input from a stale capture session — ignored"
+                        "input from a stale capture session - ignored"
                     );
                 }
                 false

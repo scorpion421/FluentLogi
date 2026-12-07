@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use openlogi_core::app::SmoothVerdict;
 use openlogi_core::binding::{
     Action, Binding, ButtonId, GamingLayout, GestureDirection, default_binding,
 };
@@ -71,8 +72,8 @@ pub struct DispatchPlan {
     /// app-wide default).
     pub thumbwheel_sensitivity: ThumbwheelSensitivity,
     /// Whether this device's wheel scrolls inverted, so the scrolling the
-    /// agent posts for it — a wheel-hold button's horizontal scroll, and the
-    /// diverted smooth wheel, whose native invert bit has no effect — follows
+    /// agent posts for it - a wheel-hold button's horizontal scroll, and the
+    /// diverted smooth wheel, whose native invert bit has no effect - follows
     /// it as Logi Options+ does. Read from the
     /// inversion source the main wheel uses on the device's current link,
     /// which [`plan_for_device`] cannot see: the orchestrator fills it in,
@@ -82,6 +83,9 @@ pub struct DispatchPlan {
     /// or the app-wide default), carried with each report of its diverted
     /// main wheel.
     pub momentum: MomentumScrolling,
+    /// Per-target smooth-wheel verdict resolved for this device and the active
+    /// mouse-context application.
+    pub smooth_wheel_verdict: SmoothVerdict,
     /// Pointer context used to select these mouse bindings; absent for the
     /// explicitly focused policy and keyboard input.
     pub(crate) pointer: Option<PointerSelection>,
@@ -332,7 +336,7 @@ pub fn plan_for_device(
     // macOS uses it exclusively, while Windows keeps the hook as fallback.
     let oshook = oshook_gestures_for(config, Some(config_key), app);
     let side_gesture_bindings = hidpp_side_gesture_maps_for(config, config_key, app);
-    // One direction map per HID++ source in gesture mode — several may
+    // One direction map per HID++ source in gesture mode - several may
     // gesture at once, each armed with its own raw-XY divert (the capture
     // target below derives the CIDs to divert from this map's keys).
     let gesture_bindings = hidpp_gesture_maps_for(config, Some(config_key), app);
@@ -367,7 +371,7 @@ pub fn plan_for_device(
             Vec::new()
         };
     // The HID++ gesture sources never reach the OS hook, so a non-default
-    // single binding on one is deliverable only via a plain HID++ divert — but
+    // single binding on one is deliverable only via a plain HID++ divert - but
     // only while the source is NOT in gesture mode (the raw-XY gesture divert
     // owns a gesturing source's CID).
     let plain_sources = GESTURE_SOURCE_BUTTONS
@@ -444,6 +448,7 @@ pub fn plan_for_device(
             thumbwheel_sensitivity,
             invert_wheel: false,
             momentum: config.momentum_scrolling(config_key),
+            smooth_wheel_verdict: config.smooth_wheel_policy(config_key).allows_smooth(app),
             pointer: None,
             shift_bindings: shift_bindings_for(config, config_key),
         },
@@ -730,7 +735,7 @@ mod tests {
     #[test]
     fn bound_wheel_tilt_is_diverted_but_an_untouched_one_stays_native() {
         // The main wheel's tilt scrolls horizontally in firmware, so the
-        // default binding must leave it native — diverting an untouched tilt
+        // default binding must leave it native - diverting an untouched tilt
         // would silently kill horizontal scrolling. Binding one side to a real
         // action is what arms its `0x1b04` divert.
         let mut cfg = Config::default();
@@ -1016,7 +1021,7 @@ mod tests {
 
     #[test]
     fn haptic_panel_default_is_diverted_for_actions_ring() {
-        // Default binding is ShowActionsRing — the panel has no native OS path
+        // Default binding is ShowActionsRing - the panel has no native OS path
         // and must be HID++-diverted so the ring can open.
         let plan = plan_for_device(&Config::default(), "2b042", route(), None, 0, true);
 
@@ -1031,7 +1036,7 @@ mod tests {
 
     #[test]
     fn explicit_none_haptic_panel_stays_native() {
-        // Action::None means leave firmware haptics alone — do not divert.
+        // Action::None means leave firmware haptics alone - do not divert.
         let mut cfg = Config::default();
         cfg.set_binding(
             "2b042",
@@ -1066,7 +1071,7 @@ mod tests {
         let plan = plan_for_device(&cfg, "2b042", route(), None, 0, true);
         assert!(
             plan.dispatch.gesture_bindings.is_empty(),
-            "gestures are off — no raw-XY gesture divert"
+            "gestures are off - no raw-XY gesture divert"
         );
         assert!(
             plan.target
@@ -1080,7 +1085,7 @@ mod tests {
     #[test]
     fn gesture_mode_button_is_never_plain_diverted() {
         // While the gesture button is in gesture mode, the raw-XY gesture
-        // divert owns CID 0x00c3 — a plain divert on top would strip raw-XY.
+        // divert owns CID 0x00c3 - a plain divert on top would strip raw-XY.
         // (Its default Click projects to a non-default single action, so only
         // the gesture-mode rule keeps it out of the plain list.)
         let mut cfg = Config::default();

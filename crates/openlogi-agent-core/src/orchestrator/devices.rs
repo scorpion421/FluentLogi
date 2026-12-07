@@ -37,8 +37,8 @@ pub(super) fn configured_wheel_mode(
     // leave the firmware invert bit clear: it would reverse the same signal
     // macOS turns into Accessibility Zoom. The hook reverses scrolling instead
     // (`Orchestrator::publish_scroll_inversion`) and can leave a zooming wheel
-    // alone. Every other native wheel keeps firmware inversion — unselected
-    // mice, Windows, and macOS without Accessibility — so direction does not
+    // alone. Every other native wheel keeps firmware inversion - unselected
+    // mice, Windows, and macOS without Accessibility - so direction does not
     // depend on which device is selected.
     let inverted = dev
         .capabilities
@@ -82,9 +82,11 @@ pub(super) fn main_wheel_divert(
     Some(MainWheelDivert {
         resolution,
         inverted,
-        // Momentum scrolling measures the wheel's speed: fractions of a notch
-        // make its glide smooth and let a finger stop show sooner.
-        high_resolution: config.momentum_scrolling(&dev.config_key).enabled,
+        // Always request high-resolution sub-notch increments while diverted so
+        // selective smooth scrolling receives fractional reports even when
+        // momentum glide is disabled, while non-smooth target apps accumulate
+        // discrete 120-delta notches on the host.
+        high_resolution: true,
     })
 }
 
@@ -108,7 +110,7 @@ fn wheel_settings(
     Some((resolution, inverted))
 }
 
-/// Whether the scrolling the agent posts for `dev`'s main wheel is reversed —
+/// Whether the scrolling the agent posts for `dev`'s main wheel is reversed -
 /// a wheel-hold button's horizontal scroll and the diverted smooth wheel: the
 /// inversion its native wheel gets. A wheel with the native `0x2121`
 /// invert bit is written the value effective on the link `dev` is reached
@@ -148,7 +150,7 @@ pub(super) fn configured_force_sensing(config: &Config, dev: &AgentDevice) -> Op
 
 /// The press-force writes a config reload owes: each online, enabled device
 /// whose saved force differs from `previous`'s, with the force to write. A
-/// removed force writes nothing — the device keeps the force it has — and a
+/// removed force writes nothing - the device keeps the force it has - and a
 /// disabled device is left alone, as pointer speed leaves it.
 pub(super) fn changed_force_sensing(
     previous: &Config,
@@ -214,7 +216,7 @@ pub(super) fn assignments_changed(previous: &Config, config: &Config, key: &str)
 /// `config` is read, never written: [`Config::resolve_device_key`] needs it to
 /// answer where a device's settings actually live, which depends on what the
 /// persisted `links` index and the existing entries say. The agent never
-/// adopts a route — that is the GUI's job — so this call cannot change the
+/// adopts a route - that is the GUI's job - so this call cannot change the
 /// answer for the next tick.
 pub(super) fn build_devices(
     config: &Config,
@@ -235,7 +237,7 @@ pub(super) fn build_devices(
                 model.unit_id,
             );
             // An offline probe reports an all-zero unit id, which is not a
-            // physical identity — offer it only while the device is online,
+            // physical identity - offer it only while the device is online,
             // exactly as the GUI does, or every sleeping device would resolve
             // to the same non-key.
             let identity =
@@ -717,9 +719,9 @@ pub(super) fn carry_lifecycle_budgets(
 
 /// Indices into `next` of devices whose volatile settings need re-applying:
 /// a device whose stable identity is newly present (a first sighting, or a
-/// replug that re-enumerated under a new identity — e.g. a Bolt device that
+/// replug that re-enumerated under a new identity - e.g. a Bolt device that
 /// moved slots), or an offline→online transition (a reconnect after device
-/// sleep); plus — after a system wake — every online device. Devices are
+/// sleep); plus - after a system wake - every online device. Devices are
 /// matched across ticks by [`same_device_lifecycle`]. Offline devices are never targeted
 /// (the write would just time out); they re-apply on their own transition.
 pub(super) fn reapply_targets(
@@ -810,8 +812,8 @@ pub(super) fn newly_kept_os_layouts<'a>(
 
 /// How many explicit confirmation passes a first-sighted or wake-targeted
 /// device keeps re-applying its volatile settings after the initial write. A
-/// cold restart leaves a Bolt/Unifying mouse slow to enumerate — and a system
-/// wake can enumerate a receiver whose mouse link is still re-establishing —
+/// cold restart leaves a Bolt/Unifying mouse slow to enumerate - and a system
+/// wake can enumerate a receiver whose mouse link is still re-establishing -
 /// so the first write (and a single confirm) can both time out against a
 /// still-booting device. Four confirmations are requested at two-second
 /// intervals; only a delayed confirmation consumes an attempt.
@@ -819,7 +821,7 @@ pub(super) const VOLATILE_REAPPLY_CONFIRM_RETRIES: u8 = 4;
 
 /// The shorter confirmation budget for a link re-establishment (a device nap
 /// ending in an offline→online transition or a `0x1d4b` reconnect broadcast).
-/// The device was already booted, so it needs no boot-race ladder — but its
+/// The device was already booted, so it needs no boot-race ladder - but its
 /// single re-apply races the link still stabilizing, and drowsy firmware can
 /// ACK a write yet drop it, leaving the wrong sensor DPI live until the *next*
 /// nap. One confirming pass closes that hole without per-nap churn.
@@ -854,7 +856,7 @@ pub(super) fn plan_reapply(
                 RECONNECT_REAPPLY_CONFIRM_RETRIES
             };
             // A new trigger can land mid-run (a reconnect while the boot
-            // confirmations are still draining) — keep the larger of the
+            // confirmations are still draining) - keep the larger of the
             // fresh budget and what this pass would have drained to.
             let carried = if new_identity {
                 0

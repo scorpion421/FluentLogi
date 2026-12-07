@@ -3,7 +3,7 @@
 //!
 //! [`execute`] is the single entry point: it dispatches to the per-platform
 //! synthesiser (`macos::execute` / `linux::execute` / `windows::execute`), each
-//! of which translates an [`Action`] into the native event(s) — CGEvent/NSEvent
+//! of which translates an [`Action`] into the native event(s) - CGEvent/NSEvent
 //! on macOS, uinput/D-Bus on Linux, SendInput on Windows.
 
 use std::cell::RefCell;
@@ -58,7 +58,7 @@ enum HeldKey {
     Command,
     /// The platform logo key: Linux `KEY_LEFTMETA` or the Windows key. On macOS
     /// the logo key *is* Command, so `Super` chords own `HeldKey::Command`
-    /// there — one physical key, one owner — exactly as `Cmd` chords own
+    /// there - one physical key, one owner - exactly as `Cmd` chords own
     /// `HeldKey::Control` on Linux and Windows.
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     Super,
@@ -443,7 +443,7 @@ fn run_workflow(steps: &[WorkflowStep]) {
 /// Ctrl.
 ///
 /// On other platforms a warning is logged and the function returns
-/// immediately — the binary compiles clean on all targets.
+/// immediately - the binary compiles clean on all targets.
 ///
 /// # Manual verification
 ///
@@ -989,8 +989,8 @@ fn quantize_axis(residual: &mut f64, input: f64, units_per_input: f64) -> i32 {
     output
 }
 
-/// Whether the OS reverses the scrolling a mouse wheel produces — macOS's
-/// "Natural scrolling", on by default — read fresh on every call because the
+/// Whether the OS reverses the scrolling a mouse wheel produces - macOS's
+/// "Natural scrolling", on by default - read fresh on every call because the
 /// user can change it while the agent runs.
 ///
 /// The OS applies it to wheel events from a device, but not to the events
@@ -1009,6 +1009,26 @@ pub fn natural_scrolling() -> bool {
         _ => {
             false
         }
+    }
+}
+
+/// Discard any retained fractional scroll remainder in the platform quantizer.
+///
+/// Called when transitioning from smoothed fractional output back to discrete
+/// whole-notch wheel output so stale sub-detent residue cannot bias the next
+/// discrete tick.
+pub fn reset_scroll_quantizer() {
+    cfg_select! {
+        target_os = "macos" => {
+            macos::reset_scroll_quantizer();
+        }
+        target_os = "linux" => {
+            linux::reset_scroll_quantizer();
+        }
+        target_os = "windows" => {
+            windows::reset_scroll_quantizer();
+        }
+        _ => {}
     }
 }
 
@@ -1039,7 +1059,7 @@ pub fn post_scroll(delta: ScrollDelta) {
 
 /// Lifecycle phase of one synthetic smooth-scroll frame.
 ///
-/// Part of the runtime contract — the motion engine emits a balanced
+/// Part of the runtime contract - the motion engine emits a balanced
 /// lifecycle. Smoothed wheel output ([`post_smooth_scroll`]) does not forward
 /// it: macOS deliberately posts *phaseless* continuous events there (matching
 /// wheel semantics), because stamping `kCGScrollWheelEventScrollPhase`
@@ -1120,7 +1140,7 @@ pub fn action_device_path() -> Option<std::path::PathBuf> {
 /// [`execute`] synthesizes on macOS, so OpenLogi's own `CGEventTap` can
 /// recognize and skip its own injections. Without it, a gesture/button action
 /// that posts a mouse button (e.g. a remapped `MiddleClick`) would re-enter the
-/// hook — and for a gesture button, be misread as a fresh hold, looping. The
+/// hook - and for a gesture button, be misread as a fresh hold, looping. The
 /// value is arbitrary but distinctive ("OLGI"); real events carry `0` here.
 pub const SYNTHETIC_EVENT_USER_DATA: i64 = 0x4F4C_4749;
 

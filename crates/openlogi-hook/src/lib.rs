@@ -33,7 +33,7 @@ use thiserror::Error;
 
 pub use openlogi_core::app::ForegroundApp;
 pub use openlogi_core::binding::ButtonId;
-/// Which modifier keys were held when a key event fired — the same type a
+/// Which modifier keys were held when a key event fired - the same type a
 /// [`KeyTrigger`](openlogi_core::config::KeyTrigger) is written with, so an
 /// event's modifiers compare against a binding's without a conversion.
 pub use openlogi_core::config::KeyModifiers;
@@ -54,7 +54,7 @@ pub use probe::{DesktopPoint, DisplayBounds, PointerProbe, PointerState, WarpErr
 pub const LOGITECH_VENDOR_ID: u32 = openlogi_core::hid::LOGITECH_VENDOR_ID as u32;
 
 /// Cursor position in the operating system's global screen coordinate space,
-/// scaled so it lines up with GPUI's own logical (DIP) display bounds — the
+/// scaled so it lines up with GPUI's own logical (DIP) display bounds - the
 /// Windows backend divides physical `GetCursorPos` pixels by the cursor's
 /// monitor DPI scale to match; macOS `CGEvent` points and Linux root-window
 /// coordinates are already resolution-independent.
@@ -108,7 +108,7 @@ impl EventDevice {
 ///
 /// Software scroll inversion for devices whose firmware has no native
 /// `0x2121` invert bit (#694, #776). The flag is process-global and applies to
-/// every pointer this hook captures — the hook attributes events to a device,
+/// every pointer this hook captures - the hook attributes events to a device,
 /// but nothing maps an OS event source back to the config key the setting is
 /// stored under, so a second Logitech mouse would follow the first. Documented
 /// rather than silently per-device.
@@ -124,7 +124,7 @@ static INVERT_SCROLL: AtomicBool = AtomicBool::new(false);
 /// another.
 ///
 /// Windows is `false`, and not because `WH_MOUSE_LL` hands the callback a
-/// read-only event — that alone could be answered by suppressing and
+/// read-only event - that alone could be answered by suppressing and
 /// re-injecting, which is exact there. The blocker is attribution: the Windows
 /// hook cannot say which device a wheel event came from ([`MouseEvent::Scroll`]
 /// always carries `device: None`), so the inversion could not be confined to
@@ -146,6 +146,25 @@ pub fn set_scroll_inversion(inverted: bool) {
 #[must_use]
 pub fn scroll_inversion() -> bool {
     INVERT_SCROLL.load(Ordering::Relaxed)
+}
+
+/// Whether the low-level OS mouse hook passes scroll-wheel messages straight
+/// through before locking the callback slot.
+static SCROLL_HOOK_PASSTHROUGH: AtomicBool = AtomicBool::new(false);
+
+/// Enable or disable lock-free scroll pass-through in the OS mouse hook.
+///
+/// When `true`, Windows `WH_MOUSE_LL` forwards `WM_MOUSEWHEEL` and
+/// `WM_MOUSEHWHEEL` directly via `CallNextHookEx` after waking pointer-context
+/// activity tracking, skipping `CALLBACK.lock()`.
+pub fn set_scroll_hook_passthrough(passthrough: bool) {
+    SCROLL_HOOK_PASSTHROUGH.store(passthrough, Ordering::Relaxed);
+}
+
+/// Whether [`set_scroll_hook_passthrough`] is currently enabled.
+#[must_use]
+pub fn scroll_hook_passthrough() -> bool {
+    SCROLL_HOOK_PASSTHROUGH.load(Ordering::Relaxed)
 }
 
 /// Flip the vertical delta of a scroll [`MouseEvent`], leaving every other
@@ -338,21 +357,21 @@ pub enum EventDisposition {
 /// Where in the event stream a tap is inserted (macOS `CGEventTapLocation`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TapLocation {
-    /// `kCGHIDEventTap` — the lowest level, ahead of the window server. An
+    /// `kCGHIDEventTap` - the lowest level, ahead of the window server. An
     /// *active* tap here gates raw device input for the whole system, so a slow
     /// or wedged owner adds latency to every event. This is where OpenLogi (and
     /// Logi Options+) install.
     Hid,
-    /// `kCGSessionEventTap` — scoped to the current login session.
+    /// `kCGSessionEventTap` - scoped to the current login session.
     Session,
-    /// `kCGAnnotatedSessionEventTap` — session tap that also sees annotations.
+    /// `kCGAnnotatedSessionEventTap` - session tap that also sees annotations.
     AnnotatedSession,
     /// A location value newer than this enum knows about.
     Other(u32),
 }
 
 /// A live event tap installed somewhere in the system, as reported by
-/// [`Hook::list_event_taps`]. Read-only diagnostic snapshot — enumerating taps
+/// [`Hook::list_event_taps`]. Read-only diagnostic snapshot - enumerating taps
 /// needs no Accessibility grant and any process in the session sees them all.
 ///
 /// The per-tap latency figures `CGEventTapInformation` carries are deliberately
@@ -382,7 +401,7 @@ pub struct EventTapInfo {
 
 impl EventTapInfo {
     /// `true` when this tap sits *active* at the [`TapLocation::Hid`] level and
-    /// is enabled — the one configuration that inserts the owner into the path
+    /// is enabled - the one configuration that inserts the owner into the path
     /// of every event and can therefore add latency system-wide. Listen-only,
     /// disabled, or session-level taps cannot stall input this way.
     #[must_use]
@@ -391,7 +410,7 @@ impl EventTapInfo {
     }
 
     /// If this tap's owner is a known third-party input driver that competes
-    /// with OpenLogi for the mouse stream, return its product name — used to
+    /// with OpenLogi for the mouse stream, return its product name - used to
     /// warn the user about a likely pointer-lag cause.
     ///
     /// Matches on the owner executable name only; callers should combine it with
@@ -460,7 +479,7 @@ pub enum HookError {
 
 /// Everything one operating system has to provide for [`Hook`] to work.
 ///
-/// Exactly one backend is compiled in — see the `Backend` alias below — so this
+/// Exactly one backend is compiled in - see the `Backend` alias below - so this
 /// is a compile-time contract, not runtime polymorphism. It earns its place by
 /// keeping the crate's per-OS `cfg` down to that single site, and by making the
 /// platform surface a list the compiler checks instead of a naming convention.
@@ -533,7 +552,7 @@ impl HookBackend for Unsupported {
     }
 }
 
-// The backend this build talks to — the crate's one platform switch.
+// The backend this build talks to - the crate's one platform switch.
 cfg_select! {
     target_os = "macos" => { type Backend = macos::Backend; }
     target_os = "linux" => { type Backend = linux::Backend; }
@@ -564,7 +583,7 @@ impl Hook {
     ///
     /// The callback runs on a private background thread for every mouse
     /// button, scroll, or (macOS / Windows) keyboard event. It must return
-    /// [`EventDisposition`] quickly — blocking it stalls input delivery
+    /// [`EventDisposition`] quickly - blocking it stalls input delivery
     /// system-wide.
     ///
     /// On macOS, returns [`HookError::AccessibilityDenied`] when Accessibility
@@ -613,7 +632,7 @@ impl Hook {
     /// Accessibility trust flag: that flag keeps reporting `true` after the
     /// user deletes the app's row from System Settings, so it is paired with a
     /// throwaway event tap that only succeeds while the grant really stands.
-    /// Poll it for as long as a hook is installed — an active tap that outlives
+    /// Poll it for as long as a hook is installed - an active tap that outlives
     /// its permission wedges system input until reboot. On Linux and Windows
     /// this always returns `true`; those platforms enforce permissions at a
     /// lower layer (device-node ownership / group membership on Linux; the
@@ -638,7 +657,7 @@ impl Hook {
 
     /// Enumerate every event tap currently installed in this login session.
     ///
-    /// A read-only diagnostic snapshot for spotting input contention — e.g. a
+    /// A read-only diagnostic snapshot for spotting input contention - e.g. a
     /// competing app holding an *active* [`TapLocation::Hid`] tap (the classic
     /// "another driver is also intercepting the mouse" cause of pointer lag),
     /// or OpenLogi's own tap being unexpectedly disabled. Needs no Accessibility
@@ -659,7 +678,7 @@ impl Hook {
 /// name, falling back to the identifier.
 ///
 /// `None` when no app is frontmost, when reading fails, or on an unsupported
-/// platform — including a pure-Wayland session with no backend (see
+/// platform - including a pure-Wayland session with no backend (see
 /// `linux::detect_frontmost_source`). Costs one X11 round-trip on Linux and a
 /// handful of `objc_msgSend`s on macOS. Callers can use
 /// [`watch_frontmost_application_changes`] to drive reads from native platform
@@ -688,8 +707,8 @@ pub fn frontmost_safari_pid() -> Option<i32> {
 
 /// Whether macOS Secure Event Input is on in this login session.
 ///
-/// While it is, macOS delivers no key presses to any event tap — this crate's
-/// included — so [`HookEvent::Key`] stops arriving and key bindings do not
+/// While it is, macOS delivers no key presses to any event tap - this crate's
+/// included - so [`HookEvent::Key`] stops arriving and key bindings do not
 /// fire. Mouse events keep arriving. Always `false` off macOS, where no such
 /// mode exists.
 #[must_use]

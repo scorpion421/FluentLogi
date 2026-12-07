@@ -74,7 +74,7 @@ fn mouse_button_code(button: MouseButton) -> KeyCode {
 /// The Linux chord for each named [`Shortcut`].
 ///
 /// Parsed through [`KeyCombo`]'s existing, tested `FromStr` rather than
-/// hand-built keycode lists — the table stays a flat, auditable list of
+/// hand-built keycode lists - the table stays a flat, auditable list of
 /// chord strings instead of a second modifier-encoding call site.
 fn combo(shortcut: Shortcut) -> KeyCombo {
     let text = match shortcut {
@@ -107,7 +107,7 @@ pub(super) fn press_combo(combo: &KeyCombo) {
     let Some(key) = hid_usage_to_linux(combo.key().code()) else {
         tracing::warn!(
             usage = combo.key().code(),
-            "shortcut usage has no Linux mapping — press ignored"
+            "shortcut usage has no Linux mapping - press ignored"
         );
         return;
     };
@@ -158,7 +158,7 @@ fn dispatch_generic_linux_native(action: &Action, native: NativeAction) {
         // GNOME's overlay key toggles the Activities overview on a bare tap;
         // no other tested desktop binds Super alone the same way (KDE opens
         // KRunner), so the key only fires under GNOME. Activities shows every
-        // window across every app, not just the frontmost app's — that is
+        // window across every app, not just the frontmost app's - that is
         // MissionControl's contract, not AppExpose's, so AppExpose must not
         // share this arm without its own promised single-app scope.
         NativeAction::MissionControl => {
@@ -178,7 +178,7 @@ fn dispatch_generic_linux_native(action: &Action, native: NativeAction) {
             } else {
                 tracing::debug!(
                     action = action.label(),
-                    "no Linux equivalent — action skipped"
+                    "no Linux equivalent - action skipped"
                 );
             }
         }
@@ -251,11 +251,11 @@ fn dispatch_hyprland_native(action: &Action, native: NativeAction) {
 fn skip_unsupported_native(action: &Action) {
     tracing::debug!(
         action = action.label(),
-        "no Linux equivalent — action skipped"
+        "no Linux equivalent - action skipped"
     );
 }
 
-/// Hyprland compositor session. Gate is the instance signature only —
+/// Hyprland compositor session. Gate is the instance signature only -
 /// `XDG_CURRENT_DESKTOP` is logged for diagnostics and must not select the table.
 fn hyprland_session() -> bool {
     hyprland_session_from_signature(std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok().as_deref())
@@ -363,14 +363,14 @@ fn run_fixed_argv(helper: HelperSpec, fallback: ChordSpec) -> bool {
     let Some(path) = resolve_allowlisted(program) else {
         tracing::debug!(
             program,
-            "Hyprland helper not in an allowlisted directory — using chord fallback"
+            "Hyprland helper not in an allowlisted directory - using chord fallback"
         );
         return false;
     };
     if HELPER_IN_FLIGHT.swap(true, Ordering::AcqRel) {
         tracing::debug!(
             program,
-            "Hyprland helper already in flight — using chord fallback"
+            "Hyprland helper already in flight - using chord fallback"
         );
         return false;
     }
@@ -389,7 +389,7 @@ fn run_fixed_argv(helper: HelperSpec, fallback: ChordSpec) -> bool {
             tracing::warn!(
                 program = %path.display(),
                 %error,
-                "failed to spawn Hyprland helper — using chord fallback"
+                "failed to spawn Hyprland helper - using chord fallback"
             );
             false
         }
@@ -467,7 +467,7 @@ fn gnome_key_or_skip(action: &Action, mods: &[KeyCode], key: KeyCode) {
     } else {
         tracing::debug!(
             action = action.label(),
-            "no Linux equivalent — action skipped"
+            "no Linux equivalent - action skipped"
         );
     }
 }
@@ -477,7 +477,7 @@ fn is_gnome() -> bool {
 }
 
 /// The pure half of [`is_gnome`], taking the desktop string directly instead
-/// of reading it from the process environment — so tests can drive it
+/// of reading it from the process environment - so tests can drive it
 /// without `std::env::set_var`, which cannot be scoped to just this test:
 /// the process environment is process-wide, and a private test-only mutex
 /// only serializes callers that take it, not every other reader (including
@@ -518,7 +518,7 @@ pub(super) fn run_shell_command(cmd: &str) {
 /// Settle time after creating the uinput device, before its first emit.
 ///
 /// `/dev/uinput` creation is synchronous, but udev, libinput, and the display
-/// server noticing the new event node and opening it are not — and an evdev
+/// server noticing the new event node and opening it are not - and an evdev
 /// reader never sees events written before it opens the device. Emitting the
 /// very first action right after creation races that pickup and is silently
 /// dropped, with every later action working once the display server has
@@ -589,7 +589,7 @@ fn build() -> io::Result<VirtualDevice> {
     }
 
     // Only scroll axes: the device never emits cursor movement, so leaving
-    // out REL_X/REL_Y keeps libinput from classifying it as a pointer —
+    // out REL_X/REL_Y keeps libinput from classifying it as a pointer -
     // which can otherwise cause injected key/wheel events to be grabbed by
     // pointer-grabbing X11 clients or routed oddly by some Wayland compositors.
     let mut axes = AttributeSet::<RelativeAxisCode>::default();
@@ -619,7 +619,7 @@ fn emit(events: &[InputEvent]) {
         }
     } else {
         // Device creation failed at init; already logged once in LazyLock.
-        tracing::debug!("uinput action device unavailable — action skipped");
+        tracing::debug!("uinput action device unavailable - action skipped");
     }
 }
 
@@ -699,6 +699,14 @@ fn held_key_events(keys: &[KeyCode], phase: KeyPhase) -> Vec<InputEvent> {
 fn click(button: KeyCode) {
     emit(&[key_ev(button, 1), syn()]);
     emit(&[key_ev(button, 0), syn()]);
+}
+
+pub(super) fn reset_scroll_quantizer() {
+    let Ok(mut output) = SCROLL_OUTPUT.lock() else {
+        tracing::warn!("Linux scroll quantizer mutex poisoned");
+        return;
+    };
+    *output = ScrollOutput::default();
 }
 
 pub(super) fn post_scroll(delta: ScrollDelta) {
@@ -811,7 +819,7 @@ fn held_keycode(key: HeldKey) -> Option<KeyCode> {
             if key.is_none() {
                 tracing::warn!(
                     usage = usage.code(),
-                    "held shortcut usage has no Linux mapping — edge ignored"
+                    "held shortcut usage has no Linux mapping - edge ignored"
                 );
             }
             key
@@ -1003,7 +1011,7 @@ fn lock_screen() {
 ///
 /// Do not call logind `LockSession` here. A successful D-Bus reply only
 /// signals the session; Hyprland does not listen, so treating OK as locked
-/// skips the Omarchy helper and leaves the screen unlocked. Never Super+L —
+/// skips the Omarchy helper and leaves the screen unlocked. Never Super+L -
 /// that chord toggles workspace layout on Omarchy.
 fn lock_screen_hyprland() {
     let helper = hyprland_lock_helper();
@@ -1054,12 +1062,12 @@ fn desktop_switch_mods(desktop: Option<&str>) -> &'static [KeyCode] {
 }
 
 /// Suspend the system via logind's `Suspend()` on the system bus. The
-/// `false` argument declines the "interactive" polkit prompt — if the
+/// `false` argument declines the "interactive" polkit prompt - if the
 /// session isn't allowed to suspend, the call fails and is logged rather
 /// than popping an authentication dialog from a background agent.
 fn sleep_system() {
     let Some(conn) = SYSTEM_BUS.as_ref() else {
-        tracing::warn!("no system bus — Sleep skipped");
+        tracing::warn!("no system bus - Sleep skipped");
         return;
     };
     match conn.call_method(
@@ -1085,7 +1093,7 @@ fn kwin_bus() -> Option<&'static DbusConn> {
         return None;
     }
     SESSION_BUS.as_ref().or_else(|| {
-        tracing::warn!("KDE session but no D-Bus session bus — KWin action skipped");
+        tracing::warn!("KDE session but no D-Bus session bus - KWin action skipped");
         None
     })
 }
@@ -1096,7 +1104,7 @@ fn kwin_invoke_shortcut(action: &Action, effect: &str) {
     let Some(conn) = kwin_bus() else {
         tracing::debug!(
             action = action.label(),
-            "only implemented for KDE — action skipped"
+            "only implemented for KDE - action skipped"
         );
         return;
     };
@@ -1124,7 +1132,7 @@ fn kwin_toggle_show_desktop(action: &Action) {
     let Some(conn) = kwin_bus() else {
         tracing::debug!(
             action = action.label(),
-            "only implemented for KDE — action skipped"
+            "only implemented for KDE - action skipped"
         );
         return;
     };
@@ -1169,8 +1177,8 @@ fn kwin_toggle_show_desktop(action: &Action) {
 }
 
 /// Call a KWin virtual-desktop navigation method (`previousDesktop` /
-/// `nextDesktop`). Returns `None` when the action was not handled — off KDE,
-/// or when the D-Bus call failed — so the caller can fall back to a key combo.
+/// `nextDesktop`). Returns `None` when the action was not handled - off KDE,
+/// or when the D-Bus call failed - so the caller can fall back to a key combo.
 fn kwin_switch_desktop(method: &str) -> Option<()> {
     let conn = kwin_bus()?;
     match conn.call_method(
@@ -1358,13 +1366,13 @@ fn try_mpris_command(bus: &impl MprisBus, command: &str, deadline: Duration) -> 
     let Some(player) = pick_player(&players) else {
         tracing::debug!(
             players = players.len(),
-            "no MPRIS player clearly in use — {command} via XF86 key fallback"
+            "no MPRIS player clearly in use - {command} via XF86 key fallback"
         );
         return None;
     };
     match bus.send(player, command) {
         Ok(()) => tracing::debug!("MPRIS {command} via {player}"),
-        // Player was identified — suppress XF86 fallback to avoid
+        // Player was identified - suppress XF86 fallback to avoid
         // double-toggling if the player also handles multimedia keys.
         Err(e) => tracing::warn!("MPRIS {command} on {player} failed: {e}"),
     }
@@ -1582,7 +1590,7 @@ fn launch_entry_with(entry: &Path, find: impl Fn(&str) -> Option<PathBuf>) -> bo
 /// Whether `path` is a regular file with any execute bit set.
 ///
 /// A mode check, not an effective-permission one: a file executable only by
-/// another user still answers `true` here. That is deliberate — this decides
+/// another user still answers `true` here. That is deliberate - this decides
 /// *classification*, and the exec itself is the authority on whether the
 /// program can actually run, so [`launch_program`] falls back to the opener
 /// when the spawn is refused.
@@ -1619,8 +1627,8 @@ enum Spawn {
     NotRunnable,
 }
 
-/// Spawn the first candidate the kernel will run, moving past any it refuses
-/// — the mode check behind [`is_executable`] cannot tell a file executable
+/// Spawn the first candidate the kernel will run, moving past any it refuses:
+/// the mode check behind [`is_executable`] cannot tell a file executable
 /// only by another user, or a script whose interpreter is missing, from one
 /// this user can run, so an earlier `PATH` match must not shadow a runnable
 /// later one.
@@ -1646,7 +1654,7 @@ fn spawn_first(candidates: impl IntoIterator<Item = PathBuf>) -> Spawn {
                     "the configured application is not executable by this user"
                 );
             }
-            // Any other refusal means the mode bit was misleading — a data
+            // Any other refusal means the mode bit was misleading - a data
             // file with the bit set, a script with no interpreter, a path
             // that vanished. If no later candidate starts, those are the
             // desktop opener's business after all.
@@ -1666,7 +1674,7 @@ fn spawn_first(candidates: impl IntoIterator<Item = PathBuf>) -> Spawn {
 /// Run an "Open application" target as a program when that is what it is,
 /// reporting whether it was handled here.
 ///
-/// `xdg-open` — what `opener` calls on Linux — *opens* a file: handed
+/// `xdg-open` - what `opener` calls on Linux - *opens* a file: handed
 /// `/usr/bin/nautilus` it looks for something claiming
 /// `application/x-executable` and, finding nothing, does nothing at all
 /// (#775). A path to an executable, or a bare command name on `PATH`, has to
@@ -1680,9 +1688,9 @@ fn spawn_first(candidates: impl IntoIterator<Item = PathBuf>) -> Spawn {
 /// value; only the wait is detached, because a long-lived GUI app would
 /// otherwise linger as a zombie for the agent's whole lifetime.
 ///
-/// `Command::spawn` reports a failed `exec` — the target is not executable by
+/// `Command::spawn` reports a failed `exec` - the target is not executable by
 /// this user, is not a valid binary, or vanished between the check and the
-/// call — rather than succeeding and failing later, so a refused spawn is
+/// call - rather than succeeding and failing later, so a refused spawn is
 /// reported as unhandled here and the caller falls through to the opener.
 /// Without that, a file whose execute bit belongs to another user classified
 /// as a program, failed to start, and activating the slot did nothing at all.
@@ -2024,7 +2032,7 @@ mod tests {
     }
 
     /// A file whose execute bit belongs to someone else classifies as a
-    /// program but cannot be run here — and the desktop opener cannot run it
+    /// program but cannot be run here - and the desktop opener cannot run it
     /// either, so falling through to it would only repeat the failure with a
     /// binary in a text editor as the best case. Report it handled instead.
     #[test]
@@ -2240,8 +2248,8 @@ mod tests {
         assert_eq!(find_entry_in(&dirs, "konsole"), None);
     }
 
-    /// A desktop entry is handed to the first launcher installed — `gio
-    /// launch`, else `kioclient exec` — and with none the caller is told to
+    /// A desktop entry is handed to the first launcher installed - `gio
+    /// launch`, else `kioclient exec` - and with none the caller is told to
     /// fall back to the opener.
     #[test]
     fn a_desktop_entry_goes_to_the_first_installed_launcher() {
@@ -2544,7 +2552,7 @@ printf '%s %s %s' "${0##*/}" "$1" "$2" > "${0%/*}/ran"
             capture_region_mods(Some("kde")),
             vec![KeyCode::KEY_LEFTMETA, KeyCode::KEY_LEFTSHIFT]
         );
-        // GNOME-on-Ubuntu reports "ubuntu:gnome" — the compound string must
+        // GNOME-on-Ubuntu reports "ubuntu:gnome" - the compound string must
         // still resolve to the GNOME (no-op) branch, not fall through.
         assert_eq!(capture_region_mods(Some("ubuntu:gnome")), vec![]);
     }
