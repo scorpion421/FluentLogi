@@ -36,7 +36,7 @@ use super::theme::{
     SelectableStyle as _, Typography as _,
 };
 
-const TITLE: &str = "OpenLogi Component Gallery";
+const TITLE: &str = "FluentLogi Component Gallery";
 
 /// Run the isolated development gallery application.
 pub(crate) fn run() {
@@ -525,7 +525,7 @@ impl ComponentGallery {
                         "The value column keeps the width of the widest value, so dragging \
                          moves neither the number nor the label.",
                     )
-                    .hint(format!("1–100 · committed {}", self.row_committed)),
+                    .hint(format!("1-100 · committed {}", self.row_committed)),
                 )
                 .child(
                     SliderRow::new("Scrolling force", disabled_track(pal))
@@ -589,7 +589,7 @@ impl ComponentGallery {
         )
         .value_entry("gallery-row-entry", "Set value", |_, _, _| {})
         .description("The value opens an exact entry; Auto mutes it until the thumb moves.")
-        .hint(format!("0–255 · {}", if auto { "auto" } else { "manual" }))
+        .hint(format!("0-255 · {}", if auto { "auto" } else { "manual" }))
         .disabled(auto)
     }
 

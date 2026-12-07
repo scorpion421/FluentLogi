@@ -1,8 +1,8 @@
 //! First-run prompt asking whether to enable the opt-in update check.
 //!
 //! Update checks default to off (the README's "no telemetry, no auto-update
-//! poller" promise). This small window — shown once, gated by
-//! [`AppSettings::update_prompt_seen`](openlogi_core::config::AppSettings) —
+//! poller" promise). This small window - shown once, gated by
+//! [`AppSettings::update_prompt_seen`](openlogi_core::config::AppSettings) -
 //! is how a user opts in on first launch. Either choice marks the prompt seen
 //! so it never reappears; "Enable" also runs one check immediately.
 
@@ -54,7 +54,7 @@ impl AuxWindow for UpdateConsentView {
 pub fn open(cx: &mut App) {
     windows::open_or_focus(
         |reg| &mut reg.update_consent,
-        "OpenLogi",
+        "FluentLogi",
         Size::new(px(380.), px(320.)),
         |window, cx| UpdateConsentView::new(crate::platform::updater::manifest_host(), window, cx),
         cx,

@@ -1,6 +1,6 @@
 //! Brand constants shared across the workspace: the project's public URLs,
-//! the `openlogi://` deep-link command vocabulary, the three processes' bundle
-//! identifiers, and the app bundle's layout — where the helpers live and what
+//! the `fluentlogi://` deep-link command vocabulary, the three processes' bundle
+//! identifiers, and the app bundle's layout - where the helpers live and what
 //! they are called on disk.
 //!
 //! All of it lives here, in the platform-free core crate, so the agent (which
@@ -17,28 +17,28 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_perc
 
 use crate::device_order::PhysicalDeviceKey;
 
-/// The OpenLogi GitHub repository.
-pub const REPO_URL: &str = "https://github.com/AprilNEA/OpenLogi";
+/// The FluentLogi GitHub repository.
+pub const REPO_URL: &str = "https://github.com/scorpion421/FluentLogi";
 /// The README, used as the in-app "Help" link.
-pub const HELP_URL: &str = "https://github.com/AprilNEA/OpenLogi#readme";
+pub const HELP_URL: &str = "https://github.com/scorpion421/FluentLogi#readme";
 /// The "latest release" page.
-pub const RELEASES_URL: &str = "https://github.com/AprilNEA/OpenLogi/releases/latest";
+pub const RELEASES_URL: &str = "https://github.com/scorpion421/FluentLogi/releases/latest";
 
 /// The application identifier: the Wayland xdg-toplevel `app_id` (and X11
 /// `WM_CLASS`) the GUI advertises, the root of the macOS bundle-id family
-/// (`org.openlogi.agent`, `org.openlogi.openlogi-dev`), and the value the Linux
+/// (`dev.fluentlogi.agent`, `dev.fluentlogi.app-dev`), and the value the Linux
 /// `.desktop` file pins as `StartupWMClass`. Defined once here so the window the
 /// compositor sees, the launcher that groups it, and the frontmost backend that
-/// self-identifies OpenLogi can never disagree. The `.desktop` file carries its
-/// own literal copy (it can't reference Rust) — keep the two in sync.
-pub const APP_ID: &str = "org.openlogi.openlogi";
+/// self-identifies FluentLogi can never disagree. The `.desktop` file carries its
+/// own literal copy (it can't reference Rust) - keep the two in sync.
+pub const APP_ID: &str = "dev.fluentlogi.app";
 
-/// The always-on agent's bundle identifier — the process that owns the hook and
+/// The always-on agent's bundle identifier - the process that owns the hook and
 /// holds the Accessibility grant, shipped as a nested login item.
-pub const AGENT_ID: &str = "org.openlogi.agent";
+pub const AGENT_ID: &str = "dev.fluentlogi.agent";
 
 /// The Actions Ring overlay's bundle identifier, the second nested login item.
-pub const OVERLAY_ID: &str = "org.openlogi.overlay";
+pub const OVERLAY_ID: &str = "dev.fluentlogi.overlay";
 
 /// The agent's macOS launchd service label: the `Label` in the app bundle's
 /// embedded `Contents/Library/LaunchAgents/<label>.plist`, what `SMAppService`
@@ -46,14 +46,14 @@ pub const OVERLAY_ID: &str = "org.openlogi.overlay";
 /// bundles use [`dev_id`] of this, so a dev registration can never collide
 /// with the shipped one.
 ///
-/// A launchd label is a *namespace key*, not a TCC identity — deliberately not
+/// A launchd label is a *namespace key*, not a TCC identity - deliberately not
 /// [`AGENT_ID`], although the two look related: `org.openlogi.agent` is the
 /// frozen label of the legacy hand-written `~/Library/LaunchAgents` plist
 /// (see `openlogi-agent/src/autostart/macos.rs`), and reusing a legacy label
 /// would make the migration's "is this job ours or the old file's?" question
 /// unanswerable. Once shipped, this value is frozen the same way: renaming it
 /// orphans the registration users already approved in Login Items.
-pub const AGENT_SERVICE_LABEL: &str = "org.openlogi.agent.service";
+pub const AGENT_SERVICE_LABEL: &str = "dev.fluentlogi.agent.service";
 
 /// What a dev build appends to every identifier above, so a local build can
 /// never claim a shipped TCC grant and System Settings shows which of the two
@@ -73,16 +73,16 @@ pub fn dev_id(id: &str) -> String {
 
 /// The app's display name: the outer bundle's `CFBundleName` and
 /// `CFBundleDisplayName`, and the root the helpers' names are formed from.
-pub const APP_NAME: &str = "OpenLogi";
+pub const APP_NAME: &str = "FluentLogi";
 
 /// The GUI's executable, as cargo builds it and as the macOS bundle and the
 /// Linux packages ship it. The helpers' executables are [`Helper::executable`].
-pub const GUI_EXECUTABLE: &str = "openlogi-desktop";
+pub const GUI_EXECUTABLE: &str = "fluentlogi-desktop";
 
-/// The CLI's executable — the command users type, so it never changes. The
+/// The CLI's executable - the command users type, so it never changes. The
 /// Windows installer ships the GUI under the same name in another case
-/// (`OpenLogi.exe`), which the case-insensitive match below covers.
-pub const CLI_EXECUTABLE: &str = "openlogi";
+/// (`FluentLogi.exe`), which the case-insensitive match below covers.
+pub const CLI_EXECUTABLE: &str = "fluentlogi";
 
 /// `name`'s dev-channel counterpart, the way [`dev_id`] is for identifiers:
 /// what System Settings shows for a local build's bundle, and the directory a
@@ -103,7 +103,7 @@ pub const LAUNCH_AGENTS_DIR: &str = "Contents/Library/LaunchAgents";
 ///
 /// Each helper's directory is named exactly like its display name, because
 /// macOS privacy panes fall back to a bundle's filename whenever its metadata
-/// is stale — a spelling that differs from the display name, or a dev helper
+/// is stale - a spelling that differs from the display name, or a dev helper
 /// named like the shipped one, renders as a row nobody can trust. Packaging
 /// writes these names and both the app and the agent look the helpers up by
 /// them at runtime, so they are defined once here.
@@ -126,12 +126,12 @@ impl Helper {
         }
     }
 
-    /// The shipped display name — and so the shipped bundle directory's name.
+    /// The shipped display name - and so the shipped bundle directory's name.
     #[must_use]
     pub const fn display_name(self) -> &'static str {
         match self {
-            Self::Agent => "OpenLogi Agent",
-            Self::Overlay => "OpenLogi Overlay",
+            Self::Agent => "FluentLogi Agent",
+            Self::Overlay => "FluentLogi Overlay",
         }
     }
 
@@ -140,8 +140,8 @@ impl Helper {
     #[must_use]
     pub const fn executable(self) -> &'static str {
         match self {
-            Self::Agent => "openlogi-agent",
-            Self::Overlay => "openlogi-overlay",
+            Self::Agent => "fluentlogi-agent",
+            Self::Overlay => "fluentlogi-overlay",
         }
     }
 
@@ -169,8 +169,8 @@ impl Helper {
     /// not quietly stop old installs from being found.
     const fn legacy_bundle_name(self) -> &'static str {
         match self {
-            Self::Agent => "OpenLogiAgent",
-            Self::Overlay => "OpenLogiOverlay",
+            Self::Agent => "FluentLogiAgent",
+            Self::Overlay => "FluentLogiOverlay",
         }
     }
 
@@ -189,8 +189,8 @@ impl Helper {
     }
 }
 
-/// The `.app` root of a packaged helper binary — `…/Foo.app/Contents/MacOS/foo`
-/// gives `…/Foo.app` — and `None` for a bare binary such as a cargo build
+/// The `.app` root of a packaged helper binary - `…/Foo.app/Contents/MacOS/foo`
+/// gives `…/Foo.app` - and `None` for a bare binary such as a cargo build
 /// output.
 #[must_use]
 pub fn helper_bundle_root(executable: &Path) -> Option<&Path> {
@@ -198,11 +198,11 @@ pub fn helper_bundle_root(executable: &Path) -> Option<&Path> {
     (bundle.extension()? == "app").then_some(bundle)
 }
 
-/// Whether `id` names a dev build — the inverse of [`dev_id`].
+/// Whether `id` names a dev build - the inverse of [`dev_id`].
 ///
 /// The profile split keys off this: a dev bundle gets its own config directory
 /// and IPC socket, so a false negative points a dev build at the user's real
-/// config. That asymmetry is why the legacy `.dev` spelling is still accepted —
+/// config. That asymmetry is why the legacy `.dev` spelling is still accepted -
 /// a local bundle built before the rename must not silently claim production
 /// state just because nobody rebuilt it.
 #[must_use]
@@ -210,18 +210,19 @@ pub fn is_dev_id(id: &str) -> bool {
     strip_dev_suffix(id) != id
 }
 
-/// Whether `id` — a foreground-application identifier, as
-/// [`ForegroundApp::id`](crate::app::ForegroundApp::id) defines one — names one
-/// of OpenLogi's own three processes.
+/// Whether `id` - a foreground-application identifier, as
+/// [`ForegroundApp::id`](crate::app::ForegroundApp::id) defines one - names one
+/// of FluentLogi's own three processes.
 ///
 /// The frontmost-app reader sees the GUI whenever its window is in front, so
-/// without this OpenLogi would offer itself as a target for a per-app profile.
+/// without this FluentLogi would offer itself as a target for a per-app profile.
 /// Both identifier shapes are recognised: the bundle-id family above (macOS
 /// bundle ids, and the `WM_CLASS` / `app_id` the GUI advertises on Linux), dev
-/// builds included; and the Windows executable path, matched on its file name
-/// — the installed names from `packaging/windows/OpenLogi.wxs` (which carries
-/// its own literal copy, since it can't reference Rust — keep the two in sync)
-/// plus the cargo artifact name a dev build's GUI runs under.
+/// builds included; bare executable names; and the Windows executable path,
+/// matched on its file name - the installed names from
+/// `packaging/windows/FluentLogi.wxs` (which carries its own literal copy,
+/// since it can't reference Rust - keep the two in sync) plus the cargo
+/// artifact name a dev build's GUI runs under.
 #[must_use]
 pub fn is_openlogi_foreground_id(id: &str) -> bool {
     const WINDOWS_SUFFIX: &str = ".exe";
@@ -236,6 +237,7 @@ pub fn is_openlogi_foreground_id(id: &str) -> bool {
     [APP_ID, AGENT_ID, OVERLAY_ID]
         .iter()
         .any(|own| base.eq_ignore_ascii_case(own))
+        || executables.iter().any(|exe| id.eq_ignore_ascii_case(exe))
         || id
             .rsplit(['\\', '/'])
             .next()
@@ -296,16 +298,16 @@ pub enum DeeplinkCommand {
     /// Open the Add Device window.
     AddDevice,
     /// Open the per-application profile the selected device runs this
-    /// application under — a [`ForegroundApp::id`], never empty.
+    /// application under - a [`ForegroundApp::id`], never empty.
     ///
     /// [`ForegroundApp::id`]: crate::app::ForegroundApp::id
     OpenAppProfile(String),
     /// Open the Flow window.
     OpenFlow,
     /// Open a camera's page on its device information, which leaves the
-    /// camera off — by the camera's settings key (`camera:…`), never empty.
+    /// camera off - by the camera's settings key (`camera:…`), never empty.
     OpenCamera(String),
-    /// Open a camera's live preview, which turns the camera on — by the
+    /// Open a camera's live preview, which turns the camera on - by the
     /// camera's settings key (`camera:…`), never empty.
     PreviewCamera(String),
 }
@@ -342,8 +344,8 @@ const ARGUMENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b':');
 
 impl DeeplinkCommand {
-    /// The URL scheme OpenLogi registers with LaunchServices.
-    pub const SCHEME: &str = "openlogi";
+    /// The URL scheme FluentLogi registers with LaunchServices.
+    pub const SCHEME: &str = "fluentlogi";
 
     /// The command's wire name, which is its URL's host component, and the
     /// argument that follows as the URL's one path segment.
@@ -469,28 +471,28 @@ mod tests {
     fn a_targeted_command_carries_its_argument_as_one_escaped_path_segment() {
         assert_eq!(
             device("unit:4f4c4401").to_url(),
-            "openlogi://open-device/unit:4f4c4401"
+            "fluentlogi://open-device/unit:4f4c4401"
         );
         assert_eq!(
             app(r"c:\apps\my app.exe").to_url(),
-            "openlogi://open-app-profile/c:%5Capps%5Cmy%20app.exe"
+            "fluentlogi://open-app-profile/c:%5Capps%5Cmy%20app.exe"
         );
-        assert_eq!(DeeplinkCommand::AddDevice.to_url(), "openlogi://add-device");
-        assert_eq!(DeeplinkCommand::OpenFlow.to_url(), "openlogi://open-flow");
+        assert_eq!(DeeplinkCommand::AddDevice.to_url(), "fluentlogi://add-device");
+        assert_eq!(DeeplinkCommand::OpenFlow.to_url(), "fluentlogi://open-flow");
     }
 
     #[test]
     fn parse_url_ignores_trailing_path_and_query() {
         assert_eq!(
-            DeeplinkCommand::parse_url("openlogi://show/"),
+            DeeplinkCommand::parse_url("fluentlogi://show/"),
             Some(DeeplinkCommand::Show)
         );
         assert_eq!(
-            DeeplinkCommand::parse_url("openlogi://open-settings?from=tray"),
+            DeeplinkCommand::parse_url("fluentlogi://open-settings?from=tray"),
             Some(DeeplinkCommand::OpenSettings)
         );
         assert_eq!(
-            DeeplinkCommand::parse_url("openlogi://open-device/unit:4f4c4401/?from=tray#x"),
+            DeeplinkCommand::parse_url("fluentlogi://open-device/unit:4f4c4401/?from=tray#x"),
             Some(device("unit:4f4c4401"))
         );
     }
@@ -498,8 +500,9 @@ mod tests {
     #[test]
     fn parse_url_rejects_foreign_scheme_and_unknown_command() {
         assert_eq!(DeeplinkCommand::parse_url("https://example.com/show"), None);
-        assert_eq!(DeeplinkCommand::parse_url("openlogi://bogus"), None);
-        assert_eq!(DeeplinkCommand::parse_url("openlogi://"), None);
+        assert_eq!(DeeplinkCommand::parse_url("openlogi://show"), None);
+        assert_eq!(DeeplinkCommand::parse_url("fluentlogi://bogus"), None);
+        assert_eq!(DeeplinkCommand::parse_url("fluentlogi://"), None);
     }
 
     #[test]
@@ -509,7 +512,7 @@ mod tests {
             .expect("a slot key is a physical key");
         assert_eq!(DeviceLink::new(slot), None);
         assert_eq!(
-            DeeplinkCommand::parse_url("openlogi://open-device/receiver:ol-bolt-uid-0001:slot:1"),
+            DeeplinkCommand::parse_url("fluentlogi://open-device/receiver:ol-bolt-uid-0001:slot:1"),
             None
         );
     }
@@ -517,21 +520,21 @@ mod tests {
     #[test]
     fn a_targeted_command_without_a_valid_argument_is_rejected() {
         for url in [
-            "openlogi://open-device",
-            "openlogi://open-device/",
+            "fluentlogi://open-device",
+            "fluentlogi://open-device/",
             // Not a key that names one physical device.
-            "openlogi://open-device/wpid:b034",
-            "openlogi://open-device/unit:00000000",
+            "fluentlogi://open-device/wpid:b034",
+            "fluentlogi://open-device/unit:00000000",
             // An unescaped `/` splits the argument; a guess at either half
             // could open the wrong device or application.
-            "openlogi://open-device/serial:ab/cd",
-            "openlogi://open-app-profile",
-            "openlogi://open-app-profile/?app=com.apple.Safari",
-            "openlogi://open-app-profile//Applications/Zed.app",
+            "fluentlogi://open-device/serial:ab/cd",
+            "fluentlogi://open-app-profile",
+            "fluentlogi://open-app-profile/?app=com.apple.Safari",
+            "fluentlogi://open-app-profile//Applications/Zed.app",
             // Not UTF-8 once unescaped.
-            "openlogi://open-app-profile/%FF",
-            "openlogi://open-camera",
-            "openlogi://preview-camera/",
+            "fluentlogi://open-app-profile/%FF",
+            "fluentlogi://open-camera",
+            "fluentlogi://preview-camera/",
         ] {
             assert_eq!(DeeplinkCommand::parse_url(url), None, "{url}");
         }
@@ -549,42 +552,42 @@ mod tests {
     fn helper_bundles_are_named_after_their_display_names() {
         assert_eq!(
             Helper::Agent.bundle_dir(),
-            "Contents/Library/LoginItems/OpenLogi Agent.app"
+            "Contents/Library/LoginItems/FluentLogi Agent.app"
         );
         assert_eq!(
             Helper::Overlay.dev_bundle_dir(),
-            "Contents/Library/LoginItems/OpenLogi Overlay Dev.app"
+            "Contents/Library/LoginItems/FluentLogi Overlay Dev.app"
         );
         // Bundles built before the helpers took their display names are
         // still found, after the current layouts.
         assert_eq!(
             Helper::Agent.executable_candidates()[2],
-            "Contents/Library/LoginItems/OpenLogiAgent.app/Contents/MacOS/openlogi-agent"
+            "Contents/Library/LoginItems/FluentLogiAgent.app/Contents/MacOS/fluentlogi-agent"
         );
     }
 
     #[test]
     fn a_helper_bundle_root_is_three_levels_above_its_executable() {
         let packaged = Path::new(
-            "/Applications/OpenLogi.app/Contents/Library/LoginItems/OpenLogi Agent.app/Contents/MacOS/openlogi-agent",
+            "/Applications/FluentLogi.app/Contents/Library/LoginItems/FluentLogi Agent.app/Contents/MacOS/fluentlogi-agent",
         );
         assert_eq!(
             helper_bundle_root(packaged),
             Some(Path::new(
-                "/Applications/OpenLogi.app/Contents/Library/LoginItems/OpenLogi Agent.app"
+                "/Applications/FluentLogi.app/Contents/Library/LoginItems/FluentLogi Agent.app"
             ))
         );
         let dev = Path::new(
-            "/Users/me/OpenLogi/target/dev/OpenLogi.app/Contents/Library/LoginItems/OpenLogi Agent Dev.app/Contents/MacOS/openlogi-agent",
+            "/Users/me/FluentLogi/target/dev/FluentLogi.app/Contents/Library/LoginItems/FluentLogi Agent Dev.app/Contents/MacOS/fluentlogi-agent",
         );
         assert_eq!(
             helper_bundle_root(dev),
             Some(Path::new(
-                "/Users/me/OpenLogi/target/dev/OpenLogi.app/Contents/Library/LoginItems/OpenLogi Agent Dev.app"
+                "/Users/me/FluentLogi/target/dev/FluentLogi.app/Contents/Library/LoginItems/FluentLogi Agent Dev.app"
             ))
         );
         assert_eq!(
-            helper_bundle_root(Path::new("target/debug/openlogi-agent")),
+            helper_bundle_root(Path::new("target/debug/fluentlogi-agent")),
             None
         );
     }
@@ -593,8 +596,8 @@ mod tests {
     fn the_legacy_dotted_suffix_still_reads_as_dev() {
         // A stale `target/dev` bundle from before the rename must not fall
         // through to the production config directory and IPC socket.
-        assert!(is_dev_id("org.openlogi.agent.dev"));
-        assert!(is_dev_id("org.openlogi.openlogi.dev"));
+        assert!(is_dev_id("dev.fluentlogi.agent.dev"));
+        assert!(is_dev_id("dev.fluentlogi.app.dev"));
     }
 
     #[test]
@@ -606,8 +609,8 @@ mod tests {
 
     #[test]
     fn matching_ignores_case_but_not_position() {
-        assert!(is_dev_id("org.openlogi.agent-DEV"));
-        assert!(!is_dev_id("org.openlogi.dev-agent"));
+        assert!(is_dev_id("dev.fluentlogi.agent-DEV"));
+        assert!(!is_dev_id("dev.fluentlogi.dev-agent"));
     }
 
     #[test]
@@ -616,23 +619,38 @@ mod tests {
             assert!(is_openlogi_foreground_id(id), "{id}");
             assert!(is_openlogi_foreground_id(&dev_id(id)), "dev {id}");
         }
+        for bare in [
+            "fluentlogi",
+            "fluentlogi-desktop",
+            "fluentlogi-agent",
+            "fluentlogi-overlay",
+            "FluentLogi.exe",
+        ] {
+            assert!(is_openlogi_foreground_id(bare), "{bare}");
+        }
         // Windows reports a lower-cased executable path; a dev build runs the
         // cargo artifact out of `target/`.
         assert!(is_openlogi_foreground_id(
-            r"c:\program files\openlogi\openlogi.exe"
+            r"c:\program files\fluentlogi\FluentLogi.exe"
         ));
         assert!(is_openlogi_foreground_id(
-            r"c:\program files\openlogi\openlogi-agent.exe"
+            r"c:\program files\fluentlogi\fluentlogi.exe"
         ));
         assert!(is_openlogi_foreground_id(
-            r"c:\src\openlogi\target\debug\openlogi-desktop.exe"
+            r"c:\program files\fluentlogi\fluentlogi-agent.exe"
+        ));
+        assert!(is_openlogi_foreground_id(
+            r"c:\program files\fluentlogi\fluentlogi-overlay.exe"
+        ));
+        assert!(is_openlogi_foreground_id(
+            r"c:\src\fluentlogi\target\debug\fluentlogi-desktop.exe"
         ));
     }
 
     #[test]
     fn a_foreign_app_that_merely_starts_the_same_way_is_not_ours() {
-        assert!(!is_openlogi_foreground_id("org.openlogi.openlogi.helper"));
-        assert!(!is_openlogi_foreground_id(r"c:\apps\openlogic.exe"));
+        assert!(!is_openlogi_foreground_id("dev.fluentlogi.app.helper"));
+        assert!(!is_openlogi_foreground_id(r"c:\apps\fluentlogic.exe"));
         assert!(!is_openlogi_foreground_id("com.apple.Safari"));
         assert!(!is_openlogi_foreground_id(""));
     }

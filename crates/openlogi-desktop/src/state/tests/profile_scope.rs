@@ -439,7 +439,7 @@ fn the_profile_shown_is_the_apps_even_while_this_window_has_focus() {
         );
     });
     let _ = state.set_foreground(ForegroundApps {
-        current: Some(app(openlogi_core::brand::APP_ID, "OpenLogi")),
+        current: Some(app(openlogi_core::brand::APP_ID, "FluentLogi")),
         recent: vec![app("com.apple.Safari", "Safari")],
     });
 

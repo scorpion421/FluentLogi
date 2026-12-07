@@ -1,4 +1,4 @@
-//! An `openlogi://` link opens the page it names, on a cold launch as well as
+//! A `fluentlogi://` link opens the page it names, on a cold launch as well as
 //! in a running app, and never a device the link does not name.
 
 use gpui::{App, AppContext as _, TestAppContext};
@@ -22,11 +22,11 @@ const MOUSE: &str = "unit:4f4c4401";
 const KEYBOARD: &str = "unit:4f4c4402";
 
 fn link(url: &str) -> DeeplinkCommand {
-    DeeplinkCommand::parse_url(url).expect("a valid openlogi:// URL")
+    DeeplinkCommand::parse_url(url).expect("a valid fluentlogi:// URL")
 }
 
 fn device_link(key: &str) -> DeeplinkCommand {
-    link(&format!("openlogi://open-device/{key}"))
+    link(&format!("fluentlogi://open-device/{key}"))
 }
 
 fn profile() -> DeviceProfile {
@@ -210,7 +210,7 @@ fn window_links_open_their_window_and_replace_a_waiting_device_link(cx: &mut Tes
         let mut links = Deeplinks::default();
 
         links.dispatch(device_link(MOUSE), cx);
-        links.dispatch(link("openlogi://add-device"), cx);
+        links.dispatch(link("fluentlogi://add-device"), cx);
         let add_device = cx.default_global::<WindowRegistry>().add_device;
         assert!(add_device.is_some());
         assert_eq!(cx.active_window(), add_device.map(Into::into));
@@ -221,7 +221,7 @@ fn window_links_open_their_window_and_replace_a_waiting_device_link(cx: &mut Tes
             "the window the user opened since replaced the waiting link"
         );
 
-        links.dispatch(link("openlogi://open-flow"), cx);
+        links.dispatch(link("fluentlogi://open-flow"), cx);
         let flow = cx.default_global::<WindowRegistry>().flow;
         assert!(flow.is_some());
         assert_eq!(cx.active_window(), flow.map(Into::into));
@@ -248,7 +248,7 @@ fn camera_links_open_the_camera_on_its_preview_or_its_device_information(cx: &mu
         assert_eq!(camera.config_key(), KEY);
 
         // Cold: the link waits for the device list the camera joins.
-        links.dispatch(link(&format!("openlogi://preview-camera/{KEY}")), cx);
+        links.dispatch(link(&format!("fluentlogi://preview-camera/{KEY}")), cx);
         assert_eq!(page(cx).0, Route::Home);
         AppState::update(cx, |state, _| {
             let _ = state.apply_agent_snapshot(

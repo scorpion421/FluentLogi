@@ -212,7 +212,7 @@ fn a_device_row_takes_the_users_name_and_links_the_device_itself() {
     assert_eq!(row.state, DeviceState::Battery(discharging(62)));
     assert_eq!(
         row.settings.to_url(),
-        "openlogi://open-device/unit:4f4c4401",
+        "fluentlogi://open-device/unit:4f4c4401",
         "the link names the unit, not the receiver slot it sits in"
     );
 
@@ -417,7 +417,7 @@ fn a_light_row_reports_what_the_light_read_back() {
         lit.state,
         DeviceState::Light(LightReading {
             on: true,
-            // 193 lm on a 20–250 lm range, not 193 %.
+            // 193 lm on a 20-250 lm range, not 193 %.
             brightness_percent: Some(75),
             temperature_kelvin: Some(4800),
         })
@@ -488,7 +488,7 @@ fn the_app_row_counts_the_buttons_its_profile_overrides() {
 fn while_openlogi_is_in_front_the_app_row_is_the_one_the_user_came_from() {
     let mut snapshot = snapshot();
     snapshot.foreground = ForegroundApps {
-        current: Some(app(openlogi_core::brand::APP_ID, "OpenLogi")),
+        current: Some(app(openlogi_core::brand::APP_ID, "FluentLogi")),
         recent: vec![app("com.apple.Safari", "Safari")],
     };
     let row = TrayMenu::new(&snapshot, &Config::default())
@@ -612,7 +612,7 @@ mod controls {
     }
 
     /// The key the agent writes a device's settings under on the link of
-    /// [`row`] — the route an offline device resolves through.
+    /// [`row`] - the route an offline device resolves through.
     fn route_key(device: &PairedDevice) -> String {
         let inventory = receiver(BOLT, "AA", vec![device.clone()]);
         let route = DeviceRoute::for_slot(&inventory, device.slot);
@@ -693,7 +693,7 @@ mod controls {
             ]
         );
         assert_eq!(
-            choice(&entries, "Managed by OpenLogi"),
+            choice(&entries, "Managed by FluentLogi"),
             (true, Some(Change::Managed(false)))
         );
         assert!(
@@ -782,7 +782,7 @@ mod controls {
                 tunable_torque: None,
             }))
         );
-        assert!(choice(&entries, "Managed by OpenLogi").1.is_some());
+        assert!(choice(&entries, "Managed by FluentLogi").1.is_some());
     }
 
     #[test]
@@ -1017,11 +1017,11 @@ mod controls {
         assert!(
             choices(&entries)
                 .iter()
-                .filter(|(title, ..)| title != "Managed by OpenLogi")
+                .filter(|(title, ..)| title != "Managed by FluentLogi")
                 .all(|(.., change)| change.is_none())
         );
         assert_eq!(
-            choice(&entries, "Managed by OpenLogi").1,
+            choice(&entries, "Managed by FluentLogi").1,
             Some(Change::Managed(false)),
             "saved, so it changes offline"
         );
@@ -1271,7 +1271,7 @@ mod controls {
         memory.failure = Some(Failure::LinkOverride);
         assert_eq!(
             notes(&row.entries(&memory))[0],
-            "Not saved: this connection has its own value. Change it in OpenLogi."
+            "Not saved: this connection has its own value. Change it in FluentLogi."
         );
     }
 
@@ -1303,11 +1303,11 @@ mod controls {
         );
         assert_eq!(
             rows[0].preview.to_url(),
-            "openlogi://preview-camera/camera:046d:082d:serial:ab12"
+            "fluentlogi://preview-camera/camera:046d:082d:serial:ab12"
         );
         assert_eq!(
             rows[1].settings.to_url(),
-            "openlogi://open-camera/camera:046d:0893"
+            "fluentlogi://open-camera/camera:046d:0893"
         );
     }
 }

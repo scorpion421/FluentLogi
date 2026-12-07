@@ -20,7 +20,7 @@ pub(crate) struct Args {
 
 /// The package name `packaging/linux/nfpm.yaml` declares, which starts every
 /// package's file name.
-const PACKAGE_NAME: &str = "openlogi";
+const PACKAGE_NAME: &str = "fluentlogi";
 
 /// The binaries `packaging/linux/nfpm.yaml` installs into `/usr/bin`.
 ///
@@ -57,7 +57,7 @@ pub(crate) fn run(args: &Args) -> Result<()> {
 
     // nfpm stamps this into the package metadata and filename. The release CI
     // builds natively on an amd64 and an arm64 runner, so the host arch is the
-    // package arch — map Rust's arch names to nfpm's.
+    // package arch - map Rust's arch names to nfpm's.
     let pkg_arch = match std::env::consts::ARCH {
         "x86_64" => "amd64",
         "aarch64" => "arm64",

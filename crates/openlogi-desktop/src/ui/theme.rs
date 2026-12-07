@@ -9,7 +9,7 @@
 //!   [`Palette`], chosen by [`palette`] from the active gpui-component theme
 //!   mode. The bespoke surfaces (window, cards, mouse model)
 //!   read these so they track the same light/dark switch as gpui-component's
-//!   own widgets — which is what keeps a popover from rendering white under
+//!   own widgets - which is what keeps a popover from rendering white under
 //!   an otherwise dark UI (see `main.rs`'s appearance wiring).
 
 #[cfg(test)]
@@ -28,7 +28,7 @@ use crate::state::AppState;
 use super::spacing::DynamicSpacing;
 
 // The brand accent lives in `openlogi-ui` so the overlay paints the same blue
-// this app does — it cannot depend on this crate, and a local copy is how the
+// this app does - it cannot depend on this crate, and a local copy is how the
 // ring ended up with a blue of its own. Re-exported so screens keep reading it
 // off `theme::`, beside the status hues and the appearance-derived [`Palette`].
 pub use openlogi_ui::color::{ACCENT_BLUE, accent};
@@ -47,7 +47,7 @@ pub const FOOTER_H: f32 = 40.;
 pub const DETAIL_RAIL_W: f32 = 168.;
 /// Height of standalone form controls: buttons, text inputs, tabs.
 /// gpui-component's `.small()` maps to a 24 px `h_6`, which reads undersized
-/// against this 30 px control rhythm — small controls pin the height
+/// against this 30 px control rhythm - small controls pin the height
 /// explicitly (single-line `Input`s via `min_h`; their inherent `h` is
 /// multi-line-only and would be ignored).
 pub const CONTROL_H: f32 = 30.;
@@ -89,10 +89,10 @@ impl ContentWidth {
 /// Semantic spacing tokens, so surfaces that must agree share one value
 /// instead of each call site hand-picking a `p_*` / `gap_*` step.
 ///
-/// - `SCREEN_PAD` — the inset around a detail-tab body. Uniform across tabs so
+/// - `SCREEN_PAD` - the inset around a detail-tab body. Uniform across tabs so
 ///   the content's start doesn't shift when switching tabs (the pointer tab's
 ///   two-column grid is sized against this exact value; see its card min-width).
-/// - `CARD_PAD` / `CARD_GAP` — a card's inner padding and its title-to-content
+/// - `CARD_PAD` / `CARD_GAP` - a card's inner padding and its title-to-content
 ///   gap, so every [`panel_card`](crate::app) reads the same.
 pub const SCREEN_PAD: DynamicSpacing = DynamicSpacing::Base20;
 pub const CARD_PAD: DynamicSpacing = DynamicSpacing::Base16;
@@ -126,7 +126,7 @@ pub const GALLERY_PHOTO_H: f32 = 196.;
 ///
 /// These are now *derived from the active gpui-component theme's semantic
 /// tokens* (see [`palette`]), so the hand-painted surfaces re-skin with whatever
-/// theme the user selects in Settings → Appearance — the same `cx.theme()` the
+/// theme the user selects in Settings → Appearance - the same `cx.theme()` the
 /// framework widgets read. The bundled "OpenLogi" theme (`themes/openlogi.json`)
 /// provides the default values for those roles.
 #[derive(Clone, Copy, Debug)]
@@ -152,15 +152,15 @@ pub struct Palette {
     pub text_muted: Hsla,
     /// Corner radius for the bespoke card / panel surfaces. Derived from the
     /// active gpui-component theme radius (`cx.theme().radius`) so the
-    /// hand-painted cards follow the Appearance → radius slider — which the old
+    /// hand-painted cards follow the Appearance → radius slider - which the old
     /// hard-coded `rounded_*` helpers (fixed px, blind to the slider) could not.
     ///
     /// Scaled `× 1.5` above the base control radius so a card reads as rounder
-    /// than the small controls nested inside it — the concentric-corner
+    /// than the small controls nested inside it - the concentric-corner
     /// relationship (outer radius > inner radius) that a single flat radius
     /// can't express.
     pub card_radius: Pixels,
-    /// Corner radius for the small controls nested inside cards — chips, pills,
+    /// Corner radius for the small controls nested inside cards - chips, pills,
     /// segmented items, toggles. The base `cx.theme().radius`, i.e. the same
     /// radius the framework's own controls use, and smaller than
     /// [`Palette::card_radius`] so a control's corner sits concentrically inside
@@ -353,7 +353,7 @@ pub fn palette(cx: &App) -> Palette {
 
 /// Our brand theme (light + dark), encoding the original tuned surfaces. Kept as
 /// a readable, committed JSON. The upstream gpui-component themes are *not*
-/// vendored into this repo — `build.rs` copies them from the pinned dependency
+/// vendored into this repo - `build.rs` copies them from the pinned dependency
 /// checkout into `OUT_DIR` and generates the `UPSTREAM_THEME_JSON` list included
 /// just below (gpui-component doesn't ship them inside its compiled crate, so
 /// they must be embedded to be selectable).
@@ -362,9 +362,9 @@ const OPENLOGI_THEME_JSON: &str = include_str!("../../themes/openlogi.json");
 // Defines `static UPSTREAM_THEME_JSON: &[&str]` from build-time-embedded copies.
 include!(concat!(env!("OUT_DIR"), "/builtin_themes.rs"));
 
-/// The default brand theme names — slots [`apply_from_settings`] falls back to.
-pub const OPENLOGI_LIGHT: &str = "OpenLogi Light";
-pub const OPENLOGI_DARK: &str = "OpenLogi Dark";
+/// The default brand theme names - slots [`apply_from_settings`] falls back to.
+pub const OPENLOGI_LIGHT: &str = "FluentLogi Light";
+pub const OPENLOGI_DARK: &str = "FluentLogi Dark";
 
 /// Register every bundled theme into the [`ThemeRegistry`]. Call once at
 /// startup, after `gpui_kit::init` (which seeds the registry global). Our
@@ -429,7 +429,7 @@ pub fn apply_ui_scale(window: &mut Window, cx: &App) {
 ///
 /// Pass the window being built (first paint / appearance observer) so its OS
 /// appearance is read directly and it repaints; pass `None` from a settings
-/// edit (no window in hand) — every open window is refreshed instead.
+/// edit (no window in hand) - every open window is refreshed instead.
 pub fn apply_from_settings(window: Option<&mut Window>, cx: &mut App) {
     let (appearance, light_name, dark_name, radius) = AppState::try_read(cx).map_or_else(
         || (Appearance::default(), None, None, None),
@@ -452,7 +452,7 @@ pub fn apply_from_settings(window: Option<&mut Window>, cx: &mut App) {
     // rather than `cx.window_appearance()`. On Linux the latter routes through
     // the platform client's `RefCell` (`with_common`), and this is called from
     // the window-appearance observer, which gpui fires from inside its
-    // xdg-desktop-portal handler while that same `RefCell` is already borrowed —
+    // xdg-desktop-portal handler while that same `RefCell` is already borrowed -
     // querying it there panics with "RefCell already borrowed". With no window
     // (a settings edit), the platform query is safe and gives every window's
     // shared appearance.
@@ -499,7 +499,7 @@ pub fn apply_from_settings(window: Option<&mut Window>, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Faint accent fill marking a *selected* row / chip — tinted, not painted, so
+/// Faint accent fill marking a *selected* row / chip - tinted, not painted, so
 /// it reads on both palettes while the label stays in `text_primary` (a blue
 /// label fails AA contrast on the light surface). Hand-matched to [`accent`]
 /// (hue 0.6 / sat 0.9 / light 0.6); the `accent_tint_matches_accent` test pins
@@ -546,8 +546,8 @@ pub trait PressableStyle: StatefulInteractiveElement + Sized {
 
 impl<E: StatefulInteractiveElement> PressableStyle for E {}
 
-/// Chaining helpers expressing the single "selected" decision — accent border
-/// plus a faint accent fill — instead of every pill / chip / row hand-rolling
+/// Chaining helpers expressing the single "selected" decision - accent border
+/// plus a faint accent fill - instead of every pill / chip / row hand-rolling
 /// the `if selected { accent } else { border }` ternary (which had drifted into
 /// three inconsistent dialects, one of them blue-on-white). Segments of one
 /// joined control take [`SelectableStyle::selected_segment`] instead, since
@@ -618,9 +618,9 @@ impl<E: Styled> FocusRingStyle for E {}
 
 /// The app's type ramp as semantic roles, so a heading is `.text_heading()`
 /// everywhere instead of each call site re-picking a `text_*` size and a
-/// `font_weight`. Sizes, weights, and line heights live here once — an
+/// `font_weight`. Sizes, weights, and line heights live here once - an
 /// Apple-HIG-inspired scale, more generous and higher-contrast than the raw
-/// Tailwind steps it replaces — and every screen re-skins by editing this trait.
+/// Tailwind steps it replaces - and every screen re-skins by editing this trait.
 ///
 /// Blanket-implemented for every [`Styled`] element, the same way
 /// [`SelectableStyle`] extends styling. Colour stays a separate axis (the caller
@@ -628,7 +628,7 @@ impl<E: Styled> FocusRingStyle for E {}
 /// weight, and leading.
 pub trait Typography: Styled + Sized {
     /// Page / dialog hero title (empty states, connection notices). The
-    /// heaviest, largest step — the one place Bold is used.
+    /// heaviest, largest step - the one place Bold is used.
     #[must_use]
     fn text_title(self) -> Self {
         self.text_size(rems(1.625))
@@ -636,7 +636,7 @@ pub trait Typography: Styled + Sized {
             .line_height(relative(1.2))
     }
 
-    /// Screen / section heading — the Home title, a device name, a window's
+    /// Screen / section heading - the Home title, a device name, a window's
     /// primary heading.
     #[must_use]
     fn text_heading(self) -> Self {
@@ -645,7 +645,7 @@ pub trait Typography: Styled + Sized {
             .line_height(relative(1.3))
     }
 
-    /// Card / group title and item names — a heading one rung down, sitting
+    /// Card / group title and item names - a heading one rung down, sitting
     /// inside a card rather than titling a screen.
     #[must_use]
     fn text_subheading(self) -> Self {
@@ -654,13 +654,13 @@ pub trait Typography: Styled + Sized {
             .line_height(relative(1.4))
     }
 
-    /// Default body copy — control labels, descriptions, values.
+    /// Default body copy - control labels, descriptions, values.
     #[must_use]
     fn text_body(self) -> Self {
         self.text_size(rems(0.875)).line_height(relative(1.45))
     }
 
-    /// De-emphasised metadata and helper text — the muted line under a label,
+    /// De-emphasised metadata and helper text - the muted line under a label,
     /// battery readouts, hints. Pair with `pal.text_muted`.
     #[must_use]
     fn text_caption(self) -> Self {
@@ -920,7 +920,7 @@ mod tests {
 
     /// `accent_tint` is hand-written `hsla` (gpui's `rgb→hsla` isn't `const`),
     /// so pin that it stays derived from `ACCENT_BLUE` rather than drifting into
-    /// an arbitrary blue — selected chips must match the accent borders and text
+    /// an arbitrary blue - selected chips must match the accent borders and text
     /// they sit beside.
     #[test]
     fn accent_tint_matches_accent() {

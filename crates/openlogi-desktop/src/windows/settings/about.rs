@@ -62,7 +62,7 @@ fn about_hero(view: &Entity<SettingsView>, copied: bool, cx: &mut App) -> gpui::
                     h_flex()
                         .items_center()
                         .gap_2()
-                        .child(div().text_heading().child("OpenLogi"))
+                        .child(div().text_heading().child("FluentLogi"))
                         .child(
                             div()
                                 .text_body()
@@ -170,7 +170,7 @@ fn about_config(cx: &App) -> gpui::Div {
         .gap_3()
         .child(
             // The absolute path can be arbitrarily long (deep home dirs,
-            // Windows profiles) — ellipsize it rather than letting it shove
+            // Windows profiles) - ellipsize it rather than letting it shove
             // the reveal button past the window edge.
             v_flex()
                 .gap_1()

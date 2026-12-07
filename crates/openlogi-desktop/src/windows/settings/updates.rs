@@ -160,7 +160,7 @@ fn update_hero(updater: &Entity<Updater>, cx: &mut App) -> gpui::Div {
         .gap_4()
         .child(
             // The left block yields and ellipsizes; the action button never
-            // shrinks — mirrors the library's own SettingItem rows, which
+            // shrinks - mirrors the library's own SettingItem rows, which
             // otherwise protect themselves the same way. Without this a long
             // status line (or a wide UI font) shoves the button past the
             // window edge.
@@ -181,7 +181,7 @@ fn update_hero(updater: &Entity<Updater>, cx: &mut App) -> gpui::Div {
                                 .child(
                                     div()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .child(concat!("OpenLogi ", env!("CARGO_PKG_VERSION"))),
+                                        .child(concat!("FluentLogi ", env!("CARGO_PKG_VERSION"))),
                                 )
                                 .children(pill.map(|tag| tag.small().rounded_full())),
                         )

@@ -60,7 +60,7 @@ pub fn spawn() -> watch::Receiver<PointerContext> {
         .name("openlogi-pointer-context".into())
         .spawn(move || run(&tx, &FOLLOWING));
     if let Err(error) = spawned {
-        warn!(%error, "could not start pointer context watcher — pointer context remains unidentified");
+        warn!(%error, "could not start pointer context watcher - pointer context remains unidentified");
     }
     rx
 }
@@ -224,12 +224,12 @@ mod tests {
             display_name: stem.to_owned(),
         };
         assert!(is_overlay(&app(
-            r"c:\users\me\appdata\local\programs\openlogi\openlogi-overlay.exe",
-            "openlogi-overlay",
+            r"c:\users\me\appdata\local\programs\fluentlogi\fluentlogi-overlay.exe",
+            "fluentlogi-overlay",
         )));
         assert!(!is_overlay(&app(
-            r"c:\users\me\appdata\local\programs\openlogi\openlogi.exe",
-            "OpenLogi",
+            r"c:\users\me\appdata\local\programs\fluentlogi\FluentLogi.exe",
+            "FluentLogi",
         )));
     }
 }

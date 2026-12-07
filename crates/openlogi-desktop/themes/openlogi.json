@@ -1,12 +1,12 @@
 {
   "$schema": "https://github.com/longbridge/gpui-component/raw/refs/heads/main/.theme-schema.json",
-  "name": "OpenLogi",
-  "author": "OpenLogi",
-  "url": "https://github.com/AprilNEA/OpenLogi",
+  "name": "FluentLogi",
+  "author": "FluentLogi",
+  "url": "https://github.com/scorpion421/FluentLogi",
   "themes": [
     {
       "is_default": true,
-      "name": "OpenLogi Light",
+      "name": "FluentLogi Light",
       "mode": "light",
       "colors": {
         "accent.background": "#3b82f6",
@@ -110,7 +110,7 @@
     },
     {
       "is_default": true,
-      "name": "OpenLogi Dark",
+      "name": "FluentLogi Dark",
       "mode": "dark",
       "colors": {
         "accent.background": "#2563eb",

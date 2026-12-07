@@ -6,12 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "OpenLogi Actions Ring overlay — the cursor-centred radial menu, a pure IPC client of the agent."
+description = "FluentLogi Actions Ring overlay - the cursor-centred radial menu, a pure IPC client of the agent."
+default-run = "fluentlogi-overlay"
 # Distributed as a login-item helper inside the bundled .app; never published.
 publish = false
 
 [[bin]]
-name = "openlogi-overlay"
+name = "fluentlogi-overlay"
 path = "src/main.rs"
 
 [dependencies]

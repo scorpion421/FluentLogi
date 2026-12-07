@@ -1,5 +1,5 @@
 //! The root half's file handling on scratch directories, and how the user
-//! half reads pkexec's answer — no root, polkit, or udev involved.
+//! half reads pkexec's answer - no root, polkit, or udev involved.
 
 use std::ffi::OsString;
 use std::fs;
@@ -32,7 +32,7 @@ fn writing_replaces_a_symlink_instead_of_following_it() {
     );
 }
 
-/// An identical file — what every package installs — is left as it is, while
+/// An identical file - what every package installs - is left as it is, while
 /// a different one is replaced.
 #[test]
 fn writing_leaves_an_identical_file_in_place() {
@@ -89,14 +89,14 @@ fn pkexec_exit_status_maps_to_the_grant_outcome() {
 #[test]
 fn only_the_bare_install_argument_is_an_install_request() {
     let cases: [(&[&str], bool); 5] = [
-        (&["openlogi-desktop", "--install-udev-rules"], true),
-        (&["openlogi-desktop"], false),
-        (&["openlogi-desktop", "openlogi://open-settings"], false),
+        (&["fluentlogi-desktop", "--install-udev-rules"], true),
+        (&["fluentlogi-desktop"], false),
+        (&["fluentlogi-desktop", "fluentlogi://open-settings"], false),
         (
-            &["openlogi-desktop", "--install-udev-rules", "--force"],
+            &["fluentlogi-desktop", "--install-udev-rules", "--force"],
             false,
         ),
-        (&["openlogi-desktop", "--", "--install-udev-rules"], false),
+        (&["fluentlogi-desktop", "--", "--install-udev-rules"], false),
     ];
     for (args, expected) in cases {
         assert_eq!(

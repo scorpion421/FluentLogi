@@ -6,7 +6,7 @@
 //! Exactly one overlay may exist, and it belongs to one agent run. Both halves
 //! are enforced by the `succession` crate: this supervisor waits while the role
 //! is filled by its own child, and evicts a tenant left behind by a previous
-//! agent — which is what stops an orphaned overlay from wedging its
+//! agent - which is what stops an orphaned overlay from wedging its
 //! replacement out of the lock forever (#621, #644). The run token travels to
 //! the child in the environment, so a helper started by a previous agent is
 //! recognizable on sight rather than after a timeout.
@@ -24,11 +24,11 @@ use tracing::{info, warn};
 /// Start the overlay supervisor on a dedicated thread.
 pub fn spawn() {
     let Some(binary) = overlay_binary_path() else {
-        warn!("Actions Ring overlay binary not found — overlay disabled");
+        warn!("Actions Ring overlay binary not found - overlay disabled");
         return;
     };
     let Ok(directory) = openlogi_core::paths::config_dir() else {
-        warn!("could not resolve the config directory — overlay disabled");
+        warn!("could not resolve the config directory - overlay disabled");
         return;
     };
     let mine = Run::mint();
@@ -65,7 +65,7 @@ pub fn spawn() {
 ///
 /// The helper is spawned detached and the menu-bar Quit is a `process::exit`
 /// that runs no destructors, so without this the overlay outlives the agent
-/// until its own give-up deadline — a minute of a stray GPUI process in
+/// until its own give-up deadline - a minute of a stray GPUI process in
 /// Activity Monitor after the user asked for everything to stop. Nothing here
 /// is load-bearing: the overlay leaves either way, so the policy is tuned for a
 /// Quit that still feels instant rather than for a guaranteed exit.
@@ -101,7 +101,7 @@ pub fn evict_on_quit() {
 /// Eviction is the migration path: an overlay that predates the claim record
 /// cannot recognize this agent as a different run, so it never yields on its
 /// own. Which of the two evictions applies depends on what the tenant said
-/// about itself, and neither takes a pid on faith — a record is checked
+/// about itself, and neither takes a pid on faith - a record is checked
 /// against the live process ([`succession::Tenant::compare`]), and a tenant
 /// with no record at all is only ever recognized by the image we start the
 /// overlay from.
@@ -116,7 +116,7 @@ fn report(event: &Event<'_>, pressed_anonymous: &mut bool) {
                 eviction::Outcome::Refused(sameness) => {
                     warn!(
                         ?sameness,
-                        "left the overlay alone — its pid no longer matches"
+                        "left the overlay alone - its pid no longer matches"
                     );
                 }
                 outcome => info!(?outcome, "asked the superseded overlay to leave"),
@@ -126,7 +126,7 @@ fn report(event: &Event<'_>, pressed_anonymous: &mut bool) {
         // from an install that predates the record, or one whose publish
         // failed. Nothing identifies it, so `succession` falls back on the
         // image we start the overlay from and refuses unless exactly one
-        // process matches — otherwise the role stays wedged for as long as
+        // process matches - otherwise the role stays wedged for as long as
         // that process lives and the Actions Ring never comes up (#842).
         Event::SupersededAnonymously => {
             if std::mem::replace(pressed_anonymous, true) {
@@ -146,7 +146,7 @@ fn report(event: &Event<'_>, pressed_anonymous: &mut bool) {
 ///
 /// One path is not enough. A tenant started before an update runs the image
 /// that install shipped, and macOS keeps reporting that path for the life of
-/// the process even after the file is renamed or deleted — so the tenant most
+/// the process even after the file is renamed or deleted - so the tenant most
 /// in need of evicting is precisely the one whose image is not the one we
 /// would launch today (#842).
 fn evict_unidentified_overlay() {
@@ -158,7 +158,7 @@ fn evict_unidentified_overlay() {
                 warn!(
                     running,
                     image = %image.display(),
-                    "several processes share this overlay image — left them alone rather \
+                    "several processes share this overlay image - left them alone rather \
                      than guess which one holds the role"
                 );
                 return;
@@ -173,7 +173,7 @@ fn evict_unidentified_overlay() {
             }
         }
     }
-    warn!("no process is running any overlay image of ours — the role is held by something else");
+    warn!("no process is running any overlay image of ours - the role is held by something else");
 }
 
 /// Every path our overlay could be running from, in the order the launcher
@@ -259,10 +259,10 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn eviction_candidates_include_images_that_are_no_longer_installed() {
         let agent = Path::new(
-            "/Applications/OpenLogi.app/Contents/Library/LoginItems/OpenLogi Agent.app/Contents/MacOS/openlogi-agent",
+            "/Applications/FluentLogi.app/Contents/Library/LoginItems/FluentLogi Agent.app/Contents/MacOS/fluentlogi-agent",
         );
         let legacy = Path::new(
-            "/Applications/OpenLogi.app/Contents/Library/LoginItems/OpenLogiOverlay.app/Contents/MacOS/openlogi-overlay",
+            "/Applications/FluentLogi.app/Contents/Library/LoginItems/FluentLogiOverlay.app/Contents/MacOS/fluentlogi-overlay",
         );
         assert!(
             !legacy.exists(),
@@ -279,20 +279,20 @@ mod tests {
     #[test]
     fn path_search_returns_none_for_an_impossible_name() {
         assert_eq!(
-            find_on_path("openlogi-overlay-this-file-does-not-exist"),
+            find_on_path("fluentlogi-overlay-this-file-does-not-exist"),
             None
         );
     }
 
     #[test]
     fn nested_overlay_path_has_expected_layout() {
-        let outer = Path::new("/Applications/OpenLogi.app");
+        let outer = Path::new("/Applications/FluentLogi.app");
         assert_eq!(
             outer.join(
-                "Contents/Library/LoginItems/OpenLogi Overlay.app/Contents/MacOS/openlogi-overlay"
+                "Contents/Library/LoginItems/FluentLogi Overlay.app/Contents/MacOS/fluentlogi-overlay"
             ),
             Path::new(
-                "/Applications/OpenLogi.app/Contents/Library/LoginItems/OpenLogi Overlay.app/Contents/MacOS/openlogi-overlay"
+                "/Applications/FluentLogi.app/Contents/Library/LoginItems/FluentLogi Overlay.app/Contents/MacOS/fluentlogi-overlay"
             )
         );
     }

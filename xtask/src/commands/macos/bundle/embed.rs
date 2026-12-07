@@ -56,11 +56,11 @@ pub(super) fn build_release_binaries(
 ) -> Result<()> {
     let sh = Shell::new()?;
     let _repo = sh.push_dir(root);
-    let mut targets = vec!["--package", "openlogi-desktop", "--bin", "openlogi-desktop"];
+    let mut targets = vec!["--package", "openlogi-desktop", "--bin", brand::GUI_EXECUTABLE];
     for helper in &HELPERS {
         targets.extend(["--package", helper.package, "--bin", helper.binary]);
     }
-    targets.extend(["--package", "openlogi", "--bin", "openlogi"]);
+    targets.extend(["--package", "openlogi", "--bin", brand::CLI_EXECUTABLE]);
     if let Some(target) = target {
         targets.extend(["--target", target]);
     }
@@ -80,7 +80,7 @@ pub(super) fn build_release_binaries(
 /// signed identity so its Accessibility (TCC) grant survives app updates.
 ///
 /// Every helper gets the GUI's icon, so each shows the OpenLogi mark rather than
-/// a generic blank wherever macOS lists it — System Settings' Accessibility
+/// a generic blank wherever macOS lists it - System Settings' Accessibility
 /// pane, Login Items. Icon generation already ran, so the icns is on disk.
 pub(super) fn embed_helpers(
     root: &Path,
@@ -144,26 +144,26 @@ pub(crate) fn agent_service_label(channel: Channel) -> String {
 /// The launchd property list `SMAppService` registers the agent from.
 ///
 /// `BundleProgram` (not `Program`) so launchd resolves the helper relative to
-/// wherever the app bundle lives — the registration survives the user moving
+/// wherever the app bundle lives - the registration survives the user moving
 /// the app. The key exists only in the `SMAppService` layer, which supplies
 /// the bundle context: a raw `launchctl bootstrap` of this file fails with
-/// `Input/output error` (verified) — registration through the framework is
+/// `Input/output error` (verified) - registration through the framework is
 /// the sole loading path. `KeepAlive = {SuccessfulExit: false}` is the
 /// supervision contract: a crash is respawned, the tray's Quit (a clean
 /// `exit(0)`) stays down. Per launchd.plist(5), `SuccessfulExit` implies
 /// `RunAtLoad`, so a registered service also starts at login and immediately
-/// upon registration — and an explicit `RunAtLoad = false` does not override
+/// upon registration - and an explicit `RunAtLoad = false` does not override
 /// the implication (verified: the job still runs once at load).
 ///
 /// `SuccessfulExit` is deliberate over the narrower `KeepAlive = {Crashed:
 /// true}`: this plist wants the implied autostart anyway, and `SuccessfulExit`
-/// respawns every failure mode — a Rust panic under the default
+/// respawns every failure mode - a Rust panic under the default
 /// `panic = "unwind"` is an `exit(101)`, not a signal, which `Crashed` would
 /// leave down (verified live, alongside `Crashed` not respawning SIGKILL).
 ///
 /// One plist for both `launch_at_login` states: the preference is sunk into
-/// the agent, which idles out with a clean `exit(0)` — left down by
-/// `SuccessfulExit` — when started unwanted (the GUI's
+/// the agent, which idles out with a clean `exit(0)` - left down by
+/// `SuccessfulExit` - when started unwanted (the GUI's
 /// `platform::registration` doc has the model). The agent tells a crash
 /// respawn from a login itself, by login session, since this plist gives both
 /// the same trigger (`docs/DECISIONS.md`, 2026-09).
@@ -188,7 +188,7 @@ fn agent_launch_plist(channel: Channel) -> Result<plist::Dictionary> {
 }
 
 /// Write `channel`'s agent service plist into the app bundle at
-/// `Contents/Library/LaunchAgents/<label>.plist` — the location
+/// `Contents/Library/LaunchAgents/<label>.plist` - the location
 /// `SMAppService.agent(plistName:)` resolves against. Must run after the
 /// helpers are embedded (the `BundleProgram` target is verified to exist) and
 /// before signing (the app signature seals `Contents`).

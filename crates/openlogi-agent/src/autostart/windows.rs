@@ -1,8 +1,8 @@
-//! Windows: keep `HKCU\…\Run\OpenLogiAgent` pointed at the running agent
+//! Windows: keep `HKCU\...\Run\FluentLogiAgent` pointed at the running agent
 //! executable so the next login relaunches it, or remove the value when
 //! disabled.
 //!
-//! Unlike the macOS service there is no crash-respawn — a Run-key entry only
+//! Unlike the macOS service there is no crash-respawn - a Run-key entry only
 //! fires once at login. A future SCM/Task Scheduler backend could add restart
 //! semantics; the login-launch path is enough for the headless agent today.
 
@@ -10,7 +10,7 @@ use tracing::{debug, warn};
 
 /// HKCU autostart subkey + value name for the agent.
 const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const RUN_VALUE: &str = "OpenLogiAgent";
+const RUN_VALUE: &str = "FluentLogiAgent";
 
 pub(super) fn reconcile(enabled: bool) {
     if let Err(e) = apply(enabled) {

@@ -1,7 +1,7 @@
 //! The macOS pipeline: Icon Composer documents in, an app bundle's icons out.
 //!
-//! `actool` renders a document — layers, fill and material, versioned as JSON
-//! plus its artwork — into both an `.icns` (what macOS 13 through 25 draw, and
+//! `actool` renders a document - layers, fill and material, versioned as JSON
+//! plus its artwork - into both an `.icns` (what macOS 13 through 25 draw, and
 //! what every list of our processes reads) and an asset catalog (what macOS 26
 //! composes the layered icon from). Neither is a source file; both are build
 //! outputs of the same document.
@@ -71,8 +71,8 @@ impl IconPipeline for AppBundle {
     /// macOS when a user picks one.
     ///
     /// Only the app carries them. It is the only bundle whose icon comes from a
-    /// catalog, while the nested helpers show up in lists — Login Items, the
-    /// privacy panes — that read the `.icns` they already ship. `cargo-bundle`
+    /// catalog, while the nested helpers show up in lists - Login Items, the
+    /// privacy panes - that read the `.icns` they already ship. `cargo-bundle`
     /// writes that `.icns` and the `CFBundleIconFile` naming it; the rest is
     /// ours to add, and all of it has to land before signing seals the bundle.
     fn install(&self, app: &Path) -> Result<()> {
@@ -86,7 +86,7 @@ impl IconPipeline for AppBundle {
             .with_context(|| format!("could not copy {CATALOG} into the bundle"))?;
 
         // Both bundle directories are assembled in place and reused, so a run
-        // of the app that applied an alternate leaves its custom icon behind —
+        // of the app that applied an alternate leaves its custom icon behind -
         // and `codesign` refuses a bundle carrying one ("resource fork, Finder
         // information, or similar detritus"). A freshly built bundle wears what
         // it was compiled with.
@@ -161,8 +161,8 @@ impl IconPipeline for AppBundle {
 /// This icon's Icon Composer document, relative to the repository root.
 fn document(icon: AppIcon) -> &'static str {
     match icon {
-        AppIcon::Openlogi => "design/icon/openlogi.icon",
-        AppIcon::Prism => "design/icon/openlogi-prism.icon",
+        AppIcon::Openlogi => "design/icon/fluentlogi.icon",
+        AppIcon::Prism => "design/icon/fluentlogi-prism.icon",
     }
 }
 
@@ -176,14 +176,14 @@ fn compiled_stem(icon: AppIcon) -> String {
     }
 }
 
-/// Where `icon`'s `.icns` ships inside `app` — `None` for the default, which
+/// Where `icon`'s `.icns` ships inside `app` - `None` for the default, which
 /// *is* the bundle's icon and needs no second copy.
 pub(crate) fn alternate(app: &Path, icon: AppIcon) -> Option<PathBuf> {
     (!icon.is_default()).then(|| app.join(ICONS_DIR).join(format!("{icon}.icns")))
 }
 
 /// Where `icon`'s preview ships inside `app`. Settings draws these, so every
-/// icon has one — the default included.
+/// icon has one - the default included.
 pub(crate) fn preview(app: &Path, icon: AppIcon) -> PathBuf {
     app.join(ICONS_DIR).join(preview_file(icon))
 }
@@ -201,7 +201,7 @@ fn put(from: &Path, to: &Path) -> Result<()> {
         .with_context(|| format!("could not copy {} into the bundle", from.display()))
 }
 
-/// Compile one document. The default keeps its catalog — the alternates are
+/// Compile one document. The default keeps its catalog - the alternates are
 /// only ever handed to macOS as an image, which is what the `.icns` is.
 fn compile_document(root: &Path, output_dir: &Path, icon: AppIcon) -> Result<()> {
     let sh = Shell::new()?;
@@ -212,7 +212,7 @@ fn compile_document(root: &Path, output_dir: &Path, icon: AppIcon) -> Result<()>
 
     // `actool` costs seconds and every `cargo run` of the GUI comes through
     // here, so a document that has not changed since it was last compiled is
-    // skipped — by age, not by presence: an edited layer must not leave the dev
+    // skipped - by age, not by presence: an edited layer must not leave the dev
     // bundle testing an icon the release build would never produce.
     let outputs = compiled_outputs(output_dir, icon);
     if outputs_are_current(&source, &outputs)? {
@@ -221,7 +221,7 @@ fn compile_document(root: &Path, output_dir: &Path, icon: AppIcon) -> Result<()>
     }
 
     let work = tempfile::Builder::new()
-        .prefix("openlogi-app-icon-")
+        .prefix("fluentlogi-app-icon-")
         .tempdir()
         .context("could not create temporary icon directory")?;
     // actool names every output after the document it compiled, so the name the
@@ -241,7 +241,7 @@ fn compile_document(root: &Path, output_dir: &Path, icon: AppIcon) -> Result<()>
     // have selected: a runner can carry several, and an Icon Composer document
     // needs 26 or newer.
     //
-    // `actool` reports everything — errors included — as a plist on stdout and
+    // `actool` reports everything - errors included - as a plist on stdout and
     // nothing on stderr, so its output is only worth showing when it fails.
     let run = cmd!(
         sh,
@@ -277,7 +277,7 @@ fn compile_document(root: &Path, output_dir: &Path, icon: AppIcon) -> Result<()>
 
     // The picker in Settings draws a render of the compiled icon rather than
     // the document's artwork, so what a user picks from is what macOS will
-    // actually draw — fill, material and all.
+    // actually draw - fill, material and all.
     let previews = output_dir.join(PREVIEWS_DIR);
     fs_err::create_dir_all(&previews)
         .with_context(|| format!("could not create {}", previews.display()))?;

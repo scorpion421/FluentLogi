@@ -6,13 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "GPUI-based desktop UI for OpenLogi."
-default-run = "openlogi-desktop"
+description = "GPUI-based desktop UI for FluentLogi."
+default-run = "fluentlogi-desktop"
 # Distributed as a bundled app; Kit stays Git-pinned to embed its full themes.
 publish = false
 
 [[bin]]
-name = "openlogi-desktop"
+name = "fluentlogi-desktop"
 path = "src/main.rs"
 
 [dependencies]
@@ -40,8 +40,8 @@ rust-i18n = "4"
 sys-locale = "0.3.2"
 gpui-updater = { package = "gpui-updater-pre", version = "0.2" }
 # Drives updates through the Sparkle.framework `xtask macos package` embeds in
-# the release bundle. Sparkle is loaded at run time, so this builds — and is
-# inert — on every platform and in an unbundled `cargo run`.
+# the release bundle. Sparkle is loaded at run time, so this builds - and is
+# inert - on every platform and in an unbundled `cargo run`.
 gpui-updater-sparkle = "0.2"
 # Spawns the agent under its own macOS TCC identity (see ipc_client::spawn_agent).
 disclaim = "0.1"
@@ -58,7 +58,7 @@ appicon = { git = "https://github.com/AprilNEA/appicon", tag = "v0.1.1" }
 embed-resource = "3.0.9"
 serde_json.workspace = true
 
-# Window chrome, host OS string, and installed-app icon lookup only — the
+# Window chrome, host OS string, and installed-app icon lookup only - the
 # menu-bar status item lives in the agent, not here.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { workspace = true }
@@ -84,14 +84,14 @@ tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
 
 [package.metadata.bundle]
-name = "OpenLogi"
-identifier = "org.openlogi.openlogi"
-# No `version` override — cargo-bundle falls back to the crate version, which
+name = "FluentLogi"
+identifier = "dev.fluentlogi.app"
+# No `version` override - cargo-bundle falls back to the crate version, which
 # is workspace-unified. A literal here goes stale the moment release-plz bumps.
 category = "public.app-category.utilities"
 short_description = "Lightweight local-first companion for Logitech HID++ peripherals."
 long_description = """\
-OpenLogi talks to Logitech HID++ mice and keyboards directly — no \
+FluentLogi talks to Logitech HID++ mice and keyboards directly - no \
 cloud account, no telemetry, no auto-update poller. Plain TOML config, \
 single binary; device renders are fetched on demand on first launch.
 """
@@ -100,4 +100,4 @@ resources = ["assets/**/*"]
 # No macOS keys: cargo-bundle 0.11 reads them only as flat `osx_*` keys and
 # 0.12 only from a `[package.metadata.bundle.osx]` table, rejecting the other
 # spelling. `xtask macos package` stamps the minimum macOS version and the
-# `openlogi://` URL type itself (`support::info_plist`).
+# `fluentlogi://` URL type itself (`support::info_plist`).

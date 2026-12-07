@@ -2,17 +2,17 @@
 //!
 //! Mirrors the macOS menu-bar item ([`crate::tray`]): the always-on agent
 //! hosts the tray, the GUI is on-demand. Without it the app has no visible
-//! presence at all once the GUI window is closed — the agent keeps working
+//! presence at all once the GUI window is closed - the agent keeps working
 //! but the user has no way to tell, or to get the window back (#347).
 //!
 //! The menu is smaller than macOS's: Settings / About / Check-for-Updates go
-//! through `openlogi://` deeplinks there, and Windows has no scheme
-//! registration yet — so just "Show Main Window" (also the left-click action)
-//! and "Quit OpenLogi". Show focuses the running GUI if there is one (a
-//! second launch would exit on the `openlogi.lock` singleton) or spawns the
-//! sibling `OpenLogi.exe` / `openlogi-desktop.exe`. Quit terminates the GUI
-//! first — a surviving GUI's IPC retry loop would immediately respawn the
-//! agent we are quitting — then exits.
+//! through `fluentlogi://` deeplinks there, and Windows has no scheme
+//! registration yet - so just "Show Main Window" (also the left-click action)
+//! and "Quit FluentLogi". Show focuses the running GUI if there is one (a
+//! second launch would exit on the `fluentlogi.lock` singleton) or spawns the
+//! sibling `FluentLogi.exe` / `fluentlogi-desktop.exe`. Quit terminates the GUI
+//! first - a surviving GUI's IPC retry loop would immediately respawn the
+//! agent we are quitting - then exits.
 //!
 //! Everything runs on one dedicated thread: the hidden window, its message
 //! pump, and the menu. The icon is re-added when a `TaskbarCreated`
@@ -22,7 +22,7 @@
 
 #![expect(
     unsafe_code,
-    reason = "raw win32: Shell_NotifyIconW + a hidden window's message pump — localized here"
+    reason = "raw win32: Shell_NotifyIconW + a hidden window's message pump - localized here"
 )]
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -68,15 +68,15 @@ thread_local! {
 /// menu-bar/tray preference (same `show_in_menu_bar` setting macOS honors;
 /// takes effect on the agent's next launch, as there).
 ///
-/// Failures are logged, never fatal — the agent's real work (hook, HID++,
+/// Failures are logged, never fatal - the agent's real work (hook, HID++,
 /// IPC) must not die because a shell icon couldn't be installed.
 pub fn spawn(show_in_tray: bool, shutdown_tx: ShutdownRequestSender) {
     if !show_in_tray {
-        info!("tray icon disabled by preference — agent stays invisible");
+        info!("tray icon disabled by preference - agent stays invisible");
         return;
     }
     if let Err(e) = std::thread::Builder::new()
-        .name("openlogi-tray".into())
+        .name("fluentlogi-tray".into())
         .spawn(move || run_tray_loop(shutdown_tx))
     {
         warn!(error = %e, "could not spawn the tray thread");
@@ -87,7 +87,7 @@ pub fn spawn(show_in_tray: bool, shutdown_tx: ShutdownRequestSender) {
 /// agent's lifetime.
 fn run_tray_loop(shutdown_tx: ShutdownRequestSender) {
     SHUTDOWN_TX.with_borrow_mut(|slot| *slot = Some(shutdown_tx));
-    let class_name = wide("OpenLogiAgentTray");
+    let class_name = wide("FluentLogiAgentTray");
     // SAFETY: plain win32 registration/creation calls with pointers that
     // outlive the calls; the class name buffer lives until thread exit.
     unsafe {
@@ -105,7 +105,7 @@ fn run_tray_loop(shutdown_tx: ShutdownRequestSender) {
             lpszClassName: class_name.as_ptr(),
         };
         if RegisterClassW(&raw const wc) == 0 {
-            warn!("tray window class registration failed — no tray icon");
+            warn!("tray window class registration failed - no tray icon");
             return;
         }
         // A normal (never-shown) top-level window, not message-only: only
@@ -126,7 +126,7 @@ fn run_tray_loop(shutdown_tx: ShutdownRequestSender) {
             std::ptr::null(),
         );
         if hwnd.is_null() {
-            warn!("tray window creation failed — no tray icon");
+            warn!("tray window creation failed - no tray icon");
             return;
         }
         TASKBAR_CREATED.store(
@@ -136,7 +136,7 @@ fn run_tray_loop(shutdown_tx: ShutdownRequestSender) {
         if add_tray_icon(hwnd) {
             info!("tray icon installed");
         } else {
-            warn!("Shell_NotifyIconW(NIM_ADD) failed — no tray icon");
+            warn!("Shell_NotifyIconW(NIM_ADD) failed - no tray icon");
         }
 
         let mut msg: MSG = std::mem::zeroed();
@@ -162,8 +162,8 @@ unsafe extern "system" fn wnd_proc(
         WM_TRAY => {
             match lparam as u32 {
                 WM_LBUTTONUP => open_or_focus_gui(),
-                // SAFETY: win32 dispatches this callback on the tray thread —
-                // the one that created `hwnd` and pumps its messages — so the
+                // SAFETY: win32 dispatches this callback on the tray thread -
+                // the one that created `hwnd` and pumps its messages - so the
                 // handle is live for the whole call, and `TrackPopupMenu` gets
                 // the owning thread it requires.
                 WM_RBUTTONUP | WM_CONTEXTMENU => unsafe { show_menu(hwnd) },
@@ -177,7 +177,7 @@ unsafe extern "system" fn wnd_proc(
                 Readd::StillPresent => debug!("TaskbarCreated, tray icon still present"),
                 Readd::Restored => info!("tray icon re-added after TaskbarCreated"),
                 Readd::Lost => {
-                    warn!("Shell_NotifyIconW(NIM_ADD) failed after TaskbarCreated — no tray icon");
+                    warn!("Shell_NotifyIconW(NIM_ADD) failed after TaskbarCreated - no tray icon");
                 }
             }
             0
@@ -261,7 +261,7 @@ fn notify_data(hwnd: HWND) -> NOTIFYICONDATAW {
     nid.hWnd = hwnd;
     nid.uID = 1;
     nid.uFlags = NIF_TIP;
-    let tip = wide("OpenLogi");
+    let tip = wide("FluentLogi");
     nid.szTip[..tip.len()].copy_from_slice(&tip);
     nid
 }
@@ -316,7 +316,7 @@ unsafe fn tray_icon() -> HICON {
         )
     };
     if icon.is_null() {
-        warn!("tray icon PNG rejected — falling back to the stock icon");
+        warn!("tray icon PNG rejected - falling back to the stock icon");
         // SAFETY: loading a stock system icon.
         unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) }
     } else {
@@ -390,7 +390,7 @@ unsafe fn show_menu(hwnd: HWND) {
 }
 
 /// Focus the running GUI's window, or launch the sibling GUI binary when no
-/// GUI is running (a second launch would just exit on the `openlogi.lock`
+/// GUI is running (a second launch would just exit on the `fluentlogi.lock`
 /// singleton, so spawning blindly does nothing visible).
 fn open_or_focus_gui() {
     let pids = gui_pids();
@@ -405,17 +405,17 @@ fn open_or_focus_gui() {
     }
 }
 
-/// PIDs of this user's running GUI processes: `OpenLogi.exe` (installed /
-/// portable layout) or `openlogi-desktop.exe` (cargo target dir).
+/// PIDs of this user's running GUI processes: `FluentLogi.exe` (installed /
+/// portable layout) or `fluentlogi-desktop.exe` (cargo target dir).
 ///
 /// Matching by *name* rather than by install directory is deliberate: the
-/// GUI is a per-user singleton (`openlogi.lock` lives under the profile), so
-/// whichever copy is running — MSI, portable, dev — it is the only one that
+/// GUI is a per-user singleton (`fluentlogi.lock` lives under the profile), so
+/// whichever copy is running - MSI, portable, dev - it is the only one that
 /// *can* run, it is the one talking to this agent (the IPC pipe name is
 /// machine-global), and a directory-scoped Show would spawn a sibling that
 /// immediately loses the singleton and exits, doing nothing visible. The
 /// same-user filter keeps other sessions (fast user switching) out of
-/// Show/Quit — their windows are invisible to `EnumWindows` and their
+/// Show/Quit - their windows are invisible to `EnumWindows` and their
 /// processes unkillable anyway, but don't even consider them.
 fn gui_pids() -> Vec<u32> {
     use sysinfo::{Pid, Process, ProcessesToUpdate, System};
@@ -437,11 +437,11 @@ fn gui_pids() -> Vec<u32> {
 
 /// Whether a process image name is one of the GUI binaries.
 ///
-/// `OpenLogi.exe` is matched case-*sensitively*: the CLI is `openlogi.exe`,
+/// `FluentLogi.exe` is matched case-*sensitively*: the CLI is `fluentlogi.exe`,
 /// which `eq_ignore_ascii_case` would accept, and the dev target dir holds
 /// both. Windows reports image names with their on-disk case, so this holds.
 fn is_gui_process_name(name: &str) -> bool {
-    name == "OpenLogi.exe" || name.eq_ignore_ascii_case("openlogi-desktop.exe")
+    name == "FluentLogi.exe" || name.eq_ignore_ascii_case("fluentlogi-desktop.exe")
 }
 
 /// Bring the first visible top-level window owned by one of `pids` to the
@@ -484,17 +484,17 @@ fn focus_window_of(pids: &[u32]) -> bool {
 /// Launch the GUI binary sitting next to the agent.
 fn spawn_gui() {
     let Ok(exe) = std::env::current_exe() else {
-        warn!("could not resolve the agent's own path — cannot launch the GUI");
+        warn!("could not resolve the agent's own path - cannot launch the GUI");
         return;
     };
     let Some(dir) = exe.parent() else { return };
-    // Dev target dir first: it holds both `openlogi.exe` (CLI) and
-    // `openlogi-desktop.exe`, and the CLI shares `OpenLogi.exe`'s name on the
-    // case-insensitive filesystem — so `dir.join("OpenLogi.exe").exists()`
+    // Dev target dir first: it holds both `fluentlogi.exe` (CLI) and
+    // `fluentlogi-desktop.exe`, and the CLI shares `FluentLogi.exe`'s name on the
+    // case-insensitive filesystem - so `dir.join("FluentLogi.exe").exists()`
     // there resolves to the CLI and would launch it. Probing the unambiguous
-    // `openlogi-desktop.exe` first avoids that; the installed layout has only
-    // `OpenLogi.exe` and falls through to it.
-    let gui = ["openlogi-desktop.exe", "OpenLogi.exe"]
+    // `fluentlogi-desktop.exe` first avoids that; the installed layout has only
+    // `FluentLogi.exe` and falls through to it.
+    let gui = ["fluentlogi-desktop.exe", "FluentLogi.exe"]
         .iter()
         .map(|name| dir.join(name))
         .find(|p| p.exists());
@@ -503,8 +503,8 @@ fn spawn_gui() {
         return;
     };
     match std::process::Command::new(&gui).spawn() {
-        Ok(_) => info!(path = %gui.display(), "tray — launched the GUI"),
-        Err(e) => warn!(error = %e, path = %gui.display(), "tray — could not launch the GUI"),
+        Ok(_) => info!(path = %gui.display(), "tray - launched the GUI"),
+        Err(e) => warn!(error = %e, path = %gui.display(), "tray - could not launch the GUI"),
     }
 }
 
@@ -519,9 +519,9 @@ fn quit(hwnd: HWND) {
     for pid in gui_pids() {
         if let Some(process) = system.process(Pid::from_u32(pid)) {
             if process.kill() {
-                info!(pid, "tray Quit — terminated the GUI");
+                info!(pid, "tray Quit - terminated the GUI");
             } else {
-                warn!(pid, "tray Quit — could not terminate the GUI");
+                warn!(pid, "tray Quit - could not terminate the GUI");
             }
         }
     }
@@ -531,7 +531,7 @@ fn quit(hwnd: HWND) {
         Shell_NotifyIconW(NIM_DELETE, &raw const nid);
     }
     crate::overlay::evict_on_quit();
-    info!("tray Quit — requesting graceful agent shutdown");
+    info!("tray Quit - requesting graceful agent shutdown");
     let requests = SHUTDOWN_TX.with_borrow(Clone::clone);
     shutdown::request_tray_quit(requests.as_ref(), 0);
 }
@@ -547,9 +547,9 @@ mod tests {
 
     #[test]
     fn the_cli_binary_is_not_the_gui() {
-        assert!(is_gui_process_name("OpenLogi.exe"));
-        assert!(is_gui_process_name("openlogi-desktop.exe"));
-        assert!(!is_gui_process_name("openlogi.exe")); // the CLI
+        assert!(is_gui_process_name("FluentLogi.exe"));
+        assert!(is_gui_process_name("fluentlogi-desktop.exe"));
+        assert!(!is_gui_process_name("fluentlogi.exe")); // the CLI
     }
 
     /// The notification area as a `TaskbarCreated` broadcast finds it.

@@ -55,7 +55,7 @@ pub enum ConfigError {
         version: u32,
     },
     /// The file changed after it was loaded, so overwriting it would lose edits.
-    #[error("config at {path} changed on disk; restart OpenLogi to reload it")]
+    #[error("config at {path} changed on disk; restart FluentLogi to reload it")]
     Conflict {
         /// The concurrently modified config file.
         path: PathBuf,
@@ -128,27 +128,50 @@ struct ConfigHeader {
 
 impl ConfigFile {
     /// Load the default user config, returning a writable default when the
-    /// file does not exist yet.
+    /// file does not exist yet. If `fluentlogi/config.toml` is absent and a
+    /// valid sibling `openlogi/config.toml` exists, import its parsed settings
+    /// once in memory while keeping future writes pointed at `fluentlogi`.
     pub fn load_or_default() -> Result<(Config, Self), ConfigError> {
-        Self::load_from_path(&paths::config_path()?)
+        let path = paths::config_path()?;
+        let legacy = paths::legacy_config_path()?;
+        Self::load_or_import_legacy(&path, legacy.as_deref())
+    }
+
+    /// Load `path`, falling back once to a non-destructive read of `legacy_path`
+    /// when `path` does not exist yet and `legacy_path` holds a valid config.
+    pub(super) fn load_or_import_legacy(
+        path: &Path,
+        legacy_path: Option<&Path>,
+    ) -> Result<(Config, Self), ConfigError> {
+        match fs::read_to_string(path) {
+            Ok(source) => Self::from_loaded_source(path, source),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let imported = legacy_path
+                    .filter(|legacy| *legacy != path)
+                    .and_then(|legacy| {
+                        let source = fs::read_to_string(legacy).ok()?;
+                        parse_config(legacy, &source).ok().map(|(config, _)| config)
+                    });
+                Ok((
+                    imported.unwrap_or_default(),
+                    Self {
+                        path: path.to_path_buf(),
+                        source: None,
+                        migrated_from: None,
+                    },
+                ))
+            }
+            Err(source) => Err(ConfigError::Read {
+                path: path.to_path_buf(),
+                source,
+            }),
+        }
     }
 
     /// Load `path`, retaining its source revision for conflict-safe saves.
     pub fn load_from_path(path: &Path) -> Result<(Config, Self), ConfigError> {
         match fs::read_to_string(path) {
-            Ok(source) => {
-                let (config, loaded_version) = parse_config(path, &source)?;
-                let migrated_from =
-                    (loaded_version < SCHEMA_VERSION).then(|| (loaded_version, source.clone()));
-                Ok((
-                    config,
-                    Self {
-                        path: path.to_path_buf(),
-                        source: Some(source),
-                        migrated_from,
-                    },
-                ))
-            }
+            Ok(source) => Self::from_loaded_source(path, source),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok((
                 Config::default(),
                 Self {
@@ -162,6 +185,20 @@ impl ConfigFile {
                 source,
             }),
         }
+    }
+
+    fn from_loaded_source(path: &Path, source: String) -> Result<(Config, Self), ConfigError> {
+        let (config, loaded_version) = parse_config(path, &source)?;
+        let migrated_from =
+            (loaded_version < SCHEMA_VERSION).then(|| (loaded_version, source.clone()));
+        Ok((
+            config,
+            Self {
+                path: path.to_path_buf(),
+                source: Some(source),
+                migrated_from,
+            },
+        ))
     }
 
     /// Re-read the retained path and return a freshly revision-tracked file.
@@ -226,8 +263,8 @@ impl ConfigFile {
         }
 
         // Borrowed, not taken: a failed write must leave the recovery copy
-        // still owed. Taking here and then failing — a full disk, a
-        // read-only directory — would spend the only chance to keep the
+        // still owed. Taking here and then failing - a full disk, a
+        // read-only directory - would spend the only chance to keep the
         // pre-migration file, and the next save that *did* succeed would
         // overwrite it with migrated content and no backup anywhere.
         if let Some((version, original)) = self.migrated_from.as_ref() {
@@ -259,7 +296,7 @@ impl ConfigFile {
             source,
         })?;
         // The migrated file is gone from disk now, and its copy is safely
-        // beside it — only here is the debt actually settled, so only here is
+        // beside it - only here is the debt actually settled, so only here is
         // it cleared. A second save from this `ConfigFile` must not rewrite
         // the backup with content that is no longer pre-migration.
         self.migrated_from = None;
@@ -327,8 +364,8 @@ fn parse_config(path: &Path, source: &str) -> Result<(Config, u32), ConfigError>
     if header.schema_version <= 3 {
         config.migrate_owner_locked_gestures();
     }
-    // v5 is the schema this change is part of, so every *released* schema —
-    // v4 and below — is what needs the rename. A file already declaring v5 was
+    // v5 is the schema this change is part of, so every *released* schema -
+    // v4 and below - is what needs the rename. A file already declaring v5 was
     // written by an unpublished build of this branch and is not something users
     // have on disk.
     if header.schema_version <= 4 {
@@ -468,7 +505,7 @@ pub(super) fn backup_existing_config(path: &Path, current: &[u8]) -> io::Result<
 
 /// Path of the pre-migration copy: the config's own name with
 /// `.v<version>.bak` appended, so `config.toml` yields
-/// `config.toml.v4.bak`. Appended, not substituted — `with_extension` would
+/// `config.toml.v4.bak`. Appended, not substituted - `with_extension` would
 /// replace `.toml` and hand back `config.v4.bak`, which no longer names the
 /// file it is a copy of.
 pub(super) fn migration_backup_path(path: &Path, version: u32) -> io::Result<PathBuf> {

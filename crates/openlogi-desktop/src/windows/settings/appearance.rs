@@ -18,7 +18,7 @@ use crate::ui::components::control_input;
 use crate::ui::theme::{SelectableStyle as _, Typography as _};
 
 /// The Appearance page: light/dark mode, the theme grid, corner radius, and the
-/// interface language. Every theme here re-skins the whole app — the bespoke
+/// interface language. Every theme here re-skins the whole app - the bespoke
 /// surfaces read the same `cx.theme()` tokens as the framework widgets.
 pub(super) fn appearance_page(
     view: Entity<SettingsView>,
@@ -121,7 +121,7 @@ fn set_scale(cx: &mut App, scale: UiScale) {
     cx.refresh_windows();
 }
 
-/// The Light / Dark / Follow-system appearance picker — three macOS-style
+/// The Light / Dark / Follow-system appearance picker - three macOS-style
 /// preview thumbnails, each with a radio + label, mirroring System Settings.
 fn mode_segment(cx: &App) -> gpui::Div {
     let pal = theme::palette(cx);
@@ -277,10 +277,10 @@ fn icon_card(icon: AppIcon, selected: bool, accent: Hsla, pal: Palette) -> impl 
 }
 
 /// What an icon is called in the picker. Proper nouns, so they are not
-/// translated — the same reasoning as the theme names in the grid above.
+/// translated - the same reasoning as the theme names in the grid above.
 fn icon_label(icon: AppIcon) -> SharedString {
     match icon {
-        AppIcon::Openlogi => "OpenLogi".into(),
+        AppIcon::Openlogi => "FluentLogi".into(),
         AppIcon::Prism => "Prism".into(),
     }
 }
@@ -357,7 +357,7 @@ fn radio_dot(selected: bool, accent: Hsla, pal: Palette) -> impl IntoElement {
 }
 
 /// The Sharp / Default / Round corner-radius segmented control. "Default" stores
-/// `None` — defer to the active theme's own radius — rather than a fixed 6px, so
+/// `None` - defer to the active theme's own radius - rather than a fixed 6px, so
 /// it neither mis-highlights under themes with a different radius nor traps the
 /// user away from the theme default.
 fn radius_segment(cx: &App) -> ButtonGroup {
@@ -638,7 +638,7 @@ fn theme_card(
                 let events = s.commit_theme(mode, Some(chosen.clone()));
                 // Picking a theme configures the light or dark *slot*. Only pin
                 // the mode when the user has already chosen an explicit
-                // Light/Dark mode — a "Follow System" preference must survive so
+                // Light/Dark mode - a "Follow System" preference must survive so
                 // configuring (say) the dark slot doesn't force the whole app to
                 // dark.
                 if s.app_settings().appearance != Appearance::System {

@@ -96,7 +96,7 @@ fn overlay_window_titles_keep_brand_and_translate_in_every_locale() {
             let localized = rust_i18n::t!(key, locale = code);
             assert_ne!(localized, key, "{code} is missing {key}");
             assert!(
-                localized.contains("OpenLogi"),
+                localized.contains("FluentLogi"),
                 "{code} {key} dropped brand name: {localized}"
             );
             if *code != "en" {
@@ -240,24 +240,24 @@ fn all_four_overlay_windows_are_named_in_the_active_language(cx: &mut gpui::Test
     for (code, ring_expected, backlight_expected, lock_expected, notice_expected) in [
         (
             "en",
-            "OpenLogi Actions Ring",
-            "OpenLogi Backlight",
-            "OpenLogi Lock Keys",
-            "OpenLogi Notice",
+            "FluentLogi Actions Ring",
+            "FluentLogi Backlight",
+            "FluentLogi Lock Keys",
+            "FluentLogi Notice",
         ),
         (
             "zh-CN",
-            "OpenLogi 操作环",
-            "OpenLogi 背光",
-            "OpenLogi 锁定键",
-            "OpenLogi 提示",
+            "FluentLogi \u{64cd}\u{4f5c}\u{73af}",
+            "FluentLogi \u{80cc}\u{5149}",
+            "FluentLogi \u{9501}\u{5b9a}\u{952e}",
+            "FluentLogi \u{63d0}\u{793a}",
         ),
         (
             "de",
-            "OpenLogi Aktionsring",
-            "OpenLogi Hintergrundbeleuchtung",
-            "OpenLogi Sperrtasten",
-            "OpenLogi Hinweis",
+            "FluentLogi Aktionsring",
+            "FluentLogi Hintergrundbeleuchtung",
+            "FluentLogi Sperrtasten",
+            "FluentLogi Hinweis",
         ),
     ] {
         let _locale = LocaleGuard::set(code);
@@ -283,11 +283,11 @@ fn all_four_overlay_windows_are_named_in_the_active_language(cx: &mut gpui::Test
             cx.update(|cx| crate::lock_key::present(cx, Some(lock_change)));
             assert_eq!(
                 open_window_title(cx, backlight_handle),
-                Some("OpenLogi 背光".to_string())
+                Some("FluentLogi \u{80cc}\u{5149}".to_string())
             );
             assert_eq!(
                 open_window_title(cx, lock_handle),
-                Some("OpenLogi 锁定键".to_string())
+                Some("FluentLogi \u{9501}\u{5b9a}\u{952e}".to_string())
             );
         }
 
@@ -338,8 +338,8 @@ fn multi_display_ring_opening_names_every_window(cx: &mut gpui::TestAppContext) 
     assert_eq!(
         titles,
         vec![
-            Some("OpenLogi Actions Ring".to_string()),
-            Some("OpenLogi Actions Ring".to_string()),
+            Some("FluentLogi Actions Ring".to_string()),
+            Some("FluentLogi Actions Ring".to_string()),
         ]
     );
 

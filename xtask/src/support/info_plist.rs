@@ -11,12 +11,12 @@ use plist::{Dictionary, Value};
 use crate::support::release_tag::BuildVersion;
 use crate::support::update_feed::MACOS_MINIMUM_OS_VERSION;
 
-/// The scheme `openlogi://` deep links open the app with.
-const URL_SCHEME: &str = "openlogi";
+/// The scheme `fluentlogi://` deep links open the app with.
+const URL_SCHEME: &str = "fluentlogi";
 /// The URL type's `CFBundleURLName`: the bundle name, as cargo-bundle wrote it
 /// and the dev bundle's `Info.plist` declares it, so both register the type
 /// identically.
-const URL_TYPE_NAME: &str = "OpenLogi";
+const URL_TYPE_NAME: &str = "FluentLogi";
 
 /// Stamp `NSCameraUsageDescription` (cargo-bundle can't; matches the dev plist) so camera requests prompt instead of killing the app.
 pub(crate) fn stamp_privacy_usage_descriptions(app: &Path) -> Result<()> {
@@ -25,13 +25,13 @@ pub(crate) fn stamp_privacy_usage_descriptions(app: &Path) -> Result<()> {
         &app.join("Contents/Info.plist"),
         &[(
             "NSCameraUsageDescription",
-            "OpenLogi previews your Logitech webcam locally. Video never leaves your Mac.",
+            "FluentLogi previews your Logitech webcam locally. Video never leaves your Mac.",
         )],
     )
 }
 
 /// Stamp the Launch Services keys `Cargo.toml` cannot carry for every
-/// cargo-bundle: the minimum macOS version and the `openlogi://` URL type,
+/// cargo-bundle: the minimum macOS version and the `fluentlogi://` URL type,
 /// each read back. cargo-bundle 0.11 reads them only as flat `osx_*` keys and
 /// silently ignores the `[package.metadata.bundle.osx]` table that 0.12
 /// requires, rejecting the flat keys, so `Cargo.toml` declares neither.
@@ -142,7 +142,7 @@ pub(crate) fn stamp_plist_strings(info_plist: &Path, entries: &[(&str, &str)]) -
     stamp_plist_values(info_plist, &entries)
 }
 
-/// Stamp values of any type — strings, booleans — into an `Info.plist`.
+/// Stamp values of any type - strings, booleans - into an `Info.plist`.
 pub(crate) fn stamp_plist_values(info_plist: &Path, entries: &[(&str, Value)]) -> Result<()> {
     let mut plist = Value::from_file(info_plist)
         .with_context(|| format!("could not read {}", info_plist.display()))?;

@@ -6,16 +6,17 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "OpenLogi background agent — headless, always-on owner of the input hook, HID++ device I/O, and (later) the menu-bar tray."
+description = "FluentLogi background agent - headless, always-on owner of the input hook, HID++ device I/O, and system tray."
+default-run = "fluentlogi-agent"
 # Distributed as a login-item helper inside the bundled .app; never published.
 publish = false
 
 [[bin]]
-name = "openlogi-agent"
+name = "fluentlogi-agent"
 path = "src/main.rs"
 
 # Hardware-free mock agent for GUI development: serves a scripted inventory over
-# the real IPC socket. Dev-only — xtask bundles `openlogi-agent` by exact path,
+# the real IPC socket. Dev-only - xtask bundles `fluentlogi-agent` by exact path,
 # so this binary never ships.
 [[bin]]
 name = "openlogi-agent-mock"

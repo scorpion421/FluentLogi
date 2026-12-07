@@ -7,7 +7,7 @@
      openlogi_core::brand, and verifies what it stamped. -->
 <plist version="1.0">
 <dict>
-  <key>CFBundleExecutable</key><string>openlogi-desktop</string>
+  <key>CFBundleExecutable</key><string>fluentlogi-desktop</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <!-- 0.0.0 = the repo-wide "unstamped dev build" sentinel (release versions
@@ -16,19 +16,19 @@
   <key>CFBundleVersion</key><string>0.0.0</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSCameraUsageDescription</key><string>OpenLogi previews your Logitech webcam locally. Video never leaves your Mac.</string>
-  <!-- openlogi:// deep-link scheme. Mirror of the URL type `xtask macos
+  <key>NSCameraUsageDescription</key><string>FluentLogi previews your Logitech webcam locally. Video never leaves your Mac.</string>
+  <!-- fluentlogi:// deep-link scheme. Mirror of the URL type `xtask macos
        package` stamps into the release app (xtask/src/support/info_plist.rs)
-       — keep the two in sync. CFBundleURLName is the bundle name, not the
+       - keep the two in sync. CFBundleURLName is the bundle name, not the
        identifier, as in the release app, so dev and release register the
        type identically. -->
   <key>CFBundleURLTypes</key>
   <array>
     <dict>
-      <key>CFBundleURLName</key><string>OpenLogi</string>
+      <key>CFBundleURLName</key><string>FluentLogi</string>
       <key>CFBundleURLSchemes</key>
       <array>
-        <string>openlogi</string>
+        <string>fluentlogi</string>
       </array>
     </dict>
   </array>

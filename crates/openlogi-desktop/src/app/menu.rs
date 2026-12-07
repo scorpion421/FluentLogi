@@ -6,7 +6,7 @@
 //! root, so both application content and overlays dispatch through them.
 //!
 //! On Linux/Windows the menus + key bindings are stored but never surfaced
-//! in a top-of-screen bar — calling `install` there is a harmless no-op.
+//! in a top-of-screen bar - calling `install` there is a harmless no-op.
 
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, KeyBinding, Menu, MenuItem,
@@ -21,10 +21,10 @@ use crate::state::AppState;
 use crate::ui::battery::value_label;
 
 /// Keymap context installed on the main application surface.
-pub(crate) const APP_KEY_CONTEXT: &str = "OpenLogi";
+pub(crate) const APP_KEY_CONTEXT: &str = "FluentLogi";
 /// Key context of the small task windows (Add Device, update consent), where
 /// Escape answers the way their Cancel / Not now button does.
-pub(crate) const DIALOG_KEY_CONTEXT: &str = "OpenLogiDialog";
+pub(crate) const DIALOG_KEY_CONTEXT: &str = "FluentLogiDialog";
 
 actions!(
     openlogi,
@@ -155,7 +155,7 @@ pub fn install(cx: &mut App) {
 }
 
 /// Re-publish the menu bar with the current locale's titles. Called after a
-/// live language switch — unlike [`install`] it only restamps the menu strings,
+/// live language switch - unlike [`install`] it only restamps the menu strings,
 /// leaving the already-registered action handlers and key bindings untouched.
 pub fn rebuild(cx: &mut App) {
     cx.set_menus(menus(cx));
@@ -178,7 +178,7 @@ fn menus(cx: &App) -> Vec<Menu> {
     vec![
         Menu {
             // The app menu's name is the product name, not a translatable string.
-            name: "OpenLogi".into(),
+            name: "FluentLogi".into(),
             disabled: false,
             items: vec![
                 MenuItem::action(tr!("about.about_openlogi"), OpenAbout),
@@ -300,7 +300,7 @@ pub(crate) fn file_url(path: &std::path::Path) -> Option<String> {
 /// Every in-window button that offers this calls here directly instead of
 /// dispatching [`OpenConfigFolder`]. `App::dispatch_action` routes through
 /// the *active* window and drops the action when that window cannot be
-/// resolved — it logs "window not found" and swallows the error — which left
+/// resolved - it logs "window not found" and swallows the error - which left
 /// the button on the fail-closed configuration-error screen doing nothing at
 /// all. Only the menu bar, which has no view to call from, goes through the
 /// action.

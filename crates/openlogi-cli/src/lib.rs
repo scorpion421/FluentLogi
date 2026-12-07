@@ -1,4 +1,4 @@
-//! OpenLogi CLI implementation. The `openlogi` binary is a thin wrapper that
+//! FluentLogi CLI implementation. The `fluentlogi` binary is a thin wrapper that
 //! calls [`run`]; the command tree and argument parsing live here.
 
 use std::process::ExitCode;
@@ -9,12 +9,12 @@ use clap::Parser;
 mod agent;
 mod cmd;
 
-/// OpenLogi: a local-first companion for Logitech HID++ peripherals.
+/// FluentLogi: a local-first companion for Logitech HID++ peripherals.
 #[derive(Debug, Parser)]
 #[command(
-    name = "openlogi",
+    name = "fluentlogi",
     version,
-    about = "OpenLogi: a local-first companion for Logitech HID++ peripherals.",
+    about = "FluentLogi: a local-first companion for Logitech HID++ peripherals.",
     long_about = None,
 )]
 struct Cli {
@@ -24,7 +24,7 @@ struct Cli {
 
 /// Initialise logging, parse arguments, and dispatch the chosen subcommand.
 ///
-/// Returns the exit status the process should terminate with — `list` uses a
+/// Returns the exit status the process should terminate with - `list` uses a
 /// distinct one to report that no hardware is connected.
 pub async fn run() -> Result<ExitCode> {
     openlogi_core::logging::init_stderr();
@@ -52,14 +52,14 @@ mod tests {
     use cmd::fixture::{FixtureCmd, FixtureRecordCmd};
 
     /// Clap's own structural validation (arg ID collisions, invalid
-    /// `conflicts_with` targets, etc.) — cheap and catches a broken derive
+    /// `conflicts_with` targets, etc.) - cheap and catches a broken derive
     /// tree before it ever reaches a user.
     #[test]
     fn cli_command_tree_is_well_formed() {
         Cli::command().debug_assert();
     }
 
-    /// A bare `openlogi` invocation must remain valid — `run()` defaults the
+    /// A bare `fluentlogi` invocation must remain valid - `run()` defaults the
     /// missing subcommand to `list`.
     #[test]
     fn bare_invocation_has_no_subcommand() {
@@ -67,7 +67,7 @@ mod tests {
         assert!(cli.cmd.is_none());
     }
 
-    /// A bare `openlogi backlight` must stay valid — `run` treats a missing
+    /// A bare `fluentlogi backlight` must stay valid - `run` treats a missing
     /// action as `status`, so it can never write to the device by accident.
     #[test]
     fn backlight_defaults_to_status_and_accepts_a_device_filter() {

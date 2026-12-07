@@ -2,13 +2,13 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTD/PropertyList-1.0.dtd">
 <!--
   Release Info.plist for the nested login-item helper, assembled by `xtask` into
-  OpenLogi.app/Contents/Library/LoginItems/OpenLogi Agent.app.
+  FluentLogi.app/Contents/Library/LoginItems/FluentLogi Agent.app.
 
   LSUIElement=true makes the agent an Accessory app: a menu-bar status item with
   no Dock icon (the agent also sets NSApplicationActivationPolicy::Accessory at
-  runtime). A distinct CFBundleIdentifier (org.openlogi.agent) + a stable
+  runtime). A distinct CFBundleIdentifier (dev.fluentlogi.agent) + a stable
   Developer-ID signature is what lets the Accessibility (TCC) grant persist
-  across app updates — the agent, not the GUI, is the hook-trusted process.
+  across app updates - the agent, not the GUI, is the hook-trusted process.
 
   The 0.0.0 version is a sentinel, not a release number: `xtask macos bundle`
   stamps the workspace version over it when embedding the helper.
@@ -16,15 +16,15 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key>
-  <string>OpenLogi Agent</string>
+  <string>FluentLogi Agent</string>
   <key>CFBundleDisplayName</key>
-  <string>OpenLogi Agent</string>
+  <string>FluentLogi Agent</string>
   <key>CFBundleExecutable</key>
-  <string>openlogi-agent</string>
+  <string>fluentlogi-agent</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
-  <string>org.openlogi.agent</string>
+  <string>dev.fluentlogi.agent</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>

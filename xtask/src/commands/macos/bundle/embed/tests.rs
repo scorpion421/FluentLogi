@@ -27,7 +27,7 @@ fn touch_all(binaries: &[std::path::PathBuf]) {
 }
 
 /// Both channels lay their helpers out differently, and both are assembled
-/// by this code — `macos bundle --channel dev` and `macos dev-bundle`.
+/// by this code - `macos bundle --channel dev` and `macos dev-bundle`.
 #[test]
 fn verify_bundle_binaries_accepts_a_complete_bundle() {
     for channel in [Channel::Production, Channel::Dev] {
@@ -80,17 +80,17 @@ fn shipped_helper_plists_declare_the_shared_icon() {
 
 /// The launchd labels are frozen once shipped: `SMAppService` registrations
 /// users approved in Login Items key on them, so a rename orphans every
-/// existing registration. Pinned as literals on purpose — routing the
+/// existing registration. Pinned as literals on purpose - routing the
 /// expectation through `brand::` would make a rename pass silently.
 #[test]
 fn agent_service_labels_are_frozen() {
     assert_eq!(
         agent_service_label(Channel::Production),
-        "org.openlogi.agent.service"
+        "dev.fluentlogi.agent.service"
     );
     assert_eq!(
         agent_service_label(Channel::Dev),
-        "org.openlogi.agent.service-dev"
+        "dev.fluentlogi.agent.service-dev"
     );
 }
 
@@ -101,8 +101,8 @@ fn agent_service_labels_are_frozen() {
 #[test]
 fn agent_launch_plist_targets_the_channel_helper_and_keeps_alive() {
     for (channel, helper_dir) in [
-        (Channel::Production, "OpenLogi Agent.app"),
-        (Channel::Dev, "OpenLogi Agent Dev.app"),
+        (Channel::Production, "FluentLogi Agent.app"),
+        (Channel::Dev, "FluentLogi Agent Dev.app"),
     ] {
         let content = agent_launch_plist(channel).unwrap();
 
@@ -115,7 +115,7 @@ fn agent_launch_plist_targets_the_channel_helper_and_keeps_alive() {
                 .get("BundleProgram")
                 .and_then(plist::Value::as_string),
             Some(
-                format!("Contents/Library/LoginItems/{helper_dir}/Contents/MacOS/openlogi-agent")
+                format!("Contents/Library/LoginItems/{helper_dir}/Contents/MacOS/fluentlogi-agent")
                     .as_str()
             )
         );
@@ -132,7 +132,7 @@ fn agent_launch_plist_targets_the_channel_helper_and_keeps_alive() {
     }
 }
 
-/// `write_agent_launch_plist` must refuse a bundle whose helper is absent —
+/// `write_agent_launch_plist` must refuse a bundle whose helper is absent -
 /// a registration pointing at nothing is a login item that silently never
 /// starts.
 #[test]

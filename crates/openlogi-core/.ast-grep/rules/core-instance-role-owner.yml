@@ -1,4 +1,4 @@
-# Owner: openlogi_core::single_instance::Role — the lock file each
+# Owner: openlogi_core::single_instance::Role - the lock file each
 # single-instance role holds.
 id: core-instance-role-owner
 language: rust
@@ -15,4 +15,5 @@ ignores:
 rule:
   any:
     - pattern: '"agent.lock"'
+    - pattern: '"fluentlogi.lock"'
     - pattern: '"openlogi.lock"'

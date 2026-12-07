@@ -1,4 +1,4 @@
-# Owner: openlogi_core::brand — the app bundle's layout: the LoginItems and
+# Owner: openlogi_core::brand - the app bundle's layout: the LoginItems and
 # LaunchAgents directories, the helpers' bundle directories (named after
 # their display names), and the pre-rename names still found on old bundles.
 # Prose that merely names a helper is not layout. Tests may pin the literal
@@ -21,7 +21,7 @@ ignores:
 rule:
   all:
     - kind: string_literal
-    - regex: 'Library/(LoginItems|LaunchAgents)|OpenLogi (Agent|Overlay)( Dev)?\.app|OpenLogi(Agent|Overlay)\.app'
+    - regex: 'Library/(LoginItems|LaunchAgents)|(FluentLogi|OpenLogi) (Agent|Overlay)( Dev)?\.app|(FluentLogi|OpenLogi)(Agent|Overlay)\.app'
     - not:
         inside:
           kind: mod_item

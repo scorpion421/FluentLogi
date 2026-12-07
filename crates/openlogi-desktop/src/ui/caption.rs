@@ -133,5 +133,5 @@ pub(crate) fn caption_row(pal: Palette) -> impl IntoElement {
         .text_caption()
         .text_color(pal.text_muted)
         .window_control_area(WindowControlArea::Drag)
-        .child("OpenLogi")
+        .child("FluentLogi")
 }

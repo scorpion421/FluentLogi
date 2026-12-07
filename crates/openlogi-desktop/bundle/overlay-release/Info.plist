@@ -4,15 +4,15 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key>
-  <string>OpenLogi Overlay</string>
+  <string>FluentLogi Overlay</string>
   <key>CFBundleDisplayName</key>
-  <string>OpenLogi Overlay</string>
+  <string>FluentLogi Overlay</string>
   <key>CFBundleExecutable</key>
-  <string>openlogi-overlay</string>
+  <string>fluentlogi-overlay</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
-  <string>org.openlogi.overlay</string>
+  <string>dev.fluentlogi.overlay</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>

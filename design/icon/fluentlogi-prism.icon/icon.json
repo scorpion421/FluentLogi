@@ -1,24 +1,24 @@
 {
   "fill" : {
-    "automatic-gradient" : "extended-srgb:0.00000,0.53333,1.00000,1.00000"
+    "solid" : "srgb:0.12549,0.12549,0.12549,1.00000"
   },
   "groups" : [
     {
       "layers" : [
         {
           "glass" : false,
-          "image-name" : "OpenLogi.png",
-          "name" : "OpenLogi"
+          "image-name" : "FluentLogi-1.png",
+          "name" : "FluentLogi-1"
         }
       ],
       "shadow" : {
-        "kind" : "neutral",
-        "opacity" : 0.5
+        "kind" : "none",
+        "opacity" : 0.0
       },
       "specular" : false,
       "translucency" : {
         "enabled" : false,
-        "value" : 0.5
+        "value" : 0.0
       }
     }
   ],

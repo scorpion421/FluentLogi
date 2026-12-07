@@ -1,16 +1,16 @@
-//! Build script for openlogi-overlay: embeds the Windows exe resources — the
-//! app icon and a VERSIONINFO block — so Task Manager and Explorer identify
+//! Build script for openlogi-overlay: embeds the Windows exe resources - the
+//! app icon and a VERSIONINFO block - so Task Manager and Explorer identify
 //! the ring helper instead of showing a generic blank binary.
 //!
 //! Kept in sync with its twins in `crates/openlogi-agent/build.rs` and
-//! `crates/openlogi-desktop/build.rs` — only the description/filename strings
+//! `crates/openlogi-desktop/build.rs` - only the description/filename strings
 //! differ. `embed-resource` is pinned to the exact version already in
 //! Cargo.lock as gpui's own build-dependency, so it adds an edge, not a crate,
 //! and cannot move the pinned gpui rev.
 
 #![expect(
     clippy::expect_used,
-    reason = "a build script fails by panicking, so expect — whose message surfaces in the build log — is the idiomatic error path"
+    reason = "a build script fails by panicking, so expect - whose message surfaces in the build log - is the idiomatic error path"
 )]
 
 use std::path::PathBuf;
@@ -30,7 +30,7 @@ fn main() {
     // rc.exe treats `\` in string literals as escapes; forward slashes are
     // accepted by every resource compiler embed-resource can drive.
     let icon = manifest_dir
-        .join("../../design/icon/openlogi.ico")
+        .join("../../design/icon/fluentlogi.ico")
         .display()
         .to_string()
         .replace('\\', "/");
@@ -55,12 +55,12 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "CompanyName", "AprilNEA"
-            VALUE "FileDescription", "OpenLogi Actions Ring Overlay"
+            VALUE "CompanyName", "FluentLogi"
+            VALUE "FileDescription", "FluentLogi Actions Ring Overlay"
             VALUE "FileVersion", "{version}"
-            VALUE "InternalName", "openlogi-overlay"
-            VALUE "OriginalFilename", "openlogi-overlay.exe"
-            VALUE "ProductName", "OpenLogi"
+            VALUE "InternalName", "fluentlogi-overlay"
+            VALUE "OriginalFilename", "fluentlogi-overlay.exe"
+            VALUE "ProductName", "FluentLogi"
             VALUE "ProductVersion", "{version}"
         END
     END
@@ -72,7 +72,7 @@ END
 "#
     );
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
-    let rc_path = out.join("openlogi-overlay.rc");
+    let rc_path = out.join("fluentlogi-overlay.rc");
     fs::write(&rc_path, rc).expect("write generated .rc into OUT_DIR");
     // manifest_optional: a missing resource compiler downgrades to a cargo
     // warning (icon-less but working exe) instead of failing dev builds on

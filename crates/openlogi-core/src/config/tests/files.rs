@@ -56,8 +56,8 @@ fn first_save_preserves_the_previous_config_for_recovery() {
 fn migrated_load_backs_up_the_pre_migration_source_exactly_once() {
     // A key-rewriting migration touches every entry, so the pre-migration
     // file is the user's only recovery path if the rewrite is wrong. The
-    // backup must hold the source exactly as loaded — not the migrated,
-    // re-serialized output — and must not be retaken on a later save from
+    // backup must hold the source exactly as loaded - not the migrated,
+    // re-serialized output - and must not be retaken on a later save from
     // the same `ConfigFile` (`migrated_from` is consumed with `Option::take`).
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.toml");
@@ -343,8 +343,8 @@ fn an_edit_waits_out_another_writers_save() {
 #[test]
 fn a_failed_backup_write_leaves_the_migration_backup_still_owed() {
     // The pre-migration file is the user's only recovery path from a
-    // key-rewriting migration. If the backup write fails — full disk,
-    // read-only directory — and the debt is cleared anyway, the next save
+    // key-rewriting migration. If the backup write fails - full disk,
+    // read-only directory - and the debt is cleared anyway, the next save
     // that *does* succeed overwrites the v4 file with migrated content and no copy
     // ever exists.
     let dir = tempfile::tempdir().expect("tempdir");
@@ -580,4 +580,66 @@ fn a_saved_file_reads_back_at_the_revision_of_its_save() {
     fs::write(&path, edited).expect("edit the save");
     let (_, reader) = ConfigFile::load_from_path(&path).expect("load the edit");
     assert_ne!(reader.revision(), writer.revision());
+}
+
+#[test]
+fn legacy_openlogi_config_imports_once_without_modifying_legacy_dir() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fluent_dir = dir.path().join("fluentlogi");
+    let legacy_dir = dir.path().join("openlogi");
+    fs::create_dir_all(&legacy_dir).expect("create legacy dir");
+
+    let fluent_path = fluent_dir.join("config.toml");
+    let legacy_path = legacy_dir.join("config.toml");
+    let legacy_body = "schema_version = 7\nselected_device = \"unit:4f4c4401\"\n";
+    fs::write(&legacy_path, legacy_body).expect("write legacy config");
+
+    let (mut imported, mut file) =
+        ConfigFile::load_or_import_legacy(&fluent_path, Some(&legacy_path))
+            .expect("import legacy config");
+    assert_eq!(imported.selected_device(), Some("unit:4f4c4401"));
+    assert!(
+        !fluent_path.exists(),
+        "import alone must not write until the user saves"
+    );
+
+    imported.set_selected_device(Some("unit:4f4c4402".into()));
+    file.save(&imported)
+        .expect("save imported config to fluentlogi");
+    assert!(fluent_path.exists(), "save must create fluentlogi/config.toml");
+    assert_eq!(
+        fs::read_to_string(&legacy_path).expect("legacy config stays readable"),
+        legacy_body,
+        "legacy openlogi/config.toml must remain untouched"
+    );
+    assert!(
+        !legacy_dir.join("config.toml.lock").exists(),
+        "saving fluentlogi config must not place a lock file in openlogi"
+    );
+    assert!(
+        !legacy_dir.join("config.toml.backup.1").exists(),
+        "saving fluentlogi config must not place backups in openlogi"
+    );
+
+    // Subsequent loads read fluentlogi/config.toml and ignore legacy edits.
+    fs::write(
+        &legacy_path,
+        "schema_version = 7\nselected_device = \"unit:deadbeef\"\n",
+    )
+    .expect("mutate legacy config");
+    let (reloaded, _) = ConfigFile::load_or_import_legacy(&fluent_path, Some(&legacy_path))
+        .expect("reload fluentlogi config");
+    assert_eq!(reloaded.selected_device(), Some("unit:4f4c4402"));
+
+    // Invalid legacy TOML falls back cleanly to defaults instead of blocking startup.
+    let clean_fluent = dir.path().join("fluentlogi-clean/config.toml");
+    let corrupt_legacy = dir.path().join("openlogi-corrupt/config.toml");
+    fs::create_dir_all(corrupt_legacy.parent().expect("parent")).expect("create corrupt dir");
+    fs::write(&corrupt_legacy, "not valid toml = [[[").expect("write corrupt legacy");
+    let (fallback, _) =
+        ConfigFile::load_or_import_legacy(&clean_fluent, Some(&corrupt_legacy))
+            .expect("corrupt legacy falls back to default");
+    assert_eq!(fallback.schema_version, SCHEMA_VERSION);
+    assert_eq!(fallback.selected_device(), None);
+    assert!(fallback.devices.is_empty());
 }

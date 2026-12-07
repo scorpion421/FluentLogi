@@ -22,10 +22,10 @@ use tarpc::tokio_serde::formats::Bincode;
 ///
 /// On Unix this is the filesystem Unix-domain socket at
 /// [`agent_socket_path`](openlogi_core::paths::agent_socket_path). Production
-/// builds keep `~/.config/openlogi/agent.sock`; local macOS `-dev` bundles use
-/// the sibling `openlogi-dev` profile so development agents cannot occupy the
+/// builds keep `~/.config/fluentlogi/agent.sock`; local macOS `-dev` bundles use
+/// the sibling `fluentlogi-dev` profile so development agents cannot occupy the
 /// installed app's endpoint. On Windows it is a named pipe in the OS namespace
-/// (`\\.\pipe\openlogi-agent.sock`).
+/// (`\\.\pipe\fluentlogi-agent.sock`).
 ///
 /// # Errors
 ///
@@ -45,7 +45,7 @@ pub fn endpoint_name() -> io::Result<interprocess::local_socket::Name<'static>> 
         // A fixed per-machine pipe name. The default DACL grants the creating
         // user + administrators, which is acceptable for a single-user desktop;
         // per-user isolation on a shared machine is a future hardening point.
-        "openlogi-agent.sock".to_ns_name::<GenericNamespaced>()
+        "fluentlogi-agent.sock".to_ns_name::<GenericNamespaced>()
     }
 }
 
@@ -53,7 +53,7 @@ pub fn endpoint_name() -> io::Result<interprocess::local_socket::Name<'static>> 
 ///
 /// `try_overwrite(true)` unlinks a stale Unix-domain socket left by a *non-clean*
 /// exit (SIGKILL / panic=abort / power loss, where the listener's `Drop` never
-/// ran) before binding — otherwise `bind` fails with `AddrInUse` on the leftover
+/// ran) before binding - otherwise `bind` fails with `AddrInUse` on the leftover
 /// file, since the OS does not remove a socket inode on process death, and the
 /// agent's IPC would stay dead across every relaunch. `main` holds the
 /// single-instance lock, so no *live* agent owns the socket. No-op for Windows

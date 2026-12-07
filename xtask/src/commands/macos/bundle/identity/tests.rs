@@ -1,6 +1,6 @@
 use super::*;
 
-/// A bundle skeleton with an empty `Info.plist` per component — in *both*
+/// A bundle skeleton with an empty `Info.plist` per component - in *both*
 /// channels' layouts, so a cross-channel [`verify`] reports the identity it
 /// found rather than a missing file.
 fn bundle() -> tempfile::TempDir {
@@ -67,8 +67,8 @@ fn shipped_identities_are_distinct_per_component() {
     }
 }
 
-/// Two bundles from the two channels can sit side by side on one machine —
-/// the dev app under `target/dev`, the installed one in `/Applications` —
+/// Two bundles from the two channels can sit side by side on one machine -
+/// the dev app under `target/dev`, the installed one in `/Applications` -
 /// and macOS distinguishes their helpers by directory name whenever the
 /// bundle metadata is stale.
 #[test]
@@ -113,7 +113,7 @@ fn a_dev_bundle_fails_production_verification() {
         .to_string();
 
     assert!(
-        error.contains("org.openlogi.openlogi-dev") && error.contains("production"),
+        error.contains("dev.fluentlogi.app-dev") && error.contains("production"),
         "the error must name the dev identity it found and the channel it wanted, got: {error}"
     );
 }

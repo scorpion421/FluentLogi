@@ -3,7 +3,7 @@
 //! Kept a singleton through the same [`WindowRegistry`] slot the auxiliary
 //! windows use, so the dock-icon reopen handler, the tray's "Show Main Window"
 //! and any repeat call all land on the live window instead of stacking a
-//! duplicate — and a window closed while the app kept running in the menu bar
+//! duplicate - and a window closed while the app kept running in the menu bar
 //! can be brought back.
 
 use gpui::{App, AppContext as _, Context, Pixels, Size, Styled as _, WindowOptions, px};
@@ -45,12 +45,12 @@ fn window_options(cx: &mut App) -> WindowOptions {
         // `TitleBar` (the compositor declines server-side decorations and gpui's
         // fallback is unpainted). Windows: transparent so the top bar carries
         // the window controls. macOS keeps its native titlebar.
-        titlebar: Some(main_titlebar_options("OpenLogi")),
+        titlebar: Some(main_titlebar_options("FluentLogi")),
         ..WindowOptions::from(fit)
     }
 }
 
-/// Open the main window — or focus the one already open.
+/// Open the main window - or focus the one already open.
 pub fn open(cx: &mut App) {
     let existing = cx.default_global::<WindowRegistry>().main;
     if let Some(handle) = existing

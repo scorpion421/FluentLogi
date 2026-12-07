@@ -32,15 +32,15 @@ default-members = ["crates/openlogi"]
 [workspace.package]
 version = "0.9.0"
 edition = "2024"
-# Tracks current stable rather than trailing it. OpenLogi ships as an app —
-# prebuilt installers, and no crate here has an external reverse dependency —
+# Tracks current stable rather than trailing it. FluentLogi ships as an app -
+# prebuilt installers, and no crate here has an external reverse dependency -
 # so a floor below stable buys nobody compatibility and only costs us APIs.
 # Raise this freely the day a release lands something worth using; the `msrv`
 # CI matrix keeps the number honest for `cargo install`.
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/AprilNEA/OpenLogi"
-authors = ["AprilNEA <dev@aprilnea.me>"]
+repository = "https://github.com/scorpion421/FluentLogi"
+authors = ["FluentLogi Contributors"]
 description = "Lightweight, local-first alternative to Logitech Options+ for HID++ devices"
 
 [workspace.dependencies]
@@ -51,7 +51,7 @@ async-hid = { package = "openlogi-async-hid", version = "=0.5.3-openlogi.1" }
 interprocess = { version = "2", features = ["tokio"] }
 # The agent <-> GUI RPC layer itself, over the `interprocess` transport above.
 # 0.38 is a hard floor: earlier releases hard-depend on opentelemetry 0.30 (not
-# feature-gated — google/tarpc#564), which drags the vulnerable
+# feature-gated - google/tarpc#564), which drags the vulnerable
 # opentelemetry_sdk 0.30 into the graph (GHSA-w9wp-h8wv-79jx).
 tarpc = { version = "0.38", features = ["serde1", "serde-transport", "serde-transport-bincode", "tokio1"] }
 windows-sys = "0.61"
@@ -129,7 +129,7 @@ assert_is_empty = "allow"
 # Machine-checks the suppression policy in .claude/rules/rust.md: every
 # suppression states a reason, and reaches for `expect` unless it cannot work.
 # `allow_attributes` only sees outer `#[allow]`. The module-wide `#![allow(…)]`
-# it cannot see — the shape that rots worst — is rejected by the ast-grep guard
+# it cannot see - the shape that rots worst - is rejected by the ast-grep guard
 # `workspace-no-inner-allow` in the root .ast-grep/rules/. An `allow` that
 # stops suppressing anything stays quiet; `stale-allows.yml` sweeps for those.
 allow_attributes = "warn"
