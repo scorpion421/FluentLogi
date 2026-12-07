@@ -36,12 +36,17 @@ use crate::features::lighting::standalone::LightPanel;
 use crate::features::lighting::visual as light_visual;
 use crate::features::mouse::view::MouseModelView;
 use crate::features::pointer::dpi::DpiPanel;
-use crate::features::pointer::momentum::{MomentumPanel, confirm_turning_off_with_smooth_wheel};
+use crate::features::pointer::momentum::{
+    MomentumPanel, confirm_turning_off_with_smooth_wheel, smooth_wheel_momentum_infobar,
+};
 use crate::features::pointer::smartshift::SmartShiftPanel;
+use crate::features::pointer::smooth_policy::SmoothPolicyEditor;
 use crate::features::profiles::{
     AppCatalogPicker, ProfileIconCache, action_ring_profile_scope_bar, button_profile_scope_bar,
 };
-use crate::state::{AppState, BindingLayer, DeviceRecord, Load, StateEvents};
+use crate::state::{
+    AppState, BindingLayer, DeviceRecord, Load, SmoothWheelMomentumPrompt, StateEvents,
+};
 use crate::ui::battery::BatteryIndicator;
 use crate::ui::components::{PanelCard, Toggle, toggle_row};
 use crate::ui::section::section_label;
@@ -111,6 +116,7 @@ pub(super) struct DetailPanels<'a> {
     pub dpi_panel: &'a gpui::Entity<DpiPanel>,
     pub smartshift_panel: &'a gpui::Entity<SmartShiftPanel>,
     pub momentum_panel: &'a gpui::Entity<MomentumPanel>,
+    pub smooth_policy_panel: &'a gpui::Entity<SmoothPolicyEditor>,
     pub lighting_panel: &'a gpui::Entity<LightingPanel>,
     pub camera_preview: &'a gpui::Entity<CameraPreview>,
     pub camera_controls: &'a gpui::Entity<CameraControlsPanel>,
@@ -149,6 +155,7 @@ pub(super) fn detail_content(
             panels.dpi_panel,
             panels.smartshift_panel,
             panels.momentum_panel,
+            panels.smooth_policy_panel,
             cx,
         )
         .into_any_element(),
@@ -430,6 +437,7 @@ fn pointer_tab(
     dpi_panel: &gpui::Entity<DpiPanel>,
     smartshift_panel: &gpui::Entity<SmartShiftPanel>,
     momentum_panel: &gpui::Entity<MomentumPanel>,
+    smooth_policy_panel: &gpui::Entity<SmoothPolicyEditor>,
     cx: &mut Context<AppView>,
 ) -> impl IntoElement {
     let pal = theme::palette(cx);
@@ -457,13 +465,12 @@ fn pointer_tab(
                 )
                 .fill(),
             ))
+            .children(onboard_card(pal, cx).map(pointer_grid_card))
             .child(
                 div()
-                    .min_w(POINTER_CARD_MIN_W)
-                    .flex_1()
-                    .child(scrolling_card(pal, cx)),
+                    .w_full()
+                    .child(scrolling_card(pal, smooth_policy_panel, cx)),
             )
-            .children(onboard_card(pal, cx).map(pointer_grid_card))
             // Full width, so it always starts its own row at the bottom.
             .child(
                 div().w_full().child(
@@ -646,7 +653,11 @@ fn inversion_description(supported: bool, is_software: bool) -> gpui::SharedStri
 /// Scrolling card: per-device inversion, wheel-resolution and smooth-wheel controls.
 /// Pure config - no hardware read - so it is a plain settings block rather than
 /// an `Entity` panel like DPI / SmartShift.
-fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
+fn scrolling_card(
+    pal: Palette,
+    smooth_policy_panel: &gpui::Entity<SmoothPolicyEditor>,
+    cx: &mut Context<AppView>,
+) -> impl IntoElement {
     let ScrollingFacts {
         inverted,
         inversion_supported,
@@ -741,7 +752,8 @@ fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
             .gap_4()
             .child(inversion_row)
             .child(resolution_row)
-            .child(smooth_wheel_row(pal, smooth_wheel, hires)),
+            .child(smooth_wheel_row(pal, smooth_wheel, hires, cx))
+            .child(smooth_policy_panel.clone()),
     )
 }
 
@@ -749,28 +761,42 @@ fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
 /// control's reasons for being unavailable, since both need `0x2121` on this
 /// link. A smooth wheel that is already on stays switchable, so a setting made
 /// on another link can always be turned off from here. With Glide on free
-/// spin on, turning it off asks to turn both off.
-fn smooth_wheel_row(pal: Palette, smooth_wheel: bool, hires: HiresWheel) -> impl IntoElement {
+/// spin on, turning it off asks via an inline `InfoBar` to turn both off.
+fn smooth_wheel_row(
+    pal: Palette,
+    smooth_wheel: bool,
+    hires: HiresWheel,
+    cx: &gpui::App,
+) -> impl IntoElement {
     let available = hires == HiresWheel::Here || smooth_wheel;
-    toggle_row(
-        "smooth-wheel-row",
-        pal,
-        tr!("pointer.smooth_wheel"),
-        smooth_wheel_caption(hires),
-        Toggle::new("smooth-wheel-toggle")
-            .selected(smooth_wheel)
-            .disabled(!available)
-            .label((!available).then(|| tr!("common.unavailable")))
-            .on_change(|enabled, window, cx| {
-                let gliding = AppState::try_read(cx)
-                    .is_some_and(|state| state.current_momentum_scrolling().enabled);
-                if !*enabled && gliding {
-                    confirm_turning_off_with_smooth_wheel(window, cx);
-                } else {
-                    AppState::apply(cx, |state| state.commit_smooth_wheel(*enabled));
-                }
-            }),
-    )
+    let prompt = AppState::try_read(cx)
+        .and_then(AppState::current_smooth_wheel_momentum_prompt)
+        .filter(|p| *p == SmoothWheelMomentumPrompt::TurnBothOff);
+    v_flex()
+        .w_full()
+        .gap_3()
+        .child(toggle_row(
+            "smooth-wheel-row",
+            pal,
+            tr!("pointer.smooth_wheel"),
+            smooth_wheel_caption(hires),
+            Toggle::new("smooth-wheel-toggle")
+                .selected(smooth_wheel)
+                .disabled(!available)
+                .label((!available).then(|| tr!("common.unavailable")))
+                .on_change(|enabled, window, cx| {
+                    let gliding = AppState::try_read(cx)
+                        .is_some_and(|state| state.current_momentum_scrolling().enabled);
+                    if !*enabled && gliding {
+                        confirm_turning_off_with_smooth_wheel(window, cx);
+                    } else {
+                        AppState::apply(cx, |state| state.commit_smooth_wheel(*enabled));
+                    }
+                }),
+        ))
+        .when_some(prompt, |this, prompt| {
+            this.child(smooth_wheel_momentum_infobar(prompt, pal))
+        })
 }
 
 /// The smooth-wheel row's caption: what the switch does when this link has
@@ -1553,6 +1579,7 @@ mod tests {
                 theme::palette(cx),
                 smooth_wheel,
                 self.hires,
+                cx,
             ))
         }
     }
@@ -1669,9 +1696,10 @@ mod tests {
         assert!(!smooth_wheel_on(cx));
     }
 
-    /// With the glide on, turning the smooth wheel off asks first instead of
-    /// switching it off under the glide. What confirming does is
-    /// `commit_glide_with_smooth_wheel`'s state test.
+    /// With the glide on, turning the smooth wheel off shows an inline
+    /// non-blocking `InfoBar` instead of opening a modal dialog or switching
+    /// it off under the glide. Dismissing leaves both on; confirming turns
+    /// both off.
     #[gpui::test]
     fn turning_off_the_smooth_wheel_under_the_glide_asks_first(cx: &mut TestAppContext) {
         let _locale = LOCALE_LOCK.lock().unwrap();
@@ -1696,8 +1724,41 @@ mod tests {
         };
 
         click_switch(cx);
-        assert!(cx.update(WindowExt::has_active_dialog), "it asks");
+        assert!(
+            !cx.update(WindowExt::has_active_dialog),
+            "uses non-blocking inline InfoBar instead of a modal alert dialog"
+        );
+        assert!(
+            cx.debug_bounds("smooth-wheel-momentum-infobar").is_some(),
+            "renders inline confirmation InfoBar"
+        );
         assert!(smooth_wheel_on(cx) && gliding(cx), "asked, not changed");
+
+        let dismiss = cx
+            .debug_bounds("smooth-wheel-momentum-infobar-dismiss")
+            .expect("InfoBar renders dismiss button");
+        cx.simulate_click(dismiss.center(), Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("smooth-wheel-momentum-infobar").is_none(),
+            "dismissing hides the InfoBar"
+        );
+        assert!(smooth_wheel_on(cx) && gliding(cx), "dismissing changes nothing");
+
+        click_switch(cx);
+        let confirm = cx
+            .debug_bounds("smooth-wheel-momentum-infobar-confirm")
+            .expect("InfoBar renders confirm button");
+        cx.simulate_click(confirm.center(), Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("smooth-wheel-momentum-infobar").is_none(),
+            "confirming closes the InfoBar"
+        );
+        assert!(
+            !smooth_wheel_on(cx) && !gliding(cx),
+            "confirming turns off both smooth wheel and momentum glide"
+        );
     }
 
     #[test]

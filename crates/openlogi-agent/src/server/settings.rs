@@ -20,8 +20,11 @@ impl AgentServer {
     /// saved in `config.toml` and reloaded, with the effect of the same
     /// change in the settings app.
     #[cfg_attr(
-        not(target_os = "macos"),
-        expect(dead_code, reason = "only the macOS menu-bar item has device controls")
+        not(any(target_os = "macos", target_os = "windows")),
+        expect(
+            dead_code,
+            reason = "only the macOS and Windows tray items have device controls"
+        )
     )]
     pub fn device_settings(&self) -> DeviceSettings<Self> {
         DeviceSettings::new(

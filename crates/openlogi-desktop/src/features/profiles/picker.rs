@@ -67,6 +67,44 @@ pub(super) fn add_app_popover(
         })
 }
 
+pub(super) fn pattern_picker_popover(
+    id_base: &'static str,
+    choices: AddAppChoices,
+    catalog: Entity<AppCatalogPicker>,
+    icons: ProfileIconCache,
+    actions: ProfileScopeActions,
+    pal: Palette,
+) -> impl IntoElement {
+    let catalog_on_open = catalog.clone();
+    Popover::new(format!("{id_base}:pattern-picker-popover"))
+        .anchor(Anchor::TopRight)
+        .appearance(false)
+        .trigger(
+            control_button(format!("{id_base}:pick-installed-app"))
+                .debug_selector(move || format!("{id_base}:pick-installed-app"))
+                .outline()
+                .icon(IconName::Plus)
+                .label(tr!("pointer.smooth_pick_app")),
+        )
+        .on_open_change(move |open, window, cx| {
+            if *open {
+                catalog_on_open.update(cx, |catalog, cx| catalog.clear_search(window, cx));
+            }
+        })
+        .content(move |_state, window, cx| {
+            let search = catalog.read(cx).search();
+            crate::ui::components::localize_placeholder(
+                &search,
+                tr!("profiles.search_applications"),
+                window,
+                cx,
+            );
+            add_app_content(
+                id_base, &choices, &catalog, &icons, &actions, pal, cx,
+            )
+        })
+}
+
 fn add_app_content(
     id_base: &'static str,
     choices: &AddAppChoices,
@@ -354,8 +392,8 @@ mod tests {
     use crate::ui::components::MenuRow;
     use crate::ui::theme;
 
-    /// The Add-app popover structure — unstyled popover, `compact_panel`
-    /// surface, `uniform_list` catalog — with rows that record activation
+    /// The Add-app popover structure - unstyled popover, `compact_panel`
+    /// surface, `uniform_list` catalog - with rows that record activation
     /// instead of touching `AppState`.
     struct PickerScrollHarness {
         clicked: Rc<RefCell<Option<usize>>>,

@@ -38,6 +38,8 @@ pub(super) use openlogi_core::config::{
 };
 
 use crate::features::pointer::momentum::{MomentumPanel, MomentumScope};
+use crate::features::pointer::smooth_policy::{SmoothPolicyEditor, SmoothPolicyScope};
+use crate::features::profiles::ProfileIconCache;
 pub(super) use crate::services::assets::sync::{AssetCommand, AssetControl};
 pub(super) use crate::state::{AppState, RemovalOrigin, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
@@ -66,9 +68,9 @@ mod permissions;
 mod receivers;
 mod updates;
 
-/// Which sidebar page the window opens to. Maps to the page order in
-/// [`SettingsView::render`]; menu items deep-link here (About / Updates).
-#[derive(Clone, Copy, Default)]
+/// Which sidebar page Settings opens to. Maps to the page order in
+/// [`SettingsView::render`]; menu items and the `NavigationView` rail link here.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SettingsPage {
     #[default]
     General,
@@ -76,6 +78,7 @@ pub enum SettingsPage {
     /// Where Linux shows input-device access, which the agent needs to run.
     #[cfg(target_os = "linux")]
     Permissions,
+    Receivers,
     About,
 }
 
@@ -89,6 +92,13 @@ impl SettingsPage {
             Self::Permissions => 2,
             // One lower on Windows: the Permissions page isn't registered
             // there (see the `mod permissions` cfg).
+            Self::Receivers => {
+                if cfg!(any(target_os = "macos", target_os = "linux")) {
+                    5
+                } else {
+                    4
+                }
+            }
             Self::About => {
                 if cfg!(any(target_os = "macos", target_os = "linux")) {
                     6
@@ -100,6 +110,17 @@ impl SettingsPage {
     }
 }
 
+/// Registered by [`crate::app::AppView`] so Settings navigation routes inline
+/// into the primary `NavigationView` shell whenever the main window is alive,
+/// while standalone `SettingsView` unit tests keep working without `AppView`.
+#[derive(Clone)]
+pub(crate) struct InlineSettingsHost {
+    pub view: gpui::WeakEntity<crate::app::AppView>,
+    pub window: gpui::AnyWindowHandle,
+}
+
+impl gpui::Global for InlineSettingsHost {}
+
 /// Appearance-page theme-grid filter. View-local (not persisted) UI state.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum ThemeFilter {
@@ -109,9 +130,11 @@ pub(super) enum ThemeFilter {
     Dark,
 }
 
-/// Standalone Settings window root view.
+/// Settings root view, rendered inline inside `AppView` (or standalone in tests).
 pub struct SettingsView {
     focus_handle: FocusHandle,
+    inline: bool,
+    nav_generation: usize,
     appearance_obs: Option<Subscription>,
     /// Refreshes host-owned snapshots when Settings becomes active again.
     _activation_obs: Subscription,
@@ -132,6 +155,8 @@ pub struct SettingsView {
     vertical_scroll_sensitivity: CommitSlider<VerticalScrollSensitivity>,
     /// The General page's momentum-scrolling card: the app-wide default.
     momentum_panel: Entity<MomentumPanel>,
+    /// The General page's selective per-application smooth-scrolling editor.
+    smooth_policy_panel: Entity<SmoothPolicyEditor>,
     /// Shared app-wide updater, surfaced on the Updates page. A launch-time
     /// check result is already visible when the window opens.
     updater: Entity<Updater>,
@@ -168,8 +193,50 @@ pub struct SettingsView {
 
 impl SettingsView {
     fn new(initial_page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(
+            initial_page,
+            false,
+            ProfileIconCache::default(),
+            window,
+            cx,
+        )
+    }
+
+    /// Construct an inline `SettingsView` hosted inside [`crate::app::AppView`].
+    pub(crate) fn new_inline(
+        initial_page: SettingsPage,
+        icons: ProfileIconCache,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(initial_page, true, icons, window, cx)
+    }
+
+    /// Switch the active Settings sidebar page dynamically when outer routing
+    /// enters `Route::Settings { page }`.
+    pub(crate) fn select_page(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+        self.initial_page = page;
+        self.nav_generation = self.nav_generation.wrapping_add(1);
+        self.refresh_registration_status(cx);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn selected_page(&self) -> SettingsPage {
+        self.initial_page
+    }
+
+    fn build(
+        initial_page: SettingsPage,
+        inline: bool,
+        icons: ProfileIconCache,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus_handle = cx.focus_handle();
-        focus_handle.focus(window, cx);
+        if !inline {
+            focus_handle.focus(window, cx);
+        }
         // Reuse the app-wide shared updater installed at launch, so a launch-time
         // check result is already visible. Fall back to a fresh one if it somehow
         // wasn't installed.
@@ -209,6 +276,8 @@ impl SettingsView {
         let thumbwheel_sensitivity = Self::thumbwheel_sensitivity_slider(cx);
         let vertical_scroll_sensitivity = Self::vertical_scroll_sensitivity_slider(cx);
         let momentum_panel = cx.new(|cx| MomentumPanel::new(MomentumScope::General, cx));
+        let smooth_policy_panel =
+            cx.new(|cx| SmoothPolicyEditor::new(SmoothPolicyScope::General, icons, window, cx));
 
         // Poll the agent's live event monitor while this window is open. The task
         // is held in the view, so closing Settings drops it, polling stops, and
@@ -241,6 +310,8 @@ impl SettingsView {
 
         Self {
             focus_handle,
+            inline,
+            nav_generation: 0,
             appearance_obs: None,
             _activation_obs: activation_obs,
             _state_obs: state_obs,
@@ -253,6 +324,7 @@ impl SettingsView {
             thumbwheel_sensitivity,
             vertical_scroll_sensitivity,
             momentum_panel,
+            smooth_policy_panel,
             updater,
             updater_obs,
             copied: false,
@@ -431,6 +503,33 @@ pub(crate) fn window_title() -> SharedString {
 }
 
 pub fn open_at(page: SettingsPage, cx: &mut App) {
+    if let Some(host) = cx.try_global::<InlineSettingsHost>().cloned()
+        && cx.windows().contains(&host.window)
+        && host.view.upgrade().is_some()
+    {
+        if host
+            .view
+            .update(cx, |view, cx| view.open_settings(page, cx))
+            .is_err()
+        {
+            let deferred_view = host.view.clone();
+            cx.defer(move |cx| {
+                let _ = deferred_view.update(cx, |view, cx| view.open_settings(page, cx));
+            });
+        }
+        if host
+            .window
+            .update(cx, |_, window, _| window.activate_window())
+            .is_err()
+        {
+            let deferred_win = host.window;
+            cx.defer(move |cx| {
+                let _ = deferred_win.update(cx, |_, window, _| window.activate_window());
+            });
+        }
+        return;
+    }
+
     windows::open_or_focus(
         |reg| &mut reg.settings,
         window_title(),
@@ -477,7 +576,7 @@ impl Render for SettingsView {
         // Filled group boxes use the theme's content-surface token, keeping
         // settings groups distinct from the page without borrowing a control
         // colour for a large card.
-        let settings = Settings::new("settings")
+        let settings = Settings::new(("settings", self.nav_generation))
             .with_group_variant(GroupBoxVariant::Fill)
             .sidebar_width(px(210.))
             .default_selected_index(SelectIndex {
@@ -489,6 +588,7 @@ impl Render for SettingsView {
                     vertical_scroll: self.vertical_scroll_sensitivity.slider().clone(),
                     thumbwheel: self.thumbwheel_sensitivity.slider().clone(),
                 },
+                self.smooth_policy_panel.clone(),
                 self.momentum_panel.clone(),
                 self.registration_status,
             ))
@@ -517,7 +617,11 @@ impl Render for SettingsView {
         #[cfg(target_os = "macos")]
         let settings = settings.page(diagnostics::diagnostics_page());
 
-        let canvas_bg = theme::window_canvas_bg(window, pal);
+        let canvas_bg = if self.inline {
+            gpui::transparent_black()
+        } else {
+            theme::window_canvas_bg(window, pal)
+        };
         let ui_font = cx.theme().font_family.clone();
 
         div()
@@ -531,7 +635,7 @@ impl Render for SettingsView {
             // absolute overlay (with matching top padding) rather than a
             // flex-column row - the `Settings` sidebar uses `h_resizable`
             // percentage sizing, which a flex column would break.
-            .when(windows::needs_client_titlebar(window), |this| {
+            .when(!self.inline && windows::needs_client_titlebar(window), |this| {
                 this.pt(TITLE_BAR_HEIGHT).child(
                     div()
                         .absolute()

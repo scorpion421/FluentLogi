@@ -19,11 +19,11 @@ impl AppState {
     pub fn app_settings(&self) -> &AppSettings {
         &self.config.app_settings
     }
-    /// Toggle launch-at-login by persisting it to `config.toml` — which *is*
+    /// Toggle launch-at-login by persisting it to `config.toml` - which *is*
     /// the switch: the agent reads it (see `platform::registration`), and on
     /// Linux/Windows reconciles its autostart on config reload. Registration
     /// is only ensured opportunistically here, healing drift without
-    /// re-prompting — and giving a dev build its explicit way in. Disk
+    /// re-prompting - and giving a dev build its explicit way in. Disk
     /// failures restore the persisted value and surface a config error.
     pub fn commit_launch_at_login(&mut self, enabled: bool) -> StateEvents {
         if self.config.app_settings.launch_at_login == enabled {
@@ -142,7 +142,7 @@ impl AppState {
     /// Persist the chosen app icon and wear it now. Unlike the theme settings
     /// this one leaves the process twice over: the icon is written onto the app
     /// bundle so it survives a quit, and the agent is told so it can restyle
-    /// the menu-bar item — the one surface showing an icon that the GUI cannot
+    /// the menu-bar item - the one surface showing an icon that the GUI cannot
     /// reach. An already-set value writes nothing and is still reported.
     pub fn commit_app_icon(&mut self, icon: AppIcon) -> StateEvents {
         if self.config.app_settings.app_icon == icon {
@@ -152,7 +152,7 @@ impl AppState {
             .edit(|config| config.app_settings.app_icon = icon);
         // Only wear what the config kept: a failed write rolls the setting
         // back, and an icon applied over that would outlive the choice it came
-        // from — Finder would show one thing and Settings another.
+        // from - Finder would show one thing and Settings another.
         if self.persist_and_reload("app icon setting") {
             icon.apply();
         }
@@ -243,7 +243,7 @@ impl AppState {
     }
 
     /// Set `key`'s per-device thumb-wheel sensitivity override and persist it.
-    /// Committing the app-wide default *clears* the override — the slider is
+    /// Committing the app-wide default *clears* the override - the slider is
     /// the device's only sensitivity control, so landing on the default is the
     /// "no override" gesture, and the device goes back to following Settings →
     /// General instead of pinning today's default forever. The agent picks the
@@ -273,7 +273,7 @@ impl AppState {
         events
     }
 
-    /// Set the app-wide default thumb-wheel sensitivity and persist it —
+    /// Set the app-wide default thumb-wheel sensitivity and persist it -
     /// devices without a per-device override follow it through the reloaded
     /// capture plans. An already-set value writes nothing and is still
     /// reported. Disk failures restore the persisted value and surface a
@@ -306,12 +306,32 @@ impl AppState {
     /// it. The agent publishes the change to the scroll worker on config
     /// reload. An already-set value writes nothing and is still reported; disk
     /// failures restore the persisted value.
+    #[cfg(test)]
     pub fn commit_smooth_scroll(&mut self, enabled: bool) -> StateEvents {
-        if self.config.app_settings.smooth_scroll == enabled {
+        let target_mode = if enabled {
+            openlogi_core::config::SmoothWheelMode::Always
+        } else {
+            openlogi_core::config::SmoothWheelMode::Off
+        };
+        if self.config.app_settings.smooth_scroll == enabled
+            && self
+                .config
+                .app_settings
+                .effective_smooth_scroll_policy()
+                .mode
+                == target_mode
+        {
             return StateEvent::SettingsChanged.into();
         }
-        self.config
-            .edit(|config| config.app_settings.smooth_scroll = enabled);
+        self.config.edit(|config| {
+            config.app_settings.smooth_scroll = enabled;
+            if let Some(policy) = &mut config.app_settings.smooth_scroll_policy {
+                policy.mode = target_mode;
+                if policy.is_default() {
+                    config.app_settings.smooth_scroll_policy = None;
+                }
+            }
+        });
         self.persist_and_reload("smooth scroll");
         StateEvent::SettingsChanged.into()
     }

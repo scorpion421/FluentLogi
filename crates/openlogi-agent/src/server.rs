@@ -2,7 +2,7 @@
 //! agent-core device-I/O helpers, listening on the agent's local IPC socket
 //! (a Unix-domain socket on Unix, a named pipe on Windows).
 //!
-//! The agent owns all device I/O, so the GUI never opens a device — it routes
+//! The agent owns all device I/O, so the GUI never opens a device - it routes
 //! "apply now" / "read" commands here, and polls snapshots.
 
 pub(crate) mod backlight;
@@ -125,6 +125,8 @@ impl AgentServer {
                 // copy.
                 #[cfg(target_os = "macos")]
                 crate::tray::set_config(Arc::new(config.clone()));
+                #[cfg(target_os = "windows")]
+                crate::tray_windows::set_config(Arc::new(config.clone()));
                 match saved {
                     None => self.orchestrator.lock().await.reload_config(config),
                     Some(saved) => self
@@ -139,7 +141,7 @@ impl AgentServer {
                 // reload, so re-reconcile the autostart from the new config.
                 crate::autostart::reconcile(launch_at_login);
                 // So does the app icon, and the menu-bar item is ours to
-                // restyle — the GUI can only reach the Dock and the bundle.
+                // restyle - the GUI can only reach the Dock and the bundle.
                 #[cfg(target_os = "macos")]
                 crate::tray::set_icon(app_icon);
                 // The "Show in menu bar" toggle too: install or remove the
@@ -175,7 +177,7 @@ fn saved_config_verdict(saved: &SavedConfig, revision: ConfigRevision) -> SavedC
     clippy::unused_async_trait_impl,
     reason = "the handlers that only read cached state need no await, but the RPC \
               surface reads as one thing when every method in the impl keeps the \
-              `async fn` the tarpc trait declares — worth more than shaving a \
+              `async fn` the tarpc trait declares - worth more than shaving a \
               future off a dozen of them with `std::future::ready`"
 )]
 impl Agent for AgentServer {
@@ -625,7 +627,7 @@ pub(crate) fn run_ring_activation(
 ///
 /// Spawning one task per hover let a fast pointer queue HID++ plays faster
 /// than the receiver drains them; the backlog then times out every
-/// transaction on the channel for seconds at a time — dead haptics, and
+/// transaction on the channel for seconds at a time - dead haptics, and
 /// collateral timeouts for unrelated writes (DPI, SmartShift) on the same
 /// receiver. A stale hover buzz has no value, so dropping superseded requests
 /// is strictly better than queueing them.
@@ -673,8 +675,8 @@ struct SessionNews {
 /// The write path bounds a single call at its own 5 s, which is sized for a
 /// user-visible setting write, not for feedback: three attempts of it outlast
 /// the ring's own 15 s lifetime, so one hover on a lossy channel could consume
-/// a whole session while every later interaction — the activation buzz
-/// included — was dropped by this worker's latest-wins channel. Past a couple
+/// a whole session while every later interaction - the activation buzz
+/// included - was dropped by this worker's latest-wins channel. Past a couple
 /// of seconds a buzz is not feedback any more anyway.
 const PLAY_BUDGET: Duration = Duration::from_secs(2);
 
@@ -695,8 +697,8 @@ const RESTORE_BUDGET: Duration = Duration::from_secs(1);
 /// How long the agent's exit or replacement waits for engines to be handed
 /// back.
 ///
-/// Enough for a buzz already in flight plus one restore. Nothing owed — the
-/// usual case — answers at once; a device that does not answer in time keeps
+/// Enough for a buzz already in flight plus one restore. Nothing owed - the
+/// usual case - answers at once; a device that does not answer in time keeps
 /// the engine on, as it would if the agent crashed.
 const FINISH_BUDGET: Duration = PLAY_BUDGET.saturating_add(RESTORE_BUDGET);
 
@@ -716,7 +718,7 @@ async fn arm_firmware_haptics(
     let budget = Budget::starting_at(Instant::now(), ARM_BUDGET);
     for attempt in 1..=2u8 {
         let Some(remaining) = budget.remaining(Instant::now()) else {
-            warn!("firmware haptic check ran out of time — leaving it to the buzz");
+            warn!("firmware haptic check ran out of time - leaving it to the buzz");
             return None;
         };
         match tokio::time::timeout(
@@ -730,7 +732,7 @@ async fn arm_firmware_haptics(
         .await
         {
             Ok(Ok(Some(restore))) => {
-                info!("firmware haptics were disarmed — re-enabled for the Actions Ring session");
+                info!("firmware haptics were disarmed - re-enabled for the Actions Ring session");
                 return Some(restore);
             }
             Ok(Ok(None)) => return None,
@@ -779,15 +781,15 @@ async fn restore_firmware_haptics(
             RestoreAttempt::Settled
         }
         Ok(Ok(HapticRestoreOutcome::Superseded)) => {
-            debug!("firmware haptic configuration changed since arming — left as found");
+            debug!("firmware haptic configuration changed since arming - left as found");
             RestoreAttempt::Settled
         }
         Ok(Ok(HapticRestoreOutcome::OtherDevice)) => {
-            debug!("another device answers where haptics were armed — left as found");
+            debug!("another device answers where haptics were armed - left as found");
             RestoreAttempt::Settled
         }
         Ok(Err(error)) if haptic_restore::is_unreached(&error) => {
-            debug!(%error, "firmware haptic restore did not reach the device — owed");
+            debug!(%error, "firmware haptic restore did not reach the device - owed");
             RestoreAttempt::Unreached
         }
         Ok(Err(error)) => {
@@ -795,7 +797,7 @@ async fn restore_firmware_haptics(
             RestoreAttempt::Settled
         }
         Err(_elapsed) => {
-            debug!("firmware haptic restore ran out of time — owed");
+            debug!("firmware haptic restore ran out of time - owed");
             RestoreAttempt::Unreached
         }
     }
@@ -805,7 +807,7 @@ async fn restore_firmware_haptics(
 ///
 /// A busy receiver drops HID++ replies under concurrent pointer traffic, so a
 /// single attempt fails exactly when the user is actively hovering. Retrying
-/// is worth it — but only until either the budget is gone or a newer request
+/// is worth it - but only until either the budget is gone or a newer request
 /// supersedes this one, since a stale buzz has no value and this worker is
 /// single-flight.
 async fn play_within_budget(
@@ -820,7 +822,7 @@ async fn play_within_budget(
         let Some(remaining) = budget.remaining(Instant::now()) else {
             warn!(
                 interaction,
-                "ring haptic gave up — out of time to be feedback"
+                "ring haptic gave up - out of time to be feedback"
             );
             return PlayOutcome::Failed;
         };
@@ -989,7 +991,7 @@ impl RingHapticPlayer {
                     (std::mem::take(&mut sessions.news), sessions.paused)
                 };
                 // Firmware arming is sequenced through this worker so it is
-                // guaranteed to complete before the session's first buzz —
+                // guaranteed to complete before the session's first buzz -
                 // spawning it separately let the first hover race (and lose
                 // to) a disarmed haptic engine. A session that already closed
                 // is not armed at all, nor is one while the agent is leaving.
@@ -1118,7 +1120,7 @@ impl RingHapticPlayer {
 }
 
 /// Bind the agent's IPC socket and serve [`Agent`] requests until the process
-/// exits. A stale socket left by a prior crash is reclaimed by the listener —
+/// exits. A stale socket left by a prior crash is reclaimed by the listener -
 /// `main` holds the single-instance lock (`agent.lock`), so no other live agent
 /// owns this socket and any leftover is from a dead instance.
 pub async fn run(server: AgentServer) {
@@ -1274,7 +1276,7 @@ mod tests {
         assert!(!keyboard_reports.written_reports().is_empty());
     }
 
-    /// Attempts share one allowance, so the second gets what the first left —
+    /// Attempts share one allowance, so the second gets what the first left -
     /// not another full one, which is how three retries came to outlast the
     /// ring they were giving feedback for.
     #[test]

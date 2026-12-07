@@ -8,7 +8,7 @@ use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
     Icon, IconName, TitleBar,
     button::{Button, ButtonVariants as _},
-    v_flex,
+    h_flex, v_flex,
 };
 use openlogi_core::binding::GamingButtons;
 use openlogi_core::device::DeviceKind;
@@ -28,16 +28,19 @@ use crate::features::mouse::view::MouseModelView;
 use crate::features::pointer::dpi::DpiPanel;
 use crate::features::pointer::momentum::{MomentumPanel, MomentumScope};
 use crate::features::pointer::smartshift::SmartShiftPanel;
+use crate::features::pointer::smooth_policy::{SmoothPolicyEditor, SmoothPolicyScope};
 use crate::features::profiles::{AppCatalogPicker, ProfileIconCache};
 use crate::services::assets::user_cache_root;
 use crate::state::{AgentLink, AppState, DeviceRecord, RemovalOrigin, StateEvent, StateEvents};
 use crate::ui::caption;
 use crate::ui::theme::{self, ContentWidth, Typography as _};
+use crate::windows::settings::{InlineSettingsHost, SettingsPage, SettingsView};
 
 pub(crate) mod deeplink;
 mod detail;
 mod home;
 pub(crate) mod menu;
+mod nav;
 mod status;
 mod widgets;
 
@@ -63,6 +66,8 @@ enum Route {
     Home,
     /// A single device's settings, identified by its user-facing record key.
     Device { record_key: String },
+    /// App-wide settings rendered inline inside the main window.
+    Settings { page: SettingsPage },
 }
 
 /// The active section of the device-detail screen. Backs the detail `TabBar`;
@@ -246,6 +251,8 @@ pub struct AppView {
     dpi_panel: Entity<DpiPanel>,
     smartshift_panel: Entity<SmartShiftPanel>,
     momentum_panel: Entity<MomentumPanel>,
+    smooth_policy_panel: Entity<SmoothPolicyEditor>,
+    settings_view: Entity<SettingsView>,
     lighting_panel: Entity<LightingPanel>,
     camera_preview: Entity<CameraPreview>,
     camera_controls: Entity<CameraControlsPanel>,
@@ -347,6 +354,17 @@ impl AppView {
         let light_panel = cx.new(LightPanel::new);
         let audio_panel = cx.new(AudioPanel::new);
         let profile_icons = ProfileIconCache::default();
+        let smooth_policy_panel = cx.new(|cx| {
+            SmoothPolicyEditor::new(
+                SmoothPolicyScope::SelectedDevice,
+                profile_icons.clone(),
+                window,
+                cx,
+            )
+        });
+        let settings_view = cx.new(|cx| {
+            SettingsView::new_inline(SettingsPage::General, profile_icons.clone(), window, cx)
+        });
         let app_catalog = cx.new(|cx| AppCatalogPicker::new(profile_icons.clone(), window, cx));
         let app_catalog_obs = cx.observe(&app_catalog, |_, _, cx| cx.notify());
         let state_obs = cx.subscribe(&state, |view, _, event: &StateEvent, cx| {
@@ -355,6 +373,17 @@ impl AppView {
             }
         });
         let removal_obs = explain_refused_removals(&state, window, cx);
+        let weak_view = cx.weak_entity();
+        cx.set_global(InlineSettingsHost {
+            view: weak_view,
+            window: window.window_handle(),
+        });
+        cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                crate::windows::main_window::drain_pending_deeplink(cx);
+            }
+        })
+        .detach();
         Self {
             focus_handle,
             route: Route::Home,
@@ -365,6 +394,8 @@ impl AppView {
             dpi_panel,
             smartshift_panel,
             momentum_panel,
+            smooth_policy_panel,
+            settings_view,
             lighting_panel,
             camera_preview,
             camera_controls,
@@ -391,6 +422,7 @@ impl AppView {
         let is_current =
             |key| AppState::try_read(cx).is_some_and(|state| state.is_current_device(key));
         let on_home = matches!(self.route, Route::Home);
+        let on_device = matches!(self.route, Route::Device { .. });
         // The Secure Input bar shows only while a key binding exists, and the
         // Keys tab's own view repaints only itself.
         let footer_tracks_bindings = || {
@@ -401,11 +433,13 @@ impl AppView {
         match event {
             StateEvent::AgentChanged
             | StateEvent::InventoryChanged
-            | StateEvent::DeviceSelected(_) => true,
-            StateEvent::ForegroundChanged => !on_home,
+            | StateEvent::DeviceSelected(_)
+            | StateEvent::DeviceConfigChanged(_)
+            | StateEvent::FlowChanged => true,
+            StateEvent::ForegroundChanged => on_device,
             StateEvent::BindingsChanged(key) => {
                 footer_tracks_bindings()
-                    || (!on_home
+                    || (on_device
                         && matches!(
                             self.active_tab,
                             DetailTab::Buttons | DetailTab::ActionsRing | DetailTab::Device
@@ -416,22 +450,17 @@ impl AppView {
             | StateEvent::FnLockChanged(key)
             | StateEvent::BacklightChanged(key)
             | StateEvent::EasySwitchChanged(key) => {
-                !on_home && self.active_tab == DetailTab::Device && is_current(key)
+                on_device && self.active_tab == DetailTab::Device && is_current(key)
             }
             StateEvent::LightingChanged(key) => {
-                on_home || (self.active_tab == DetailTab::Light && is_current(key))
-            }
-            StateEvent::DeviceConfigChanged(key) => {
-                on_home
-                    || (matches!(self.active_tab, DetailTab::Pointer | DetailTab::Device)
-                        && is_current(key))
+                on_home || (on_device && self.active_tab == DetailTab::Light && is_current(key))
             }
             StateEvent::OnboardChanged(key) => {
-                !on_home && self.active_tab == DetailTab::Pointer && is_current(key)
+                on_device && self.active_tab == DetailTab::Pointer && is_current(key)
             }
-            StateEvent::CameraChanged => on_home || self.active_tab == DetailTab::Light,
-            // The Home header's Flow button shows Flow's status.
-            StateEvent::FlowChanged => on_home,
+            StateEvent::CameraChanged => {
+                on_home || (on_device && self.active_tab == DetailTab::Light)
+            }
             // Child entities own these surfaces and subscribe directly. A
             // language switch already refreshes every window, and the root
             // caches no localized text. A refused removal is a dialog,
@@ -489,6 +518,14 @@ impl AppView {
     /// untouched - the route is purely presentational.
     fn go_home(&mut self, cx: &mut Context<Self>) {
         self.route = Route::Home;
+        cx.notify();
+    }
+
+    /// Navigate inline to a [`SettingsPage`] inside the main window shell.
+    pub(crate) fn open_settings(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+        self.route = Route::Settings { page };
+        self.settings_view
+            .update(cx, |settings, cx| settings.select_page(page, cx));
         cx.notify();
     }
 
@@ -614,7 +651,7 @@ fn app_title_bar(cx: &App) -> impl IntoElement {
             .justify_center()
             .text_body()
             .text_color(pal.text_muted)
-            .child("OpenLogi"),
+            .child("FluentLogi"),
     )
 }
 
@@ -676,9 +713,23 @@ impl AppView {
             .map(gpui::SharedString::from);
         self.config_issue_visible = config_issue.is_some();
         if let Some(issue) = config_issue {
-            window.set_window_title("OpenLogi");
+            window.set_window_title("FluentLogi");
             return bare(root, pal)
                 .child(status::config_issue_body(issue, cx))
+                .into_any_element();
+        }
+
+        // Inline Settings remains reachable even while the background agent is
+        // connecting, unreachable, or awaiting accessibility permission.
+        if matches!(self.route, Route::Settings { .. }) {
+            self.camera_preview
+                .update(cx, |preview, cx| preview.set_target(None, cx));
+            window.set_window_title(&widgets::main_window_title(false, true, cx));
+            let rail = nav::navigation_rail(&self.route, cx);
+            let header_el = widgets::settings_header(cx).into_any_element();
+            let content_el = self.settings_view.clone().into_any_element();
+            return root
+                .child(Self::navigation_shell(rail, header_el, content_el, None, pal))
                 .into_any_element();
         }
 
@@ -697,20 +748,22 @@ impl AppView {
         // content, so the header's Settings stays reachable.
         let (status, reconnecting) = match link {
             AgentLink::Connecting => {
-                window.set_window_title("OpenLogi");
+                window.set_window_title("FluentLogi");
                 return bare(root, pal)
                     .child(status::connecting_body(cx))
                     .into_any_element();
             }
             AgentLink::Unreachable { retrying } => {
-                window.set_window_title("OpenLogi");
-                return bare(root, pal)
-                    .child(home::home_header(cx))
-                    .child(status::unreachable_body(retrying, cx))
+                window.set_window_title("FluentLogi");
+                let rail = nav::navigation_rail(&self.route, cx);
+                let header_el = home::home_header(cx).into_any_element();
+                let content_el = status::unreachable_body(retrying, cx).into_any_element();
+                return root
+                    .child(Self::navigation_shell(rail, header_el, content_el, None, pal))
                     .into_any_element();
             }
             AgentLink::OutdatedGui => {
-                window.set_window_title("OpenLogi");
+                window.set_window_title("FluentLogi");
                 return bare(root, pal)
                     .child(status::outdated_gui_body(cx))
                     .into_any_element();
@@ -721,7 +774,7 @@ impl AppView {
 
         let granted = status.accessibility_granted;
         if !granted && !self.accessibility_dismissed {
-            window.set_window_title("OpenLogi");
+            window.set_window_title("FluentLogi");
             return bare(root, pal)
                 .child(Self::accessibility_gate(cx))
                 .into_any_element();
@@ -736,17 +789,17 @@ impl AppView {
         // the selection fell back to another device) pop quietly back to the
         // gallery rather than render a different device under the same screen.
         let show_device = match &self.route {
-            Route::Home => false,
+            Route::Home | Route::Settings { .. } => false,
             Route::Device { record_key } => AppState::try_global(cx)
                 .map(|state| state.read(cx))
                 .and_then(AppState::current_record)
                 .is_some_and(|record| record.record_key() == *record_key),
         };
-        if !show_device {
+        if !show_device && matches!(self.route, Route::Device { .. }) {
             self.route = Route::Home;
         }
 
-        window.set_window_title(&widgets::main_window_title(show_device, cx));
+        window.set_window_title(&widgets::main_window_title(show_device, false, cx));
 
         let (header_el, content_el) = if show_device {
             // Resolve the active section once for both the navigation rail and
@@ -789,6 +842,7 @@ impl AppView {
                         dpi_panel: &self.dpi_panel,
                         smartshift_panel: &self.smartshift_panel,
                         momentum_panel: &self.momentum_panel,
+                        smooth_policy_panel: &self.smooth_policy_panel,
                         lighting_panel: &self.lighting_panel,
                         camera_preview: &self.camera_preview,
                         camera_controls: &self.camera_controls,
@@ -830,12 +884,50 @@ impl AppView {
         } else {
             status::Attention::for_status(&status, has_key_bindings)
         };
-        root.child(header_el)
-            .child(content_el)
-            .when_some(attention, |this, attention| {
-                this.child(status::attention_footer(attention, cx))
-            })
+        let footer = attention.map(|attention| status::attention_footer(attention, cx).into_any_element());
+        let rail = nav::navigation_rail(&self.route, cx);
+        root.child(Self::navigation_shell(rail, header_el, content_el, footer, pal))
             .into_any_element()
+    }
+
+    fn navigation_shell(
+        rail: impl IntoElement,
+        header_el: gpui::AnyElement,
+        content_el: gpui::AnyElement,
+        footer_el: Option<gpui::AnyElement>,
+        pal: theme::Palette,
+    ) -> impl IntoElement {
+        h_flex()
+            .flex_1()
+            .w_full()
+            .min_w_0()
+            .min_h_0()
+            .items_stretch()
+            .child(rail)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .h_full()
+                    .child(header_el)
+                    .child(
+                        v_flex()
+                            .debug_selector(|| "navigation-content-pane".into())
+                            .flex_1()
+                            .w_full()
+                            .min_w_0()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .bg(pal.page)
+                            .border_t_1()
+                            .border_l_1()
+                            .border_color(pal.border)
+                            .rounded_tl(pal.card_radius)
+                            .child(content_el)
+                            .when_some(footer_el, ParentElement::child),
+                    ),
+            )
     }
 }
 

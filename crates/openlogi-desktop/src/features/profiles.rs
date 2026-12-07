@@ -42,7 +42,7 @@ impl ProfileChoice {
 }
 
 /// Which applications already run under one of an editor's saved profiles,
-/// matched the way the agent matches them — so the picker never offers an
+/// matched the way the agent matches them - so the picker never offers an
 /// application whose profile tab is already the one that applies to it.
 pub(super) struct ProfileCoverage {
     /// The saved profiles, by key.
@@ -218,8 +218,68 @@ pub(crate) fn action_ring_profile_scope_bar(
     ))
 }
 
-/// An editor's profile tabs — its `saved` profile keys, plus the unsaved
-/// draft for `editing_app` when it has none — and what the saved ones cover.
+/// Build an installed-application picker popover that passes the chosen
+/// application identifier to `on_pick`, excluding already-configured patterns.
+pub(crate) fn app_pattern_picker_popover(
+    id_base: &'static str,
+    existing_patterns: &[String],
+    catalog: &Entity<AppCatalogPicker>,
+    icons: &ProfileIconCache,
+    on_pick: impl Fn(String, &mut App) + 'static,
+    pal: theme::Palette,
+    cx: &mut App,
+) -> impl gpui::IntoElement {
+    let existing_normalized: HashSet<String> = existing_patterns
+        .iter()
+        .map(|pattern| openlogi_core::app::normalize_app_pattern(pattern))
+        .filter(|pattern| !pattern.is_empty())
+        .collect();
+    let recent_apps: Vec<(String, String)> = AppState::try_read(cx)
+        .map(|state| {
+            state
+                .recent_apps()
+                .map(|(app, name)| (app.to_string(), name.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let observed_ids: HashSet<String> = recent_apps.iter().map(|(app, _)| app.clone()).collect();
+    let recent: Vec<ProfileChoice> = recent_apps
+        .into_iter()
+        .filter(|(app, _)| {
+            !existing_normalized.contains(&openlogi_core::app::normalize_app_pattern(app))
+        })
+        .map(|(app, name)| ProfileChoice::application(app, name))
+        .collect();
+    let catalog_presentation = catalog.read(cx).available_profiles(&observed_ids, |app| {
+        observed_ids.contains(app)
+            || existing_normalized.contains(&openlogi_core::app::normalize_app_pattern(app))
+    });
+    let choices = AddAppChoices {
+        recent,
+        catalog: catalog_presentation,
+    };
+    let actions = ProfileScopeActions::new(
+        move |selected, cx| {
+            if let Some(app) = selected {
+                on_pick(app, cx);
+            }
+        },
+        |_, _, _| {},
+        |_, _, _| {},
+        |_, _, _| {},
+    );
+    picker::pattern_picker_popover(
+        id_base,
+        choices,
+        catalog.clone(),
+        icons.clone(),
+        actions,
+        pal,
+    )
+}
+
+/// An editor's profile tabs - its `saved` profile keys, plus the unsaved
+/// draft for `editing_app` when it has none - and what the saved ones cover.
 fn scope_profiles(
     state: &AppState,
     saved: &[&str],
@@ -443,7 +503,7 @@ fn friendly_app_name(identifier: &str) -> String {
     let path = identifier.strip_prefix("exe:").unwrap_or(identifier);
     // The Windows identifier is the full executable path with no `exe:`
     // prefix (see `openlogi-hook`'s `ForegroundApp::id`), so a path
-    // separator or a `.exe` suffix marks a path even without that prefix —
+    // separator or a `.exe` suffix marks a path even without that prefix -
     // otherwise the dot rule below returns "exe" for every Windows app.
     if path.contains(['/', '\\']) || path.to_ascii_lowercase().ends_with(".exe") {
         let name = path
@@ -485,7 +545,7 @@ mod tests {
     #[test]
     fn a_raw_windows_path_with_no_exe_prefix_still_resolves_to_the_stem() {
         // `ForegroundApp::id` on Windows is the lower-cased full path with no
-        // `exe:` prefix — see `openlogi-hook`'s `windows/hook.rs`.
+        // `exe:` prefix - see `openlogi-hook`'s `windows/hook.rs`.
         assert_eq!(
             friendly_app_name(r"c:\program files\sharex\sharex.exe"),
             "sharex"

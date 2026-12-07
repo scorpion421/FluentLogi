@@ -25,8 +25,10 @@ use rust_i18n::t;
 mod controls;
 
 pub use controls::{
-    Change, Controls, DeviceMemory, DpiControl, Entry, Failure, Read, Reading, Reads,
+    Change, Controls, DeviceMemory, DpiControl, Failure, Read, Reading, Reads,
 };
+#[cfg(any(target_os = "macos", test))]
+pub use controls::Entry;
 pub use openlogi_agent_core::orchestrator::RoutedDevice;
 
 /// How many recently used applications the current-app submenu lists besides
@@ -73,8 +75,8 @@ impl TrayMenu {
 }
 
 /// Whether the menu-bar icon should carry its attention mark: something the
-/// user has to fix — any [`Issue`] but Secure Event Input, which ends on its
-/// own — or an online device whose battery is critically low.
+/// user has to fix - any [`Issue`] but Secure Event Input, which ends on its
+/// own - or an online device whose battery is critically low.
 ///
 /// Reads the snapshot alone, so the agent can decide it on every state change
 /// without the config the full menu needs.
@@ -170,7 +172,7 @@ pub struct DeviceRow {
     pub kind: DeviceKind,
     /// What its row reports.
     pub state: DeviceState,
-    /// How it reaches this computer — what the ⌥ row shows.
+    /// How it reaches this computer - what the ⌥ row shows.
     pub link: Link,
     /// What its "Open Device Settings…" item opens: the device's own page,
     /// or the main window for a device no link can name (one known only by
@@ -375,7 +377,7 @@ pub fn battery_text(battery: &BatteryInfo) -> String {
         (None, BatteryLevel::Good) => t!("device.battery_good").into_owned(),
         (None, BatteryLevel::Low | BatteryLevel::Critical) => t!("device.low_battery").into_owned(),
         (None, BatteryLevel::Unknown) if is_charging(battery) => t!("device.charging").into_owned(),
-        (None, BatteryLevel::Unknown) => "—".to_owned(),
+        (None, BatteryLevel::Unknown) => "-".to_owned(),
     }
 }
 
@@ -547,7 +549,7 @@ impl Known {
     }
 
     /// What a device of `kind` with `capabilities` can change from the menu,
-    /// with the values the config saved for it on the link `stable` names —
+    /// with the values the config saved for it on the link `stable` names -
     /// the values the agent writes when it reconnects.
     fn controls(
         &self,
@@ -710,7 +712,7 @@ pub struct AppRow {
 }
 
 impl AppRow {
-    /// The row for the application in front — or, while one of OpenLogi's own
+    /// The row for the application in front - or, while one of OpenLogi's own
     /// windows is, the one the user came from, as the settings app picks it.
     /// `None` when no application is in front or the platform cannot say.
     fn new(snapshot: &AgentSnapshot, config: &Config) -> Option<Self> {

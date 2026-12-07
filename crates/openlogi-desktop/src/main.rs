@@ -1,6 +1,6 @@
 //! OpenLogi's desktop app: process bootstrap.
 //!
-//! Only the order the process has to start in lives here — logging, the
+//! Only the order the process has to start in lives here - logging, the
 //! single-instance guard, config, the UI locale, then the IPC client to the
 //! agent that owns every device. Everything past the GPUI `run` call belongs
 //! to [`runtime`], which owns the event loop and the state outliving any one
@@ -75,9 +75,14 @@ fn main() -> Result<()> {
         match openlogi_core::single_instance::acquire(openlogi_core::single_instance::Role::Gui) {
             Ok(g) => g,
             Err(openlogi_core::single_instance::InstanceError::AlreadyRunning { path }) => {
+                for arg in std::env::args().skip(1) {
+                    if let Some(cmd) = DeeplinkCommand::parse_url(&arg) {
+                        windows::main_window::write_pending_deeplink(&cmd);
+                    }
+                }
                 info!(
                     path = %path.display(),
-                    "another OpenLogi instance is already running — exiting"
+                    "another FluentLogi instance is already running - exiting"
                 );
                 return Ok(());
             }
@@ -117,16 +122,22 @@ fn main() -> Result<()> {
     // `gpui_kit::component::IconName`; without it `img()` / `Icon` would fail to load.
     let app = gpui_kit::application().with_assets(app_assets::AppAssets);
 
-    // URL scheme: `open openlogi://open-settings` from the agent's tray or
-    // external apps. Works for both cold start (macOS launches the app then
-    // delivers the URL) and warm reactivation (delivered to the running app).
+    // URL scheme: `fluentlogi://open-settings` from the agent's tray or
+    // external apps. Works for both cold start (CLI arg on Windows/Linux or
+    // `on_open_urls` on macOS) and warm reactivation.
     let (deeplink_tx, deeplinks) = tokio::sync::mpsc::unbounded_channel::<DeeplinkCommand>();
+    let deeplink_ctrl_tx = deeplink_tx.clone();
+    for arg in std::env::args().skip(1) {
+        if let Some(cmd) = DeeplinkCommand::parse_url(&arg) {
+            let _ = deeplink_tx.send(cmd);
+        }
+    }
     app.on_open_urls(move |urls| {
         for url in &urls {
             if let Some(cmd) = DeeplinkCommand::parse_url(url) {
                 let _ = deeplink_tx.send(cmd);
             } else {
-                warn!(url, "unknown openlogi:// command — ignoring");
+                warn!(url, "unknown fluentlogi:// command - ignoring");
             }
         }
     });
@@ -145,9 +156,10 @@ fn main() -> Result<()> {
         // republishes it into this global.
         cx.set_global(windows::add_device::PairingUi::Idle);
 
-        // The Settings → Assets buttons drive the asset sync (which lives on
+        // The Settings -> Assets buttons drive the asset sync (which lives on
         // the event loop) through this global.
         cx.set_global(AssetControl(asset_ctrl_tx));
+        cx.set_global(windows::main_window::DeeplinkControl(deeplink_ctrl_tx));
 
         // Publish the shared updater and, if the user opted in, run one
         // check on launch. Done before `initial_config` is handed to the

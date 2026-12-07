@@ -10,9 +10,9 @@
 //!
 //! The moves are the type protection for these lifecycle contracts: the
 //! shutdown-request receiver travels inside the states (gate consumes it first,
-//! then the run loop — no third consumer can exist), the demand channel dies at
+//! then the run loop - no third consumer can exist), the demand channel dies at
 //! [`Wanted::arm`], and arming without settling the dormancy question is
-//! unrepresentable — `arm` exists only on [`Wanted`], whose sole producer is the
+//! unrepresentable - `arm` exists only on [`Wanted`], whose sole producer is the
 //! gate. Moving `Armed` into `Running` also hands the single-consumer resume
 //! stream to inventory exactly once. The gate *waits* only on macOS, where the
 //! sunk launch-at-login switch makes an unwanted login start possible; Windows
@@ -51,7 +51,7 @@ use crate::startup::{self, Core, InputServices};
 use crate::virtual_keyboard::VirtualKeyboard;
 use crate::{autostart, overlay, server};
 
-/// How long a dormant agent waits before leaving — generous next to the
+/// How long a dormant agent waits before leaving - generous next to the
 /// seconds a kickstarting GUI needs, and the window costs only an idle
 /// process that has opened no device and prompted for nothing.
 #[cfg(target_os = "macos")]
@@ -134,7 +134,7 @@ impl Booted {
     /// The dormancy gate. The service plist always carries the login trigger
     /// (`SuccessfulExit` implies `RunAtLoad`), so preference-off plus no
     /// client in sight means "launchd ran us at login the user opted out
-    /// of" — wait briefly, then leave with the `exit(0)` launchd will not
+    /// of" - wait briefly, then leave with the `exit(0)` launchd will not
     /// respawn. Demand is a [`ClientKind::Gui`] declaration, not a mere
     /// connection: other clients are served without waking anything, and the
     /// takeover probe never declares at all.
@@ -149,11 +149,11 @@ impl Booted {
         }
         if armed_session::rearm() {
             info!(
-                "launch_at_login is off, but this login armed an agent that did not quit — re-arming"
+                "launch_at_login is off, but this login armed an agent that did not quit - re-arming"
             );
             return Some(Wanted(self));
         }
-        info!("launch_at_login is off — dormant until a client demands arming");
+        info!("launch_at_login is off - dormant until a client demands arming");
         // The deadline is absolute: a served-but-not-arming client does not
         // buy the dormant agent more time.
         let deadline = tokio::time::sleep(DORMANT_TIMEOUT);
@@ -162,33 +162,33 @@ impl Booted {
             tokio::select! {
                 Some(kind) = self.core.demand.recv() => match kind {
                     ClientKind::Gui => {
-                        info!("GUI connected — arming");
+                        info!("GUI connected - arming");
                         return Some(Wanted(self));
                     }
-                    kind => info!(client = ?kind, "served while dormant — not arming"),
+                    kind => info!(client = ?kind, "served while dormant - not arming"),
                 },
                 () = &mut deadline => {
-                    info!("no arming demand — exiting until wanted");
+                    info!("no arming demand - exiting until wanted");
                     return None;
                 }
                 () = self.signals.recv() => {
-                    info!("shutdown signal while dormant — exiting");
+                    info!("shutdown signal while dormant - exiting");
                     return None;
                 }
                 Some(request) = self.shutdown_requests.recv() => match request {
                     ShutdownRequest::TrayQuit { core_guard } => {
                         let _core_guard = core_guard;
-                        info!("tray quit while dormant — exiting");
+                        info!("tray quit while dormant - exiting");
                         return None;
                     }
                     ShutdownRequest::Uninstalled => {
-                        info!("uninstalled while dormant — exiting");
+                        info!("uninstalled while dormant - exiting");
                         return None;
                     }
                     ShutdownRequest::Restart { path, retry } => {
-                        info!(path = %path.display(), "executable changed while dormant — scheduling relaunch");
+                        info!(path = %path.display(), "executable changed while dormant - scheduling relaunch");
                         if let Err(error) = crate::binary_watch::schedule(&path) {
-                            warn!(%error, "could not schedule updated agent relaunch — keeping the current image and retrying");
+                            warn!(%error, "could not schedule updated agent relaunch - keeping the current image and retrying");
                             let _ = retry.send(());
                         } else {
                             return None;
@@ -234,6 +234,12 @@ impl Wanted {
             });
             tokio::spawn(crate::tray::watch_attention(core.observable.subscribe()));
         }
+        #[cfg(target_os = "windows")]
+        crate::tray_windows::set_backend(crate::tray_windows::Backend {
+            observable: Arc::clone(&core.observable),
+            runtime: tokio::runtime::Handle::current(),
+            server: core.server.clone(),
+        });
         #[cfg(target_os = "macos")]
         armed_session::record();
         overlay::spawn();
@@ -248,7 +254,7 @@ impl Wanted {
             inputs,
             backlight_overlay,
             ring_haptics,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
                 server: _,
             demand,
         } = core;
@@ -313,7 +319,7 @@ struct Running {
 
 impl Armed {
     /// Start the watcher fleets, then drain every control-plane source until
-    /// told to leave (low-frequency by contract — [`startup::WatcherEvent`]).
+    /// told to leave (low-frequency by contract - [`startup::WatcherEvent`]).
     async fn run(self) {
         let Self { mut running } = self;
         #[cfg(target_os = "macos")]
@@ -323,7 +329,7 @@ impl Armed {
                 .await;
         }
 
-        // HID++ watchers need no Accessibility — start them up front.
+        // HID++ watchers need no Accessibility - start them up front.
         running.restart_hidpp_watchers();
         running.shared.flow.arm();
         let (mut watchers, inventory_refresh) = startup::spawn_state_watchers(&running.shared);
@@ -334,7 +340,7 @@ impl Armed {
             tokio::select! {
                 biased;
 
-                // Logout, a developer, or the stale-agent takeover — each
+                // Logout, a developer, or the stale-agent takeover - each
                 // means "stop". The takeover's successor would rather find
                 // the armed session, but it is GUI-started and armed by that
                 // GUI's declaration, so nothing is lost by treating it alike.
@@ -381,7 +387,7 @@ impl Armed {
                     running.apply_held_pointer().await;
                 }
                 () = running.virtual_keyboard.lost() => {
-                    info!("virtual HID keyboard is gone — reporting it unavailable");
+                    info!("virtual HID keyboard is gone - reporting it unavailable");
                     // Already removed: dropping the handle removes nothing.
                     running.virtual_keyboard = VirtualKeyboard::default();
                     running
@@ -407,7 +413,7 @@ impl Running {
         if hook.is_running() {
             return;
         }
-        warn!("input hook stopped — marking input capture unavailable");
+        warn!("input hook stopped - marking input capture unavailable");
         self.stop_hook();
         self.publish_hook().await;
     }
@@ -466,7 +472,7 @@ impl Running {
             }
             WatcherEvent::App(app) => self.apply_foreground(app).await,
             WatcherEvent::Pointer(context) if self.pointer_is_over_the_ring(context.target) => {
-                debug!("pointer is over the Actions Ring — keeping the profile that opened it");
+                debug!("pointer is over the Actions Ring - keeping the profile that opened it");
                 self.held_pointer = Some(context);
             }
             WatcherEvent::Pointer(context) => self.apply_pointer_context(context).await,
@@ -479,26 +485,26 @@ impl Running {
             WatcherEvent::Light(LightEvent::Changed { route, change }) => {
                 self.orchestrator.lock().await.light_changed(&route, change);
             }
-            // Watcher thread death — without a snapshot the GUI would scan
+            // Watcher thread death - without a snapshot the GUI would scan
             // forever.
             WatcherEvent::Lost(Watcher::Inventory) => {
-                warn!("inventory watcher channel closed — marking enumeration unavailable");
+                warn!("inventory watcher channel closed - marking enumeration unavailable");
                 self.orchestrator.lock().await.mark_inventory_unavailable();
             }
             WatcherEvent::Lost(Watcher::Camera) => {
                 #[cfg(target_os = "macos")]
-                warn!("camera watcher channel closed — disabling camera automation updates");
+                warn!("camera watcher channel closed - disabling camera automation updates");
             }
             // Off macOS the channel closes at once and this changes nothing. On
             // macOS a dead watcher must not leave a stale notice up.
             WatcherEvent::Lost(Watcher::SecureInput) => {
                 #[cfg(target_os = "macos")]
-                warn!("secure-input watcher channel closed — reporting Secure Event Input as off");
+                warn!("secure-input watcher channel closed - reporting Secure Event Input as off");
                 self.observable
                     .set_secure_input(openlogi_ipc::SecureInput::Off);
             }
             WatcherEvent::Lost(Watcher::Pointer) if openlogi_hook::pointer_context_supported() => {
-                warn!("pointer watcher channel closed — using an unidentified pointer context");
+                warn!("pointer watcher channel closed - using an unidentified pointer context");
                 self.apply_pointer_context(openlogi_hook::PointerContext {
                     app: None,
                     target: openlogi_hook::PointerTarget::Unavailable,
@@ -592,7 +598,7 @@ impl Running {
             return;
         }
         if let Some(context) = self.held_pointer.take() {
-            debug!("Actions Ring closed — applying the pointer context held while it showed");
+            debug!("Actions Ring closed - applying the pointer context held while it showed");
             self.apply_pointer_context(context).await;
         }
     }
@@ -652,7 +658,7 @@ impl Running {
     }
 
     /// Fold one Accessibility-grant change into the hook, then publish the
-    /// permission and the hook state it produced as one generation — no
+    /// permission and the hook state it produced as one generation - no
     /// observation can claim the hook is installed without the permission it
     /// requires.
     async fn apply_accessibility(&mut self, granted: bool) {
@@ -695,12 +701,12 @@ impl Running {
     fn start_hook(&self) -> Option<Hook> {
         if !self.capture_mouse_events {
             info!(
-                "OS mouse hook disabled by app_settings.capture_mouse_events — \
+                "OS mouse hook disabled by app_settings.capture_mouse_events - \
                  button remapping is off"
             );
             return None;
         }
-        info!("accessibility granted — installing OS mouse hook");
+        info!("accessibility granted - installing OS mouse hook");
         hook::start(
             self.shared.hook_maps.clone(),
             self.shared.keyboard_bindings.clone(),
@@ -724,7 +730,7 @@ impl Running {
             ShutdownRequest::TrayQuit { core_guard } => {
                 self.shut_down("tray quit", Some(core_guard)).await;
             }
-            // Uninstalled while running — leave through the same door so the
+            // Uninstalled while running - leave through the same door so the
             // event tap and firmware diversions go with us (#807, #1097).
             ShutdownRequest::Uninstalled => {
                 self.shut_down("the app was uninstalled", None).await;
@@ -746,7 +752,7 @@ impl Running {
     /// teardown resumes the current image instead of replacing it.
     fn complete_replacement(&mut self, request: Replacement, stopped: bool) {
         if !stopped {
-            warn!("HID++ teardown was unclean — refusing replacement and retrying");
+            warn!("HID++ teardown was unclean - refusing replacement and retrying");
             self.restart_hidpp_watchers();
             let _ = request.retry.send(());
             return;
@@ -755,8 +761,8 @@ impl Running {
     }
 
     fn restart_hidpp_watchers(&mut self) {
-        // The agent stays — at startup, or after a replacement that did not
-        // happen — so ring sessions arm the haptic engine again.
+        // The agent stays - at startup, or after a replacement that did not
+        // happen - so ring sessions arm the haptic engine again.
         self.ring_haptics.resume();
         self.hidpp_watchers =
             WatcherFleet::Running(startup::spawn_hidpp_watchers(&self.shared, &self.inputs));
@@ -765,7 +771,7 @@ impl Running {
     #[cfg(all(unix, not(target_os = "macos")))]
     fn restart(&mut self, Replacement { path, retry }: Replacement) {
         let error = crate::binary_watch::replace_process(&path);
-        warn!(%error, path = %path.display(), "exec of the updated agent failed — restoring the current image and retrying");
+        warn!(%error, path = %path.display(), "exec of the updated agent failed - restoring the current image and retrying");
         self.restart_hidpp_watchers();
         let _ = retry.send(());
     }
@@ -773,7 +779,7 @@ impl Running {
     #[cfg(target_os = "macos")]
     fn restart(&mut self, Replacement { path, retry }: Replacement) {
         if let Err(error) = crate::binary_watch::schedule(&path) {
-            warn!(%error, "could not schedule updated agent relaunch — keeping the current image and retrying");
+            warn!(%error, "could not schedule updated agent relaunch - keeping the current image and retrying");
             self.restart_hidpp_watchers();
             let _ = retry.send(());
             return;

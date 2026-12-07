@@ -16,6 +16,7 @@ use gpui_kit::component::radio::{Radio, RadioGroup};
 use openlogi_core::config::MouseProfileTarget;
 
 use crate::features::pointer::momentum::MomentumPanel;
+use crate::features::pointer::smooth_policy::SmoothPolicyEditor;
 use crate::platform::registration::ServiceStatus;
 
 /// The page's two sensitivity sliders, named so a call site cannot swap two
@@ -27,6 +28,7 @@ pub(super) struct SensitivitySliders {
 
 pub(super) fn general_page(
     sliders: SensitivitySliders,
+    smooth_policy: Entity<SmoothPolicyEditor>,
     momentum: Entity<MomentumPanel>,
     registration_status: ServiceStatus,
 ) -> SettingPage {
@@ -36,7 +38,7 @@ pub(super) fn general_page(
     } = sliders;
     let group = SettingGroup::new()
         .item(mouse_profile_target_item())
-        .item(smooth_scrolling_item())
+        .item(smooth_scrolling_item(smooth_policy))
         .item(sensitivity_item(
             tr!("pointer.vertical_scroll_sensitivity"),
             tr!("pointer.vertical_scroll_sensitivity_description"),
@@ -61,7 +63,7 @@ pub(super) fn general_page(
     let group = group.item(launch_at_login_item());
 
     // Switched off under System Settings › Login Items: nothing can start
-    // the service until the user flips it back on there — surface it instead
+    // the service until the user flips it back on there - surface it instead
     // of letting the switch above claim a state macOS is overriding.
     let group = if registration_status == ServiceStatus::RequiresApproval {
         group.item(login_item_approval_notice())
@@ -149,17 +151,13 @@ fn mouse_profile_target_item() -> SettingItem {
     .description(tr!("pointer.mouse_profile_target_description"))
 }
 
-/// The smooth-scrolling switch.
-fn smooth_scrolling_item() -> SettingItem {
+/// The selective per-application smooth-scrolling editor for OS-hook wheels.
+fn smooth_scrolling_item(smooth_policy: Entity<SmoothPolicyEditor>) -> SettingItem {
     SettingItem::new(
         tr!("pointer.smooth_scrolling"),
-        SettingField::switch(
-            |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().smooth_scroll),
-            |enabled, cx| {
-                AppState::apply(cx, |state| state.commit_smooth_scroll(enabled));
-            },
-        ),
+        SettingField::render(move |_, _, _| smooth_policy.clone()),
     )
+    .layout(gpui::Axis::Vertical)
     .description(tr!("pointer.smooth_scrolling_description"))
 }
 
@@ -211,8 +209,8 @@ fn lock_key_notifications_item() -> SettingItem {
     })
 }
 
-/// A sensitivity slider laid out as the device pages lay theirs out — label
-/// and value on one line, the slider across the row — with "Default" beside
+/// A sensitivity slider laid out as the device pages lay theirs out - label
+/// and value on one line, the slider across the row - with "Default" beside
 /// the value while it rests there, in the kit items' type step so it matches
 /// the switches above and below it. A custom item has no title of its own, so
 /// its title and description are its search keywords.
@@ -237,7 +235,7 @@ fn sensitivity_item<T: SliderUnit + std::fmt::Display>(
     .keywords([title, description])
 }
 
-/// The launch-at-login switch — a persisted config value the agent reads
+/// The launch-at-login switch - a persisted config value the agent reads
 /// (the sunk switch); the setter never unregisters.
 fn launch_at_login_item() -> SettingItem {
     SettingItem::new(
@@ -266,7 +264,7 @@ fn login_item_approval_notice() -> SettingItem {
     .description(tr!("app.login_item_disabled_description"))
 }
 
-/// Deep link to System Settings › Login Items — the only place that can
+/// Deep link to System Settings › Login Items - the only place that can
 /// re-enable a service switched off there.
 fn open_login_items_button(cx: &App) -> BaseButton {
     let pal = theme::palette(cx);

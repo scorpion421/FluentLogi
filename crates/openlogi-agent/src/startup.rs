@@ -1,6 +1,6 @@
 //! Startup construction: everything built *before* arming.
 //!
-//! [`bootstrap`] assembles the [`Core`] — pure construction plus the IPC
+//! [`bootstrap`] assembles the [`Core`] - pure construction plus the IPC
 //! socket bind; the watcher fleets spawn later, at arming. The ladder itself
 //! is `crate::lifecycle`.
 
@@ -38,16 +38,16 @@ pub(crate) struct Core {
     pub(crate) inputs: InputServices,
     pub(crate) backlight_overlay: BacklightOverlayManager,
     pub(crate) ring_haptics: server::RingHapticPlayer,
-    /// The IPC server, whose device settings the menu-bar item changes too.
-    #[cfg(target_os = "macos")]
+    /// The IPC server, whose device settings the tray items change too.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub(crate) server: AgentServer,
-    /// Client declarations forwarded by the IPC server — the dormancy gate's
+    /// Client declarations forwarded by the IPC server - the dormancy gate's
     /// demand channel. It buffers, so a declaration that lands before the
     /// gate listens is not lost.
     pub(crate) demand: tokio::sync::mpsc::UnboundedReceiver<openlogi_ipc::ClientKind>,
 }
 
-/// Build the shared state and start the IPC server — everything safe before
+/// Build the shared state and start the IPC server - everything safe before
 /// arming: no permission prompt, no device open, no helper spawn. Binding
 /// ahead of the watchers and prompts lets a dormant agent hear demand, and
 /// keeps a first-run consent dialog from blackholing the GUI's connect.
@@ -94,7 +94,7 @@ pub(crate) async fn bootstrap(config: Config) -> Option<Core> {
         inputs,
         backlight_overlay,
         ring_haptics: server.ring_haptics.clone(),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         server,
         demand,
     })
@@ -126,7 +126,7 @@ fn spawn_ipc_server(
     (server, demand)
 }
 
-/// The input-action runtimes — pure in-process workers that touch no device
+/// The input-action runtimes - pure in-process workers that touch no device
 /// until an action is dispatched, so [`bootstrap`] may start them.
 pub(crate) struct InputServices {
     pub(crate) ring: Arc<ActionRingManager>,
@@ -149,14 +149,14 @@ impl InputServices {
         ) {
             Ok(runtime) => runtime,
             Err(e) => {
-                warn!(error = %e, "could not start button lifecycle worker — agent exiting");
+                warn!(error = %e, "could not start button lifecycle worker - agent exiting");
                 return None;
             }
         };
         let scroll_runtime = match ScrollRuntime::spawn(Arc::clone(&shared.scroll_preferences)) {
             Ok(runtime) => runtime,
             Err(e) => {
-                warn!(error = %e, "could not start smooth-scroll worker — agent exiting");
+                warn!(error = %e, "could not start smooth-scroll worker - agent exiting");
                 return None;
             }
         };
@@ -244,7 +244,7 @@ pub(crate) fn spawn_hidpp_watchers(
 /// One tagged event from the per-source state watchers.
 ///
 /// Everything the lifecycle's select loop listens to is low-frequency by
-/// contract — that is what makes the unbounded channels safe. The input hot
+/// contract - that is what makes the unbounded channels safe. The input hot
 /// path (hook → dispatcher → inject) never passes through it; do not route a
 /// high-rate source here.
 pub(crate) enum WatcherEvent {
@@ -375,7 +375,7 @@ pub(crate) fn spawn_state_watchers(
 
 /// Seed the permission facts with non-prompting reads, so a client that
 /// connects before the watchers' first tick doesn't see a default. No hook is
-/// installed this early — arming is what may install one.
+/// installed this early - arming is what may install one.
 #[cfg(target_os = "macos")]
 fn seed_permission_facts(observable: &ObservableState) {
     observable.set_accessibility_and_hook(Hook::has_accessibility(), false);

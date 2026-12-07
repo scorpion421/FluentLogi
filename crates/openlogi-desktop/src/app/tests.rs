@@ -430,7 +430,7 @@ fn charging_without_reading_suppresses_percentage() {
 
 /// Builds a [`DeviceModelInfo`] with `transports` and the packed per-transport
 /// PIDs a real device would report for them (ascending bit order: Bluetooth,
-/// BTLE, eQuad, USB — see [`DeviceModelInfo::model_ids`]), so tests can probe
+/// BTLE, eQuad, USB - see [`DeviceModelInfo::model_ids`]), so tests can probe
 /// `connection_glyph` with a `Direct` route's product id matching one of
 /// the live slots.
 fn model_with_pids(transports: DeviceTransports, pids: &[u16]) -> DeviceModelInfo {
@@ -516,7 +516,7 @@ fn connection_icon_matches_route() {
         ConnectionGlyph::Cable
     );
     // eQuad is receiver-only, so an equad-only table on a *direct* route
-    // still means a cable — not Bluetooth.
+    // still means a cable - not Bluetooth.
     let equad_only = DeviceTransports {
         equad: true,
         ..DeviceTransports::default()
@@ -631,8 +631,8 @@ fn connection_icon_preserves_saved_wired_device_without_live_route() {
 
 /// Regression for issue #1218: a G915 X LS reports all three transports
 /// (USB, eQuad, BTLE) as supported, so the static flags alone can't tell
-/// which one is live. The `Direct` route's product id — the HID node this
-/// session actually enumerated — must pick the icon instead.
+/// which one is live. The `Direct` route's product id - the HID node this
+/// session actually enumerated - must pick the icon instead.
 #[test]
 fn connection_icon_follows_live_route_on_multi_transport_device() {
     let model = model_with_pids(
@@ -642,7 +642,7 @@ fn connection_icon_follows_live_route_on_multi_transport_device() {
             btle: true,
             bluetooth: false,
         },
-        &[0xb38a, 0x40b5, 0xc356], // BTLE, eQuad, USB — ascending bit order
+        &[0xb38a, 0x40b5, 0xc356], // BTLE, eQuad, USB - ascending bit order
     );
     let usb_direct = DeviceRoute::Direct {
         vendor_id: 0x046d,
@@ -1285,7 +1285,7 @@ fn gallery_order_moves_connected_devices_first_stably() {
 
 /// #1699: unlike the #127 scenario below, kind resolution itself can stay
 /// wrong (a Bluetooth-direct MX Master 3S kept kind=Keyboard despite
-/// measuring real buttons+pointer capabilities) — the panel choice has to
+/// measuring real buttons+pointer capabilities) - the panel choice has to
 /// tolerate that directly, not just rely on kind having been corrected
 /// upstream. A measured pointer capability must win Buttons over Keys even
 /// then, and Keys must not also show for the same record.
@@ -1329,7 +1329,7 @@ fn tabs_prefer_buttons_when_a_keyboard_kind_measures_a_pointer() {
     );
 }
 
-/// Tabs follow measured capabilities, not kind — the core of the #127 fix.
+/// Tabs follow measured capabilities, not kind - the core of the #127 fix.
 /// A device the Bolt register mislabels as Keyboard but whose 0x0005 probe
 /// returns Mouse ends up with kind=Mouse; measured caps drive the tabs.
 #[test]
@@ -1420,7 +1420,7 @@ fn pointer_scaling_shows_pointer_tab_without_adjustable_dpi() {
 }
 
 /// A keyboard that exposes ReprogControls (buttons=true) but has no resolved
-/// asset should not get the mouse-model Buttons panel — the generic mouse
+/// asset should not get the mouse-model Buttons panel - the generic mouse
 /// hotspot layout (Middle Click, DPI Toggle, …) is wrong for a keyboard.
 #[test]
 fn keyboard_without_asset_hides_buttons_tab() {
@@ -1612,7 +1612,7 @@ fn hidpp10_device_gets_only_host_side_tabs() {
     assert!(!DetailTab::tabs_for(&keyboard).contains(&DetailTab::Lighting));
 }
 
-/// An unprobed, unidentified device presumes nothing — only the info tab,
+/// An unprobed, unidentified device presumes nothing - only the info tab,
 /// rather than guessing wrong panels (the old Unknown+Direct→lighting bug).
 #[test]
 fn unprobed_unknown_device_shows_only_device_tab() {
@@ -1667,7 +1667,7 @@ fn receiver_slot_is_named_only_for_receiver_routes() {
     assert_eq!(connection_summary(&direct), "Direct connection");
 }
 
-/// A healthy status — hook live — with `secure_input` as given.
+/// A healthy status - hook live - with `secure_input` as given.
 fn status_with(secure_input: openlogi_ipc::SecureInput) -> openlogi_ipc::AgentStatus {
     openlogi_ipc::AgentStatus {
         accessibility_granted: true,
@@ -1981,8 +1981,8 @@ fn an_unreachable_agent_keeps_the_header_and_offers_retry(cx: &mut gpui::TestApp
 }
 
 /// While the window reconnects, a device the agent last reported connected
-/// is shown as reconnecting — on its card in every Home layout and in the
-/// detail header — and one it reported offline stays offline.
+/// is shown as reconnecting - on its card in every Home layout and in the
+/// detail header - and one it reported offline stays offline.
 #[gpui::test]
 fn a_lost_agent_marks_connected_devices_as_reconnecting(cx: &mut gpui::TestAppContext) {
     use std::{cell::RefCell, rc::Rc};
@@ -2174,4 +2174,87 @@ fn a_gaming_keyboard_gets_no_keys_or_mouse_tabs() {
     assert!(!tabs.contains(&DetailTab::Keys));
     assert!(!tabs.contains(&DetailTab::Buttons) && !tabs.contains(&DetailTab::ActionsRing));
     assert!(tabs.contains(&DetailTab::Lighting));
+}
+
+#[gpui::test]
+fn navigation_view_rail_routes_devices_and_inline_settings_in_one_window(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{AppContext as _, Modifiers, px, size};
+    use gpui_kit::component::Root;
+    use openlogi_ipc::SecureInput;
+
+    use super::{AppView, Route};
+    use crate::services::{assets::AssetResolver, i18n::LOCALE_LOCK};
+    use crate::state::tests::direct_inventory;
+    use crate::state::{AgentLink, AppState, Sources};
+    use crate::windows::settings::{self, SettingsPage};
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::register_builtin_themes(cx);
+        let (commands, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let resolver = AssetResolver::new();
+        let inventories = [direct_inventory([0xa3, 0x93, 0xca, 0x01])];
+        let state = cx.new(|_| {
+            let mut state = AppState::new(Sources {
+                inventories: &inventories,
+                ..Sources::in_memory(
+                    openlogi_core::config::Config::ephemeral(),
+                    &resolver,
+                    commands,
+                )
+            });
+            let _ = state.set_agent_link(AgentLink::Ready(status_with(SecureInput::Off)));
+            state
+        });
+        AppState::set_global(state, cx);
+    });
+
+    let mut view_handle = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| AppView::new(window, cx));
+        view_handle = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let view = view_handle.expect("AppView created");
+    cx.simulate_resize(size(px(1280.), px(820.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert!(cx.debug_bounds("navigation-rail").is_some());
+    assert!(cx.debug_bounds("navigation-content-pane").is_some());
+    assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
+
+    let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    let assert_inline_page = |page: SettingsPage, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            assert_eq!(view.read(cx).route, Route::Settings { page });
+            assert_eq!(view.read(cx).settings_view.read(cx).selected_page(), page);
+            assert_eq!(cx.windows().len(), 1);
+        });
+    };
+
+    click("nav-device-0", cx);
+    cx.update(|_, cx| assert!(matches!(view.read(cx).route, Route::Device { .. })));
+
+    click("nav-receivers", cx);
+    assert_inline_page(SettingsPage::Receivers, cx);
+
+    click("nav-settings", cx);
+    assert_inline_page(SettingsPage::General, cx);
+
+    cx.update(|window, cx| {
+        settings::open_at(SettingsPage::About, cx);
+        window.draw(cx).clear(cx);
+    });
+    assert_inline_page(SettingsPage::About, cx);
+
+    click("nav-devices", cx);
+    cx.update(|_, cx| assert_eq!(view.read(cx).route, Route::Home));
 }

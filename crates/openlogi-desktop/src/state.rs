@@ -6,7 +6,7 @@
 //! in the owning entity.
 //!
 //! [`AppState::new`] resolves every paired device's asset + DPI target up
-//! front so views can switch instantly when the active device changes — no
+//! front so views can switch instantly when the active device changes - no
 //! synchronous I/O during the device switch.
 //!
 //! A mutator's prefix says where the change goes: `commit_*` persists it to
@@ -45,6 +45,7 @@ pub use load::{
     OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad,
 };
 pub(crate) use receivers::{ReceiverSlot, ReceiverSlots, SlotOccupant};
+pub use scroll::SmoothWheelMomentumPrompt;
 
 /// Result of confirming a SmartShift write by reading the value back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,13 +168,13 @@ impl Global for GlobalAppState {}
 /// (granted / scanning / …) so a future writer can't update half of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentLink {
-    /// No snapshot yet — the window just opened, or the agent is still
+    /// No snapshot yet - the window just opened, or the agent is still
     /// starting. Render a neutral connecting frame: claiming "denied" or "no
     /// devices" before the first snapshot flashed both at every
     /// already-set-up user (the original startup bug).
     Connecting,
     /// The connection to a running agent dropped and the IPC client is
-    /// reconnecting — an update's self-exec or a supervised restart is back
+    /// reconnecting - an update's self-exec or a supervised restart is back
     /// within seconds. Carries the agent's last status, so the window keeps
     /// its screens but says the state is not live.
     Reconnecting(openlogi_ipc::AgentStatus),
@@ -184,7 +185,7 @@ pub enum AgentLink {
     /// user asked for is under way.
     Unreachable { retrying: bool },
     /// The agent answered the handshake with a *newer* protocol than this
-    /// process speaks — the app was updated on disk while this GUI stayed
+    /// process speaks - the app was updated on disk while this GUI stayed
     /// running. Only relaunching helps; without this state the window would
     /// keep showing a live-looking but frozen UI.
     OutdatedGui,
@@ -217,6 +218,9 @@ pub struct AppState {
     /// keyboard setting: the keyboard keeps whatever duration was last
     /// written, and switching this writes nothing.
     duration_steps: DurationSteps,
+    /// Pending inline `InfoBar` confirmation for coupled smooth-wheel and
+    /// momentum-glide toggles on a specific device config key.
+    smooth_wheel_momentum_prompt: Option<(String, SmoothWheelMomentumPrompt)>,
     /// Sender to the IPC client thread. The agent owns the hook and device I/O.
     ipc_commands: mpsc::UnboundedSender<crate::services::ipc::Command>,
     /// Camera-consent poll started by an in-app macOS prompt. The app-state
@@ -295,7 +299,7 @@ impl AppState {
         let mut config = ConfigState::new(config, persistence);
         let device_list = build_device_list(inventories, standalone, resolver, &config, cameras);
         // Fold each online device's route into its canonical entry before
-        // anything writes to the config — the first frame after a schema-5
+        // anything writes to the config - the first frame after a schema-5
         // upgrade is the earliest moment this can happen, and the ordering
         // against `persist_identities` matters for the same reason it does in
         // `refresh_inventories`: identities keyed off a legacy `config_key`
@@ -328,6 +332,7 @@ impl AppState {
             pointer: PointerState::default(),
             lights: LightSession::default(),
             duration_steps: DurationSteps::Short,
+            smooth_wheel_momentum_prompt: None,
             disable_keys_reads: DisableKeysReads::default(),
             next_disable_keys_request_id: 0,
             ipc_commands,
@@ -338,7 +343,7 @@ impl AppState {
         // `refresh_inventories` uses for the same fold: there is no agent
         // connection to reload yet this early in startup, and the
         // unconditional `LoadConfig` send at the end of this constructor
-        // (below) already covers both branches once `state` is fully built —
+        // (below) already covers both branches once `state` is fully built -
         // sending it here too would just queue a second, redundant reload.
         if adopted {
             state.persist_config("adopt device route");
@@ -354,12 +359,12 @@ impl AppState {
     /// (the client thread is gone) rather than surfacing it.
     fn send_ipc(&self, command: impl Into<crate::services::ipc::Command>) -> bool {
         if self.ipc_commands.send(command.into()).is_err() {
-            warn!("IPC client thread is gone — device command dropped");
+            warn!("IPC client thread is gone - device command dropped");
             return false;
         }
         true
     }
-    /// Persist the in-memory config and — only if the write actually landed —
+    /// Persist the in-memory config and - only if the write actually landed -
     /// have the agent reload it. `what` names the setting for the failure log.
     ///
     /// The order matters: on a failed write the on-disk file still holds the
@@ -533,7 +538,7 @@ impl AppState {
     }
 
     /// Whether the active device can carry saved configuration at all. A
-    /// transient probe — one with no stable unit id — cannot, so nothing that
+    /// transient probe - one with no stable unit id - cannot, so nothing that
     /// would write to `config.toml` for it should be offered.
     #[must_use]
     pub fn current_device_is_persistent(&self) -> bool {
@@ -559,7 +564,7 @@ impl AppState {
     }
 
     /// Applications the agent recently saw in front, newest first, as
-    /// `(identifier, display name)`. The only identifiers a picker may offer —
+    /// `(identifier, display name)`. The only identifiers a picker may offer -
     /// see [`openlogi_ipc::ForegroundApps`].
     pub fn recent_apps(&self) -> impl Iterator<Item = (&str, &str)> {
         self.foreground()
@@ -569,8 +574,8 @@ impl AppState {
     }
 
     /// The name the agent last reported for an application the profile keyed
-    /// `key` applies to — the application itself, one whose executable an
-    /// `exe:` key names, or one an `app:` alias lists — or `None` when it has
+    /// `key` applies to - the application itself, one whose executable an
+    /// `exe:` key names, or one an `app:` alias lists - or `None` when it has
     /// seen none this session: a hand-written profile, or one carried in from
     /// another machine.
     #[must_use]
@@ -593,7 +598,7 @@ impl AppState {
     ///
     /// Not [`openlogi_ipc::ForegroundApps::current`]: while this window has
     /// focus *OpenLogi* is the frontmost application, so the app the user means
-    /// is the one they came from. The recent list is exactly that — it excludes
+    /// is the one they came from. The recent list is exactly that - it excludes
     /// OpenLogi's own processes, so its head is the frontmost application
     /// whenever one is, and the previous one whenever this window is.
     #[must_use]
@@ -602,7 +607,7 @@ impl AppState {
     }
 
     /// The name of the per-app profile the active device runs under, or `None`
-    /// when it falls back to the device's global bindings — which is also what
+    /// when it falls back to the device's global bindings - which is also what
     /// a device with no saved config, or a host with no readable foreground
     /// app, reports.
     #[must_use]

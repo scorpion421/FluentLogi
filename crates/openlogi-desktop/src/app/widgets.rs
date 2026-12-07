@@ -24,7 +24,7 @@ use crate::windows::CAPTION_IN_HEADER;
 /// The row every screen hangs its title and actions on. Where the window has
 /// no native caption this row is the drag region, and it keeps clear of the
 /// window controls pinned over its corner.
-pub(super) fn top_bar(pal: Palette) -> gpui::Div {
+pub(super) fn top_bar(_pal: Palette) -> gpui::Div {
     h_flex()
         .h(px(HEADER_H))
         .flex_shrink_0()
@@ -32,8 +32,6 @@ pub(super) fn top_bar(pal: Palette) -> gpui::Div {
         .px_5()
         .gap_3()
         .items_center()
-        .border_b_1()
-        .border_color(pal.border)
         .when(CAPTION_IN_HEADER, |this| {
             this.window_control_area(WindowControlArea::Drag)
                 .pr(caption::CONTROLS_W + px(12.))
@@ -69,8 +67,8 @@ pub(super) fn settings_button() -> impl IntoElement {
         .on_click(|_, _, cx| crate::windows::settings::open(cx))
 }
 
-/// Opens the Flow window. Its dot repeats Flow's status — green when the
-/// pointer can cross to a peer, amber when something blocks it — and the
+/// Opens the Flow window. Its dot repeats Flow's status - green when the
+/// pointer can cross to a peer, amber when something blocks it - and the
 /// tooltip and accessible label say it in words.
 pub(super) fn flow_button() -> impl IntoElement {
     FlowButton
@@ -141,16 +139,38 @@ impl RenderOnce for AddDeviceButton {
     }
 }
 
-pub(super) fn main_window_title(show_device: bool, cx: &Context<AppView>) -> SharedString {
+/// Top bar shown when `SettingsView` is active inline inside `AppView`.
+pub(super) fn settings_header(cx: &mut Context<AppView>) -> impl IntoElement {
+    let pal = theme::palette(cx);
+    top_bar(pal)
+        .child(bar_action().child(back_button(cx)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_heading()
+                .child(tr!("app.settings")),
+        )
+}
+
+pub(super) fn main_window_title(
+    show_device: bool,
+    show_settings: bool,
+    cx: &Context<AppView>,
+) -> SharedString {
+    if show_settings {
+        return SharedString::from(format!("FluentLogi - {}", tr!("app.settings")));
+    }
     if !show_device {
-        return SharedString::from("OpenLogi");
+        return SharedString::from("FluentLogi");
     }
     AppState::try_global(cx)
         .map(|state| state.read(cx))
         .and_then(AppState::current_record)
         .map_or_else(
-            || SharedString::from("OpenLogi"),
-            |record| SharedString::from(format!("OpenLogi - {}", record.display_name)),
+            || SharedString::from("FluentLogi"),
+            |record| SharedString::from(format!("FluentLogi - {}", record.display_name)),
         )
 }
 
@@ -260,7 +280,7 @@ pub(super) fn route_label(
     }
 }
 
-/// The receiver pairing slot a device sits in — "Slot 4" — or `None` for a
+/// The receiver pairing slot a device sits in - "Slot 4" - or `None` for a
 /// device with no receiver between it and the host.
 ///
 /// Called a slot, not a channel: a receiver slot is unrelated to the

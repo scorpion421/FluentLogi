@@ -1,10 +1,10 @@
 //! Momentum scrolling, for Settings → General and the Pointer tab.
 //!
 //! One switch turns it on; only then do its settings show: the distance a
-//! wheel notch scrolls, then the glide — its shape, picked from curve tiles
+//! wheel notch scrolls, then the glide - its shape, picked from curve tiles
 //! ([`glide_shape`](super::glide_shape)), and its max speed, length and
-//! repeat speed-up. Each slider has seven distinct stops — the default in the
-//! middle — its value, and a one-line explanation; a button puts them all
+//! repeat speed-up. Each slider has seven distinct stops - the default in the
+//! middle - its value, and a one-line explanation; a button puts them all
 //! back to their defaults. The settings ([`MomentumScrolling`]) take effect on
 //! a mouse whose Smooth wheel is on. Settings → General edits the app-wide
 //! default and counts the mice with their own; the Pointer tab edits the
@@ -17,17 +17,15 @@ use gpui::{
     App, Context, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window,
     div, px, relative,
 };
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use openlogi_core::config::MomentumScrolling;
 
 use super::glide_shape::glide_shape_picker;
-use crate::state::{AppState, StateEvent};
+use crate::state::{AppState, SmoothWheelMomentumPrompt, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
-use crate::ui::components::{Toggle, toggle_row};
+use crate::ui::components::{Toggle, info_bar, toggle_row};
 use crate::ui::slider_row::SliderRow;
 use crate::ui::theme::{self, Palette, Typography as _};
 
@@ -150,8 +148,8 @@ impl Setting {
     }
 
     /// Re-seat the thumb on the committed value unless mid-drag, and answer
-    /// the value to show: the committed one at rest — a hand-edited config
-    /// may hold one between stops — or the stop under a dragged thumb.
+    /// the value to show: the committed one at rest - a hand-edited config
+    /// may hold one between stops - or the stop under a dragged thumb.
     fn shown(&self, momentum: &MomentumScrolling, window: &mut Window, cx: &mut App) -> u16 {
         let stops = self.setting.stops();
         let committed = self.setting.get(momentum);
@@ -346,6 +344,10 @@ impl Render for MomentumPanel {
         // asks to turn that on too, where this link can.
         let on_device = scope == MomentumScope::SelectedDevice;
         let offer_smooth_wheel = on_device && !shown.smooth_wheel && shown.can_smooth;
+        let prompt = on_device
+            .then(|| AppState::try_read(cx).and_then(AppState::current_smooth_wheel_momentum_prompt))
+            .flatten()
+            .filter(|p| *p == SmoothWheelMomentumPrompt::TurnBothOn);
         let settings = momentum
             .enabled
             .then(|| self.settings(pal, momentum, window, cx));
@@ -363,10 +365,16 @@ impl Render for MomentumPanel {
                         if *enabled && offer_smooth_wheel {
                             confirm_turning_on_with_smooth_wheel(window, cx);
                         } else {
+                            AppState::apply(cx, |state| {
+                                state.set_smooth_wheel_momentum_prompt(None)
+                            });
                             commit(cx, scope, |m| m.enabled = *enabled);
                         }
                     }),
             ))
+            .when_some(prompt, |this, prompt| {
+                this.child(smooth_wheel_momentum_infobar(prompt, pal))
+            })
             .child(scope_line(scope, shown, pal))
             .when(
                 on_device && momentum.enabled && !shown.smooth_wheel,
@@ -422,44 +430,61 @@ fn scope_line(scope: MomentumScope, shown: Snapshot, pal: Palette) -> impl IntoE
     }
 }
 
-/// Turning the glide on while this mouse's Smooth wheel is off: ask to turn
-/// both on, since the glide does nothing without it. Cancel changes nothing.
+/// Turning the glide on while this mouse's Smooth wheel is off: show a
+/// non-blocking inline `InfoBar` asking to turn both on, since the glide does
+/// nothing without it. Dismissing changes nothing.
 fn confirm_turning_on_with_smooth_wheel(window: &mut Window, cx: &mut App) {
-    window.open_alert_dialog(cx, |alert, _, _| {
-        alert
-            .title(tr!("pointer.momentum_turn_on_both_title"))
-            .description(tr!("pointer.momentum_turn_on_both_description"))
-            .button_props(
-                DialogButtonProps::default()
-                    .ok_text(tr!("pointer.momentum_turn_on_both"))
-                    .cancel_text(tr!("common.cancel"))
-                    .show_cancel(true),
-            )
-            .on_ok(|_, _, cx| {
-                AppState::apply(cx, |state| state.commit_glide_with_smooth_wheel(true));
-                true
-            })
+    AppState::apply(cx, |state| {
+        state.set_smooth_wheel_momentum_prompt(Some(SmoothWheelMomentumPrompt::TurnBothOn))
     });
+    window.refresh();
 }
 
-/// Turning off this mouse's Smooth wheel while the glide is on: ask to turn
-/// both off, since the glide does nothing without it. Cancel changes nothing.
+/// Turning off this mouse's Smooth wheel while the glide is on: show a
+/// non-blocking inline `InfoBar` asking to turn both off, since the glide does
+/// nothing without it. Dismissing changes nothing.
 pub(crate) fn confirm_turning_off_with_smooth_wheel(window: &mut Window, cx: &mut App) {
-    window.open_alert_dialog(cx, |alert, _, _| {
-        alert
-            .title(tr!("pointer.momentum_turn_off_both_title"))
-            .description(tr!("pointer.momentum_turn_off_both_description"))
-            .button_props(
-                DialogButtonProps::default()
-                    .ok_text(tr!("pointer.momentum_turn_off_both"))
-                    .cancel_text(tr!("common.cancel"))
-                    .show_cancel(true),
-            )
-            .on_ok(|_, _, cx| {
-                AppState::apply(cx, |state| state.commit_glide_with_smooth_wheel(false));
-                true
-            })
+    AppState::apply(cx, |state| {
+        state.set_smooth_wheel_momentum_prompt(Some(SmoothWheelMomentumPrompt::TurnBothOff))
     });
+    window.refresh();
+}
+
+/// Render the non-blocking inline `InfoBar` for a pending smooth-wheel and
+/// momentum-glide confirmation prompt.
+pub(crate) fn smooth_wheel_momentum_infobar(
+    prompt: SmoothWheelMomentumPrompt,
+    pal: Palette,
+) -> impl IntoElement {
+    let (title, description, confirm_label, enable_both) = match prompt {
+        SmoothWheelMomentumPrompt::TurnBothOn => (
+            tr!("pointer.momentum_turn_on_both_title"),
+            tr!("pointer.momentum_turn_on_both_description"),
+            tr!("pointer.momentum_turn_on_both"),
+            true,
+        ),
+        SmoothWheelMomentumPrompt::TurnBothOff => (
+            tr!("pointer.momentum_turn_off_both_title"),
+            tr!("pointer.momentum_turn_off_both_description"),
+            tr!("pointer.momentum_turn_off_both"),
+            false,
+        ),
+    };
+    info_bar(
+        "smooth-wheel-momentum-infobar",
+        pal,
+        title,
+        description,
+        confirm_label,
+        move |_, window, cx| {
+            AppState::apply(cx, |state| state.commit_glide_with_smooth_wheel(enable_both));
+            window.refresh();
+        },
+        |_, window, cx| {
+            AppState::apply(cx, |state| state.set_smooth_wheel_momentum_prompt(None));
+            window.refresh();
+        },
+    )
 }
 
 /// Puts every setting in `scope` back to its default, leaving the switch as
@@ -584,7 +609,13 @@ mod tests {
         cx.update(|cx| {
             let resolver = AssetResolver::new();
             let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-            let inventories = [direct_inventory([1, 2, 3, 4])];
+            let mut inv = direct_inventory([1, 2, 3, 4]);
+            inv.paired[0]
+                .capabilities
+                .as_mut()
+                .expect("mouse capabilities")
+                .hires_wheel = true;
+            let inventories = [inv];
             let state = cx.new(|_| {
                 AppState::new(Sources {
                     inventories: &inventories,
@@ -619,6 +650,79 @@ mod tests {
                 "the mouse keeps its own"
             );
             assert_eq!(state.momentum_override_count(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn inline_infobar_replaces_modal_dialog_when_enabling_glide_without_smooth_wheel(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{Modifiers, px, size};
+        use gpui_kit::component::{Root, WindowExt as _};
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::theme::register_builtin_themes(cx);
+            let resolver = AssetResolver::new();
+            let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+            let mut inv = direct_inventory([1, 2, 3, 4]);
+            inv.paired[0]
+                .capabilities
+                .as_mut()
+                .expect("mouse capabilities")
+                .hires_wheel = true;
+            let inventories = [inv];
+            let state = cx.new(|_| {
+                AppState::new(Sources {
+                    inventories: &inventories,
+                    ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+                })
+            });
+            AppState::set_global(state, cx);
+        });
+        let (_root, cx) = cx.add_window_view(|window, cx| {
+            let panel = cx.new(|cx| MomentumPanel::new(MomentumScope::SelectedDevice, cx));
+            Root::new(panel, window, cx)
+        });
+        cx.simulate_resize(size(px(640.), px(480.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Trigger the TurnBothOn prompt -> renders inline InfoBar, zero modal dialog.
+        cx.update(|window, cx| {
+            confirm_turning_on_with_smooth_wheel(window, cx);
+            window.draw(cx).clear(cx);
+            assert!(!window.has_active_dialog(cx));
+        });
+        assert!(cx.debug_bounds("smooth-wheel-momentum-infobar").is_some());
+
+        // Dismissing clears the InfoBar and leaves both settings off.
+        let dismiss = cx
+            .debug_bounds("smooth-wheel-momentum-infobar-dismiss")
+            .expect("InfoBar dismiss button");
+        cx.simulate_click(dismiss.center(), Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("smooth-wheel-momentum-infobar").is_none());
+        cx.update(|_, cx| {
+            let state = AppState::try_read(cx).expect("state");
+            assert!(!state.current_smooth_wheel());
+            assert!(!state.current_momentum_scrolling().enabled);
+        });
+
+        // Re-trigger and confirm -> turns both on and clears the InfoBar.
+        cx.update(|window, cx| {
+            confirm_turning_on_with_smooth_wheel(window, cx);
+            window.draw(cx).clear(cx);
+        });
+        let confirm = cx
+            .debug_bounds("smooth-wheel-momentum-infobar-confirm")
+            .expect("InfoBar confirm button");
+        cx.simulate_click(confirm.center(), Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("smooth-wheel-momentum-infobar").is_none());
+        cx.update(|_, cx| {
+            let state = AppState::try_read(cx).expect("state");
+            assert!(state.current_smooth_wheel());
+            assert!(state.current_momentum_scrolling().enabled);
         });
     }
 }

@@ -146,10 +146,10 @@ fn device_grid(window: &Window, cx: &mut Context<AppView>) -> impl IntoElement {
     let view = cx.entity();
     let pal = theme::palette(cx);
     let rem = window.rem_size();
-    let columns = grid_columns(
-        window.viewport_size().width - GALLERY_PAD.to_pixels(rem) * 2.,
-        rem,
-    );
+    let available_w =
+        (window.viewport_size().width - px(theme::NAV_RAIL_W) - GALLERY_PAD.to_pixels(rem) * 2.)
+            .max(Pixels::ZERO);
+    let columns = grid_columns(available_w, rem);
     let max_w = rems(
         f32::from(columns) * theme::GALLERY_CARD_MAX_W.0 + f32::from(columns - 1) * GALLERY_GAP.0,
     );

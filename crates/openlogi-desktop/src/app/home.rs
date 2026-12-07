@@ -5,7 +5,6 @@
 mod views;
 
 pub(super) use views::device_gallery;
-#[cfg(test)]
 pub(super) use views::ordered_device_indices;
 
 use std::sync::Arc;
@@ -97,7 +96,7 @@ const GLOW_OPACITY: f32 = 0.6;
 
 /// The inter-key glow geometry and tinted colour for `record`, or `None` unless
 /// it's a keyboard with lighting enabled and a depot that ships a baked mask.
-/// The geometry is painted live by [`glow_canvas`] — no pre-rendered PNG, so a
+/// The geometry is painted live by [`glow_canvas`] - no pre-rendered PNG, so a
 /// colour change costs no new texture.
 pub(crate) fn keyboard_glow(
     state: &AppState,
@@ -122,7 +121,7 @@ pub(crate) fn keyboard_glow(
 
 /// Paint a keyboard's baked inter-key holes in its lighting colour, scaled with
 /// a contain-fit so the holes register with the keys at any render size. A
-/// `canvas` of tinted quads — no pre-rendered PNG and no per-colour texture, so
+/// `canvas` of tinted quads - no pre-rendered PNG and no per-colour texture, so
 /// the runtime footprint is just the depot's small segment list (#272).
 pub(crate) fn glow_canvas(geom: Arc<GlowGeometry>, color: Hsla) -> impl IntoElement {
     canvas(
@@ -275,7 +274,7 @@ fn device_card(
 }
 
 /// The glyph of the transport `record` is reachable over, colored by the
-/// transport itself — Bluetooth blue, receiver green, cable muted — so the
+/// transport itself - Bluetooth blue, receiver green, cable muted - so the
 /// card corner and the list row read alike. An `svg` paints nothing without
 /// its own text color; it does not inherit one from its parent.
 pub(super) fn transport_icon(
@@ -386,7 +385,7 @@ pub(super) fn custom_model_subtitle(record: &DeviceRecord) -> Option<SharedStrin
     (record.display_name != record.model_name).then(|| record.model_name.clone().into())
 }
 
-/// The card's action menu — rename, and for an offline device, delete. One
+/// The card's action menu - rename, and for an offline device, delete. One
 /// builder serves both the corner menu button and the card's context menu.
 pub(super) fn device_menu(
     record: &DeviceRecord,
@@ -669,11 +668,11 @@ impl ConnectionGlyph {
 /// mark for the rest.
 ///
 /// A `Direct` route carries the vendor/product id of the HID node this
-/// session actually enumerated, which — for a multi-transport device —
+/// session actually enumerated, which - for a multi-transport device -
 /// pinpoints the transport that's live *right now* via
 /// [`DeviceModelInfo::transport_for_product_id`], rather than guessing from
 /// the static, unordered transport flags (which mislabeled a USB-connected
-/// multi-transport device as Bluetooth — issue #1218).
+/// multi-transport device as Bluetooth - issue #1218).
 /// Offline cards retain the last observed mode, or an unambiguous recorded
 /// link after restart; radio support alone does not select Bluetooth.
 pub(super) fn connection_glyph(

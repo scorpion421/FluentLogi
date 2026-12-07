@@ -1,4 +1,4 @@
-//! OpenLogi background agent — headless, always-on.
+//! OpenLogi background agent - headless, always-on.
 //!
 //! Owns the CGEventTap hook and the HID++ device path (gesture capture, DPI,
 //! SmartShift), serves the GUI over a Unix-socket tarpc IPC, reconciles its own
@@ -8,7 +8,7 @@
 
 // Without this Windows runs the exe as a console app and pops a terminal
 // window whenever the GUI's sibling spawn or the Run-key autostart starts the
-// agent — "headless" must mean no window of any kind. Debug builds keep the
+// agent - "headless" must mean no window of any kind. Debug builds keep the
 // console so logs stay visible (matching the GUI's arrangement).
 #![cfg_attr(
     all(target_os = "windows", not(debug_assertions)),
@@ -31,7 +31,7 @@ mod resume_linux;
 mod resume_windows;
 // The shared locale catalogs live in `openlogi-ui`; the negotiation that picks
 // one is `openlogi_core::locale`. `t!` resolves against a backend each binary
-// generates itself, hence the relative path — see
+// generates itself, hence the relative path - see
 // `tests::the_shared_catalog_is_wired_up` for why a wrong path is silent.
 rust_i18n::i18n!("../openlogi-ui/locales", fallback = "en");
 mod server;
@@ -42,9 +42,16 @@ mod status_item;
 mod takeover;
 #[cfg(target_os = "macos")]
 mod tray;
-// The menu-bar menu's platform-free model. Only the macOS tray draws it so
-// far; tests build it everywhere, since nothing in it is platform code.
-#[cfg(any(target_os = "macos", test))]
+// The menu-bar and Windows tray menu's platform-free model. Tests build it
+// everywhere, since nothing in it is platform code.
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[cfg_attr(
+    all(target_os = "windows", not(test)),
+    expect(
+        dead_code,
+        reason = "Windows tray uses a subset of the shared macOS menu-bar model"
+    )
+)]
 mod tray_model;
 #[cfg(target_os = "windows")]
 mod tray_windows;
@@ -54,8 +61,8 @@ use openlogi_core::config::Config;
 use tracing::{info, warn};
 
 fn main() {
-    // A probe instance answers and leaves before any agent machinery — log,
-    // singleton lock, devices — starts.
+    // A probe instance answers and leaves before any agent machinery - log,
+    // singleton lock, devices - starts.
     #[cfg(target_os = "macos")]
     if input_monitoring::answer_probe_if_asked() {
         return;
@@ -63,7 +70,7 @@ fn main() {
     logging::init();
 
     // Single-instance guard: the agent owns all device I/O, the CGEventTap, and
-    // the IPC socket, so a second agent must never start — launchd's KeepAlive
+    // the IPC socket, so a second agent must never start - launchd's KeepAlive
     // racing the GUI's one-shot auto-spawn could otherwise bring up two, and the
     // loser would steal the socket and install a duplicate event tap. Held for
     // the whole process; the OS releases it on exit (crash-recovery is free).
@@ -72,20 +79,20 @@ fn main() {
     ) {
         Ok(g) => g,
         Err(openlogi_core::single_instance::InstanceError::AlreadyRunning { path }) => {
-            // The holder may be a leftover from before this binary's update —
+            // The holder may be a leftover from before this binary's update -
             // a pre-self-restart agent never exits on its own, and it would
             // wedge the (newer) GUI on its connecting screen forever. If it
             // provably speaks an older protocol, replace it; otherwise exit
             // as the duplicate we are.
             let Some(g) = takeover::try_replace_stale() else {
-                info!(path = %path.display(), "another openlogi-agent is already running — exiting");
+                info!(path = %path.display(), "another openlogi-agent is already running - exiting");
                 return;
             };
-            info!("replaced a stale agent — continuing as the new one");
+            info!("replaced a stale agent - continuing as the new one");
             g
         }
         Err(e) => {
-            warn!(error = %e, "single-instance check failed — exiting");
+            warn!(error = %e, "single-instance check failed - exiting");
             return;
         }
     };
@@ -120,7 +127,7 @@ fn main() {
     };
 
     // macOS hosts the menu-bar item, which needs an NSApplication run loop on
-    // the process main thread — so the async core (orchestrator, IPC, watchers,
+    // the process main thread - so the async core (orchestrator, IPC, watchers,
     // hook) runs on the tokio runtime on a dedicated thread, and the main thread
     // runs AppKit. Elsewhere there is no tray, so just block on the core.
     let device_io_signal = openlogi_hid::host::device_io_signal();
@@ -138,7 +145,7 @@ fn main() {
         // not put an icon in the menu bar only to vanish seconds later. Arming
         // hands over the state the menu is built from and the core its device
         // reads and writes run on. A dropped sender means
-        // the core exited without arming — fall through and let the process
+        // the core exited without arming - fall through and let the process
         // end.
         let (armed_tx, armed_rx) = std::sync::mpsc::channel();
         if let Err(e) = std::thread::Builder::new()
@@ -160,6 +167,7 @@ fn main() {
         // (message pump included); the async core keeps the main thread.
         #[cfg(target_os = "windows")]
         {
+            tray_windows::set_config(std::sync::Arc::new(config.clone()));
             tray_windows::spawn(config.app_settings.show_in_menu_bar, shutdown_tx.clone());
             // Native resume notifications feed the same event seam as macOS
             // and Linux: inventory wakes immediately and replays volatile

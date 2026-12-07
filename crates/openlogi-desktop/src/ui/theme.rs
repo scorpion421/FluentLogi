@@ -46,6 +46,7 @@ pub const STATUS_DISABLED: u32 = 0x00ef_4444;
 /// Sizes that several components need to agree on (strict 4px Fluent 2 grid).
 pub const HEADER_H: f32 = 48.;
 pub const FOOTER_H: f32 = 40.;
+pub const NAV_RAIL_W: f32 = 220.;
 pub const DETAIL_RAIL_W: f32 = 168.;
 /// Minimum interactive hit height of standalone form controls on the 4px grid:
 /// buttons, text inputs, selects, and tabs (`32px`).
@@ -190,7 +191,7 @@ const MIN_NON_TEXT_CONTRAST: f32 = 3.;
 const MIN_ACCENT_CHROMA: f32 = 0.15;
 
 /// Responsive bounds for a device card in the Home grid.
-pub const GALLERY_CARD_MIN_W: Rems = rems(19.375);
+pub const GALLERY_CARD_MIN_W: Rems = rems(14.75);
 pub const GALLERY_CARD_MAX_W: Rems = rems(25.3125);
 pub const GALLERY_PHOTO_H: f32 = 196.;
 

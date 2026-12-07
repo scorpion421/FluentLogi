@@ -6,14 +6,47 @@
 //! duplicate - and a window closed while the app kept running in the menu bar
 //! can be brought back.
 
-use gpui::{App, AppContext as _, Context, Pixels, Size, WindowOptions, px};
+use gpui::{App, AppContext as _, Context, Global, Pixels, Size, WindowOptions, px};
 use gpui_kit::component::Root;
-use openlogi_core::brand::APP_ID;
+use openlogi_core::brand::{APP_ID, DeeplinkCommand};
+use tokio::sync::mpsc::UnboundedSender;
 use tracing::warn;
 
 use crate::app::AppView;
 use crate::ui::theme;
 use crate::windows::{WindowFit, WindowRegistry, main_titlebar_options};
+
+/// Global sender allowing cross-process tray activations on Windows to enqueue
+/// [`DeeplinkCommand`] routes when the main window regains focus.
+pub(crate) struct DeeplinkControl(pub UnboundedSender<DeeplinkCommand>);
+
+impl Global for DeeplinkControl {}
+
+const PENDING_DEEPLINK_FILE: &str = "pending-deeplink.url";
+
+/// Stage a deeplink URL on disk for a running GUI instance to consume on focus.
+pub(crate) fn write_pending_deeplink(cmd: &DeeplinkCommand) {
+    if let Ok(dir) = openlogi_core::paths::state_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join(PENDING_DEEPLINK_FILE), cmd.to_url());
+    }
+}
+
+pub(crate) fn drain_pending_deeplink(cx: &App) {
+    let Ok(dir) = openlogi_core::paths::state_dir() else {
+        return;
+    };
+    let path = dir.join(PENDING_DEEPLINK_FILE);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let _ = std::fs::remove_file(&path);
+    if let Some(cmd) = DeeplinkCommand::parse_url(raw.trim())
+        && let Some(ctrl) = cx.try_global::<DeeplinkControl>()
+    {
+        let _ = ctrl.0.send(cmd);
+    }
+}
 
 /// The client size a fresh main window opens at when the work area holds it.
 pub(super) const PREFERRED_SIZE: Size<Pixels> = Size {

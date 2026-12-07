@@ -285,6 +285,104 @@ fn setting_text(pal: theme::Palette, title: SharedString, description: SharedStr
         )
 }
 
+/// Non-blocking Fluent 2 inline `InfoBar` notice replacing modal confirmation
+/// popups. Keeps surrounding controls interactive with zero backdrop dimming.
+pub(crate) fn info_bar(
+    selector: &'static str,
+    pal: theme::Palette,
+    title: impl Into<SharedString>,
+    message: impl Into<SharedString>,
+    confirm_label: impl Into<SharedString>,
+    on_confirm: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_dismiss: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let title = title.into();
+    let message = message.into();
+    let confirm_label = confirm_label.into();
+    let dismiss_label = tr!("common.cancel");
+
+    v_flex()
+        .debug_selector(move || selector.into())
+        .w_full()
+        .min_w_0()
+        .gap_2p5()
+        .p_3()
+        .rounded(pal.card_radius)
+        .border_1()
+        .border_color(pal.border)
+        .bg(pal.panel)
+        .child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_start()
+                .justify_between()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_start()
+                        .gap_2()
+                        .child(
+                            div()
+                                .pt_0p5()
+                                .flex_none()
+                                .child(Icon::new(IconName::Info).size_4().text_color(pal.accent)),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_subheading()
+                                        .text_color(pal.text_primary)
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .text_body()
+                                        .text_color(pal.text_muted)
+                                        .child(message),
+                                ),
+                        ),
+                )
+                .child(
+                    BaseButton::new(SharedString::from(format!("{selector}-dismiss")))
+                        .debug_selector(move || format!("{selector}-dismiss"))
+                        .accessibility_label(dismiss_label)
+                        .size_6()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(pal.control_radius)
+                        .text_color(pal.text_muted)
+                        .cursor_pointer()
+                        .pressable_fill(false, pal)
+                        .focus_visible(move |style| style.focus_ring(pal))
+                        .child(Icon::new(IconName::Close).size_3p5())
+                        .on_click(on_dismiss),
+                ),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .justify_end()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    control_button(SharedString::from(format!("{selector}-confirm")))
+                        .debug_selector(move || format!("{selector}-confirm"))
+                        .primary()
+                        .label(confirm_label)
+                        .on_click(on_confirm),
+                ),
+        )
+}
+
 /// A titled card used by device-detail panels.
 #[derive(IntoElement)]
 pub(crate) struct PanelCard {

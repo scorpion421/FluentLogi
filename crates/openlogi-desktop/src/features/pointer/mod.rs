@@ -6,3 +6,4 @@ pub mod momentum;
 mod pointer_speed;
 mod report_rate;
 pub mod smartshift;
+pub mod smooth_policy;
