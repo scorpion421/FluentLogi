@@ -1,11 +1,11 @@
 # Hard fork of the `hidpp` crate from https://github.com/lus/logy
 # @ commit 135c5600807845c269b5d5bfa1f33032281fbd86 (upstream v0.3.0, 2025-12-26),
 # 0BSD © Lukas Schulte Pelkum (see LICENSE). Upstream is provenance, not a merge
-# target — see AGENTS.md. The library target stays `hidpp` so dependents import
+# target - see AGENTS.md. The library target stays `hidpp` so dependents import
 # it unchanged.
 #
 # Versioned with the OpenLogi workspace (unified versioning) rather than
-# upstream's 0.3.0 — the upstream version is provenance, recorded above.
+# upstream's 0.3.0 - the upstream version is provenance, recorded above.
 #
 [package]
 name = "openlogi-hidpp"
@@ -40,7 +40,7 @@ tracing = { workspace = true }
 # OpenLogi-specific: generates the mechanical CreatableFeature/Feature impls
 # for feature structs shaped `{ endpoint: FeatureEndpoint }` or `{ endpoint,
 # events: EventSource<Event> }`. Not in upstream hidpp; used only here.
-openlogi-hidpp-derive = { version = "0.9.0", path = "../openlogi-hidpp-derive" }
+openlogi-hidpp-derive = { version = "0.1.0", path = "../openlogi-hidpp-derive" }
 derive_more = { version = "2.1.1", default-features = false, features = ["from", "into"] }
 
 [lints]

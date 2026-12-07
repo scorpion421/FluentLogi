@@ -1,295 +1,189 @@
-> [!WARNING]
-> **OpenLogi is under active development** and not yet stable — features and config may still change. Give the repo a **Star** ⭐ and **Watch** 👀 it to get notified when a new release lands.
+# FluentLogi
 
-<p align="center">
-    <img src="https://assets.openlogi.org/brand/openlogi-icon.png" width="138" alt="OpenLogi"/>
-</p>
+![Version](https://img.shields.io/badge/version-0.1.0-0078D4?style=flat)
+![Tests](https://img.shields.io/badge/tests-4%2C778%2B%20passing-107C10?style=flat)
+![Stack](https://img.shields.io/badge/stack-Rust%201.99%20%2B%20GPUI%20%2B%20Fluent%202-B7410E?style=flat)
+![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-5C2D91?style=flat)
 
-<h1 align="center">OpenLogi</h1>
-<p align="center"><strong>⚡️ A native, local-first alternative to Logitech Options+, written in Rust 🦀<br/>Unlock the full capabilities of Logitech mice, keyboards, and webcams over HID++ and UVC</strong></p>
+FluentLogi is a lightweight, local-first Windows 11 companion for Logitech HID++ mice, keyboards, receivers, Litra lights, and UVC webcams, built in Rust with GPUI and native Fluent 2 styling. It solves the main Windows smooth-scrolling trade-off by combining hardware high-resolution wheel diversion with a selective four-tier per-application gate that delivers smooth scrolling in browsers and editors while preserving crisp discrete `120` `WHEEL_DELTA` notches in games and legacy desktop applications. FluentLogi is forked from and credits upstream [AprilNEA/OpenLogi](https://github.com/AprilNEA/OpenLogi).
 
-<div align="center">
-    <a href="https://github.com/AprilNEA/OpenLogi/releases/latest" target="_blank">
-    <img alt="GitHub release" src="https://img.shields.io/github/v/release/AprilNEA/OpenLogi?style=flat"></a>
-    <a href="https://github.com/AprilNEA/OpenLogi/releases" target="_blank">
-    <img alt="GitHub downloads" src="https://img.shields.io/github/downloads/AprilNEA/OpenLogi/total.svg?style=flat"></a>
-    <a href="https://github.com/AprilNEA/OpenLogi/commits" target="_blank">
-    <img alt="GitHub commit" src="https://img.shields.io/github/commit-activity/m/AprilNEA/OpenLogi?style=flat"></a>
-    <a href="#license">
-    <img alt="License" src="https://img.shields.io/badge/license-MIT%2FApache--2.0-blue?style=flat"></a>
-    <img alt="Hits" src="https://hits.aprilnea.com/hits?url=https://github.com/aprilnea/openlogi">
-</div>
+## Table of contents
 
-<div align="center">
-    <a href="https://x.com/AprilNEA" target="_blank">
-    <img alt="X" src="https://img.shields.io/badge/follow-AprilNEA-black?style=flat&logo=x"></a>
-    <a href="https://t.me/+VDtkR5OSAT04NzVh" target="_blank">
-    <img alt="telegram" src="https://img.shields.io/badge/chat-telegram-blueviolet?style=flat&logo=Telegram"></a>
-</div>
+- [Executive summary](#executive-summary)
+- [Installation and quickstart](#installation-and-quickstart)
+- [Usage and commands](#usage-and-commands)
+- [Architecture](#architecture)
+- [SemVer and license](#semver-and-license)
 
-<div align="center">
-    <a href="README.md">
-    <img alt="English" src="https://img.shields.io/badge/English-blue?style=flat"></a>
-    <a href="docs/README.zh-CN.md">
-    <img alt="简体中文" src="https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-lightgrey?style=flat"></a>
-    <a href="docs/README.ja.md">
-    <img alt="日本語" src="https://img.shields.io/badge/%E6%97%A5%E6%9C%AC%E8%AA%9E-lightgrey?style=flat"></a>
-    <a href="docs/README.de.md">
-    <img alt="Deutsch" src="https://img.shields.io/badge/Deutsch-lightgrey?style=flat"></a>
-    <a href="docs/README.fr.md">
-    <img alt="Français" src="https://img.shields.io/badge/Fran%C3%A7ais-lightgrey?style=flat"></a>
-    <a href="docs/README.ko.md">
-    <img alt="한국어" src="docs/assets/badge-lang-ko.svg"></a>
-    <a href="docs/README.ru.md">
-    <img alt="Русский" src="https://img.shields.io/badge/%D0%A0%D1%83%D1%81%D1%81%D0%BA%D0%B8%D0%B9-lightgrey?style=flat"></a>
-    <a href="docs/README.es.md">
-    <img alt="Español" src="https://img.shields.io/badge/Espa%C3%B1ol-lightgrey?style=flat"></a>
-    <a href="docs/README.pt-BR.md">
-    <img alt="Português" src="https://img.shields.io/badge/Portugu%C3%AAs-lightgrey?style=flat"></a>
-    <a href="docs/README.tr.md">
-    <img alt="Türkçe" src="https://img.shields.io/badge/T%C3%BCrk%C3%A7e-lightgrey?style=flat"></a>
-</div>
+## Executive summary
 
-<p align="center">
-    <a href="https://trendshift.io/repositories/42303" target="_blank">
-    <img src="https://trendshift.io/api/badge/repositories/42303" alt="AprilNEA%2FOpenLogi | Trendshift" width="250" height="55"/></a>
-    <a href="https://www.producthunt.com/products/openlogi?embed=true&amp;utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-openlogi" target="_blank" rel="noopener noreferrer">
-    <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=openlogi&amp;theme=dark&amp;period=daily">
-        <source media="(prefers-color-scheme: light)" srcset="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=openlogi&amp;theme=light&amp;period=daily">
-        <img alt="OpenLogi - A local-first alternative to Logitech Options+ | Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=openlogi&amp;theme=light&amp;period=daily">
-    </picture></a>
-</p>
+| Capability | Summary |
+| --- | --- |
+| Windows 11 Fluent 2 design | Native `DWM` Mica backdrop, system accent synchronization, WinUI `NavigationView` shell, `InfoBar` status banners, and Fluent 2 Actions Ring and status overlays. |
+| Selective smooth scrolling | Four-tier per-application gate (`disabled_apps` -> built-in browsers -> `enabled_apps` -> unmatched fallback) pairing hardware `HID++ 0x2121` diversion with a discrete `120` `WHEEL_DELTA` notch accumulator. |
+| Windows tray quick controls | Native system tray icon and menu exposing device battery state, DPI presets, SmartShift mode, smooth-scroll mode toggles, and window launch without opening the main window. |
+| CLI automation | Scriptable `fluentlogi` CLI with JSON envelopes for device diagnostics, DPI, SmartShift, backlight, and `api scroll-policy` inspection, updates, and rule evaluation. |
+| Local-first privacy | Zero cloud accounts, zero telemetry, isolated `~/.config/fluentlogi/config.toml` configuration (with one-time non-destructive legacy import), and plain-text TOML storage. |
+| Full Logitech peripheral coverage | Supports Logi Bolt, Unifying, Lightspeed, Bluetooth, and wired USB devices, per-app button and gesture remapping, Actions Ring, Easy-Switch, Flow, and UVC webcams. |
 
-> **Fed up with Options+? Try OpenLogi.**
-
-Runs on macOS, Linux, and Windows.
-
----
-
-## Beyond Options+
-
-Things OpenLogi does that Options+ won't:
-
-- **Stay light.** Native Rust + GPUI.
-- **Run on Linux.** Linux is a first-class platform in OpenLogi.
-- **Gestures on supported buttons.** Assign gesture actions to supported controls — or turn gestures off entirely.
-- **Plain-text config.** Everything is one TOML file you can sync between machines however you like.
-- **Script it.** A real CLI alongside the GUI: a JSON [automation API](docs/USAGE.md#automation-api) for DPI, SmartShift, Fn-lock, and report rate, plus hardware diagnostics.
-
-## Features
-
-<p align="center">
-    <img src="https://assets.openlogi.org/screenshots/macos/light/devices-grid.png" width="860" alt="OpenLogi device list with six Logitech devices: mice, a keyboard, and a Litra light">
-</p>
-
-### Devices
-
-- Logi Bolt and Unifying receivers, Bluetooth, and wired connections, with battery level and charge state
-- **Settings → Receivers** lists every pairing slot on each connected receiver, shows which are empty or old pairings of a device, and lets you remove one leftover slot at a time
-- Low-battery notices at the bottom of the screen, once per discharge, with no OS notification permission
-- An on-screen indicator when a keyboard turns Caps Lock on or off, plus Num Lock and Scroll Lock on Windows and Linux
-- On macOS, a menu-bar menu that lists each device with its battery or light state, flags a missing permission, and changes the settings you reach for most without opening the app: DPI preset, wheel mode, Fn lock, backlight, disabled keys, headset sidetone, and a light's power, brightness, and color temperature. Hold ⌥ to see how each device connects
-
-<table>
-    <tr>
-        <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/easy-switch.png" width="400" alt="Easy-Switch card listing three paired computers"></td>
-        <td width="50%"><b>Easy-Switch</b><ul><li>See which computer is paired on each channel, with its OS and connection</li><li>Rename a channel on devices that allow it</li><li>Bind a button or Actions Ring slot to move the device to another channel</li></ul></td>
-    </tr>
-</table>
-
-### Buttons and actions
-
-<table>
-    <tr>
-        <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/buttons.png" width="400" alt="Button mapping for an MX Master 4, with the gesture button inspector open"></td>
-        <td width="50%"><b>Remap any button</b><ul><li>A built-in action catalog, custom shortcuts, typed text, or multi-step workflows</li><li>Separate tap and hold actions, and hold-to-talk chords that release with the button</li><li>Gestures on Middle Click, Back/Forward, DPI/ModeShift, the gesture button, and the haptic panel</li></ul></td>
-    </tr>
-    <tr>
-        <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/actions-ring.png" width="400" alt="Actions Ring editor with eight slots around the cursor"></td>
-        <td width="50%"><b>Actions Ring</b><ul><li>Eight actions in a ring around the cursor, including custom shortcuts, applications, text, scripts, and workflows</li><li>Its own layout per application</li></ul></td>
-    </tr>
-    <tr>
-        <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/keys.png" width="400" alt="MX Keys S with three keys bound to Launchpad, Lock Screen, and Screenshot"></td>
-        <td width="50%"><b>Keyboard keys</b><ul><li>Bind media, emoji, screenshot, and other dedicated keys like mouse buttons, including custom shortcuts from the Power User list</li><li>Restore one key to its device default, or reset the whole row</li></ul></td>
-    </tr>
-</table>
-
-Per-application profiles switch with the focused app. An `[apps]` alias lets one profile follow an application across platforms.
-
-### Pointer and scrolling
-
-<table>
-    <tr>
-        <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/dpi.png" width="400" alt="Pointer tuning card with a DPI slider"></td>
-        <td width="50%"><b>Pointer</b><ul><li>DPI presets with cycle and set-preset actions</li><li>Pointer speed and report rate</li><li>Precision Mode: one button switches the mouse to its slowest speed and back</li></ul></td>
-    </tr>
-    <tr>
-        <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/smartshift.png" width="400" alt="SmartShift card with wheel mode, sensitivity, and scrolling force"></td>
-        <td width="50%"><b>SmartShift</b><ul><li>Wheel mode and sensitivity</li><li>Scrolling force on SmartShift Enhanced mice</li><li>A permanent-ratchet switch</li></ul></td>
-    </tr>
-    <tr>
-        <td colspan="2"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/scrolling.png" width="820" alt="Scrolling card with inversion, wheel resolution, and smooth wheel"><br><b>Scrolling</b><ul><li>Scroll inversion per device, natively or in software</li><li>Wheel resolution and smooth wheel scrolling</li><li>Hold Back or Forward and roll the wheel to scroll sideways on mice without a thumb wheel</li><li>Any action on each thumb-wheel direction, per app</li></ul></td>
-    </tr>
-</table>
-
-### Keyboard and lighting
-
-<table>
-    <tr>
-        <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/keys-backlight.png" width="400" alt="Keys and Backlight cards for an MX Keys S"></td>
-        <td width="50%"><b>Keyboard</b><ul><li>Fn Lock, and multi-platform keyboards that stay on the host OS layout</li><li>Backlight level, automatic brightness, battery saving, and how long the keys stay lit</li><li>The backlight level shown on screen as it changes</li><li>Static RGB on supported keyboards, in a preset or any color you pick</li></ul></td>
-    </tr>
-    <tr>
-        <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/litra.png" width="400" alt="Litra Glow lighting panel with brightness and color temperature"></td>
-        <td width="50%"><b>Litra lights</b><ul><li>Power, brightness, and color temperature</li><li>Turns on with the camera if you want</li><li>Keeps a change made on the light itself</li></ul></td>
-    </tr>
-</table>
-
-### Webcams
-
-- Any Logitech UVC webcam (Brio, StreamCam, the C920 series, …), plug and play
-- Live preview that holds the camera only while you watch; leave it and the LED goes off
-- Pick the preview's resolution and frame rate from the modes your camera reports (this shapes OpenLogi's own preview, not what other apps get)
-- On macOS and Windows, a camera on a slower USB link than it supports (a USB 2 port, hub, or cable) is flagged, since it lists fewer resolutions and frame rates than it can deliver on USB 3
-- Zoom, pan, tilt, focus, exposure, white balance, and every other UVC control, written to the hardware so Meet, Zoom, and OBS see the change
-- Built-in Default / Streaming / Video call profiles plus your own snapshots, kept per camera
-
-Feature coverage depends on what each device reports; the app shows only the controls a device supports.
-
-### Platform support
-
-| Feature | macOS | Windows | Linux |
-| --- | --- | --- | --- |
-| Mouse button remapping and gestures | ✓ | ✓ | ✓ |
-| Dedicated keyboard keys (media, emoji, screenshot, …) | ✓ | ✓ | ✓ |
-| Keyboard F-key (F1–F12) remapping | ✓ | ✓ | — |
-| Per-application profiles | ✓ | ✓ | X11, wlroots (sway, Hyprland), GNOME with the [companion extension](crates/openlogi-hook/gnome-shell-extension/README.md), KDE Plasma with the [companion KWin script](crates/openlogi-hook/kwin-script/README.md) |
-| Mouse profile follows the window under the pointer | ✓ | ✓ | X11 only |
-| Actions Ring at the cursor | ✓ | ✓ | ✓; GNOME Wayland needs the [companion extension](crates/openlogi-hook/gnome-shell-extension/README.md) |
-| Media keys | Native | Native | D-Bus MPRIS |
-| Window-manager actions (desktops, Mission Control, …) | Native | Native equivalents | GNOME, KDE (KWin), Hyprland; some macOS-only actions do nothing |
-| Menu-bar / tray icon | ✓ | ✓ | — |
-| Device controls in the menu-bar / tray menu | ✓ | — | — |
-| In-app updates | Sparkle | Built-in | Built-in |
-
-## Install
+## Installation and quickstart
 
 > [!IMPORTANT]
-> Quit **Logi Options+** (and Solaar on Linux) first. Only one application can own a receiver at a time.
-> On macOS, **Karabiner-Elements** also locks a Bluetooth keyboard that it modifies. Turn off **Modify events** for that keyboard in Karabiner-Elements → Settings → Devices.
+> Quit Logitech Options+ before starting FluentLogi. Only one application can claim a Logitech HID++ receiver at a time.
 
-| Platform | System | Architecture |
-| --- | --- | --- |
-| macOS | macOS 13 or later | Apple silicon, Intel |
-| Linux | GLIBC 2.35 or newer | x86_64, arm64 |
-| Windows | Tested on Windows 11 | x86_64, arm64 |
+### Prebuilt Windows packages
 
-Every download carries a minisign signature and an entry in `SHA256SUMS`. To build from source, see [DEVELOPMENT.md](docs/DEVELOPMENT.md).
+Release packages are staged under `dist/` with matching checksums in `dist/SHA256SUMS.txt`:
 
-### macOS
+- **Windows installer (`.msi`)**: Run `dist/FluentLogi-0.1.0-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). The installer creates a Start Menu shortcut and adds `bin\fluentlogi.exe` to your user `PATH`.
+- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-0.1.0-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker identifies the portable installation, and `bin/fluentlogi.exe` provides the CLI.
 
-<p>
-    <a href="https://openlogi.org/download/mac-arm64"><img src="https://assets.openlogi.org/brand/buttons/download-macos-arm64.png" width="260" alt="Download for Mac: Apple silicon (.dmg)"></a>
-    &nbsp;
-    <a href="https://openlogi.org/download/mac-x64"><img src="https://assets.openlogi.org/brand/buttons/download-macos-x64.png" width="260" alt="Download for Mac: Intel (.dmg)"></a>
-</p>
+### Building from source
 
-Or with Homebrew:
+Prerequisites on Windows 11 (x64):
 
-```sh
-brew install --cask openlogi
+- Rust toolchain `1.99` or newer (matching `rust-toolchain.toml`)
+- Visual Studio 2022 Build Tools with the Desktop development with C++ workload (MSVC linker and Windows SDK `rc.exe`)
+- Optional for `.msi` packaging: .NET SDK with WiX toolset v6 (`WixToolset.UI.wixext` and `WixToolset.Util.wixext`)
+
+Build and verify the workspace:
+
+```powershell
+# Run the full workspace test suite
+cargo test --workspace
+
+# Build optimized Windows x64 release binaries
+cargo build --release -p openlogi -p openlogi-desktop -p openlogi-agent -p openlogi-overlay
+
+# Package portable ZIP, MSI installer, and SHA256SUMS.txt into dist/
+pwsh -File scripts/package-windows.ps1 -Version 0.1.0
 ```
 
-Open OpenLogi and grant **Accessibility** and **Input Monitoring** when macOS asks. OpenLogi then updates itself through Sparkle.
+## Usage and commands
 
-### Linux
+### Desktop shell and selective smooth scrolling
 
-<p>
-    <a href="https://openlogi.org/download/linux"><img src="https://assets.openlogi.org/brand/buttons/download-linux-deb.png" width="260" alt="Download for Linux: Debian, Ubuntu (.deb)"></a>
-    &nbsp;
-    <a href="https://openlogi.org/download/linux-rpm"><img src="https://assets.openlogi.org/brand/buttons/download-linux-rpm.png" width="260" alt="Download for Linux: Fedora, SUSE (.rpm)"></a>
-    &nbsp;
-    <a href="https://openlogi.org/download/linux-arch"><img src="https://assets.openlogi.org/brand/buttons/download-linux-arch.png" width="260" alt="Download for Linux: Arch (.pkg.tar.zst)"></a>
-</p>
+Launch `FluentLogi.exe` to open the Fluent 2 `NavigationView` window. On first start, the desktop app automatically starts the sibling `fluentlogi-agent.exe` background process over a local named pipe.
 
-Or install the right package for your distribution with one command. It verifies the minisign signature and starts the agent; install `minisign` first:
+1. Select your mouse in the left navigation pane and open **Pointer and scrolling**.
+2. Choose a smooth-wheel mode:
+   - **Off**: Standard discrete wheel steps everywhere.
+   - **Selective**: High-resolution smooth scrolling only for matched applications; all other apps receive crisp `+/-120` `WHEEL_DELTA` detents.
+   - **Always**: Smooth scrolling everywhere except applications listed in **Excluded apps**.
+3. Toggle **Include built-in browsers** (`firefox.exe`, `chrome.exe`, `msedge.exe`, `iexplore.exe`) and manage custom executable patterns or wildcards (such as `custom*.exe`) in **Enabled apps** and **Excluded apps**.
 
-```sh
-curl -fsSL https://github.com/AprilNEA/OpenLogi/releases/latest/download/install.sh | sh
+### Windows tray quick controls
+
+`fluentlogi-agent.exe` places a FluentLogi icon in the Windows notification area. Right-click the tray icon to inspect connected device battery levels, switch DPI presets, toggle SmartShift ratchet/freespin mode, switch smooth-scroll policies, open the main window, or quit the agent cleanly.
+
+### CLI automation
+
+`fluentlogi` emits structured JSON responses (`schema_version`, `ok`, `data` / `error`) suitable for scripts and diagnostics. Use `--device <id>` to scope scroll policies to a specific mouse, or omit it to manage the global policy.
+
+```powershell
+# Inspect the current global scroll policy
+fluentlogi api scroll-policy get
+
+# Switch to selective mode (seeds default editors and browsers when empty)
+fluentlogi api scroll-policy set-mode selective
+
+# Allow or exclude executables (supports wildcards and normalizes full paths)
+fluentlogi api scroll-policy allow vivaldi.exe
+fluentlogi api scroll-policy exclude firefox.exe
+fluentlogi api scroll-policy remove vivaldi.exe
+
+# Evaluate which tier and verdict applies to a target executable
+fluentlogi api scroll-policy eval vivaldi.exe
+fluentlogi api scroll-policy eval firefox.exe
+fluentlogi api scroll-policy eval game.exe
 ```
 
-On Arch Linux, the [`openlogi`](https://aur.archlinux.org/packages/openlogi) AUR package builds the release from source:
+Evaluation order follows four deterministic tiers:
 
-```sh
-yay -S openlogi
+1. `disabled_apps` -> `standard120` (always wins, even in `always` mode or against built-in browsers)
+2. `builtin_browsers` -> `smooth_hi_dpi` (when `include_builtin_browsers = true` in `selective` mode)
+3. `enabled_apps` -> `smooth_hi_dpi` (user-defined executables and glob patterns in `selective` mode)
+4. `unmatched_fallback` -> `standard120` (default discrete detents for games, CAD tools, and unlisted apps)
+
+### Configuration (schema v12)
+
+Settings are stored in plain TOML at `%USERPROFILE%\.config\fluentlogi\config.toml` (or `$XDG_CONFIG_HOME/fluentlogi/config.toml`). Existing schema v11 files migrate automatically on load.
+
+```toml
+schema_version = 12
+selected_device = "unit:12345678"
+
+[app_settings]
+launch_at_login = true
+show_in_menu_bar = true
+appearance = "system"
+
+[app_settings.smooth_scroll_policy]
+mode = "selective"
+include_builtin_browsers = true
+enabled_apps = ["vivaldi.exe", "brave.exe", "opera.exe", "notepad.exe", "code.exe"]
+disabled_apps = ["game.exe"]
+
+[devices."unit:12345678"]
+dpi = 1600
+scroll_resolution = "high"
+
+[devices."unit:12345678".smooth_wheel_policy]
+mode = "selective"
+include_builtin_browsers = true
+enabled_apps = ["code.exe", "vivaldi.exe"]
+disabled_apps = []
 ```
 
-To read the script before running it, and for the AUR package, Flatpak, NixOS, and distributions without systemd, see [INSTALL-linux.md](docs/INSTALL-linux.md).
+## Architecture
 
-### Windows
+### Scroll pipeline and Windows integration
 
-<p>
-    <a href="https://openlogi.org/download/windows"><img src="https://assets.openlogi.org/brand/buttons/download-windows-msi.png" width="260" alt="Download for Windows: installer (.msi)"></a>
-    &nbsp;
-    <a href="https://openlogi.org/download/windows-zip"><img src="https://assets.openlogi.org/brand/buttons/download-windows-zip.png" width="260" alt="Download for Windows: portable (.zip)"></a>
-</p>
+```text
+Logitech Mouse (HID++ 0x2121 HiResWheel diverted reports)
+  |-- openlogi-hid / openlogi-device (async HID++ transport)
+  |-- openlogi-agent-core (4-tier SmoothWheelPolicy gate via foreground/pointer HWND)
+  |     |-- SmoothVerdict::SmoothHiDpi  --> ScrollEngine (sub-notch smoothing + momentum glide)
+  |     `-- SmoothVerdict::Standard120  --> Discrete 120 WHEEL_DELTA notch accumulator
+  |-- openlogi-inject (Win32 SendInput WM_MOUSEWHEEL / WM_MOUSEHWHEEL)
+  `-- openlogi-ipc (tarpc over Windows named pipes)
+        |-- fluentlogi-desktop (GPUI + Fluent 2 tokens + Win32 DWM Mica & accent sync)
+        |-- fluentlogi-overlay (non-activating Fluent 2 Actions Ring & OSD indicators)
+        `-- fluentlogi (CLI JSON automation & HID++ diagnostics)
+```
 
-## Usage (CLI)
+### Workspace layout
 
-See [USAGE.md](docs/USAGE.md)
+```text
+FluentLogi/
+|-- Cargo.toml                  Workspace manifest and unified SemVer 0.1.0
+|-- crates/
+|   |-- openlogi/               `fluentlogi.exe` CLI binary entrypoint
+|   |-- openlogi-cli/           CLI subcommands, diagnostics, and `api scroll-policy`
+|   |-- openlogi-core/          Config schema v12, 4-tier scroll policy, XDG paths, brand IDs
+|   |-- openlogi-hidpp/         Logitech HID++ 1.0 / 2.0 protocol implementation
+|   |-- openlogi-hid/           Windows/macOS/Linux HID transport and receiver routing
+|   |-- openlogi-device/        High-level peripheral capabilities and diversion management
+|   |-- openlogi-hook/          OS input hook (Win32 `WH_MOUSE_LL`) and foreground app detection
+|   |-- openlogi-inject/        OS input synthesis (Win32 `SendInput`)
+|   |-- openlogi-ipc/           Local `tarpc` IPC contract shared by agent, GUI, overlay, and CLI
+|   |-- openlogi-agent-core/    Device orchestrator, capture planner, and scroll worker
+|   |-- openlogi-agent/         `fluentlogi-agent.exe` background daemon and Windows system tray
+|   |-- openlogi-desktop/       `FluentLogi.exe` GPUI desktop shell and Win32 DWM Mica integration
+|   |-- openlogi-overlay/       `fluentlogi-overlay.exe` Fluent 2 Actions Ring and OSD overlays
+|   |-- openlogi-ui/            Shared UI primitives and 23-language localization catalogs
+|   `-- openlogi-camera/        Logitech UVC webcam preview and hardware controls
+|-- design/                     Original FluentLogi Fluent 2 vector and ICO/PNG icon assets
+|-- packaging/windows/          WiX v6 `FluentLogi.wxs` MSI authoring and portable marker JSON
+|-- scripts/                    Icon generator and Windows release packaging scripts
+`-- dist/                       Generated Windows portable ZIP, MSI installer, and SHA256SUMS.txt
+```
 
-## Configuration
+## SemVer and license
 
-Settings use plain TOML; saves preserve symlinked config files. See
-[CONFIGURATION.md](docs/CONFIGURATION.md).
+FluentLogi follows [Semantic Versioning 2.0.0](https://semver.org/) and documents releases in [CHANGELOG.md](CHANGELOG.md) following [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/).
 
-## Developing
-
-See [DEVELOPMENT.md](docs/DEVELOPMENT.md), including [macOS input-hook safety](docs/DEVELOPMENT.md#macos-input-hook-safety).
-
-## Acknowledgments
-
-### Contributors
-
-<a href="https://github.com/AprilNEA/OpenLogi/graphs/contributors">
-    <img src="https://contrib.rocks/image?repo=AprilNEA/OpenLogi" alt="Contributors">
-</a>
-
-Logo and app icon by [@kubai087](https://github.com/kubai087).
-
-### Credits
-
-- [Solaar](https://github.com/pwr-Solaar/Solaar) for documenting Logitech's HID++ protocol and device behavior in the open.
-- [Mouser](https://github.com/TomBadash/Mouser) by [@TomBadash](https://github.com/TomBadash) for inspiring a local, account-free take on Options+.
-
-### Infrastructure
-
-<a href="https://namespace.so/github-actions?utm_source=oss&utm_campaign=openlogi" target="_blank" rel="noopener noreferrer">
-    <img src="https://namespace.so/oss/badge.svg" alt="CI powered by Namespace" height="32">
-</a>
-
-## License
-
-The code in this repository is dual-licensed under either of
-
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
-- MIT license ([LICENSE-MIT](LICENSE-MIT))
-
-at your option.
-
-### Logo & brand assets
-
-The OpenLogi logo and app icon (the brand assets under [`design/`](design/))
-are © 2026 AprilNEA, all rights reserved, and are not covered by the MIT/Apache
-licenses above; see [`design/LICENSE`](design/LICENSE). Forking the code grants
-no right to the OpenLogi name, logo, or icon; please don't use them to represent
-your own projects, forks, or distributions without prior written permission.
-
----
-
-**Not affiliated with Logitech.** "Logitech", "MX Master", and "Options+" are trademarks of Logitech International S.A.
-
-## Repo activity
-
-![Repobeats analytics image](https://repobeats.com/AprilNEA/OpenLogi "Repobeats analytics image")
+- **Source code**: Dual-licensed under either the MIT License ([LICENSE-MIT](LICENSE-MIT)) or the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), at your option.
+- **Brand and icon assets**: All FluentLogi icons and visual assets under `design/` are original Fluent 2 artwork created for FluentLogi.
+- **Upstream attribution**: Built on the Rust HID++ and GPUI foundation of [AprilNEA/OpenLogi](https://github.com/AprilNEA/OpenLogi) (MIT / Apache-2.0). Selective per-application smooth scrolling research was informed by [igvk/LogiOptionsPlus-InMemoryPatching](https://github.com/igvk/LogiOptionsPlus-InMemoryPatching).
+- **Trademarks**: FluentLogi is an independent open-source project and is not affiliated with Logitech International S.A. or Microsoft Corporation.

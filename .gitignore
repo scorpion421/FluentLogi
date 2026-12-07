@@ -17,7 +17,7 @@ devenv.local.yaml
 # Bytecode Python writes when the i18n scripts import each other.
 __pycache__/
 
-# Local reference clone of external-reference — studied for architecture,
+# Local reference clone of external-reference - studied for architecture,
 # never copied or vendored. Cloned at the project root for convenience.
 /local-reference/
 
@@ -41,14 +41,14 @@ __pycache__/
 !/.agents/skills/ast-grep/
 !/.agents/skills/LICENSE-MIT-ast-grep
 
-# Local planning docs — kept on disk, never committed.
+# Local planning docs - kept on disk, never committed.
 /UI.md
 /PLAN.md
 
 # Local git worktrees (`git worktree add .worktrees/<slug>`).
 .worktrees/
 
-# Claude Code worktrees, transcripts, local settings — per-developer state.
+# Claude Code worktrees, transcripts, local settings - per-developer state.
 # Track only CLAUDE.md (it imports AGENTS.md) and the rules symlink here; shared
 # rule files live in .agents/rules/.
 /.claude/*
@@ -74,7 +74,7 @@ node_modules/
 # macOS finder metadata
 .DS_Store
 
-# Compiled icons — `cargo xtask macos icon` rebuilds them from the Icon
+# Compiled icons - `cargo xtask macos icon` rebuilds them from the Icon
 # Composer documents in `design/icon` on every bundle build. `AppIcon.icns` is
 # the exception: `cargo bundle` reads it straight from the manifest, so it stays
 # tracked and a plain `cargo bundle` still produces an app with an icon.
@@ -85,6 +85,7 @@ node_modules/
 
 # Packaging output.
 *.dmg
+/dist/
 
 # flatpak-builder output and scratch state.
 /.flatpak-builder/
