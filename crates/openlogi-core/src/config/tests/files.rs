@@ -606,7 +606,10 @@ fn legacy_openlogi_config_imports_once_without_modifying_legacy_dir() {
     imported.set_selected_device(Some("unit:4f4c4402".into()));
     file.save(&imported)
         .expect("save imported config to fluentlogi");
-    assert!(fluent_path.exists(), "save must create fluentlogi/config.toml");
+    assert!(
+        fluent_path.exists(),
+        "save must create fluentlogi/config.toml"
+    );
     assert_eq!(
         fs::read_to_string(&legacy_path).expect("legacy config stays readable"),
         legacy_body,
@@ -636,9 +639,8 @@ fn legacy_openlogi_config_imports_once_without_modifying_legacy_dir() {
     let corrupt_legacy = dir.path().join("openlogi-corrupt/config.toml");
     fs::create_dir_all(corrupt_legacy.parent().expect("parent")).expect("create corrupt dir");
     fs::write(&corrupt_legacy, "not valid toml = [[[").expect("write corrupt legacy");
-    let (fallback, _) =
-        ConfigFile::load_or_import_legacy(&clean_fluent, Some(&corrupt_legacy))
-            .expect("corrupt legacy falls back to default");
+    let (fallback, _) = ConfigFile::load_or_import_legacy(&clean_fluent, Some(&corrupt_legacy))
+        .expect("corrupt legacy falls back to default");
     assert_eq!(fallback.schema_version, SCHEMA_VERSION);
     assert_eq!(fallback.selected_device(), None);
     assert!(fallback.devices.is_empty());

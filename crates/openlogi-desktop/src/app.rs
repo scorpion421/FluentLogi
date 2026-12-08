@@ -918,7 +918,8 @@ impl AppView {
         } else {
             status::Attention::for_status(&status, has_key_bindings)
         };
-        let footer = attention.map(|attention| status::attention_footer(attention, cx).into_any_element());
+        let footer =
+            attention.map(|attention| status::attention_footer(attention, cx).into_any_element());
         let conflict_banner = self.options_plus_conflict_banner(pal, cx);
         let rail = nav::navigation_rail(&self.route, cx);
         root.child(Self::navigation_shell(

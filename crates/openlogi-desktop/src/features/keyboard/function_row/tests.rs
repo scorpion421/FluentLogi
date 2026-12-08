@@ -894,9 +894,7 @@ fn sweeping_mouse_across_adjacent_overview_rows_tracks_every_key(cx: &mut gpui::
     ];
 
     for (idx, selector) in sweep {
-        let row = cx
-            .debug_bounds(selector)
-            .expect("overview row must render");
+        let row = cx.debug_bounds(selector).expect("overview row must render");
         cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::default());
         redraw(cx);
         view.read_with(cx, |view, _| {

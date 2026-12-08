@@ -200,7 +200,12 @@ async fn global_get_and_set_mode_seed_selective_defaults_and_sync_smooth_scroll(
     .await;
     assert_eq!(off["ok"], true);
     assert_eq!(off["data"]["mode"], "off");
-    assert!(!Config::load_from_path(&path).unwrap().app_settings.smooth_scroll);
+    assert!(
+        !Config::load_from_path(&path)
+            .unwrap()
+            .app_settings
+            .smooth_scroll
+    );
 }
 
 #[tokio::test]
@@ -408,109 +413,125 @@ async fn assert_eval(
     );
 }
 
+const PRECEDENCE_WITH_BUILTINS: &[(&str, &str, &str, Option<&str>)] = &[
+    (
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        "standard120",
+        "disabled_apps",
+        Some("chrome.exe"),
+    ),
+    (
+        "custom-legacy.exe",
+        "standard120",
+        "disabled_apps",
+        Some("custom-legacy.exe"),
+    ),
+    (
+        r"C:\Program Files\Mozilla Firefox\firefox.exe",
+        "smooth_hi_dpi",
+        "builtin_browsers",
+        Some("firefox.exe"),
+    ),
+    (
+        "custom-reader.exe",
+        "smooth_hi_dpi",
+        "enabled_apps",
+        Some("custom*.exe"),
+    ),
+    ("game.exe", "standard120", "unmatched_fallback", None),
+];
+
+const PRECEDENCE_WITHOUT_BUILTINS: &[(&str, &str, &str, Option<&str>)] = &[
+    ("firefox.exe", "standard120", "unmatched_fallback", None),
+    (
+        "custom-reader.exe",
+        "smooth_hi_dpi",
+        "enabled_apps",
+        Some("custom*.exe"),
+    ),
+    (
+        "chrome.exe",
+        "standard120",
+        "disabled_apps",
+        Some("chrome.exe"),
+    ),
+];
+
+async fn assert_scope_precedence(path: &Path, device: Option<&str>, scope: &str) {
+    assert_eval(
+        path,
+        device,
+        "firefox.exe",
+        scope,
+        "standard120",
+        &json!({ "tier": "mode_off", "rule": null }),
+    )
+    .await;
+
+    for command in [
+        ScrollPolicyCommand::SetMode {
+            mode: ScrollPolicyModeArg::Selective,
+            include_builtin_browsers: Some(true),
+        },
+        ScrollPolicyCommand::Allow {
+            pattern: "custom*.exe".to_string(),
+        },
+        ScrollPolicyCommand::Exclude {
+            pattern: "chrome.exe".to_string(),
+        },
+        ScrollPolicyCommand::Exclude {
+            pattern: "custom-legacy.exe".to_string(),
+        },
+    ] {
+        assert_eq!(run_offline(path, device, command).await["ok"], true);
+    }
+
+    for &(target, verdict, tier, rule) in PRECEDENCE_WITH_BUILTINS {
+        assert_eval(
+            path,
+            device,
+            target,
+            scope,
+            verdict,
+            &json!({ "tier": tier, "rule": rule }),
+        )
+        .await;
+    }
+
+    assert_eq!(
+        run_offline(
+            path,
+            device,
+            ScrollPolicyCommand::SetMode {
+                mode: ScrollPolicyModeArg::Selective,
+                include_builtin_browsers: Some(false),
+            },
+        )
+        .await["ok"],
+        true
+    );
+    for &(target, verdict, tier, rule) in PRECEDENCE_WITHOUT_BUILTINS {
+        assert_eval(
+            path,
+            device,
+            target,
+            scope,
+            verdict,
+            &json!({ "tier": tier, "rule": rule }),
+        )
+        .await;
+    }
+}
+
 #[tokio::test]
 async fn eval_reports_four_tier_precedence_and_wildcards_for_global_and_device_scopes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(CONFIG_FILE);
 
-    for (device, scope) in [(None, "global"), (Some("unit:12345678"), "device:unit:12345678")] {
-        assert_eval(
-            &path,
-            device,
-            "firefox.exe",
-            scope,
-            "standard120",
-            &json!({ "tier": "mode_off", "rule": null }),
-        )
-        .await;
-
-        for command in [
-            ScrollPolicyCommand::SetMode {
-                mode: ScrollPolicyModeArg::Selective,
-                include_builtin_browsers: Some(true),
-            },
-            ScrollPolicyCommand::Allow {
-                pattern: "custom*.exe".to_string(),
-            },
-            ScrollPolicyCommand::Exclude {
-                pattern: "chrome.exe".to_string(),
-            },
-            ScrollPolicyCommand::Exclude {
-                pattern: "custom-legacy.exe".to_string(),
-            },
-        ] {
-            assert_eq!(run_offline(&path, device, command).await["ok"], true);
-        }
-
-        for (target, verdict, tier, rule) in [
-            (
-                r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-                "standard120",
-                "disabled_apps",
-                Some("chrome.exe"),
-            ),
-            (
-                "custom-legacy.exe",
-                "standard120",
-                "disabled_apps",
-                Some("custom-legacy.exe"),
-            ),
-            (
-                r"C:\Program Files\Mozilla Firefox\firefox.exe",
-                "smooth_hi_dpi",
-                "builtin_browsers",
-                Some("firefox.exe"),
-            ),
-            (
-                "custom-reader.exe",
-                "smooth_hi_dpi",
-                "enabled_apps",
-                Some("custom*.exe"),
-            ),
-            ("game.exe", "standard120", "unmatched_fallback", None),
-        ] {
-            assert_eval(
-                &path,
-                device,
-                target,
-                scope,
-                verdict,
-                &json!({ "tier": tier, "rule": rule }),
-            )
-            .await;
-        }
-
-        assert_eq!(
-            run_offline(
-                &path,
-                device,
-                ScrollPolicyCommand::SetMode {
-                    mode: ScrollPolicyModeArg::Selective,
-                    include_builtin_browsers: Some(false),
-                },
-            )
-            .await["ok"],
-            true
-        );
-        for (target, verdict, tier, rule) in [
-            ("firefox.exe", "standard120", "unmatched_fallback", None),
-            (
-                "custom-reader.exe",
-                "smooth_hi_dpi",
-                "enabled_apps",
-                Some("custom*.exe"),
-            ),
-            ("chrome.exe", "standard120", "disabled_apps", Some("chrome.exe")),
-        ] {
-            assert_eval(
-                &path,
-                device,
-                target,
-                scope,
-                verdict,
-                &json!({ "tier": tier, "rule": rule }),
-            )
-            .await;
-        }
+    for (device, scope) in [
+        (None, "global"),
+        (Some("unit:12345678"), "device:unit:12345678"),
+    ] {
+        assert_scope_precedence(&path, device, scope).await;
     }
 }

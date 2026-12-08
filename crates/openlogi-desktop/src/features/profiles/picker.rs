@@ -99,9 +99,7 @@ pub(super) fn pattern_picker_popover(
                 window,
                 cx,
             );
-            add_app_content(
-                id_base, &choices, &catalog, &icons, &actions, pal, cx,
-            )
+            add_app_content(id_base, &choices, &catalog, &icons, &actions, pal, cx)
         })
 }
 

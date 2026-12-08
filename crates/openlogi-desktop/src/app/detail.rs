@@ -1828,7 +1828,10 @@ mod tests {
             cx.debug_bounds("smooth-wheel-momentum-infobar").is_none(),
             "dismissing hides the InfoBar"
         );
-        assert!(smooth_wheel_on(cx) && gliding(cx), "dismissing changes nothing");
+        assert!(
+            smooth_wheel_on(cx) && gliding(cx),
+            "dismissing changes nothing"
+        );
 
         click_switch(cx);
         let confirm = cx

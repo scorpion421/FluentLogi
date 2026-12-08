@@ -340,21 +340,11 @@ pub fn plan_for_device(
     // gesture at once, each armed with its own raw-XY divert (the capture
     // target below derives the CIDs to divert from this map's keys).
     let gesture_bindings = hidpp_gesture_maps_for(config, Some(config_key), app);
-    let mut divert_gesture_buttons = Vec::new();
-    if os_mouse_hook_available {
-        divert_gesture_buttons.extend(
-            DIVERTABLE_STANDARD_BUTTONS
-                .into_iter()
-                .filter(|(_, button)| side_gesture_bindings.contains_key(button)),
-        );
-    }
-    if gesture_bindings.contains_key(&ButtonId::DpiToggle) {
-        divert_gesture_buttons.extend(
-            DPI_MODE_SHIFT_CIDS
-                .into_iter()
-                .map(|cid| (cid, ButtonId::DpiToggle)),
-        );
-    }
+    let divert_gesture_buttons = diverted_gesture_buttons(
+        &side_gesture_bindings,
+        &gesture_bindings,
+        os_mouse_hook_available,
+    );
     // Wheel-hold turns the main wheel into a virtual thumb wheel, which works
     // only while the agent can post scroll events. Without the mouse hook
     // (on macOS, without Accessibility) Back/Forward are plain-diverted below
@@ -448,11 +438,36 @@ pub fn plan_for_device(
             thumbwheel_sensitivity,
             invert_wheel: false,
             momentum: config.momentum_scrolling(config_key),
-            smooth_wheel_verdict: config.effective_device_smooth_policy(config_key).allows_smooth(app),
+            smooth_wheel_verdict: config
+                .effective_device_smooth_policy(config_key)
+                .allows_smooth(app),
             pointer: None,
             shift_bindings: shift_bindings_for(config, config_key),
         },
     }
+}
+
+fn diverted_gesture_buttons(
+    side_gesture_bindings: &BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
+    gesture_bindings: &BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
+    os_mouse_hook_available: bool,
+) -> Vec<(u16, ButtonId)> {
+    let mut buttons = Vec::new();
+    if os_mouse_hook_available {
+        buttons.extend(
+            DIVERTABLE_STANDARD_BUTTONS
+                .into_iter()
+                .filter(|(_, button)| side_gesture_bindings.contains_key(button)),
+        );
+    }
+    if gesture_bindings.contains_key(&ButtonId::DpiToggle) {
+        buttons.extend(
+            DPI_MODE_SHIFT_CIDS
+                .into_iter()
+                .map(|cid| (cid, ButtonId::DpiToggle)),
+        );
+    }
+    buttons
 }
 
 #[cfg(test)]

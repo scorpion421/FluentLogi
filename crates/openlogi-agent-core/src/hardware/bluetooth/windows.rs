@@ -57,10 +57,7 @@ fn prop_string(
     pv.GetString().ok().map(|s| s.to_string())
 }
 
-fn prop_bool(
-    props: &IMapView<HSTRING, windows::core::IInspectable>,
-    key: &str,
-) -> Option<bool> {
+fn prop_bool(props: &IMapView<HSTRING, windows::core::IInspectable>, key: &str) -> Option<bool> {
     let key = HSTRING::from(key);
     if !props.HasKey(&key).ok()? {
         return None;
@@ -70,10 +67,7 @@ fn prop_bool(
     pv.GetBoolean().ok()
 }
 
-fn prop_guid(
-    props: &IMapView<HSTRING, windows::core::IInspectable>,
-    key: &str,
-) -> Option<GUID> {
+fn prop_guid(props: &IMapView<HSTRING, windows::core::IInspectable>, key: &str) -> Option<GUID> {
     let key = HSTRING::from(key);
     if !props.HasKey(&key).ok()? {
         return None;
@@ -173,41 +167,45 @@ fn start_discovery_watchers(
     ble.Received(&TypedEventHandler::<
         BluetoothLEAdvertisementWatcher,
         BluetoothLEAdvertisementReceivedEventArgs,
-    >::new(move |_, args: Ref<'_, BluetoothLEAdvertisementReceivedEventArgs>| {
-        let Some(args) = args.as_ref() else {
-            return Ok(());
-        };
-        let bt_address = args.BluetoothAddress().unwrap_or(0);
-        let Ok(adv) = args.Advertisement() else {
-            return Ok(());
-        };
-        let local_name = adv.LocalName().map(|s| s.to_string()).unwrap_or_default();
-        let mut company_ids = Vec::new();
-        if let Ok(mfg_list) = adv.ManufacturerData() {
-            for mfg in mfg_list {
-                if let Ok(id) = mfg.CompanyId() {
-                    company_ids.push(id);
-                }
-            }
-        }
-        let mut service_data1s = Vec::new();
-        if let Ok(uuids) = adv.ServiceUuids() {
-            for guid in uuids {
-                service_data1s.push(guid.data1);
-            }
-        }
-        let found = {
-            let Ok(mut acc) = acc_ble.lock() else {
+    >::new(
+        move |_, args: Ref<'_, BluetoothLEAdvertisementReceivedEventArgs>| {
+            let Some(args) = args.as_ref() else {
                 return Ok(());
             };
-            acc.observe_ble(bt_address, &local_name, &company_ids, &service_data1s)
-        };
-        if let Some(device) = found {
-            debug!(name = %device.name, "discovered Bluetooth LE peripheral");
-            let _ = events_ble.send(PairingEvent::DeviceFound(device));
-        }
-        Ok(())
-    }))
+            let bt_address = args.BluetoothAddress().unwrap_or(0);
+            let Ok(adv) = args.Advertisement() else {
+                return Ok(());
+            };
+            let local_name = adv
+                .LocalName()
+                .map_or_else(|_| String::new(), |s| s.to_string());
+            let mut company_ids = Vec::new();
+            if let Ok(mfg_list) = adv.ManufacturerData() {
+                for mfg in mfg_list {
+                    if let Ok(id) = mfg.CompanyId() {
+                        company_ids.push(id);
+                    }
+                }
+            }
+            let mut service_data1s = Vec::new();
+            if let Ok(uuids) = adv.ServiceUuids() {
+                for guid in uuids {
+                    service_data1s.push(guid.data1);
+                }
+            }
+            let found = {
+                let Ok(mut acc) = acc_ble.lock() else {
+                    return Ok(());
+                };
+                acc.observe_ble(bt_address, &local_name, &company_ids, &service_data1s)
+            };
+            if let Some(device) = found {
+                debug!(name = %device.name, "discovered Bluetooth LE peripheral");
+                let _ = events_ble.send(PairingEvent::DeviceFound(device));
+            }
+            Ok(())
+        },
+    ))
     .map_err(|e| PairingError::BluetoothUnavailable(e.message()))?;
 
     let aep = start_aep_watcher(accumulator, events);
@@ -243,7 +241,9 @@ fn start_aep_watcher(
             let Ok(id) = info.Id() else {
                 return Ok(());
             };
-            let name = info.Name().map(|s| s.to_string()).unwrap_or_default();
+            let name = info
+                .Name()
+                .map_or_else(|_| String::new(), |s| s.to_string());
             let Ok(map) = info.Properties() else {
                 return Ok(());
             };
@@ -274,37 +274,39 @@ fn start_aep_watcher(
 
     let acc_updated = accumulator;
     let events_updated = events;
-    let _ = watcher.Updated(&TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(
-        move |_, update: Ref<'_, DeviceInformationUpdate>| {
-            let Some(update) = update.as_ref() else {
-                return Ok(());
-            };
-            let Ok(id) = update.Id() else {
-                return Ok(());
-            };
-            let Ok(map) = update.Properties() else {
-                return Ok(());
-            };
-            let Some(raw_addr) = prop_string(&map, "System.Devices.Aep.DeviceAddress") else {
-                return Ok(());
-            };
-            let Some(mac) = parse_mac_address(&raw_addr) else {
-                return Ok(());
-            };
-            let name = prop_string(&map, "System.ItemNameDisplay").unwrap_or_default();
-            let can_pair = prop_bool(&map, "System.Devices.Aep.CanPair").unwrap_or(true);
-            let found = {
-                let Ok(mut acc) = acc_updated.lock() else {
+    let _ = watcher.Updated(
+        &TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(
+            move |_, update: Ref<'_, DeviceInformationUpdate>| {
+                let Some(update) = update.as_ref() else {
                     return Ok(());
                 };
-                acc.observe_aep(mac, id.to_string(), &name, false, can_pair)
-            };
-            if let Some(device) = found {
-                let _ = events_updated.send(PairingEvent::DeviceFound(device));
-            }
-            Ok(())
-        },
-    ));
+                let Ok(id) = update.Id() else {
+                    return Ok(());
+                };
+                let Ok(map) = update.Properties() else {
+                    return Ok(());
+                };
+                let Some(raw_addr) = prop_string(&map, "System.Devices.Aep.DeviceAddress") else {
+                    return Ok(());
+                };
+                let Some(mac) = parse_mac_address(&raw_addr) else {
+                    return Ok(());
+                };
+                let name = prop_string(&map, "System.ItemNameDisplay").unwrap_or_default();
+                let can_pair = prop_bool(&map, "System.Devices.Aep.CanPair").unwrap_or(true);
+                let found = {
+                    let Ok(mut acc) = acc_updated.lock() else {
+                        return Ok(());
+                    };
+                    acc.observe_aep(mac, id.to_string(), &name, false, can_pair)
+                };
+                if let Some(device) = found {
+                    let _ = events_updated.send(PairingEvent::DeviceFound(device));
+                }
+                Ok(())
+            },
+        ),
+    );
 
     if let Err(error) = watcher.Start() {
         warn!(%error, "could not start Bluetooth AEP watcher; continuing with BLE scan only");
@@ -374,29 +376,32 @@ async fn pair_device_in_app(
         .PairingRequested(&TypedEventHandler::<
             windows::Devices::Enumeration::DeviceInformationCustomPairing,
             DevicePairingRequestedEventArgs,
-        >::new(move |_, args: Ref<'_, DevicePairingRequestedEventArgs>| {
-            let Some(args) = args.as_ref() else {
-                return Ok(());
-            };
-            match args.PairingKind()? {
-                DevicePairingKinds::DisplayPin | DevicePairingKinds::ConfirmPinMatch => {
-                    let deferral = args.GetDeferral()?;
-                    let pin = args.Pin().map(|s| s.to_string()).unwrap_or_default();
-                    if !pin.is_empty() {
-                        let _ = events_cb.send(PairingEvent::Passkey(PasskeyMethod::Keyboard(pin)));
+        >::new(
+            move |_, args: Ref<'_, DevicePairingRequestedEventArgs>| {
+                let Some(args) = args.as_ref() else {
+                    return Ok(());
+                };
+                match args.PairingKind()? {
+                    DevicePairingKinds::DisplayPin | DevicePairingKinds::ConfirmPinMatch => {
+                        let deferral = args.GetDeferral()?;
+                        let pin = args.Pin().map_or_else(|_| String::new(), |s| s.to_string());
+                        if !pin.is_empty() {
+                            let _ =
+                                events_cb.send(PairingEvent::Passkey(PasskeyMethod::Keyboard(pin)));
+                        }
+                        args.Accept()?;
+                        deferral.Complete()?;
                     }
-                    args.Accept()?;
-                    deferral.Complete()?;
+                    DevicePairingKinds::ProvidePin => {
+                        args.AcceptWithPin(&HSTRING::from("0000"))?;
+                    }
+                    _ => {
+                        args.Accept()?;
+                    }
                 }
-                DevicePairingKinds::ProvidePin => {
-                    args.AcceptWithPin(&HSTRING::from("0000"))?;
-                }
-                _ => {
-                    args.Accept()?;
-                }
-            }
-            Ok(())
-        }))
+                Ok(())
+            },
+        ))
         .map_err(|e| PairingError::Hid(e.message()))?;
 
     let pair_op = custom
@@ -432,10 +437,11 @@ async fn pair_device_in_app(
         DevicePairingResultStatus::AuthenticationTimeout => Err(PairingError::Timeout),
         DevicePairingResultStatus::PairingCanceled
         | DevicePairingResultStatus::RejectedByHandler => Err(PairingError::Cancelled),
-        DevicePairingResultStatus::AccessDenied
-        | DevicePairingResultStatus::HardwareFailure => Err(PairingError::BluetoothUnavailable(
-            format!("Windows Bluetooth adapter rejected pairing ({status:?})"),
-        )),
+        DevicePairingResultStatus::AccessDenied | DevicePairingResultStatus::HardwareFailure => {
+            Err(PairingError::BluetoothUnavailable(format!(
+                "Windows Bluetooth adapter rejected pairing ({status:?})"
+            )))
+        }
         other => Err(PairingError::Hid(format!(
             "Windows Bluetooth pairing failed ({other:?})"
         ))),
@@ -560,7 +566,7 @@ fn unpair_direct_sync(vendor_id: u16, product_id: u16) -> Result<(), PairingErro
         if !container_ids.contains(&container) {
             continue;
         }
-        let name = aep.Name().map(|s| s.to_string()).unwrap_or_default();
+        let name = aep.Name().map_or_else(|_| String::new(), |s| s.to_string());
         let pairing = aep.Pairing().map_err(|e| PairingError::Hid(e.message()))?;
         let result = pairing
             .UnpairAsync()

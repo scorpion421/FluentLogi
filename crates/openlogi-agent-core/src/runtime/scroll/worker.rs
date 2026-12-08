@@ -417,10 +417,7 @@ impl ScrollInputHandle {
     ) -> bool {
         let input = ScrollInput {
             generation: self.generation.load(Ordering::Acquire),
-            sequence: self
-                .sequence
-                .fetch_add(1, Ordering::AcqRel)
-                .wrapping_add(1),
+            sequence: self.sequence.fetch_add(1, Ordering::AcqRel).wrapping_add(1),
             source,
             impulse,
             output,
@@ -757,12 +754,14 @@ fn dispatch_worker_input(
             #[cfg(target_os = "windows")]
             if let Some(vsync) = vsync {
                 let distance_scale = momentum.map_or(1.0, |m| {
-                    let default_px =
-                        f64::from(openlogi_core::config::MomentumScrolling::default().pixels_per_notch);
+                    let default_px = f64::from(
+                        openlogi_core::config::MomentumScrolling::default().pixels_per_notch,
+                    );
                     m.pixels_per_notch() / default_px
                 });
                 if input.impulse.y != 0.0 {
-                    vsync.enqueue_vertical(input.impulse.y * distance_scale * WHEEL_DELTA, is_hires);
+                    vsync
+                        .enqueue_vertical(input.impulse.y * distance_scale * WHEEL_DELTA, is_hires);
                 }
                 if input.impulse.x != 0.0 {
                     vsync.enqueue_horizontal(

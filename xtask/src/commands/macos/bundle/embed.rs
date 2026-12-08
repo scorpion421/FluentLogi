@@ -56,7 +56,12 @@ pub(super) fn build_release_binaries(
 ) -> Result<()> {
     let sh = Shell::new()?;
     let _repo = sh.push_dir(root);
-    let mut targets = vec!["--package", "openlogi-desktop", "--bin", brand::GUI_EXECUTABLE];
+    let mut targets = vec![
+        "--package",
+        "openlogi-desktop",
+        "--bin",
+        brand::GUI_EXECUTABLE,
+    ];
     for helper in &HELPERS {
         targets.extend(["--package", helper.package, "--bin", helper.binary]);
     }

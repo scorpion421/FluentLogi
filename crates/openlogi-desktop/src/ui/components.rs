@@ -333,12 +333,7 @@ pub(crate) fn info_bar(
                                         .text_color(pal.text_primary)
                                         .child(title),
                                 )
-                                .child(
-                                    div()
-                                        .text_body()
-                                        .text_color(pal.text_muted)
-                                        .child(message),
-                                ),
+                                .child(div().text_body().text_color(pal.text_muted).child(message)),
                         ),
                 )
                 .child(
@@ -360,18 +355,13 @@ pub(crate) fn info_bar(
                 ),
         )
         .child(
-            h_flex()
-                .w_full()
-                .justify_end()
-                .gap_2()
-                .flex_wrap()
-                .child(
-                    control_button(SharedString::from(format!("{selector}-confirm")))
-                        .debug_selector(move || format!("{selector}-confirm"))
-                        .primary()
-                        .label(confirm_label)
-                        .on_click(on_confirm),
-                ),
+            h_flex().w_full().justify_end().gap_2().flex_wrap().child(
+                control_button(SharedString::from(format!("{selector}-confirm")))
+                    .debug_selector(move || format!("{selector}-confirm"))
+                    .primary()
+                    .label(confirm_label)
+                    .on_click(on_confirm),
+            ),
         )
 }
 

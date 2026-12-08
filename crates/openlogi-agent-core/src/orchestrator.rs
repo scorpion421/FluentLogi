@@ -2720,8 +2720,10 @@ fn desktop_switch(settings: &AppSettings) -> openlogi_inject::DesktopSwitch {
 }
 
 fn initial_scroll_preferences(settings: &AppSettings) -> Arc<ScrollPreferences> {
-    let smooth_active =
-        settings.effective_smooth_scroll_policy().allows_smooth(None) == SmoothVerdict::SmoothHiDpi;
+    let smooth_active = settings
+        .effective_smooth_scroll_policy()
+        .allows_smooth(None)
+        == SmoothVerdict::SmoothHiDpi;
     Arc::new(ScrollPreferences::new(
         smooth_active,
         settings.vertical_scroll_sensitivity,

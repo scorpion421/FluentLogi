@@ -8,17 +8,17 @@ use super::{
     SettingField, SettingGroup, SettingItem, SettingPage, SettingsView, SharedString, Slider,
     SliderState, Styled, ThumbwheelSensitivity, VerticalScrollSensitivity, theme,
 };
+use crate::ui::commit_slider::SliderUnit;
 #[cfg(target_os = "windows")]
 use crate::ui::components::Toggle;
-use crate::ui::commit_slider::SliderUnit;
 use crate::ui::components::control_button;
 use crate::ui::slider_row::SliderRow;
 use crate::ui::theme::Typography as _;
-#[cfg(target_os = "windows")]
-use gpui_kit::component::{Disableable as _, Selectable as _};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::radio::{Radio, RadioGroup};
+#[cfg(target_os = "windows")]
+use gpui_kit::component::{Disableable as _, Selectable as _};
 use openlogi_core::config::MouseProfileTarget;
 
 use crate::features::pointer::momentum::MomentumPanel;

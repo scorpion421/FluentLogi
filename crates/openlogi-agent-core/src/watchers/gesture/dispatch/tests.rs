@@ -226,6 +226,31 @@ fn main_wheel_notch_accumulator_collects_whole_notches_and_resets_on_reversal() 
     assert_eq!(acc.remainder, 0);
 }
 
+fn standard_wheel_dispatch_plan() -> DispatchPlan {
+    let mut plan = crate::capture_plan::plan_for_device(
+        &openlogi_core::config::Config::default(),
+        crate::capture_plan::PlanDevice {
+            physical_key: openlogi_core::device_order::PhysicalDeviceKey::parse(
+                "receiver:cafe:slot:1",
+            )
+            .expect("physical key"),
+            config_key: "mouse-a",
+            route: openlogi_hid::DeviceRoute::Bolt {
+                receiver_uid: "cafe".into(),
+                slot: 1,
+            },
+            layout: None,
+        },
+        None,
+        0,
+        true,
+    )
+    .dispatch;
+    plan.smooth_wheel_verdict = openlogi_core::app::SmoothVerdict::Standard120;
+    plan.invert_wheel = false;
+    plan
+}
+
 #[tokio::test]
 async fn standard_verdict_emits_discrete_whole_notches_bypassing_scroll_engine() {
     use std::sync::{Arc, Mutex};
@@ -233,7 +258,6 @@ async fn standard_verdict_emits_discrete_whole_notches_bypassing_scroll_engine()
     use crate::hardware::DeviceAccess;
     use crate::receiver_access::ReceiverAccess;
     use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
-    use openlogi_core::app::SmoothVerdict;
     use openlogi_core::config::VerticalScrollSensitivity;
     use openlogi_hid::CaptureChannelSlot;
 
@@ -264,28 +288,7 @@ async fn standard_verdict_emits_discrete_whole_notches_bypassing_scroll_engine()
             flushed,
         );
     let mut dispatcher = InputDispatcher::new(outputs);
-
-    let mut plan = crate::capture_plan::plan_for_device(
-        &openlogi_core::config::Config::default(),
-        crate::capture_plan::PlanDevice {
-            physical_key: openlogi_core::device_order::PhysicalDeviceKey::parse(
-                "receiver:cafe:slot:1",
-            )
-            .expect("physical key"),
-            config_key: "mouse-a",
-            route: openlogi_hid::DeviceRoute::Bolt {
-                receiver_uid: "cafe".into(),
-                slot: 1,
-            },
-            layout: None,
-        },
-        None,
-        0,
-        true,
-    )
-    .dispatch;
-    plan.smooth_wheel_verdict = SmoothVerdict::Standard120;
-    plan.invert_wheel = false;
+    let plan = standard_wheel_dispatch_plan();
 
     let session = HidppSessionId::with_epoch("mouse-a", 1);
     let res = per_notch(8);
@@ -295,10 +298,24 @@ async fn standard_verdict_emits_discrete_whole_notches_bypassing_scroll_engine()
         1.0
     };
 
-    dispatcher.dispatch(&session, &plan, CapturedInput::MainWheel { delta: 4, per_notch: res });
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::MainWheel {
+            delta: 4,
+            per_notch: res,
+        },
+    );
     assert!(emitted.lock().unwrap().is_empty());
 
-    dispatcher.dispatch(&session, &plan, CapturedInput::MainWheel { delta: 4, per_notch: res });
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::MainWheel {
+            delta: 4,
+            per_notch: res,
+        },
+    );
     assert_eq!(
         *emitted.lock().unwrap(),
         vec![ScrollDelta::wheel_ticks(0.0, expected_sign)]
@@ -307,7 +324,14 @@ async fn standard_verdict_emits_discrete_whole_notches_bypassing_scroll_engine()
     // Fast 2-notch downward spin after partial +5 upward remainder resets remainder
     // immediately and emits two discrete -1.0 * expected_sign ticks.
     emitted.lock().unwrap().clear();
-    dispatcher.dispatch(&session, &plan, CapturedInput::MainWheel { delta: 5, per_notch: res });
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::MainWheel {
+            delta: 5,
+            per_notch: res,
+        },
+    );
     dispatcher.dispatch(
         &session,
         &plan,

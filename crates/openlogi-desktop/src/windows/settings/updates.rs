@@ -657,11 +657,7 @@ mod tests {
             let mut config = Config::ephemeral();
             config.app_settings.ui_scale = UiScale::ExtraLarge;
             let state = cx.new(|_| {
-                AppState::new(Sources::in_memory(
-                    config,
-                    &AssetResolver::new(),
-                    commands,
-                ))
+                AppState::new(Sources::in_memory(config, &AssetResolver::new(), commands))
             });
             AppState::set_global(state, cx);
         });

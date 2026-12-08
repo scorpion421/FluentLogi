@@ -22,9 +22,7 @@ use gpui_kit::component::{
 };
 use openlogi_core::config::{Appearance, UiScale};
 
-use crate::platform::windows_fluent::{
-    WindowsSystemStyle, derive_fluent_accent, window_has_mica,
-};
+use crate::platform::windows_fluent::{WindowsSystemStyle, derive_fluent_accent, window_has_mica};
 use crate::state::AppState;
 
 use super::spacing::DynamicSpacing;
@@ -425,7 +423,8 @@ pub(crate) fn apply_windows_system_style(
         theme.caret = hc.window_text;
         theme.muted = hc.button_face;
         theme.muted_foreground =
-            if minimum_surface_contrast(hc.gray_text, hc.window, hc.button_face) >= MIN_TEXT_CONTRAST
+            if minimum_surface_contrast(hc.gray_text, hc.window, hc.button_face)
+                >= MIN_TEXT_CONTRAST
             {
                 hc.gray_text
             } else {
@@ -484,9 +483,7 @@ fn apply_radius_override(theme: &mut Theme, ui_radius: Option<u8>, is_fluent_def
             theme.radius_lg = px(0.);
         } else {
             let control = f32::from(r).min(MAX_CONTROL_RADIUS);
-            let card = (f32::from(r) * 2.)
-                .max(control)
-                .min(MAX_CARD_RADIUS);
+            let card = (f32::from(r) * 2.).max(control).min(MAX_CARD_RADIUS);
             theme.radius = px(control);
             theme.radius_lg = px(card);
         }
@@ -1039,24 +1036,45 @@ mod tests {
         assert_eq!(light["radius"].as_u64(), Some(4));
         assert_eq!(light["radius.lg"].as_u64(), Some(8));
         assert_eq!(light["colors"]["background"].as_str(), Some("#f3f3f3"));
-        assert_eq!(light["colors"]["group_box.background"].as_str(), Some("#ffffff"));
+        assert_eq!(
+            light["colors"]["group_box.background"].as_str(),
+            Some("#ffffff")
+        );
         assert_eq!(light["colors"]["border"].as_str(), Some("#e3e3e3"));
         assert_eq!(light["colors"]["foreground"].as_str(), Some("#1a1a1a"));
-        assert_eq!(light["colors"]["muted.foreground"].as_str(), Some("#5c5c5c"));
-        assert_eq!(light["colors"]["primary.background"].as_str(), Some("#005fb8"));
+        assert_eq!(
+            light["colors"]["muted.foreground"].as_str(),
+            Some("#5c5c5c")
+        );
+        assert_eq!(
+            light["colors"]["primary.background"].as_str(),
+            Some("#005fb8")
+        );
 
         let dark = &themes[1];
         assert_eq!(dark["name"].as_str(), Some(OPENLOGI_DARK));
         assert_eq!(dark["radius"].as_u64(), Some(4));
         assert_eq!(dark["radius.lg"].as_u64(), Some(8));
         assert_eq!(dark["colors"]["background"].as_str(), Some("#202020"));
-        assert_eq!(dark["colors"]["group_box.background"].as_str(), Some("#2c2c2c"));
+        assert_eq!(
+            dark["colors"]["group_box.background"].as_str(),
+            Some("#2c2c2c")
+        );
         assert_eq!(dark["colors"]["border"].as_str(), Some("#383838"));
         assert_eq!(dark["colors"]["foreground"].as_str(), Some("#ffffff"));
         assert_eq!(dark["colors"]["muted.foreground"].as_str(), Some("#cfcfcf"));
-        assert_eq!(dark["colors"]["secondary.background"].as_str(), Some("#323232"));
-        assert_eq!(dark["colors"]["primary.background"].as_str(), Some("#60cdff"));
-        assert_eq!(dark["colors"]["primary.foreground"].as_str(), Some("#141414"));
+        assert_eq!(
+            dark["colors"]["secondary.background"].as_str(),
+            Some("#323232")
+        );
+        assert_eq!(
+            dark["colors"]["primary.background"].as_str(),
+            Some("#60cdff")
+        );
+        assert_eq!(
+            dark["colors"]["primary.foreground"].as_str(),
+            Some("#141414")
+        );
 
         // Verify primary/muted text contrast >= 4.5:1 on both page and card in Light and Dark.
         for entry in [light, dark] {
@@ -1147,7 +1165,9 @@ mod tests {
                 let size_px = text.font_size.unwrap().to_pixels(rem);
                 assert_eq!(size_px, px(expected_px));
                 assert_eq!(
-                    text.line_height.unwrap().to_pixels(px(expected_px).into(), rem),
+                    text.line_height
+                        .unwrap()
+                        .to_pixels(px(expected_px).into(), rem),
                     px(expected_lh)
                 );
                 assert_eq!(text.font_weight, Some(expected_weight));
@@ -1212,9 +1232,7 @@ mod tests {
                 apply_windows_system_style(theme, &accent_style, true);
             });
             let pal = palette(cx);
-            assert!(
-                minimum_surface_contrast(pal.accent, pal.page, pal.panel) >= MIN_TEXT_CONTRAST
-            );
+            assert!(minimum_surface_contrast(pal.accent, pal.page, pal.panel) >= MIN_TEXT_CONTRAST);
 
             // High Contrast overrides surfaces, borders, and text with 100% opaque colors.
             let hc_yellow: Hsla = rgb(0x00ff_ff00).into();

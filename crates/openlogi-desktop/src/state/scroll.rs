@@ -265,11 +265,7 @@ impl AppState {
         self.config.edit(|config| {
             config.set_smooth_wheel(&key, enabled);
             if enabled
-                && config
-                    .app_settings
-                    .effective_smooth_scroll_policy()
-                    .mode
-                    == SmoothWheelMode::Off
+                && config.app_settings.effective_smooth_scroll_policy().mode == SmoothWheelMode::Off
             {
                 let mut policy = config
                     .app_settings
@@ -628,9 +624,9 @@ mod tests {
 
     #[test]
     fn selective_mode_seeds_defaults_and_normalizes_mutually_exclusive_rules() {
+        use super::SmoothWheelMomentumPrompt;
         use openlogi_core::app::SmoothVerdict;
         use openlogi_core::config::{SmoothWheelMode, SmoothWheelPolicy};
-        use super::SmoothWheelMomentumPrompt;
 
         let mut state = state_with_links(&[("receiver:82839805:slot:1", true)]);
         assert_eq!(state.smooth_scroll_policy().mode, SmoothWheelMode::Off);
@@ -648,7 +644,11 @@ mod tests {
             SmoothWheelPolicy::selective_with_defaults().enabled_apps
         );
         assert_eq!(
-            seeded.evaluate(Some(r"C:\Program Files\Google\Chrome\Application\chrome.exe")).verdict,
+            seeded
+                .evaluate(Some(
+                    r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+                ))
+                .verdict,
             SmoothVerdict::SmoothHiDpi
         );
 
@@ -674,8 +674,16 @@ mod tests {
 
         let _ = state.commit_add_smooth_scroll_disabled_app("MyEditor.exe");
         let after_exclude = state.smooth_scroll_policy();
-        assert!(!after_exclude.enabled_apps.contains(&"myeditor.exe".to_string()));
-        assert!(after_exclude.disabled_apps.contains(&"myeditor.exe".to_string()));
+        assert!(
+            !after_exclude
+                .enabled_apps
+                .contains(&"myeditor.exe".to_string())
+        );
+        assert!(
+            after_exclude
+                .disabled_apps
+                .contains(&"myeditor.exe".to_string())
+        );
         assert_eq!(
             after_exclude.evaluate(Some("myeditor.exe")).verdict,
             SmoothVerdict::Standard120
@@ -694,7 +702,8 @@ mod tests {
         assert!(!state.app_settings().smooth_scroll);
 
         // Inline InfoBar prompt tracks the active device and clears on dismiss.
-        let _ = state.set_smooth_wheel_momentum_prompt(Some(SmoothWheelMomentumPrompt::TurnBothOff));
+        let _ =
+            state.set_smooth_wheel_momentum_prompt(Some(SmoothWheelMomentumPrompt::TurnBothOff));
         assert_eq!(
             state.current_smooth_wheel_momentum_prompt(),
             Some(SmoothWheelMomentumPrompt::TurnBothOff)

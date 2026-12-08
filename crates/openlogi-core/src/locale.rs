@@ -212,7 +212,10 @@ pub fn lookup(key: &str, vars: &[(&str, &str)]) -> Option<String> {
 }
 
 #[cfg(feature = "fs")]
-fn load_merged_catalog_from_dirs(code: &str, dirs: &[std::path::PathBuf]) -> HashMap<String, String> {
+fn load_merged_catalog_from_dirs(
+    code: &str,
+    dirs: &[std::path::PathBuf],
+) -> HashMap<String, String> {
     let mut merged = HashMap::new();
     // Iterate lowest-priority to highest-priority so higher-priority directories
     // (such as user overrides in `<config_dir>/locales`) win per key.

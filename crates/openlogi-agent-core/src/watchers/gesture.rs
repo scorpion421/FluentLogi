@@ -153,9 +153,9 @@ impl GestureOutputs {
         is_hires: bool,
         momentum: Option<MomentumParams>,
     ) {
-        if let Err(direct) =
-            self.scroll
-                .try_hidpp_wheel_scroll_with_resolution(session, delta, is_hires, momentum)
+        if let Err(direct) = self
+            .scroll
+            .try_hidpp_wheel_scroll_with_resolution(session, delta, is_hires, momentum)
         {
             // As for `post_scroll`: the wheel no longer scrolls by itself.
             // `direct` is already scaled by the wheel's sensitivity.
@@ -392,8 +392,7 @@ fn reconcile_session(
         if !pointer_only {
             dispatcher.cancel_session(session.id());
         }
-        if prev_verdict == SmoothVerdict::SmoothHiDpi
-            && next_verdict == SmoothVerdict::Standard120
+        if prev_verdict == SmoothVerdict::SmoothHiDpi && next_verdict == SmoothVerdict::Standard120
         {
             dispatcher.flush_main_wheel_to_standard(session.id());
         } else if prev_verdict != next_verdict {

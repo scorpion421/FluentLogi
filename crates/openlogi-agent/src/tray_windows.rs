@@ -354,7 +354,12 @@ fn build_connected_device_submenu(row: &DeviceRow, mem: &DeviceMemory) -> WinMen
     let connection = format_connection(row.link);
     let title = match &row.state {
         DeviceState::Battery(battery) => {
-            format!("{} ({}, {})", row.name, ascii_battery_text(battery), connection)
+            format!(
+                "{} ({}, {})",
+                row.name,
+                ascii_battery_text(battery),
+                connection
+            )
         }
         DeviceState::Light(_) | DeviceState::Online | DeviceState::Offline(_) => {
             format!("{} ({})", row.name, connection)
@@ -657,8 +662,7 @@ pub(crate) fn apply_foreground_smooth_toggle_to_config(
         || config.app_settings.smooth_scroll_policy.as_ref() != Some(&normalized)
     {
         config.app_settings.smooth_scroll = normalized.mode != SmoothWheelMode::Off;
-        config.app_settings.smooth_scroll_policy =
-            (!normalized.is_default()).then_some(normalized);
+        config.app_settings.smooth_scroll_policy = (!normalized.is_default()).then_some(normalized);
         changed = true;
     }
 
@@ -678,11 +682,7 @@ pub(crate) fn apply_foreground_smooth_toggle_to_config(
     changed
 }
 
-fn mutate_policy_for_toggle(
-    policy: &mut SmoothWheelPolicy,
-    pattern: &str,
-    kind: SmoothToggleKind,
-) {
+fn mutate_policy_for_toggle(policy: &mut SmoothWheelPolicy, pattern: &str, kind: SmoothToggleKind) {
     match kind {
         SmoothToggleKind::Exclude => {
             policy
@@ -975,11 +975,7 @@ unsafe fn show_menu(hwnd: HWND) {
     }
 }
 
-unsafe fn append_nodes_to_hmenu(
-    menu: HMENU,
-    nodes: &[WinMenuNode],
-    actions: &mut Vec<TrayAction>,
-) {
+unsafe fn append_nodes_to_hmenu(menu: HMENU, nodes: &[WinMenuNode], actions: &mut Vec<TrayAction>) {
     for node in nodes {
         match node {
             WinMenuNode::Separator => {
@@ -1614,8 +1610,8 @@ mod tests {
         );
 
         // Now Code.exe evaluates to Standard120 -> tray offers Allow.
-        let allow_toggle = plan_foreground_smooth_toggle(&snapshot, after_exclude.config())
-            .expect("allow toggle");
+        let allow_toggle =
+            plan_foreground_smooth_toggle(&snapshot, after_exclude.config()).expect("allow toggle");
         assert_eq!(allow_toggle.kind, SmoothToggleKind::Allow);
 
         let mut edit2 = ConfigEdit::load(&path).expect("load for allow");

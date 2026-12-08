@@ -21,9 +21,7 @@ use gpui_kit::component::{
     tooltip::Tooltip,
     v_flex,
 };
-use openlogi_core::app::{
-    SmoothEvaluation, SmoothReason, SmoothVerdict, normalize_app_pattern,
-};
+use openlogi_core::app::{SmoothEvaluation, SmoothReason, SmoothVerdict, normalize_app_pattern};
 use openlogi_core::config::{SmoothWheelMode, SmoothWheelPolicy};
 
 use crate::features::profiles::{
@@ -95,9 +93,15 @@ pub struct SmoothPolicyEditor {
     crosshair: CrosshairState,
     picked_target: Option<PickedWindowTarget>,
     picker_task: Option<Task<()>>,
-    #[expect(dead_code, reason = "held to repaint when enabled picker state changes")]
+    #[expect(
+        dead_code,
+        reason = "held to repaint when enabled picker state changes"
+    )]
     enabled_catalog_obs: Subscription,
-    #[expect(dead_code, reason = "held to repaint when excluded picker state changes")]
+    #[expect(
+        dead_code,
+        reason = "held to repaint when excluded picker state changes"
+    )]
     disabled_catalog_obs: Subscription,
     #[expect(dead_code, reason = "held to keep the AppState subscription alive")]
     state_obs: Subscription,

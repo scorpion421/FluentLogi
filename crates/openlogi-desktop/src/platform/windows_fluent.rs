@@ -7,9 +7,9 @@ use std::collections::HashSet;
 #[cfg(target_os = "windows")]
 use std::sync::{Mutex, OnceLock};
 
-use gpui::{Hsla, Rgba, Window, rgb};
 #[cfg(target_os = "windows")]
 use gpui::WindowBackgroundAppearance;
+use gpui::{Hsla, Rgba, Window, rgb};
 
 /// Default Fluent 2 Light accent (`#005FB8`).
 pub const FLUENT_LIGHT_ACCENT_HEX: u32 = 0x0000_5fb8;
@@ -261,9 +261,7 @@ fn query_high_contrast_colors() -> Option<WindowsContrastColors> {
         COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor,
     };
     use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SPI_GETHIGHCONTRAST, SystemParametersInfoW,
-    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW};
 
     let Ok(cb_size) = u32::try_from(std::mem::size_of::<HIGHCONTRASTW>()) else {
         return None;
@@ -450,9 +448,7 @@ pub fn window_has_mica(window: &Window) -> bool {
         return false;
     };
     let key = hwnd as isize;
-    mica_hwnds()
-        .lock()
-        .is_ok_and(|set| set.contains(&key))
+    mica_hwnds().lock().is_ok_and(|set| set.contains(&key))
 }
 
 /// Non-Windows stub: always `false`.
@@ -1260,8 +1256,8 @@ fn run_windows_crosshair_loop(tx: &std::sync::mpsc::Sender<CrosshairEvent>) {
         }
 
         // SAFETY: GetAsyncKeyState is a pure Win32 key-state query.
-        let esc_down = (unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE)) }.cast_unsigned() & 0x8000)
-            != 0;
+        let esc_down =
+            (unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE)) }.cast_unsigned() & 0x8000) != 0;
         if esc_down {
             if !overlay.is_null() {
                 // SAFETY: overlay belongs to this thread.
@@ -1302,8 +1298,8 @@ fn run_windows_crosshair_loop(tx: &std::sync::mpsc::Sender<CrosshairEvent>) {
         }
 
         // SAFETY: GetAsyncKeyState queries the physical left mouse button state.
-        let lmb_down = (unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) }.cast_unsigned() & 0x8000)
-            != 0;
+        let lmb_down =
+            (unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) }.cast_unsigned() & 0x8000) != 0;
         if !lmb_down {
             if !overlay.is_null() {
                 // SAFETY: overlay belongs to this thread.
@@ -1364,11 +1360,7 @@ fn create_crosshair_overlay_window(size: i32) -> windows_sys::Win32::Foundation:
     // WindowFromPoint passes straight through to the real target window.
     let hwnd = unsafe {
         CreateWindowExW(
-            WS_EX_LAYERED
-                | WS_EX_TRANSPARENT
-                | WS_EX_TOPMOST
-                | WS_EX_TOOLWINDOW
-                | WS_EX_NOACTIVATE,
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             class_name.as_ptr(),
             std::ptr::null(),
             WS_POPUP,
@@ -1568,9 +1560,9 @@ fn inspect_window_at_point(
     let mut path_buf = [0u16; 1024];
     let mut path_len = u32::try_from(path_buf.len()).unwrap_or(1024);
     // SAFETY: process is valid; path_buf has capacity `path_len`.
-    let got_path = unsafe {
-        QueryFullProcessImageNameW(process, 0, path_buf.as_mut_ptr(), &raw mut path_len)
-    } != 0;
+    let got_path =
+        unsafe { QueryFullProcessImageNameW(process, 0, path_buf.as_mut_ptr(), &raw mut path_len) }
+            != 0;
 
     // SAFETY: GetCurrentProcess returns a pseudo-handle.
     let self_rid = query_process_integrity_rid(unsafe { GetCurrentProcess() }).unwrap_or(0x2000);
@@ -1654,7 +1646,10 @@ mod tests {
         assert_eq!(delete, vec!["/Delete", "/F", "/TN", ELEVATED_TASK_NAME]);
         let delete_params =
             format_schtasks_parameters(false, None).expect("delete parameter string");
-        assert_eq!(delete_params, format!("/Delete /F /TN {ELEVATED_TASK_NAME}"));
+        assert_eq!(
+            delete_params,
+            format!("/Delete /F /TN {ELEVATED_TASK_NAME}")
+        );
 
         let _ = schtasks_args_for_elevated_autostart(true, None).unwrap_err();
         let _ = is_process_elevated();

@@ -324,7 +324,10 @@ async fn open_receiver_with_inventory(
     target: &ReceiverTarget<'_>,
     identities: Option<&ReceiverIdentityCache>,
 ) -> Result<OpenReceiver, PairingError> {
-    if matches!(target, ReceiverTarget::Selector(ReceiverSelector::Bluetooth)) {
+    if matches!(
+        target,
+        ReceiverTarget::Selector(ReceiverSelector::Bluetooth)
+    ) {
         return Err(PairingError::UnsupportedCommand);
     }
     for node in backend.enumerate_hidpp().await? {

@@ -294,7 +294,10 @@ fn hud_overlay_defaults_clamp_and_roundtrip() {
         duration_ms: 100,
     }
     .resolved();
-    assert_eq!(clamped.opacity_percent, HudOverlaySettings::MIN_OPACITY_PERCENT);
+    assert_eq!(
+        clamped.opacity_percent,
+        HudOverlaySettings::MIN_OPACITY_PERCENT
+    );
     assert_eq!(clamped.margin_px, HudOverlaySettings::MAX_MARGIN_PX);
     assert_eq!(clamped.duration_ms, HudOverlaySettings::MIN_DURATION_MS);
 

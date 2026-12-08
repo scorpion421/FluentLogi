@@ -345,7 +345,9 @@ impl Render for MomentumPanel {
         let on_device = scope == MomentumScope::SelectedDevice;
         let offer_smooth_wheel = on_device && !shown.smooth_wheel && shown.can_smooth;
         let prompt = on_device
-            .then(|| AppState::try_read(cx).and_then(AppState::current_smooth_wheel_momentum_prompt))
+            .then(|| {
+                AppState::try_read(cx).and_then(AppState::current_smooth_wheel_momentum_prompt)
+            })
             .flatten()
             .filter(|p| *p == SmoothWheelMomentumPrompt::TurnBothOn);
         let settings = momentum
@@ -476,7 +478,9 @@ pub(crate) fn smooth_wheel_momentum_infobar(
         description,
         confirm_label,
         move |_, window, cx| {
-            AppState::apply(cx, |state| state.commit_glide_with_smooth_wheel(enable_both));
+            AppState::apply(cx, |state| {
+                state.commit_glide_with_smooth_wheel(enable_both)
+            });
             window.refresh();
         },
         |_, window, cx| {

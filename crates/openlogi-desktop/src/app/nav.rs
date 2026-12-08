@@ -7,11 +7,8 @@ use gpui::{
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Icon, IconName, h_flex,
-    menu::ContextMenuExt as _,
-    scroll::ScrollableElement as _,
-    tooltip::Tooltip,
-    v_flex,
+    Icon, IconName, h_flex, menu::ContextMenuExt as _, scroll::ScrollableElement as _,
+    tooltip::Tooltip, v_flex,
 };
 use openlogi_core::device::DeviceKind;
 

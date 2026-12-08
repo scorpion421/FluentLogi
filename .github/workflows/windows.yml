@@ -21,8 +21,8 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.99
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
@@ -30,7 +30,7 @@ jobs:
           prefix-key: v1-windows
           cache-targets: false
       - name: Clippy check
-        run: cargo clippy --no-deps -p openlogi-desktop -p openlogi-ui -p openlogi-core -p openlogi-agent-core -p openlogi-assets -p xtask --all-targets -- -D warnings -A clippy::double_must_use
+        run: cargo clippy --no-deps --workspace --all-targets -- -D warnings -A clippy::double_must_use
       - name: Workspace tests
         run: cargo test --workspace --exclude openlogi-desktop -- --test-threads=8
       - name: Release build

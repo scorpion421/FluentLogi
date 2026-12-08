@@ -13,9 +13,11 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, FontFeatures, InteractiveElement as _,
-    IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, px,
+    AnyElement, App, Div, FontFeatures, InteractiveElement as _, IntoElement, ParentElement,
+    RenderOnce, SharedString, Styled, Window, div, px,
 };
+#[cfg(any(debug_assertions, test))]
+use gpui::{ClickEvent, ElementId};
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{h_flex, v_flex};
 
@@ -89,6 +91,7 @@ impl SliderRow {
     /// assistive technology, that runs `on_click` to open the entry. It is
     /// outlined like a field rather than coloured like a link, since it opens
     /// an editor in the app.
+    #[cfg(any(debug_assertions, test))]
     #[must_use]
     pub(crate) fn value_entry(
         mut self,

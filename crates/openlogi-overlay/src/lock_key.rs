@@ -142,7 +142,12 @@ pub(crate) fn present(cx: &mut App, shown: Option<LockKeyChange>) {
 }
 
 #[cfg(all(target_os = "windows", not(test)))]
-fn open_indicator_window(cx: &mut App, title: &str, change: LockKeyChange, hud: HudOverlaySettings) {
+fn open_indicator_window(
+    cx: &mut App,
+    title: &str,
+    change: LockKeyChange,
+    hud: HudOverlaySettings,
+) {
     let placement = match NoticePlacement::capture_hud(
         cx,
         Size::new(px(WIDTH), px(HEIGHT)),
@@ -201,7 +206,12 @@ fn reposition_windows_indicator(
 }
 
 #[cfg(any(not(target_os = "windows"), test))]
-fn open_indicator_window(cx: &mut App, title: &str, change: LockKeyChange, hud: HudOverlaySettings) {
+fn open_indicator_window(
+    cx: &mut App,
+    title: &str,
+    change: LockKeyChange,
+    hud: HudOverlaySettings,
+) {
     let options = window_options(cx);
     if let Err(error) = cx.open_window(options, |window, cx| {
         window.set_window_title(title);

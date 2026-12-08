@@ -706,7 +706,10 @@ dpi = 1600
     assert!(!cfg.smooth_wheel("unit:22222222"));
 
     let saved = toml::to_string_pretty(&cfg).expect("serialize migrated config");
-    assert!(saved.contains("[devices.\"unit:11111111\".smooth_wheel_policy]"), "{saved}");
+    assert!(
+        saved.contains("[devices.\"unit:11111111\".smooth_wheel_policy]"),
+        "{saved}"
+    );
     assert!(saved.contains("mode = \"selective\""), "{saved}");
     assert!(!saved.contains("smooth_wheel = true"), "{saved}");
 }

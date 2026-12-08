@@ -24,11 +24,9 @@ use rust_i18n::t;
 
 mod controls;
 
-pub use controls::{
-    Change, Controls, DeviceMemory, DpiControl, Failure, Read, Reading, Reads,
-};
 #[cfg(any(target_os = "macos", test))]
 pub use controls::Entry;
+pub use controls::{Change, Controls, DeviceMemory, DpiControl, Failure, Read, Reading, Reads};
 pub use openlogi_agent_core::orchestrator::RoutedDevice;
 
 /// How many recently used applications the current-app submenu lists besides

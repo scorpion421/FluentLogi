@@ -126,13 +126,11 @@ fn position_grid_picker(cx: &App) -> gpui::Div {
             .justify_center()
             .when(!active, |btn| btn.pressable_fill(false, pal))
             .focus_visible(move |s| s.focus_ring(pal))
-            .child(
-                div()
-                    .w(px(14.))
-                    .h(px(4.))
-                    .rounded(px(2.))
-                    .bg(if active { on_accent } else { pal.border }),
-            )
+            .child(div().w(px(14.)).h(px(4.)).rounded(px(2.)).bg(if active {
+                on_accent
+            } else {
+                pal.border
+            }))
             .on_click(move |_, _, cx| {
                 update_hud(cx, |hud| hud.position = pos);
             })

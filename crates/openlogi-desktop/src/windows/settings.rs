@@ -238,13 +238,7 @@ pub struct SettingsView {
 
 impl SettingsView {
     fn new(initial_page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::build(
-            initial_page,
-            false,
-            ProfileIconCache::default(),
-            window,
-            cx,
-        )
+        Self::build(initial_page, false, ProfileIconCache::default(), window, cx)
     }
 
     /// Construct an inline `SettingsView` hosted inside [`crate::app::AppView`].
@@ -574,10 +568,10 @@ impl SettingsView {
     }
 
     fn hud_opacity_slider(cx: &mut Context<Self>) -> CommitSlider<u8> {
-        let current = AppState::try_read(cx).map_or(
-            HudOverlaySettings::DEFAULT_OPACITY_PERCENT,
-            |state| state.app_settings().hud_overlay.resolved().opacity_percent,
-        );
+        let current = AppState::try_read(cx)
+            .map_or(HudOverlaySettings::DEFAULT_OPACITY_PERCENT, |state| {
+                state.app_settings().hud_overlay.resolved().opacity_percent
+            });
         CommitSlider::new(
             SliderRange::new(
                 HudOverlaySettings::MIN_OPACITY_PERCENT,
@@ -597,9 +591,10 @@ impl SettingsView {
     }
 
     fn hud_margin_slider(cx: &mut Context<Self>) -> CommitSlider<u16> {
-        let current = AppState::try_read(cx).map_or(HudOverlaySettings::DEFAULT_MARGIN_PX, |state| {
-            state.app_settings().hud_overlay.resolved().margin_px
-        });
+        let current = AppState::try_read(cx)
+            .map_or(HudOverlaySettings::DEFAULT_MARGIN_PX, |state| {
+                state.app_settings().hud_overlay.resolved().margin_px
+            });
         CommitSlider::new(
             SliderRange::new(
                 HudOverlaySettings::MIN_MARGIN_PX,
@@ -619,8 +614,8 @@ impl SettingsView {
     }
 
     fn hud_duration_slider(cx: &mut Context<Self>) -> CommitSlider<u8> {
-        let current_ms =
-            AppState::try_read(cx).map_or(HudOverlaySettings::DEFAULT_DURATION_MS, |state| {
+        let current_ms = AppState::try_read(cx)
+            .map_or(HudOverlaySettings::DEFAULT_DURATION_MS, |state| {
                 state.app_settings().hud_overlay.resolved().duration_ms
             });
         let current_tenths = u8::try_from((current_ms / 100).clamp(8, 50)).unwrap_or(15);

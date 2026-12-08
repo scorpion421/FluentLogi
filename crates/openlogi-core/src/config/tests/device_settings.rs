@@ -122,7 +122,10 @@ fn smooth_wheel_policy_normalizes_roundtrips_and_survives_route_adoption() {
     use crate::config::{SmoothWheelMode, SmoothWheelPolicy};
 
     let mut cfg = Config::default();
-    assert_eq!(cfg.smooth_wheel_policy("mouse"), SmoothWheelPolicy::default());
+    assert_eq!(
+        cfg.smooth_wheel_policy("mouse"),
+        SmoothWheelPolicy::default()
+    );
     assert!(!cfg.smooth_wheel("mouse"));
 
     let raw_policy = SmoothWheelPolicy {
@@ -198,7 +201,10 @@ fn app_settings_effective_smooth_scroll_policy_resolves_legacy_and_explicit_poli
         toml::from_str("mode = \"always\"\n").expect("legacy always mode deserializes");
     assert_eq!(legacy.mode, SmoothWheelMode::Selective);
     let reserialized = toml::to_string(&legacy).expect("serialize");
-    assert!(reserialized.contains("mode = \"selective\""), "{reserialized}");
+    assert!(
+        reserialized.contains("mode = \"selective\""),
+        "{reserialized}"
+    );
 }
 
 #[test]

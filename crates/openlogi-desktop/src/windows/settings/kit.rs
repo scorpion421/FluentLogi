@@ -153,10 +153,7 @@ type BoolSetter = Rc<dyn Fn(bool, &mut App) + 'static>;
 /// Control rendered on the trailing edge (or below in vertical layout) of a [`SettingItem`].
 #[derive(Clone)]
 pub enum SettingField {
-    Switch {
-        get: BoolGetter,
-        set: BoolSetter,
-    },
+    Switch { get: BoolGetter, set: BoolSetter },
     Render(FieldRenderFn),
 }
 
@@ -360,12 +357,18 @@ impl SettingItem {
                                     )
                                 }),
                         )
-                        .child(div().id("field").min_w_0().child(field.render_control(
-                            title,
-                            &options.with_layout(effective_layout).with_disabled(disabled),
-                            window,
-                            cx,
-                        )))
+                        .child(
+                            div().id("field").min_w_0().child(
+                                field.render_control(
+                                    title,
+                                    &options
+                                        .with_layout(effective_layout)
+                                        .with_disabled(disabled),
+                                    window,
+                                    cx,
+                                ),
+                            ),
+                        )
                         .into_any_element()
                 }
                 Self::Element {
@@ -500,10 +503,15 @@ impl SettingGroup {
                 ))
             })
             .gap_4()
-            .children(self.items.into_iter().enumerate().filter_map(|(item_ix, item)| {
-                item.is_match(item_query, cx)
-                    .then(|| item.render_item(&options.with_item_ix(item_ix), window, cx))
-            }))
+            .children(
+                self.items
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(item_ix, item)| {
+                        item.is_match(item_query, cx)
+                            .then(|| item.render_item(&options.with_item_ix(item_ix), window, cx))
+                    }),
+            )
             .when_some(self.footer, |this, footer| this.footer(footer(window, cx)))
             .refine_style(&self.style)
     }
@@ -713,9 +721,8 @@ impl Settings {
             && !filter.groups[page_ix].is_empty()
         {
             if let Some(group_ix) = deferred_group
-                && let Some(visible_ix) = filter.groups[page_ix]
-                    .iter()
-                    .position(|&ix| ix == group_ix)
+                && let Some(visible_ix) =
+                    filter.groups[page_ix].iter().position(|&ix| ix == group_ix)
             {
                 scroll_handle.scroll_to_top_of_item(visible_ix);
                 if switched_page || scroll_handle.bounds().size.height == px(0.) {
@@ -901,8 +908,8 @@ impl SettingsFilter {
             groups: pages
                 .iter()
                 .map(|page| {
-                    let page_title_matches =
-                        !query.is_empty() && page.title.to_lowercase().contains(&query.to_lowercase());
+                    let page_title_matches = !query.is_empty()
+                        && page.title.to_lowercase().contains(&query.to_lowercase());
                     let effective = if page_title_matches { "" } else { query };
                     page.groups
                         .iter()
@@ -1022,15 +1029,15 @@ impl RenderOnce for Settings {
                     .size_range(sidebar_size_range)
                     .child(sidebar),
             )
-            .child(
-                resizable_panel().child(container_query(move |size: Size<Pixels>, window, cx| {
+            .child(resizable_panel().child(container_query(
+                move |size: Size<Pixels>, window, cx| {
                     let options = options.with_layout(if size.width <= STACKED_LAYOUT_MAX_WIDTH {
                         Axis::Vertical
                     } else {
                         Axis::Horizontal
                     });
                     self.render_active_page(&state, &filter, &query, &options, window, cx)
-                })),
-            )
+                },
+            )))
     }
 }

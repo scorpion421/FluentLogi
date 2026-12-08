@@ -428,7 +428,11 @@ fn reason_json(reason: &SmoothReason) -> Value {
     }
 }
 
-fn policy_json(scope: &PolicyScope, policy: &SmoothWheelPolicy, agent_reloaded: Option<bool>) -> Value {
+fn policy_json(
+    scope: &PolicyScope,
+    policy: &SmoothWheelPolicy,
+    agent_reloaded: Option<bool>,
+) -> Value {
     let mut data = json!({
         "scope": scope.label(),
         "mode": mode_str(policy.mode),

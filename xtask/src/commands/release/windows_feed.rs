@@ -124,7 +124,9 @@ fn generate_key_file(path: &Path, force: bool) -> Result<String> {
             .with_context(|| format!("could not create directory {}", parent.display()))?;
     }
     let key = MinisignKey::generate().context("could not generate minisign keypair")?;
-    let secret_box = key.to_box().context("could not encode minisign secret key")?;
+    let secret_box = key
+        .to_box()
+        .context("could not encode minisign secret key")?;
     fs_err::write(path, secret_box)
         .with_context(|| format!("could not write minisign secret key to {}", path.display()))?;
     Ok(key.public_key_base64())
@@ -409,14 +411,16 @@ mod tests {
         .unwrap();
 
         assert_eq!(written.len(), 2);
-        assert!(dist.join("FluentLogi-0.4.1-windows-x64.msi.minisig").is_file());
+        assert!(
+            dist.join("FluentLogi-0.4.1-windows-x64.msi.minisig")
+                .is_file()
+        );
         assert!(
             dist.join("FluentLogi-0.4.1-windows-x64-portable.zip.minisig")
                 .is_file()
         );
 
-        let stable_json =
-            fs_err::read_to_string(out.join("channels/stable/latest.json")).unwrap();
+        let stable_json = fs_err::read_to_string(out.join("channels/stable/latest.json")).unwrap();
         let stable: WindowsManifest = serde_json::from_str(&stable_json).unwrap();
         assert_eq!(stable.schema_version, 1);
         assert_eq!(stable.app_id, APP_ID);

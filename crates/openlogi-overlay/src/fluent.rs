@@ -82,7 +82,10 @@ pub(crate) fn progress_track_dark(opacity_percent: u8) -> Hsla {
 /// Windows 11 system UI font family for overlay surfaces.
 #[cfg_attr(
     not(any(target_os = "windows", test)),
-    expect(dead_code, reason = "applied only on Windows targets and verified in tests")
+    expect(
+        dead_code,
+        reason = "applied only on Windows targets and verified in tests"
+    )
 )]
 pub(crate) const WINDOWS_FONT_FAMILY: &str = "Segoe UI Variable";
 

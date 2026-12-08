@@ -699,7 +699,11 @@ fn wait_for_vblank() {
 mod tests {
     use super::*;
 
-    fn drain_frames(engine: &mut LogiSmoothEngine, start_ms: f64, frame_ms: f64) -> Vec<(i32, i32)> {
+    fn drain_frames(
+        engine: &mut LogiSmoothEngine,
+        start_ms: f64,
+        frame_ms: f64,
+    ) -> Vec<(i32, i32)> {
         let mut out = Vec::new();
         let mut t = start_ms;
         for _ in 0..600 {

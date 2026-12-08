@@ -82,10 +82,10 @@ pub enum InventoryEvent {
     LockKeyChanged(LockKeyChange),
     /// A device reconnected without any reconciliation observing it offline:
     /// its `WirelessDeviceStatus` feature (`0x1d4b`) broadcast a reconnection
-    /// - the firmware explicitly asking the host to reconfigure it after a
-    /// nap - or the enumerator replaced a channel it had retired for failing
+    /// (the firmware explicitly asking the host to reconfigure it after a
+    /// nap), or the enumerator replaced a channel it had retired for failing
     /// probes, while the ledger kept replaying the device as online. Either
-    /// way the agent must not rely on an offline→online transition in the
+    /// way the agent must not rely on an offline->online transition in the
     /// snapshot that follows: it re-applies volatile settings on the next
     /// snapshot, like [`Self::SystemWake`] but with the shorter link-race
     /// confirm budget.
@@ -93,7 +93,7 @@ pub enum InventoryEvent {
 }
 
 /// The watcher's cross-pass memory, factored out of the I/O loop so the
-/// result → event decision is unit-testable without spawning the thread or
+/// result -> event decision is unit-testable without spawning the thread or
 /// touching real HID.
 #[derive(Default)]
 struct WatchState {

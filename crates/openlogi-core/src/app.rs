@@ -137,12 +137,8 @@ use crate::config::{SmoothWheelMode, SmoothWheelPolicy};
 
 /// Built-in browser executables smoothed by default when
 /// [`SmoothWheelPolicy::include_builtin_browsers`] is enabled in selective mode.
-pub const BUILTIN_SMOOTH_BROWSERS: [&str; 4] = [
-    "firefox.exe",
-    "chrome.exe",
-    "msedge.exe",
-    "iexplore.exe",
-];
+pub const BUILTIN_SMOOTH_BROWSERS: [&str; 4] =
+    ["firefox.exe", "chrome.exe", "msedge.exe", "iexplore.exe"];
 
 /// Default user-editable application patterns seeded by
 /// [`SmoothWheelPolicy::selective_with_defaults`].
@@ -710,7 +706,10 @@ mod tests {
             ("  \"Vivaldi.EXE\"  ", "vivaldi.exe"),
             ("'exe:Code.exe'", "code.exe"),
             ("EXE:notepad", "notepad.exe"),
-            (r#"  "C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"  "#, "brave.exe"),
+            (
+                r#"  "C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"  "#,
+                "brave.exe",
+            ),
             ("/opt/vivaldi/vivaldi-bin", "vivaldi-bin.exe"),
             ("vivaldi*", "vivaldi*"),
             ("code?.exe", "code?.exe"),
@@ -754,7 +753,11 @@ mod tests {
 
         let cases = [
             (None, SmoothVerdict::Standard120, SmoothReason::NoTargetApp),
-            (Some("   "), SmoothVerdict::Standard120, SmoothReason::NoTargetApp),
+            (
+                Some("   "),
+                SmoothVerdict::Standard120,
+                SmoothReason::NoTargetApp,
+            ),
             (
                 Some(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
                 SmoothVerdict::Standard120,

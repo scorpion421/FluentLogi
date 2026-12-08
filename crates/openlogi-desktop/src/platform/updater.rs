@@ -523,6 +523,9 @@ mod tests {
             "https://raw.githubusercontent.com/scorpion421/FluentLogi/update-feed/channels/beta/latest.json"
         );
         let key = minisign_public_key().expect("default minisign public key must be embedded");
-        assert!(key.starts_with("RW"), "unexpected minisign public key: {key}");
+        assert!(
+            key.starts_with("RW"),
+            "unexpected minisign public key: {key}"
+        );
     }
 }

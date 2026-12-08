@@ -477,7 +477,10 @@ mod tests {
             app(r"c:\apps\my app.exe").to_url(),
             "fluentlogi://open-app-profile/c:%5Capps%5Cmy%20app.exe"
         );
-        assert_eq!(DeeplinkCommand::AddDevice.to_url(), "fluentlogi://add-device");
+        assert_eq!(
+            DeeplinkCommand::AddDevice.to_url(),
+            "fluentlogi://add-device"
+        );
         assert_eq!(DeeplinkCommand::OpenFlow.to_url(), "fluentlogi://open-flow");
     }
 

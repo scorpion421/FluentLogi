@@ -107,6 +107,7 @@ impl Carousel {
 
     /// The fill behind the carousel, which cards scrolled past an edge fade
     /// into. Defaults to the page background.
+    #[cfg(debug_assertions)]
     #[must_use]
     pub fn surface(mut self, color: impl Into<Hsla>) -> Self {
         self.surface = Some(color.into());

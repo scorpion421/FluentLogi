@@ -796,11 +796,7 @@ impl Config {
     /// Set or clear `device_key`'s per-application smooth-wheel policy,
     /// normalizing application patterns and clearing any legacy `smooth_wheel`
     /// boolean flag.
-    pub fn set_smooth_wheel_policy(
-        &mut self,
-        device_key: &str,
-        policy: Option<SmoothWheelPolicy>,
-    ) {
+    pub fn set_smooth_wheel_policy(&mut self, device_key: &str, policy: Option<SmoothWheelPolicy>) {
         let device = self.devices.entry(device_key.to_string()).or_default();
         device.smooth_wheel = false;
         device.smooth_wheel_policy = policy.map(|p| p.normalized());

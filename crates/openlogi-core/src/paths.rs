@@ -289,10 +289,7 @@ fn windows_appdata_root(profile: Profile) -> Result<PathBuf, PathsError> {
     if let Some(appdata) = std::env::var_os("APPDATA").filter(|value| !value.is_empty()) {
         return Ok(PathBuf::from(appdata).join(dir_name));
     }
-    Ok(home_dir()?
-        .join("AppData")
-        .join("Roaming")
-        .join(dir_name))
+    Ok(home_dir()?.join("AppData").join("Roaming").join(dir_name))
 }
 
 /// Directory holding the user's `config.toml`.
@@ -344,7 +341,9 @@ pub(crate) fn legacy_config_path() -> Result<Option<PathBuf>, PathsError> {
                     return Ok(Some(old_fluentlogi));
                 }
             }
-            Ok(Some(xdg_config_home()?.join(LEGACY_APP_DIR).join(CONFIG_FILE)))
+            Ok(Some(
+                xdg_config_home()?.join(LEGACY_APP_DIR).join(CONFIG_FILE),
+            ))
         }
         Profile::Dev => Ok(None),
     }

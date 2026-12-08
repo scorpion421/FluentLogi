@@ -1001,11 +1001,15 @@ mod tests {
             ..Sources::in_memory(Config::ephemeral(), &AssetResolver::new(), tx)
         });
         let record = state.devices()[0].clone();
-        assert_eq!(state.device_removal_kind(&record), DeviceRemovalKind::Receiver);
+        assert_eq!(
+            state.device_removal_kind(&record),
+            DeviceRemovalKind::Receiver
+        );
 
         let _ = state.forget_device(&record.record_key());
-        let Command::UnpairDevice(UnpairDevice { route, intent }) =
-            rx.try_recv().expect("online Bolt device sends UnpairDevice")
+        let Command::UnpairDevice(UnpairDevice { route, intent }) = rx
+            .try_recv()
+            .expect("online Bolt device sends UnpairDevice")
         else {
             panic!("expected UnpairDevice");
         };
@@ -1046,8 +1050,9 @@ mod tests {
         );
 
         let _ = state.forget_device(&bt_record.record_key());
-        let Command::UnpairDevice(UnpairDevice { route, .. }) =
-            rx.try_recv().expect("online Bluetooth device sends Direct unpair")
+        let Command::UnpairDevice(UnpairDevice { route, .. }) = rx
+            .try_recv()
+            .expect("online Bluetooth device sends Direct unpair")
         else {
             panic!("expected UnpairDevice");
         };
