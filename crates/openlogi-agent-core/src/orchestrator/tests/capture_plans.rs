@@ -981,12 +981,13 @@ fn pointer_context_evaluates_selective_smooth_scrolling_without_rearming_capture
     use openlogi_core::config::SmoothWheelPolicy;
     use openlogi_hook::{PointerContext, PointerTarget};
 
-    let mut device_policy = SmoothWheelPolicy::selective_with_defaults();
-    device_policy.disabled_apps.push("vivaldi.exe".to_owned());
+    let mut global_policy = SmoothWheelPolicy::selective_with_defaults();
+    global_policy.disabled_apps.push("vivaldi.exe".to_owned());
 
     let mut config = Config::default();
-    config.app_settings.smooth_scroll_policy = Some(SmoothWheelPolicy::selective_with_defaults());
-    config.set_smooth_wheel_policy("a", Some(device_policy));
+    config.app_settings.smooth_scroll = true;
+    config.app_settings.smooth_scroll_policy = Some(global_policy);
+    config.set_smooth_wheel("a", true);
 
     let mut mouse = dev("a", 1, true);
     mouse.capabilities = Some(Capabilities {
@@ -1042,15 +1043,16 @@ fn pointer_context_evaluates_selective_smooth_scrolling_without_rearming_capture
             .load(Ordering::Relaxed)
     );
 
+    // Excluding an app in the single global whitelist applies equally to the
+    // diverted HID++ mouse and the OS scroll hook.
     orch.set_pointer_context(window(3, r"C:\Apps\Vivaldi\Application\vivaldi.exe"));
     assert_eq!(
         current_verdict_and_target(&orch).0,
         SmoothVerdict::Standard120
     );
-    assert!(orch.shared.scroll_preferences.smooth_scroll_enabled());
+    assert!(!orch.shared.scroll_preferences.smooth_scroll_enabled());
     assert!(
-        !orch
-            .published_scroll_hook_passthrough
+        orch.published_scroll_hook_passthrough
             .load(Ordering::Relaxed)
     );
 }

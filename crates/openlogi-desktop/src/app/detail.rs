@@ -40,7 +40,6 @@ use crate::features::pointer::momentum::{
     MomentumPanel, confirm_turning_off_with_smooth_wheel, smooth_wheel_momentum_infobar,
 };
 use crate::features::pointer::smartshift::SmartShiftPanel;
-use crate::features::pointer::smooth_policy::SmoothPolicyEditor;
 use crate::features::profiles::{
     AppCatalogPicker, ProfileIconCache, action_ring_profile_scope_bar, button_profile_scope_bar,
 };
@@ -116,7 +115,6 @@ pub(super) struct DetailPanels<'a> {
     pub dpi_panel: &'a gpui::Entity<DpiPanel>,
     pub smartshift_panel: &'a gpui::Entity<SmartShiftPanel>,
     pub momentum_panel: &'a gpui::Entity<MomentumPanel>,
-    pub smooth_policy_panel: &'a gpui::Entity<SmoothPolicyEditor>,
     pub lighting_panel: &'a gpui::Entity<LightingPanel>,
     pub camera_preview: &'a gpui::Entity<CameraPreview>,
     pub camera_controls: &'a gpui::Entity<CameraControlsPanel>,
@@ -155,7 +153,6 @@ pub(super) fn detail_content(
             panels.dpi_panel,
             panels.smartshift_panel,
             panels.momentum_panel,
-            panels.smooth_policy_panel,
             cx,
         )
         .into_any_element(),
@@ -437,7 +434,6 @@ fn pointer_tab(
     dpi_panel: &gpui::Entity<DpiPanel>,
     smartshift_panel: &gpui::Entity<SmartShiftPanel>,
     momentum_panel: &gpui::Entity<MomentumPanel>,
-    smooth_policy_panel: &gpui::Entity<SmoothPolicyEditor>,
     cx: &mut Context<AppView>,
 ) -> impl IntoElement {
     let pal = theme::palette(cx);
@@ -466,11 +462,7 @@ fn pointer_tab(
                 .fill(),
             ))
             .children(onboard_card(pal, cx).map(pointer_grid_card))
-            .child(
-                div()
-                    .w_full()
-                    .child(scrolling_card(pal, smooth_policy_panel, cx)),
-            )
+            .child(div().w_full().child(scrolling_card(pal, cx)))
             // Full width, so it always starts its own row at the bottom.
             .child(
                 div().w_full().child(
@@ -653,11 +645,7 @@ fn inversion_description(supported: bool, is_software: bool) -> gpui::SharedStri
 /// Scrolling card: per-device inversion, wheel-resolution and smooth-wheel controls.
 /// Pure config - no hardware read - so it is a plain settings block rather than
 /// an `Entity` panel like DPI / SmartShift.
-fn scrolling_card(
-    pal: Palette,
-    smooth_policy_panel: &gpui::Entity<SmoothPolicyEditor>,
-    cx: &mut Context<AppView>,
-) -> impl IntoElement {
+fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
     let ScrollingFacts {
         inverted,
         inversion_supported,
@@ -753,8 +741,46 @@ fn scrolling_card(
             .child(inversion_row)
             .child(resolution_row)
             .child(smooth_wheel_row(pal, smooth_wheel, hires, cx))
-            .child(smooth_policy_panel.clone()),
+            .child(smooth_wheel_settings_hint(pal)),
     )
+}
+
+/// Compact hint pointing the user to the unified smooth-scrolling whitelist
+/// and target window picker in `Settings -> General`.
+fn smooth_wheel_settings_hint(pal: Palette) -> impl IntoElement {
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .flex_wrap()
+        .rounded(pal.control_radius)
+        .border_1()
+        .border_color(pal.border)
+        .bg(pal.panel)
+        .px_3()
+        .py_2()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("pointer.smooth_wheel_global_hint")),
+        )
+        .child(
+            crate::ui::components::control_button("open-smooth-scroll-settings")
+                .debug_selector(|| "open-smooth-scroll-settings".into())
+                .outline()
+                .label(tr!("pointer.open_smooth_scroll_settings"))
+                .on_click(|_, _, cx| {
+                    crate::windows::settings::open_at(
+                        crate::windows::settings::SettingsPage::General,
+                        cx,
+                    );
+                }),
+        )
 }
 
 /// The scrolling card's smooth-wheel switch. It follows the wheel-resolution

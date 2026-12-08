@@ -5,6 +5,16 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.4] - 2026-12-08
+
+Unified smooth-scrolling rules onto a single global whitelist in `Settings -> General` shared by all mice and simplified the per-mouse Pointer tab to a single Smooth wheel switch with a direct shortcut to General settings.
+
+### Changed
+
+- **Single unified smooth-scrolling whitelist**: Hardware-diverted `HID++ 0x2121` mice (such as the MX Master 3S) and the OS scroll hook now evaluate the exact same global application policy in `Settings -> General`. Editing rules in `Settings -> General` or via the Windows tray immediately governs every connected mouse and automatically collapses legacy per-device whitelist duplicates.
+- **Simplified mouse Pointer -> Scrolling card**: Removed the duplicate `Off | Selective` selector and second application list from the device Pointer tab, keeping a single **Smooth wheel** toggle switch (which automatically activates `Selective` mode globally when turning it on from `Off`) alongside a compact hint and **Open settings** button jumping directly to `Settings -> General`.
+- **Removed redundant pointer-follow toggle**: Removed the duplicate "Follow window under pointer" switch inside the smooth-scrolling editor because the same preference already sits directly above it under **Mouse button profiles** (`Pointer` / `Focused`).
+
 ## [0.1.3] - 2026-12-08
 
 Moved installed Windows configuration and data to native `%APPDATA%\FluentLogi`, made portable distributions fully self-contained with editable `locales\*.toml` files in both packages, replaced the passive active-target readout with a drag-and-drop crosshair window picker, and fixed the untranslated `receivers.title` navigation label.

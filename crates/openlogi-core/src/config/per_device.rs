@@ -764,13 +764,33 @@ impl Config {
         }
     }
 
-    /// Effective per-application smooth-wheel policy for `device_key`.
+    /// Effective per-application smooth-wheel policy stored on `device_key`.
     #[must_use]
     pub fn smooth_wheel_policy(&self, device_key: &str) -> SmoothWheelPolicy {
         self.devices.get(device_key).map_or_else(
             SmoothWheelPolicy::default,
             DeviceConfig::effective_smooth_wheel_policy,
         )
+    }
+
+    /// Effective smooth-scrolling policy governing `device_key`'s diverted main
+    /// wheel at runtime.
+    ///
+    /// When `device_key` has `smooth_wheel` enabled, the single app-wide
+    /// whitelist (`app_settings.smooth_scroll_policy`) decides which
+    /// applications receive smooth scrolling so all mice share one consistent
+    /// rule set. Falls back to a legacy per-device `smooth_wheel_policy` only
+    /// when no app-wide policy has been configured yet.
+    #[must_use]
+    pub fn effective_device_smooth_policy(&self, device_key: &str) -> SmoothWheelPolicy {
+        if !self.smooth_wheel(device_key) {
+            return SmoothWheelPolicy::default();
+        }
+        if self.app_settings.smooth_scroll_policy.is_some() || self.app_settings.smooth_scroll {
+            self.app_settings.effective_smooth_scroll_policy()
+        } else {
+            self.smooth_wheel_policy(device_key)
+        }
     }
 
     /// Set or clear `device_key`'s per-application smooth-wheel policy,

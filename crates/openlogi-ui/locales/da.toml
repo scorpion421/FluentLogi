@@ -437,6 +437,8 @@ smooth_crosshair_hint = "Drag the crosshair onto any application window and rele
 smooth_crosshair_dragging = "Dragging - release over the target window (Esc to cancel)..."
 smooth_target_elevated_note = "Runs as Administrator - restart FluentLogi as Administrator for smooth scrolling."
 smooth_target_clear = "Clear"
+smooth_wheel_global_hint = "Application rules and the target window picker are configured once for all mice in Settings -> General."
+open_smooth_scroll_settings = "Open settings"
 
 [actions]
 bind_control = "Tildel %{name}"

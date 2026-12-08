@@ -28,7 +28,6 @@ use crate::features::mouse::view::MouseModelView;
 use crate::features::pointer::dpi::DpiPanel;
 use crate::features::pointer::momentum::{MomentumPanel, MomentumScope};
 use crate::features::pointer::smartshift::SmartShiftPanel;
-use crate::features::pointer::smooth_policy::{SmoothPolicyEditor, SmoothPolicyScope};
 use crate::features::profiles::{AppCatalogPicker, ProfileIconCache};
 use crate::services::assets::user_cache_root;
 use crate::state::{AgentLink, AppState, DeviceRecord, RemovalOrigin, StateEvent, StateEvents};
@@ -278,7 +277,6 @@ pub struct AppView {
     dpi_panel: Entity<DpiPanel>,
     smartshift_panel: Entity<SmartShiftPanel>,
     momentum_panel: Entity<MomentumPanel>,
-    smooth_policy_panel: Entity<SmoothPolicyEditor>,
     settings_view: Entity<SettingsView>,
     lighting_panel: Entity<LightingPanel>,
     camera_preview: Entity<CameraPreview>,
@@ -382,14 +380,6 @@ impl AppView {
         let light_panel = cx.new(LightPanel::new);
         let audio_panel = cx.new(AudioPanel::new);
         let profile_icons = ProfileIconCache::default();
-        let smooth_policy_panel = cx.new(|cx| {
-            SmoothPolicyEditor::new(
-                SmoothPolicyScope::SelectedDevice,
-                profile_icons.clone(),
-                window,
-                cx,
-            )
-        });
         let settings_view = cx.new(|cx| {
             SettingsView::new_inline(SettingsPage::General, profile_icons.clone(), window, cx)
         });
@@ -425,7 +415,6 @@ impl AppView {
             dpi_panel,
             smartshift_panel,
             momentum_panel,
-            smooth_policy_panel,
             settings_view,
             lighting_panel,
             camera_preview,
@@ -888,7 +877,6 @@ impl AppView {
                         dpi_panel: &self.dpi_panel,
                         smartshift_panel: &self.smartshift_panel,
                         momentum_panel: &self.momentum_panel,
-                        smooth_policy_panel: &self.smooth_policy_panel,
                         lighting_panel: &self.lighting_panel,
                         camera_preview: &self.camera_preview,
                         camera_controls: &self.camera_controls,

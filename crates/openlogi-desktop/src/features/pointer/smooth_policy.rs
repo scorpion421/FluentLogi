@@ -14,7 +14,7 @@ use gpui::{
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, Selectable as _,
+    Icon, IconName, Selectable as _,
     button::{Button, ButtonGroup, ButtonVariants as _},
     h_flex,
     input::{InputEvent, InputState},
@@ -24,7 +24,7 @@ use gpui_kit::component::{
 use openlogi_core::app::{
     SmoothEvaluation, SmoothReason, SmoothVerdict, normalize_app_pattern,
 };
-use openlogi_core::config::{MouseProfileTarget, SmoothWheelMode, SmoothWheelPolicy};
+use openlogi_core::config::{SmoothWheelMode, SmoothWheelPolicy};
 
 use crate::features::profiles::{
     AppCatalogPicker, ProfileIconCache, app_pattern_picker_popover, profile_name,
@@ -43,31 +43,26 @@ use crate::ui::theme::{
 /// Which smooth-scrolling policy a [`SmoothPolicyEditor`] reads and mutates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SmoothPolicyScope {
-    /// App-wide OS-hook smooth scrolling in `Settings -> General`.
+    /// Unified smooth-scrolling policy in `Settings -> General` shared by all mice.
     General,
-    /// Active mouse's diverted HID++ smooth wheel on the Pointer tab.
-    SelectedDevice,
 }
 
 impl SmoothPolicyScope {
     const fn id_prefix(self) -> &'static str {
         match self {
             Self::General => "general-smooth",
-            Self::SelectedDevice => "device-smooth",
         }
     }
 
     const fn enabled_picker_id(self) -> &'static str {
         match self {
             Self::General => "general-smooth-enabled",
-            Self::SelectedDevice => "device-smooth-enabled",
         }
     }
 
     const fn disabled_picker_id(self) -> &'static str {
         match self {
             Self::General => "general-smooth-disabled",
-            Self::SelectedDevice => "device-smooth-disabled",
         }
     }
 }
@@ -272,62 +267,35 @@ impl SmoothPolicyEditor {
     }
 }
 
-fn commit_add_pattern(scope: SmoothPolicyScope, kind: PatternKind, raw: &str, cx: &mut App) {
+fn commit_add_pattern(_scope: SmoothPolicyScope, kind: PatternKind, raw: &str, cx: &mut App) {
     let raw = raw.to_string();
-    AppState::apply(cx, move |state| match (scope, kind) {
-        (SmoothPolicyScope::General, PatternKind::Enabled) => {
-            state.commit_add_smooth_scroll_enabled_app(&raw)
-        }
-        (SmoothPolicyScope::General, PatternKind::Disabled) => {
-            state.commit_add_smooth_scroll_disabled_app(&raw)
-        }
-        (SmoothPolicyScope::SelectedDevice, PatternKind::Enabled) => {
-            state.commit_add_current_smooth_wheel_enabled_app(&raw)
-        }
-        (SmoothPolicyScope::SelectedDevice, PatternKind::Disabled) => {
-            state.commit_add_current_smooth_wheel_disabled_app(&raw)
-        }
+    AppState::apply(cx, move |state| match kind {
+        PatternKind::Enabled => state.commit_add_smooth_scroll_enabled_app(&raw),
+        PatternKind::Disabled => state.commit_add_smooth_scroll_disabled_app(&raw),
     });
 }
 
-fn commit_remove_pattern(scope: SmoothPolicyScope, kind: PatternKind, pattern: &str, cx: &mut App) {
+fn commit_remove_pattern(
+    _scope: SmoothPolicyScope,
+    kind: PatternKind,
+    pattern: &str,
+    cx: &mut App,
+) {
     let pattern = pattern.to_string();
-    AppState::apply(cx, move |state| match (scope, kind) {
-        (SmoothPolicyScope::General, PatternKind::Enabled) => {
-            state.commit_remove_smooth_scroll_enabled_app(&pattern)
-        }
-        (SmoothPolicyScope::General, PatternKind::Disabled) => {
-            state.commit_remove_smooth_scroll_disabled_app(&pattern)
-        }
-        (SmoothPolicyScope::SelectedDevice, PatternKind::Enabled) => {
-            state.commit_remove_current_smooth_wheel_enabled_app(&pattern)
-        }
-        (SmoothPolicyScope::SelectedDevice, PatternKind::Disabled) => {
-            state.commit_remove_current_smooth_wheel_disabled_app(&pattern)
-        }
+    AppState::apply(cx, move |state| match kind {
+        PatternKind::Enabled => state.commit_remove_smooth_scroll_enabled_app(&pattern),
+        PatternKind::Disabled => state.commit_remove_smooth_scroll_disabled_app(&pattern),
     });
 }
 
 fn read_snapshot(
-    scope: SmoothPolicyScope,
+    _scope: SmoothPolicyScope,
     cx: &App,
-) -> (SmoothWheelPolicy, bool, MouseProfileTarget, Option<TargetPreview>) {
+) -> (SmoothWheelPolicy, Option<TargetPreview>) {
     let Some(state) = AppState::try_read(cx) else {
-        return (
-            SmoothWheelPolicy::default(),
-            scope == SmoothPolicyScope::General,
-            MouseProfileTarget::Pointer,
-            None,
-        );
+        return (SmoothWheelPolicy::default(), None);
     };
-    let (policy, available) = match scope {
-        SmoothPolicyScope::General => (state.smooth_scroll_policy(), true),
-        SmoothPolicyScope::SelectedDevice => (
-            state.current_smooth_wheel_policy(),
-            state.current_hires_wheel_supported() || state.current_smooth_wheel(),
-        ),
-    };
-    let target_mode = state.app_settings().mouse_profile_target;
+    let policy = state.smooth_scroll_policy();
     let preview = state.smooth_scroll_target_app().map(|app| {
         let resolved_name = profile_name(state, &app.id);
         let display_name = if app.display_name.is_empty() || app.display_name == app.id {
@@ -344,7 +312,7 @@ fn read_snapshot(
             evaluation,
         }
     });
-    (policy, available, target_mode, preview)
+    (policy, preview)
 }
 
 fn reason_label(reason: &SmoothReason) -> SharedString {
@@ -377,19 +345,18 @@ impl Render for SmoothPolicyEditor {
         let pal = theme::palette(cx);
         let scope = self.scope;
         let prefix = scope.id_prefix();
-        let (policy, available, profile_target, preview) = read_snapshot(scope, cx);
+        let (policy, preview) = read_snapshot(scope, cx);
 
         let mode_group = ButtonGroup::new(SharedString::from(format!("{prefix}-mode")))
             .w_full()
             .outline()
-            .disabled(!available)
             .child(
                 Button::new((prefix, 0usize))
                     .debug_selector(move || format!("{prefix}-mode-off"))
                     .flex_1()
                     .label(tr!("pointer.smooth_mode_off"))
                     .selected(policy.mode == SmoothWheelMode::Off)
-                    .selected_segment(available && policy.mode == SmoothWheelMode::Off, cx),
+                    .selected_segment(policy.mode == SmoothWheelMode::Off, cx),
             )
             .child(
                 Button::new((prefix, 1usize))
@@ -397,31 +364,16 @@ impl Render for SmoothPolicyEditor {
                     .flex_1()
                     .label(tr!("pointer.smooth_mode_selective"))
                     .selected(policy.mode == SmoothWheelMode::Selective)
-                    .selected_segment(available && policy.mode == SmoothWheelMode::Selective, cx),
+                    .selected_segment(policy.mode == SmoothWheelMode::Selective, cx),
             )
-            .on_click(move |indices, window, cx| {
+            .on_click(move |indices, _window, cx| {
                 let Some(&mode) = indices
                     .first()
                     .and_then(|&index| SmoothWheelMode::ALL.get(index))
                 else {
                     return;
                 };
-                match scope {
-                    SmoothPolicyScope::General => {
-                        AppState::apply(cx, |state| state.commit_smooth_scroll_mode(mode));
-                    }
-                    SmoothPolicyScope::SelectedDevice => {
-                        let gliding = AppState::try_read(cx)
-                            .is_some_and(|state| state.current_momentum_scrolling().enabled);
-                        if mode == SmoothWheelMode::Off && gliding {
-                            super::momentum::confirm_turning_off_with_smooth_wheel(window, cx);
-                        } else {
-                            AppState::apply(cx, |state| {
-                                state.commit_current_smooth_wheel_mode(mode)
-                            });
-                        }
-                    }
-                }
+                AppState::apply(cx, |state| state.commit_smooth_scroll_mode(mode));
             });
 
         if policy.mode != SmoothWheelMode::Selective {
@@ -433,57 +385,21 @@ impl Render for SmoothPolicyEditor {
                 .into_any_element();
         }
 
-        let browsers_selector = match scope {
-            SmoothPolicyScope::General => "general-smooth-builtin-browsers-row",
-            SmoothPolicyScope::SelectedDevice => "device-smooth-builtin-browsers-row",
-        };
-        let pointer_selector = match scope {
-            SmoothPolicyScope::General => "general-smooth-follow-pointer-row",
-            SmoothPolicyScope::SelectedDevice => "device-smooth-follow-pointer-row",
-        };
-
         let switches_card = settings_subcard(
             pal,
-            v_flex()
-                .w_full()
-                .gap_3()
-                .child(toggle_row(
-                    browsers_selector,
-                    pal,
-                    tr!("pointer.smooth_builtin_browsers"),
-                    tr!("pointer.smooth_builtin_browsers_description"),
-                    Toggle::new(SharedString::from(format!("{prefix}-builtin-browsers")))
-                        .selected(policy.include_builtin_browsers)
-                        .on_change(move |include, _window, cx| match scope {
-                            SmoothPolicyScope::General => {
-                                AppState::apply(cx, |state| {
-                                    state.commit_smooth_scroll_builtin_browsers(*include)
-                                });
-                            }
-                            SmoothPolicyScope::SelectedDevice => {
-                                AppState::apply(cx, |state| {
-                                    state.commit_current_smooth_wheel_builtin_browsers(*include)
-                                });
-                            }
-                        }),
-                ))
-                .child(div().h(px(1.)).w_full().bg(pal.border))
-                .child(toggle_row(
-                    pointer_selector,
-                    pal,
-                    tr!("pointer.smooth_follow_pointer"),
-                    tr!("pointer.smooth_follow_pointer_description"),
-                    Toggle::new(SharedString::from(format!("{prefix}-follow-pointer")))
-                        .selected(profile_target == MouseProfileTarget::Pointer)
-                        .on_change(|follow_pointer, _window, cx| {
-                            let next = if *follow_pointer {
-                                MouseProfileTarget::Pointer
-                            } else {
-                                MouseProfileTarget::Focused
-                            };
-                            AppState::apply(cx, |state| state.commit_mouse_profile_target(next));
-                        }),
-                )),
+            toggle_row(
+                "general-smooth-builtin-browsers-row",
+                pal,
+                tr!("pointer.smooth_builtin_browsers"),
+                tr!("pointer.smooth_builtin_browsers_description"),
+                Toggle::new(SharedString::from(format!("{prefix}-builtin-browsers")))
+                    .selected(policy.include_builtin_browsers)
+                    .on_change(move |include, _window, cx| {
+                        AppState::apply(cx, |state| {
+                            state.commit_smooth_scroll_builtin_browsers(*include)
+                        });
+                    }),
+            ),
         );
 
         let live_target_card = if crosshair_picker_supported() {

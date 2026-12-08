@@ -262,8 +262,24 @@ impl AppState {
         if self.config.smooth_wheel(&key) == enabled {
             return events;
         }
-        self.config
-            .edit(|config| config.set_smooth_wheel(&key, enabled));
+        self.config.edit(|config| {
+            config.set_smooth_wheel(&key, enabled);
+            if enabled
+                && config
+                    .app_settings
+                    .effective_smooth_scroll_policy()
+                    .mode
+                    == SmoothWheelMode::Off
+            {
+                let mut policy = config
+                    .app_settings
+                    .effective_smooth_scroll_policy()
+                    .normalized();
+                if apply_mode_transition(&mut policy, SmoothWheelMode::Selective) {
+                    store_app_smooth_scroll_policy(&mut config.app_settings, policy.normalized());
+                }
+            }
+        });
         self.persist_and_reload("smooth wheel");
         events
     }
@@ -308,17 +324,7 @@ impl AppState {
         events
     }
 
-    /// Effective per-application smooth-wheel policy for the active device.
-    #[must_use]
-    pub fn current_smooth_wheel_policy(&self) -> SmoothWheelPolicy {
-        self.current_record()
-            .and_then(DeviceRecord::persistent_config_key)
-            .map_or_else(SmoothWheelPolicy::default, |key| {
-                self.config.smooth_wheel_policy(key)
-            })
-    }
-
-    /// Effective app-wide OS-hook smooth-scrolling policy.
+    /// Effective app-wide smooth-scrolling policy shared by all mice.
     #[must_use]
     pub fn smooth_scroll_policy(&self) -> SmoothWheelPolicy {
         self.config.app_settings.effective_smooth_scroll_policy()
@@ -336,74 +342,7 @@ impl AppState {
             .or_else(|| self.foreground().recent.first())
     }
 
-    /// Set the active device's smooth-wheel mode (`Off` or `Selective`),
-    /// seeding default applications when entering `Selective` with empty lists.
-    pub fn commit_current_smooth_wheel_mode(&mut self, mode: SmoothWheelMode) -> StateEvents {
-        self.smooth_wheel_momentum_prompt = None;
-        if mode != SmoothWheelMode::Off
-            && !self.current_hires_wheel_supported()
-            && !self.current_smooth_wheel()
-        {
-            debug!("smooth wheel requires HiResWheel on this link");
-            return self.for_current_device(StateEvent::DeviceConfigChanged);
-        }
-        self.edit_current_smooth_wheel_policy("smooth wheel mode", |policy| {
-            apply_mode_transition(policy, mode)
-        })
-    }
-
-    /// Toggle whether default web browsers remain smoothed in `Selective` mode
-    /// on the active device.
-    pub fn commit_current_smooth_wheel_builtin_browsers(&mut self, include: bool) -> StateEvents {
-        self.edit_current_smooth_wheel_policy("smooth wheel builtin browsers", |policy| {
-            if policy.include_builtin_browsers == include {
-                return false;
-            }
-            policy.include_builtin_browsers = include;
-            true
-        })
-    }
-
-    /// Add an application pattern to the active device's `enabled_apps`,
-    /// removing any conflicting rule from `disabled_apps`.
-    pub fn commit_add_current_smooth_wheel_enabled_app(&mut self, raw_pattern: &str) -> StateEvents {
-        self.edit_current_smooth_wheel_policy("add smooth wheel enabled app", |policy| {
-            apply_add_enabled_app(policy, raw_pattern)
-        })
-    }
-
-    /// Remove an application pattern from the active device's `enabled_apps`.
-    pub fn commit_remove_current_smooth_wheel_enabled_app(
-        &mut self,
-        raw_pattern: &str,
-    ) -> StateEvents {
-        self.edit_current_smooth_wheel_policy("remove smooth wheel enabled app", |policy| {
-            apply_remove_enabled_app(policy, raw_pattern)
-        })
-    }
-
-    /// Add an application pattern to the active device's `disabled_apps`,
-    /// removing any conflicting rule from `enabled_apps`.
-    pub fn commit_add_current_smooth_wheel_disabled_app(
-        &mut self,
-        raw_pattern: &str,
-    ) -> StateEvents {
-        self.edit_current_smooth_wheel_policy("add smooth wheel disabled app", |policy| {
-            apply_add_disabled_app(policy, raw_pattern)
-        })
-    }
-
-    /// Remove an application pattern from the active device's `disabled_apps`.
-    pub fn commit_remove_current_smooth_wheel_disabled_app(
-        &mut self,
-        raw_pattern: &str,
-    ) -> StateEvents {
-        self.edit_current_smooth_wheel_policy("remove smooth wheel disabled app", |policy| {
-            apply_remove_disabled_app(policy, raw_pattern)
-        })
-    }
-
-    /// Set the app-wide OS-hook smooth-scrolling mode (`Off` or `Selective`),
+    /// Set the app-wide smooth-scrolling mode (`Off` or `Selective`),
     /// seeding default applications when entering `Selective` with empty lists.
     pub fn commit_smooth_scroll_mode(&mut self, mode: SmoothWheelMode) -> StateEvents {
         self.edit_app_smooth_scroll_policy("smooth scroll mode", |policy| {
@@ -411,8 +350,7 @@ impl AppState {
         })
     }
 
-    /// Toggle whether default web browsers remain smoothed in `Selective` mode
-    /// for app-wide OS-hook smooth scrolling.
+    /// Toggle whether default web browsers remain smoothed in `Selective` mode.
     pub fn commit_smooth_scroll_builtin_browsers(&mut self, include: bool) -> StateEvents {
         self.edit_app_smooth_scroll_policy("smooth scroll builtin browsers", |policy| {
             if policy.include_builtin_browsers == include {
@@ -423,7 +361,7 @@ impl AppState {
         })
     }
 
-    /// Add an application pattern to app-wide `smooth_scroll_policy.enabled_apps`,
+    /// Add an application pattern to `smooth_scroll_policy.enabled_apps`,
     /// removing any conflicting rule from `disabled_apps`.
     pub fn commit_add_smooth_scroll_enabled_app(&mut self, raw_pattern: &str) -> StateEvents {
         self.edit_app_smooth_scroll_policy("add smooth scroll enabled app", |policy| {
@@ -431,14 +369,14 @@ impl AppState {
         })
     }
 
-    /// Remove an application pattern from app-wide `smooth_scroll_policy.enabled_apps`.
+    /// Remove an application pattern from `smooth_scroll_policy.enabled_apps`.
     pub fn commit_remove_smooth_scroll_enabled_app(&mut self, raw_pattern: &str) -> StateEvents {
         self.edit_app_smooth_scroll_policy("remove smooth scroll enabled app", |policy| {
             apply_remove_enabled_app(policy, raw_pattern)
         })
     }
 
-    /// Add an application pattern to app-wide `smooth_scroll_policy.disabled_apps`,
+    /// Add an application pattern to `smooth_scroll_policy.disabled_apps`,
     /// removing any conflicting rule from `enabled_apps`.
     pub fn commit_add_smooth_scroll_disabled_app(&mut self, raw_pattern: &str) -> StateEvents {
         self.edit_app_smooth_scroll_policy("add smooth scroll disabled app", |policy| {
@@ -446,37 +384,11 @@ impl AppState {
         })
     }
 
-    /// Remove an application pattern from app-wide `smooth_scroll_policy.disabled_apps`.
+    /// Remove an application pattern from `smooth_scroll_policy.disabled_apps`.
     pub fn commit_remove_smooth_scroll_disabled_app(&mut self, raw_pattern: &str) -> StateEvents {
         self.edit_app_smooth_scroll_policy("remove smooth scroll disabled app", |policy| {
             apply_remove_disabled_app(policy, raw_pattern)
         })
-    }
-
-    fn edit_current_smooth_wheel_policy(
-        &mut self,
-        what: &str,
-        mutate: impl FnOnce(&mut SmoothWheelPolicy) -> bool,
-    ) -> StateEvents {
-        let events = self.for_current_device(StateEvent::DeviceConfigChanged);
-        let Some(key) = self
-            .current_record()
-            .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
-        else {
-            debug!("no persistent device key - {what} change ignored");
-            return events;
-        };
-        let mut policy = self.config.smooth_wheel_policy(&key).normalized();
-        if !mutate(&mut policy) {
-            return events;
-        }
-        let normalized = policy.normalized();
-        let stored = (!normalized.is_default()).then_some(normalized);
-        self.config
-            .edit(|config| config.set_smooth_wheel_policy(&key, stored));
-        self.persist_and_reload(what);
-        events
     }
 
     fn edit_app_smooth_scroll_policy(
@@ -495,6 +407,13 @@ impl AppState {
         let normalized = policy.normalized();
         self.config.edit(|config| {
             store_app_smooth_scroll_policy(&mut config.app_settings, normalized);
+            // Collapse any legacy per-device smooth_wheel_policy tables into a
+            // plain smooth_wheel boolean so one unified whitelist governs all mice.
+            for device in config.devices.values_mut() {
+                if let Some(legacy) = device.smooth_wheel_policy.take() {
+                    device.smooth_wheel = legacy.mode != SmoothWheelMode::Off;
+                }
+            }
         });
         self.persist_and_reload(what);
         StateEvent::SettingsChanged.into()
@@ -714,14 +633,16 @@ mod tests {
         use super::SmoothWheelMomentumPrompt;
 
         let mut state = state_with_links(&[("receiver:82839805:slot:1", true)]);
-        assert_eq!(state.current_smooth_wheel_policy().mode, SmoothWheelMode::Off);
+        assert_eq!(state.smooth_scroll_policy().mode, SmoothWheelMode::Off);
         assert!(!state.current_smooth_wheel());
 
-        // Entering Selective with empty lists seeds default desktop applications.
-        let _ = state.commit_current_smooth_wheel_mode(SmoothWheelMode::Selective);
-        let seeded = state.current_smooth_wheel_policy();
-        assert_eq!(seeded.mode, SmoothWheelMode::Selective);
+        // Turning Smooth wheel on for a mouse also activates the unified global
+        // whitelist with defaults when it was still Off.
+        let _ = state.commit_smooth_wheel(true);
         assert!(state.current_smooth_wheel());
+        let seeded = state.smooth_scroll_policy();
+        assert_eq!(seeded.mode, SmoothWheelMode::Selective);
+        assert!(state.app_settings().smooth_scroll);
         assert_eq!(
             seeded.enabled_apps,
             SmoothWheelPolicy::selective_with_defaults().enabled_apps
@@ -732,27 +653,27 @@ mod tests {
         );
 
         // Toggling default browsers off disables Chrome until explicitly added.
-        let _ = state.commit_current_smooth_wheel_builtin_browsers(false);
-        assert!(!state.current_smooth_wheel_policy().include_builtin_browsers);
+        let _ = state.commit_smooth_scroll_builtin_browsers(false);
+        assert!(!state.smooth_scroll_policy().include_builtin_browsers);
         assert_eq!(
             state
-                .current_smooth_wheel_policy()
+                .smooth_scroll_policy()
                 .evaluate(Some("chrome.exe"))
                 .verdict,
             SmoothVerdict::Standard120
         );
 
         // Adding a full Windows path normalizes to lowercase exe and moves across lists.
-        let _ = state.commit_add_current_smooth_wheel_enabled_app(r"C:\Apps\MyEditor.EXE");
+        let _ = state.commit_add_smooth_scroll_enabled_app(r"C:\Apps\MyEditor.EXE");
         assert!(
             state
-                .current_smooth_wheel_policy()
+                .smooth_scroll_policy()
                 .enabled_apps
                 .contains(&"myeditor.exe".to_string())
         );
 
-        let _ = state.commit_add_current_smooth_wheel_disabled_app("MyEditor.exe");
-        let after_exclude = state.current_smooth_wheel_policy();
+        let _ = state.commit_add_smooth_scroll_disabled_app("MyEditor.exe");
+        let after_exclude = state.smooth_scroll_policy();
         assert!(!after_exclude.enabled_apps.contains(&"myeditor.exe".to_string()));
         assert!(after_exclude.disabled_apps.contains(&"myeditor.exe".to_string()));
         assert_eq!(
@@ -760,28 +681,15 @@ mod tests {
             SmoothVerdict::Standard120
         );
 
-        let _ = state.commit_remove_current_smooth_wheel_disabled_app("myeditor.exe");
+        let _ = state.commit_remove_smooth_scroll_disabled_app("myeditor.exe");
         assert!(
             !state
-                .current_smooth_wheel_policy()
+                .smooth_scroll_policy()
                 .disabled_apps
                 .contains(&"myeditor.exe".to_string())
         );
 
-        // App-wide OS-hook smooth scrolling keeps the legacy boolean in step.
-        let _ = state.commit_smooth_scroll_mode(SmoothWheelMode::Selective);
-        assert!(state.app_settings().smooth_scroll);
-        assert_eq!(state.smooth_scroll_policy().mode, SmoothWheelMode::Selective);
-        let _ = state.commit_add_smooth_scroll_disabled_app("code.exe");
-        assert_eq!(
-            state.smooth_scroll_policy().evaluate(Some("Code.exe")).verdict,
-            SmoothVerdict::Standard120
-        );
-        let _ = state.commit_add_smooth_scroll_enabled_app("CODE.EXE");
-        assert_eq!(
-            state.smooth_scroll_policy().evaluate(Some("Code.exe")).verdict,
-            SmoothVerdict::SmoothHiDpi
-        );
+        // Turning Off clears the legacy smooth_scroll boolean as well.
         let _ = state.commit_smooth_scroll_mode(SmoothWheelMode::Off);
         assert!(!state.app_settings().smooth_scroll);
 

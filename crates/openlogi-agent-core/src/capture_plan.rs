@@ -448,7 +448,7 @@ pub fn plan_for_device(
             thumbwheel_sensitivity,
             invert_wheel: false,
             momentum: config.momentum_scrolling(config_key),
-            smooth_wheel_verdict: config.smooth_wheel_policy(config_key).allows_smooth(app),
+            smooth_wheel_verdict: config.effective_device_smooth_policy(config_key).allows_smooth(app),
             pointer: None,
             shift_bindings: shift_bindings_for(config, config_key),
         },

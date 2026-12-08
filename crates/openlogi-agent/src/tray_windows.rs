@@ -583,31 +583,23 @@ pub(crate) fn plan_foreground_smooth_toggle(
     };
     let mouse_keys = connected_mouse_keys(snapshot, config);
 
-    let active_mouse_policy = mouse_keys
+    // Evaluate against the unified global policy when configured; fall back to
+    // a legacy per-device policy only if no global policy exists yet.
+    let policy = if config.app_settings.smooth_scroll_policy.is_some()
+        || config.app_settings.smooth_scroll
+    {
+        config.app_settings.effective_smooth_scroll_policy()
+    } else if let Some(mouse_policy) = mouse_keys
         .iter()
         .find(|key| config.smooth_wheel(key))
         .map(|key| config.smooth_wheel_policy(key))
-        .or_else(|| {
-            mouse_keys
-                .iter()
-                .find(|key| {
-                    config
-                        .devices
-                        .get(key.as_str())
-                        .is_some_and(|d| d.smooth_wheel_policy.is_some())
-                })
-                .map(|key| config.smooth_wheel_policy(key))
-        });
-
-    let verdict = if let Some(policy) = active_mouse_policy {
-        policy.evaluate(Some(&app.id)).verdict
+    {
+        mouse_policy
     } else {
-        config
-            .app_settings
-            .effective_smooth_scroll_policy()
-            .evaluate(Some(&app.id))
-            .verdict
+        config.app_settings.effective_smooth_scroll_policy()
     };
+
+    let verdict = policy.evaluate(Some(&app.id)).verdict;
 
     let kind = match verdict {
         SmoothVerdict::SmoothHiDpi => SmoothToggleKind::Exclude,
@@ -635,36 +627,50 @@ pub(crate) fn apply_foreground_smooth_toggle_to_config(
 
     let mut changed = false;
 
-    for key in &toggle.mouse_keys {
-        let current = config.smooth_wheel_policy(key).normalized();
-        if toggle.kind == SmoothToggleKind::Exclude && current.mode == SmoothWheelMode::Off {
-            continue;
-        }
-        let mut updated = current.clone();
-        mutate_policy_for_toggle(&mut updated, &pattern, toggle.kind);
-        let normalized = updated.normalized();
-        if normalized != current {
-            let stored = (!normalized.is_default()).then_some(normalized);
-            config.set_smooth_wheel_policy(key, stored);
-            changed = true;
-        }
+    let app_current = if config.app_settings.smooth_scroll_policy.is_some()
+        || config.app_settings.smooth_scroll
+    {
+        config
+            .app_settings
+            .effective_smooth_scroll_policy()
+            .normalized()
+    } else {
+        toggle
+            .mouse_keys
+            .iter()
+            .find(|key| config.smooth_wheel(key))
+            .map_or_else(
+                || {
+                    config
+                        .app_settings
+                        .effective_smooth_scroll_policy()
+                        .normalized()
+                },
+                |key| config.smooth_wheel_policy(key).normalized(),
+            )
+    };
+
+    let mut updated = app_current.clone();
+    mutate_policy_for_toggle(&mut updated, &pattern, toggle.kind);
+    let normalized = updated.normalized();
+    if normalized != app_current
+        || config.app_settings.smooth_scroll_policy.as_ref() != Some(&normalized)
+    {
+        config.app_settings.smooth_scroll = normalized.mode != SmoothWheelMode::Off;
+        config.app_settings.smooth_scroll_policy =
+            (!normalized.is_default()).then_some(normalized);
+        changed = true;
     }
 
-    let app_current = config
-        .app_settings
-        .effective_smooth_scroll_policy()
-        .normalized();
-    let should_touch_app = toggle.mouse_keys.is_empty()
-        || app_current.mode != SmoothWheelMode::Off
-        || !changed;
-    if should_touch_app {
-        let mut updated = app_current.clone();
-        mutate_policy_for_toggle(&mut updated, &pattern, toggle.kind);
-        let normalized = updated.normalized();
-        if normalized != app_current {
-            config.app_settings.smooth_scroll = normalized.mode != SmoothWheelMode::Off;
-            config.app_settings.smooth_scroll_policy =
-                (!normalized.is_default()).then_some(normalized);
+    // Keep enabled mice on `smooth_wheel = true` without stale diverging
+    // per-device whitelists.
+    for key in &toggle.mouse_keys {
+        if config.smooth_wheel(key)
+            && let Some(device) = config.devices.get_mut(key)
+            && device.smooth_wheel_policy.is_some()
+        {
+            device.smooth_wheel = true;
+            device.smooth_wheel_policy = None;
             changed = true;
         }
     }
@@ -1601,7 +1607,7 @@ mod tests {
         assert_eq!(
             after_exclude
                 .config()
-                .smooth_wheel_policy("unit:4f4c4401")
+                .effective_device_smooth_policy("unit:4f4c4401")
                 .evaluate(Some(&vscode.id))
                 .verdict,
             SmoothVerdict::Standard120
@@ -1620,7 +1626,9 @@ mod tests {
         edit2.commit().expect("commit allow");
 
         let after_allow = ConfigEdit::load(&path).expect("reload after allow");
-        let policy = after_allow.config().smooth_wheel_policy("unit:4f4c4401");
+        let policy = after_allow
+            .config()
+            .effective_device_smooth_policy("unit:4f4c4401");
         assert_eq!(policy.mode, SmoothWheelMode::Selective);
         assert_eq!(
             policy.evaluate(Some(&vscode.id)).verdict,
