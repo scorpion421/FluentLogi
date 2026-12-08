@@ -10,6 +10,7 @@ FluentLogi is a lightweight, local-first Windows 11 companion for Logitech HID++
 ## Table of contents
 
 - [Executive summary](#executive-summary)
+  - [Key differences from OpenLogi](#key-differences-from-openlogi)
 - [Installation and quickstart](#installation-and-quickstart)
 - [Usage and commands](#usage-and-commands)
 - [Architecture](#architecture)
@@ -25,6 +26,21 @@ FluentLogi is a lightweight, local-first Windows 11 companion for Logitech HID++
 | CLI automation | Scriptable `fluentlogi` CLI with JSON envelopes for device diagnostics, DPI, SmartShift, backlight, and `api scroll-policy` inspection, updates, and rule evaluation. |
 | Local-first privacy | Zero cloud accounts, zero telemetry, native Windows `%APPDATA%\FluentLogi\config.toml` storage (self-contained in the executable directory for portable copies), open editable `locales\*.toml` catalogs, and plain-text TOML config. |
 | Full Logitech peripheral coverage | Supports Logi Bolt, Unifying, Lightspeed, native in-app Windows Bluetooth pairing and unpairing, and wired USB devices, per-app button and gesture remapping, Actions Ring, Easy-Switch, Flow, and UVC webcams. |
+
+### Key differences from OpenLogi
+
+FluentLogi builds on the Rust HID++ and GPUI foundation of [AprilNEA/OpenLogi](https://github.com/AprilNEA/OpenLogi), so core device protocol support, button remapping, Easy-Switch, Actions Ring, Flow, and UVC webcams remain shared. Where OpenLogi focuses on a cross-platform experience centered around macOS conventions, FluentLogi adapts the entire application specifically for everyday Windows 11 use:
+
+| Area | OpenLogi (upstream) | FluentLogi |
+| --- | --- | --- |
+| Platform focus and UI | Cross-platform desktop interface following macOS conventions (`~/.config/openlogi` paths and multi-step typography). | Native Windows 11 Fluent 2 shell with `DWM` Mica backdrop, automatic Windows accent and Light/Dark/High-Contrast sync, a unified `20 px` alignment grid, two-size (`14 px` / `12 px`) typography, consistent `32 px` / `24 px` control heights, and a live Logi Options+ conflict banner. |
+| Smooth scrolling | Global smooth-wheel switch using macOS-oriented easing without display VSync pacing or per-app exclusions. | Selective per-application smooth scrolling (`Off` / `Selective`) with a drag-and-drop crosshair window picker, display-refresh VSync pacing (`DwmFlush`), velocity-adaptive precision, and crisp discrete `120`-delta notches in games and unlisted desktop apps. |
+| Administrator apps (Windows UIPI) | Standard-user execution only; synthetic wheel events stop working over elevated Administrator windows due to Windows UIPI. | Automatic UIPI detection falls back seamlessly to native hardware scrolling over elevated windows, plus built-in Settings options to restart as Administrator, always launch FluentLogi elevated, or start the agent elevated at login. |
+| Bluetooth pairing and device removal | Pairs devices to Logi Bolt and Unifying USB receivers in-app; Bluetooth pairing relies on OS settings and unpairing is limited to receiver slots. | Native in-app Windows Bluetooth LE and Classic Bluetooth discovery and pairing (including passkey display) directly in **Add Device**, plus one-click **Remove device...** across cards, context menus, and settings to unpair USB receiver slots or Windows Bluetooth and clean up saved settings. |
+| Floating status popups (OSD) | Fixed bottom-center indicators with static position, timing, and opacity. | Fully configurable **Floating status popups** for Caps/Num/Scroll Lock, backlight, and low battery with 7 taskbar-aware screen positions, cursor or primary monitor targeting, adjustable opacity (`30%-100%`), edge distance, display duration, and a live preview button. |
+| System tray and CLI automation | Basic background agent tray presence without quick hardware toggles or scroll-policy CLI commands. | Full Windows notification-area quick menu (live battery state, DPI presets, SmartShift mode, and smooth-scroll mode switching) plus scriptable `fluentlogi api scroll-policy` JSON CLI commands. |
+| Storage, portable mode, and translations | Stores configuration under `~/.config/openlogi` and compiles translation strings into the binary. | Uses native `%APPDATA%\FluentLogi` for `.msi` installs, provides a 100% self-contained portable `.zip` mode (zero writes outside its folder), and ships all 24 `locales\*.toml` files openly on disk with live in-app **Reload**. |
+| Windows packaging and updates | Source-oriented and macOS Sparkle update pipeline. | Per-user Windows `.msi` installer and portable `.zip` packages with Ed25519 minisign-verified in-app updates from FluentLogi's signed GitHub feed. |
 
 ## Installation and quickstart
 
