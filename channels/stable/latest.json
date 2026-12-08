@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "app_id": "dev.fluentlogi.app",
+  "version": "0.4.1",
+  "tag": "v0.4.1",
+  "channel": "stable",
+  "published_at": "2026-12-08T17:45:22.0294504Z",
+  "release_url": "https://github.com/scorpion421/FluentLogi/releases/tag/v0.4.1",
+  "notes_url": "https://github.com/scorpion421/FluentLogi/releases/tag/v0.4.1",
+  "assets": [
+    {
+      "name": "FluentLogi-0.4.1-windows-x64-portable.zip",
+      "url": "https://github.com/scorpion421/FluentLogi/releases/download/v0.4.1/FluentLogi-0.4.1-windows-x64-portable.zip",
+      "signature": "untrusted comment: signature from rsign secret key\nRUST+LFbNn40SYPpluVo+7P7aB6gxNf2e1VKdWYJv/ggvvdOGFo821y1gquvTSckGNbptI63CxfDK76IhANoiXsx8+aM/BZCfg0=\ntrusted comment: timestamp:1796751919\tfile:FluentLogi-0.4.1-windows-x64-portable.zip\tversion:0.4.1\thashed\nxh+d/Ij5ug+UAXDQX870m40kCE5emvOdCOwle0/L1fJ1QmiJIvCneT5RYLiGedHPsKKh63NrHLio9akWDRL1Aw==\n",
+      "signature_url": "https://github.com/scorpion421/FluentLogi/releases/download/v0.4.1/FluentLogi-0.4.1-windows-x64-portable.zip.minisig",
+      "os": "windows",
+      "arch": "x86_64",
+      "format": "zip",
+      "content_type": "application/zip",
+      "size": 36375460,
+      "sha256": "68660a1b71ac5e4f8c6ff28f07e754c8d51fb2f42a733c69ed4c62275aed2e68",
+      "minimum_os_version": "10.0"
+    },
+    {
+      "name": "FluentLogi-0.4.1-windows-x64.msi",
+      "url": "https://github.com/scorpion421/FluentLogi/releases/download/v0.4.1/FluentLogi-0.4.1-windows-x64.msi",
+      "signature": "untrusted comment: signature from rsign secret key\nRUST+LFbNn40SdFB/mtS2ldNevjRR4Xv1XKE+n/Bl0qRV35zVI3un8Q1ltEZHsZLwXBxziQ4spgHpaZ6EFDGjfU1nINK+M8H1gI=\ntrusted comment: timestamp:1796751920\tfile:FluentLogi-0.4.1-windows-x64.msi\tversion:0.4.1\thashed\nAqV98mlmOle9Hre6xAv9gz6sjbHSA3c9CseTjMAoMTfi905vW68zlzAYhft7vl1zlr2K3BjSe7pnm1OqQ8SrAA==\n",
+      "signature_url": "https://github.com/scorpion421/FluentLogi/releases/download/v0.4.1/FluentLogi-0.4.1-windows-x64.msi.minisig",
+      "os": "windows",
+      "arch": "x86_64",
+      "format": "msi",
+      "content_type": "application/x-msi",
+      "size": 28147712,
+      "sha256": "40b388c3a15987ff2bce681af9695e9bb43372c432c0457d97e2644950eb5bc3",
+      "minimum_os_version": "10.0"
+    }
+  ]
+}
