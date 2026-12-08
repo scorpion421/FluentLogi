@@ -786,11 +786,30 @@ impl Config {
         if !self.smooth_wheel(device_key) {
             return SmoothWheelPolicy::default();
         }
-        if self.app_settings.smooth_scroll_policy.is_some() || self.app_settings.smooth_scroll {
+        let has_legacy_device_policy = self
+            .devices
+            .get(device_key)
+            .is_some_and(|device| device.smooth_wheel_policy.is_some());
+        if self.app_settings.smooth_scroll_policy.is_some()
+            || self.app_settings.smooth_scroll
+            || !has_legacy_device_policy
+        {
             self.app_settings.effective_smooth_scroll_policy()
         } else {
             self.smooth_wheel_policy(device_key)
         }
+    }
+
+    /// Toggle app-wide smooth scrolling between `Selective` and `Off`,
+    /// collapsing any legacy per-device policy tables while keeping device
+    /// `smooth_wheel` opt-in flags intact for zero-latency switching.
+    pub fn toggle_smooth_scroll(&mut self) -> SmoothWheelMode {
+        for device in self.devices.values_mut() {
+            if let Some(legacy) = device.smooth_wheel_policy.take() {
+                device.smooth_wheel = legacy.mode != SmoothWheelMode::Off;
+            }
+        }
+        self.app_settings.toggle_smooth_scroll_mode()
     }
 
     /// Set or clear `device_key`'s per-application smooth-wheel policy,
@@ -822,5 +841,70 @@ mod tests {
         config.unlink_host_switch_target("keyboard", "mouse-b");
         config.unlink_host_switch_target("keyboard", "missing");
         assert_eq!(config.host_switch_targets("keyboard"), ["mouse-a"]);
+    }
+
+    #[test]
+    fn toggle_smooth_scroll_preserves_rules_and_turns_off_hires_devices() {
+        use crate::binding::KeyCombo;
+        use crate::config::{AppSettings, SmoothWheelMode, SmoothWheelPolicy};
+
+        let mut config = Config::ephemeral();
+        config.set_smooth_wheel("mouse-a", true);
+        config
+            .app_settings
+            .store_smooth_scroll_policy(SmoothWheelPolicy {
+                mode: SmoothWheelMode::Selective,
+                include_builtin_browsers: false,
+                enabled_apps: vec!["vivaldi.exe".to_string()],
+                disabled_apps: vec!["game.exe".to_string()],
+            });
+
+        assert_eq!(
+            config.effective_device_smooth_policy("mouse-a").mode,
+            SmoothWheelMode::Selective
+        );
+
+        assert_eq!(config.toggle_smooth_scroll(), SmoothWheelMode::Off);
+        assert!(config.smooth_wheel("mouse-a"));
+        assert_eq!(
+            config.effective_device_smooth_policy("mouse-a").mode,
+            SmoothWheelMode::Off
+        );
+        let stored = config.app_settings.effective_smooth_scroll_policy();
+        assert!(!stored.include_builtin_browsers);
+        assert_eq!(stored.enabled_apps, vec!["vivaldi.exe"]);
+        assert_eq!(stored.disabled_apps, vec!["game.exe"]);
+
+        assert_eq!(config.toggle_smooth_scroll(), SmoothWheelMode::Selective);
+        assert_eq!(
+            config.effective_device_smooth_policy("mouse-a").mode,
+            SmoothWheelMode::Selective
+        );
+
+        // Even with empty lists (so default Off policy serializes as None),
+        // turning app-wide smooth scrolling off must turn off the device too.
+        config
+            .app_settings
+            .store_smooth_scroll_policy(SmoothWheelPolicy {
+                mode: SmoothWheelMode::Off,
+                include_builtin_browsers: true,
+                enabled_apps: Vec::new(),
+                disabled_apps: Vec::new(),
+            });
+        assert!(config.app_settings.smooth_scroll_policy.is_none());
+        assert_eq!(
+            config.effective_device_smooth_policy("mouse-a").mode,
+            SmoothWheelMode::Off
+        );
+
+        let hotkey: KeyCombo = "Ctrl+Alt+S".parse().expect("valid hotkey");
+        let settings = AppSettings {
+            smooth_scroll_hotkey: Some(hotkey.clone()),
+            ..AppSettings::default()
+        };
+        let toml_text = toml::to_string(&settings).expect("serialize");
+        assert!(toml_text.contains("smooth_scroll_hotkey = \"Ctrl+Alt+S\""));
+        let parsed: AppSettings = toml::from_str(&toml_text).expect("deserialize");
+        assert_eq!(parsed.smooth_scroll_hotkey, Some(hotkey));
     }
 }

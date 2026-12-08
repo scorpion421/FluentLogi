@@ -37,7 +37,7 @@ use openlogi_agent_core::watchers::foreground_app::ForegroundUpdate;
 use openlogi_agent_core::watchers::input_monitoring::InputMonitoring;
 use openlogi_agent_core::watchers::inventory::{InventoryEvent, InventoryRefresh};
 use openlogi_agent_core::watchers::light::LightEvent;
-use openlogi_core::config::Config;
+use openlogi_core::config::{AppSettings, Config, ConfigEdit, SmoothWheelMode};
 use openlogi_hook::Hook;
 use tokio::sync::Mutex;
 use tracing::{debug, info, warn};
@@ -254,8 +254,7 @@ impl Wanted {
             inputs,
             backlight_overlay,
             ring_haptics,
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
-                server: _,
+            server,
             demand,
         } = core;
         observable.set_virtual_keyboard(virtual_keyboard.status());
@@ -271,6 +270,7 @@ impl Wanted {
                 inputs,
                 backlight_overlay,
                 ring_haptics,
+                server,
                 signals,
                 shutdown_requests,
                 hidpp_watchers: WatcherFleet::Inactive,
@@ -299,6 +299,7 @@ struct Running {
     inputs: InputServices,
     backlight_overlay: BacklightOverlayManager,
     ring_haptics: server::RingHapticPlayer,
+    server: server::AgentServer,
     signals: ShutdownSignals,
     shutdown_requests: ShutdownRequests,
     hidpp_watchers: WatcherFleet,
@@ -382,6 +383,9 @@ impl Armed {
                             .await
                             .announce_settings_changed(&route);
                     }
+                    ActionRequest::ToggleSmoothScroll => {
+                        running.toggle_smooth_scroll().await;
+                    }
                 },
                 Ok(()) = ring.changed() => {
                     running.apply_held_pointer().await;
@@ -401,6 +405,56 @@ impl Armed {
 }
 
 impl Running {
+    /// Toggle global smooth scrolling between `Selective` and `Off`, persist
+    /// `config.toml`, reload live state, and flash the floating status popup.
+    async fn toggle_smooth_scroll(&self) {
+        let online_hires = self
+            .orchestrator
+            .lock()
+            .await
+            .online_hires_wheel_config_keys();
+        let edit_result = tokio::task::spawn_blocking(
+            move || -> Result<(SmoothWheelMode, AppSettings), String> {
+                let path = openlogi_core::paths::config_path().map_err(|e| e.to_string())?;
+                let mut edit = ConfigEdit::load(&path).map_err(|e| e.to_string())?;
+                let mode = edit.config_mut().toggle_smooth_scroll();
+                if mode == SmoothWheelMode::Selective {
+                    let any_device_smooth = edit
+                        .config()
+                        .devices
+                        .keys()
+                        .any(|key| edit.config().smooth_wheel(key));
+                    if !any_device_smooth {
+                        for key in online_hires {
+                            edit.config_mut().set_smooth_wheel(&key, true);
+                        }
+                    }
+                }
+                let settings = edit.config().app_settings.clone();
+                edit.commit().map_err(|e| e.to_string())?;
+                Ok((mode, settings))
+            },
+        )
+        .await;
+
+        match edit_result {
+            Ok(Ok((mode, settings))) => {
+                if let Err(error) = self.server.reload_from_disk().await {
+                    warn!(
+                        error = %error.message,
+                        "smooth-scrolling toggle saved, but agent reload failed"
+                    );
+                } else {
+                    let enabled = mode == SmoothWheelMode::Selective;
+                    info!(enabled, "toggled smooth scrolling via hotkey or action");
+                    self.observable.smooth_scroll().announce(enabled, &settings);
+                }
+            }
+            Ok(Err(error)) => warn!(%error, "smooth-scrolling toggle failed to save"),
+            Err(error) => warn!(%error, "smooth-scrolling toggle task panicked"),
+        }
+    }
+
     /// Retire a terminal hook worker and publish that input capture is no
     /// longer installed. The native callbacks have already been cleared, so
     /// the interval before this check remains pass-through rather than

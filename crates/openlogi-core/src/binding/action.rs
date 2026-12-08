@@ -264,6 +264,8 @@ pub enum Action {
     EasySwitchChannel2,
     /// Move the device to its third Easy-Switch channel.
     EasySwitchChannel3,
+    /// Toggle global smooth scrolling between `Selective` and `Off`.
+    ToggleSmoothScroll,
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -387,6 +389,7 @@ macro_rules! for_each_unit_action {
             ScrollDown "Scroll Down" "actions.scroll_down" Scroll ArrowDown,
             HorizontalScrollLeft "Scroll Left" "actions.scroll_left" Scroll ScrollLeft,
             HorizontalScrollRight "Scroll Right" "actions.scroll_right" Scroll ScrollRight,
+            ToggleSmoothScroll "Toggle Smooth Scrolling" "pointer.toggle_smooth_scrolling" Scroll Refresh,
         }
     };
 }

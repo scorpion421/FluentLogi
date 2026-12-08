@@ -556,6 +556,18 @@ impl Agent for TestAgent {
         _duration_ms: u16,
     ) {
     }
+
+    async fn observe_smooth_scroll(
+        self,
+        _: TarpcContext,
+        since: openlogi_ipc::Generation,
+    ) -> openlogi_ipc::SmoothScrollObservation {
+        openlogi_ipc::SmoothScrollObservation {
+            generation: since.max(1),
+            shown: None,
+            language: None,
+        }
+    }
 }
 
 /// The client end of an in-process agent, past the handshake `connect_as`

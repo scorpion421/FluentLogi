@@ -19,6 +19,8 @@
 mod activity_macos;
 mod autostart;
 mod binary_watch;
+#[cfg(target_os = "windows")]
+mod hotkey_windows;
 #[cfg(target_os = "macos")]
 mod input_monitoring;
 mod lifecycle;

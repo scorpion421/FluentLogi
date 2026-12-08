@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Context, CursorStyle, Entity, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, div, px,
+    App, AppContext as _, Context, CursorStyle, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
@@ -22,8 +22,10 @@ use gpui_kit::component::{
     v_flex,
 };
 use openlogi_core::app::{SmoothEvaluation, SmoothReason, SmoothVerdict, normalize_app_pattern};
+use openlogi_core::binding::KeyCombo;
 use openlogi_core::config::{SmoothWheelMode, SmoothWheelPolicy};
 
+use crate::features::binding_editor::{Recording, RecordsShortcut, ShortcutRecorder};
 use crate::features::profiles::{
     AppCatalogPicker, ProfileIconCache, app_pattern_picker_popover, profile_name,
 };
@@ -82,6 +84,13 @@ enum CrosshairState {
     },
 }
 
+/// Validation feedback for the global smooth-scrolling hotkey recorder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HotkeyRecordError {
+    Unsupported,
+    ShiftedSymbol,
+}
+
 /// Interactive Fluent 2 `SettingsCard`-styled editor for a [`SmoothWheelPolicy`].
 pub struct SmoothPolicyEditor {
     scope: SmoothPolicyScope,
@@ -93,6 +102,9 @@ pub struct SmoothPolicyEditor {
     crosshair: CrosshairState,
     picked_target: Option<PickedWindowTarget>,
     picker_task: Option<Task<()>>,
+    hotkey_focus: FocusHandle,
+    hotkey_recorder: Option<ShortcutRecorder>,
+    hotkey_error: Option<HotkeyRecordError>,
     #[expect(
         dead_code,
         reason = "held to repaint when enabled picker state changes"
@@ -175,10 +187,23 @@ impl SmoothPolicyEditor {
             crosshair: CrosshairState::Idle,
             picked_target: None,
             picker_task: None,
+            hotkey_focus: cx.focus_handle(),
+            hotkey_recorder: None,
+            hotkey_error: None,
             enabled_catalog_obs,
             disabled_catalog_obs,
             state_obs,
         }
+    }
+
+    fn toggle_hotkey_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hotkey_recorder.take().is_some() {
+            cx.notify();
+            return;
+        }
+        self.hotkey_error = None;
+        self.hotkey_recorder = Some(ShortcutRecorder::start(&self.hotkey_focus, window, cx));
+        cx.notify();
     }
 
     fn begin_crosshair_pick(&mut self, cx: &mut Context<Self>) {
@@ -268,6 +293,33 @@ impl SmoothPolicyEditor {
         }
         commit_add_pattern(self.scope, kind, &raw, cx);
         input.update(cx, |state, cx| state.set_value("", window, cx));
+    }
+}
+
+impl RecordsShortcut for SmoothPolicyEditor {
+    fn shortcut_recorded(
+        &mut self,
+        recording: Recording,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.hotkey_recorder = None;
+        match recording {
+            Recording::Chord(combo) => {
+                self.hotkey_error = None;
+                AppState::apply(cx, move |state| {
+                    state.commit_smooth_scroll_hotkey(Some(combo))
+                });
+            }
+            Recording::Cancelled => {}
+            Recording::Unsupported => {
+                self.hotkey_error = Some(HotkeyRecordError::Unsupported);
+            }
+            Recording::ShiftedSymbol => {
+                self.hotkey_error = Some(HotkeyRecordError::ShiftedSymbol);
+            }
+        }
+        cx.notify();
     }
 }
 
@@ -380,12 +432,24 @@ impl Render for SmoothPolicyEditor {
                 AppState::apply(cx, |state| state.commit_smooth_scroll_mode(mode));
             });
 
+        let hotkey = AppState::try_read(cx).and_then(|state| state.smooth_scroll_hotkey().cloned());
+        let hotkey_card = toggle_hotkey_card(
+            prefix,
+            hotkey.as_ref(),
+            &self.hotkey_focus,
+            self.hotkey_recorder.is_some(),
+            self.hotkey_error,
+            pal,
+            cx,
+        );
+
         if policy.mode != SmoothWheelMode::Selective {
             return v_flex()
                 .w_full()
                 .min_w_0()
                 .gap_3()
                 .child(mode_group)
+                .child(hotkey_card)
                 .into_any_element();
         }
 
@@ -451,12 +515,142 @@ impl Render for SmoothPolicyEditor {
             .min_w_0()
             .gap_3()
             .child(mode_group)
+            .child(hotkey_card)
             .child(switches_card)
             .child(live_target_card)
             .child(enabled_card)
             .child(disabled_card)
             .into_any_element()
     }
+}
+
+fn hotkey_status_column(
+    prefix: &'static str,
+    is_recording: bool,
+    error: Option<HotkeyRecordError>,
+    pal: Palette,
+) -> gpui::Div {
+    let mut left = v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_0p5()
+        .child(
+            div()
+                .text_subheading()
+                .text_color(pal.text_primary)
+                .child(tr!("pointer.smooth_toggle_hotkey")),
+        )
+        .child(
+            div()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("pointer.smooth_toggle_hotkey_description")),
+        );
+    if is_recording {
+        left = left.child(
+            div()
+                .debug_selector(move || format!("{prefix}-hotkey-recording"))
+                .text_caption()
+                .text_color(pal.accent)
+                .child(tr!("actions.press_the_shortcut_to_record")),
+        );
+    } else if let Some(err) = error {
+        left = left.child(
+            div()
+                .debug_selector(move || format!("{prefix}-hotkey-error"))
+                .text_caption()
+                .text_color(pal.text_danger)
+                .child(match err {
+                    HotkeyRecordError::Unsupported => {
+                        tr!("action_ring.custom_action_invalid_input")
+                    }
+                    HotkeyRecordError::ShiftedSymbol => {
+                        tr!("actions.shifted_symbol_unrecordable")
+                    }
+                }),
+        );
+    }
+    left
+}
+
+fn toggle_hotkey_card(
+    prefix: &'static str,
+    hotkey: Option<&KeyCombo>,
+    focus: &FocusHandle,
+    is_recording: bool,
+    error: Option<HotkeyRecordError>,
+    pal: Palette,
+    cx: &mut Context<SmoothPolicyEditor>,
+) -> impl IntoElement + use<> {
+    let chord_label = hotkey.map_or_else(
+        || tr!("pointer.smooth_toggle_hotkey_unset"),
+        |combo| SharedString::from(combo.rendered_label()),
+    );
+    let has_hotkey = hotkey.is_some();
+    let left = hotkey_status_column(prefix, is_recording, error, pal);
+
+    let badge = div()
+        .debug_selector(move || format!("{prefix}-hotkey-value"))
+        .h(px(32.))
+        .px_2p5()
+        .flex()
+        .items_center()
+        .rounded(pal.control_radius)
+        .border_1()
+        .selected_border(is_recording, pal)
+        .bg(pal.control)
+        .font_family(theme::mono_font_family())
+        .text_caption()
+        .text_color(if has_hotkey {
+            pal.text_primary
+        } else {
+            pal.text_muted
+        })
+        .child(chord_label);
+
+    let record_btn = div().track_focus(focus).child(
+        control_button(SharedString::from(format!("{prefix}-hotkey-record")))
+            .debug_selector(move || format!("{prefix}-hotkey-record"))
+            .selected(is_recording)
+            .label(if is_recording {
+                tr!("common.cancel")
+            } else {
+                tr!("actions.record_shortcut")
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.toggle_hotkey_recording(window, cx);
+            })),
+    );
+
+    let mut controls = h_flex()
+        .flex_none()
+        .items_center()
+        .gap_2()
+        .child(badge)
+        .child(record_btn);
+    if has_hotkey && !is_recording {
+        controls = controls.child(
+            control_button(SharedString::from(format!("{prefix}-hotkey-clear")))
+                .debug_selector(move || format!("{prefix}-hotkey-clear"))
+                .label(tr!("pointer.smooth_target_clear"))
+                .on_click(|_, _, cx| {
+                    AppState::apply(cx, |state| state.commit_smooth_scroll_hotkey(None));
+                }),
+        );
+    }
+
+    settings_subcard(
+        pal,
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .flex_wrap()
+            .child(left)
+            .child(controls),
+    )
 }
 
 fn settings_subcard(pal: Palette, body: impl IntoElement) -> gpui::Div {

@@ -98,6 +98,8 @@ pub enum ActionRequest {
         /// The mouse written.
         route: DeviceRoute,
     },
+    /// Toggle global smooth scrolling between `Selective` and `Off`.
+    ToggleSmoothScroll,
 }
 
 /// Application identity captured with a physical press and retained through
@@ -269,6 +271,7 @@ fn agent_request(action: &Action, device_key: Option<&str>) -> Option<ActionRequ
             device_key,
             turn: PageTurn::Next,
         }),
+        Action::ToggleSmoothScroll => Some(ActionRequest::ToggleSmoothScroll),
         _ => action
             .easy_switch_host()
             .map(|slot| ActionRequest::SwitchHost { device_key, slot }),

@@ -584,6 +584,10 @@ pub struct AppSettings {
     /// status popups (lock keys, backlight, and low-battery notices).
     #[serde(default, skip_serializing_if = "HudOverlaySettings::is_default")]
     pub hud_overlay: HudOverlaySettings,
+    /// Optional global keyboard shortcut that toggles smooth scrolling
+    /// between `Selective` and `Off` from any application.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth_scroll_hotkey: Option<crate::binding::KeyCombo>,
 }
 
 const SENSITIVITY_MIN: u8 = 1;
@@ -775,6 +779,38 @@ impl AppSettings {
             SmoothWheelPolicy::default()
         }
     }
+
+    /// Persist a normalized app-wide smooth-scrolling policy, keeping the
+    /// legacy `smooth_scroll` boolean synchronized and omitting default-only
+    /// tables.
+    pub fn store_smooth_scroll_policy(&mut self, normalized: SmoothWheelPolicy) {
+        self.smooth_scroll = normalized.mode != SmoothWheelMode::Off;
+        self.smooth_scroll_policy = if normalized.is_default() {
+            None
+        } else {
+            Some(normalized)
+        };
+    }
+
+    /// Toggle app-wide smooth scrolling between `Selective` and `Off` while
+    /// preserving all custom application rules. When entering `Selective` with
+    /// empty allow/exclude lists, seeds the default applications.
+    pub fn toggle_smooth_scroll_mode(&mut self) -> SmoothWheelMode {
+        let mut policy = self.effective_smooth_scroll_policy().normalized();
+        let next = match policy.mode {
+            SmoothWheelMode::Off => SmoothWheelMode::Selective,
+            SmoothWheelMode::Selective => SmoothWheelMode::Off,
+        };
+        if next == SmoothWheelMode::Selective
+            && policy.enabled_apps.is_empty()
+            && policy.disabled_apps.is_empty()
+        {
+            policy.enabled_apps = SmoothWheelPolicy::selective_with_defaults().enabled_apps;
+        }
+        policy.mode = next;
+        self.store_smooth_scroll_policy(policy.normalized());
+        next
+    }
 }
 
 impl Default for AppSettings {
@@ -808,6 +844,7 @@ impl Default for AppSettings {
             animate_desktop_switch: true,
             always_run_as_admin: false,
             hud_overlay: HudOverlaySettings::default(),
+            smooth_scroll_hotkey: None,
         }
     }
 }

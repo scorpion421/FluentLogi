@@ -473,6 +473,10 @@ smooth_target_elevated_note = "Läuft als Administrator - starte FluentLogi als 
 smooth_target_clear = "Zurücksetzen"
 smooth_wheel_global_hint = "Anwendungsregeln und die Zielfensterauswahl gelten für alle Mäuse gemeinsam unter Einstellungen -> Allgemein."
 open_smooth_scroll_settings = "Einstellungen öffnen"
+toggle_smooth_scrolling = "Weiches Scrollen umschalten"
+smooth_toggle_hotkey = "Tastenkürzel zum Umschalten"
+smooth_toggle_hotkey_description = "Globales Tastenkürzel, um weiches Scrollen jederzeit aus jeder Anwendung ein- oder auszuschalten (ideal für Web-Apps und Browserspiele)."
+smooth_toggle_hotkey_unset = "Nicht festgelegt"
 
 [actions]
 bind_control = "%{name} zuweisen"
@@ -1176,3 +1180,6 @@ actions_ring_window_title = "FluentLogi Aktionsring"
 backlight_window_title = "FluentLogi Hintergrundbeleuchtung"
 lock_keys_window_title = "FluentLogi Sperrtasten"
 notice_window_title = "FluentLogi Hinweis"
+smooth_scroll_window_title = "FluentLogi Weiches Scrollen"
+smooth_scroll_on = "Weiches Scrollen: Ein"
+smooth_scroll_off = "Weiches Scrollen: Aus"

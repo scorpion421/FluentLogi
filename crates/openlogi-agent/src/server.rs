@@ -34,7 +34,7 @@ use openlogi_ipc::{
     BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
     FlowPairingCommandError, Generation, Identity, LockKeyObservation, MonitorEvent,
     NoticeObservation, Observation, PROTOCOL_VERSION, PairingCommandError, PairingFailure,
-    PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
+    PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict, SmoothScrollObservation,
 };
 use succession::Compat;
 
@@ -127,6 +127,8 @@ impl AgentServer {
                 crate::tray::set_config(Arc::new(config.clone()));
                 #[cfg(target_os = "windows")]
                 crate::tray_windows::set_config(Arc::new(config.clone()));
+                #[cfg(target_os = "windows")]
+                crate::hotkey_windows::set_hotkey(config.app_settings.smooth_scroll_hotkey.clone());
                 match saved {
                     None => self.orchestrator.lock().await.reload_config(config),
                     Some(saved) => self
@@ -161,6 +163,11 @@ impl AgentServer {
                 })
             }
         }
+    }
+    /// Reload `config.toml` from disk for internal agent actions (such as
+    /// toggling smooth scrolling via global hotkey).
+    pub(crate) async fn reload_from_disk(&self) -> Result<(), ConfigReloadError> {
+        self.reload(None).await.map(|_| ())
     }
 }
 
@@ -611,6 +618,10 @@ impl Agent for AgentServer {
             language,
             std::time::Duration::from_millis(u64::from(clamped)),
         );
+    }
+
+    async fn observe_smooth_scroll(self, _: Context, since: Generation) -> SmoothScrollObservation {
+        self.observable.smooth_scroll().observe(since).await
     }
 }
 

@@ -475,6 +475,10 @@ smooth_target_elevated_note = "Runs as Administrator - restart FluentLogi as Adm
 smooth_target_clear = "Clear"
 smooth_wheel_global_hint = "Application rules and the target window picker are configured once for all mice in Settings -> General."
 open_smooth_scroll_settings = "Open settings"
+toggle_smooth_scrolling = "Toggle Smooth Scrolling"
+smooth_toggle_hotkey = "Toggle shortcut"
+smooth_toggle_hotkey_description = "Global keyboard shortcut to switch smooth scrolling on or off from any app (ideal for web apps and browser games)."
+smooth_toggle_hotkey_unset = "Not set"
 
 [actions]
 bind_control = "Αντιστοίχιση %{name}"
@@ -1178,3 +1182,6 @@ actions_ring_window_title = "FluentLogi Δακτύλιος ενεργειών"
 backlight_window_title = "FluentLogi Οπίσθιος φωτισμός"
 lock_keys_window_title = "FluentLogi Πλήκτρα κλειδώματος"
 notice_window_title = "FluentLogi Ειδοποίηση"
+smooth_scroll_window_title = "FluentLogi Smooth Scrolling"
+smooth_scroll_on = "Smooth scrolling: On"
+smooth_scroll_off = "Smooth scrolling: Off"

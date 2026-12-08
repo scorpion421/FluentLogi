@@ -106,7 +106,7 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         | Action::SetDpiPreset(_)
         | Action::TogglePrecisionMode
         | Action::DpiShift => "action-icons/gauge.svg",
-        Action::ToggleSmartShift => "action-icons/refresh-cw.svg",
+        Action::ToggleSmartShift | Action::ToggleSmoothScroll => "action-icons/refresh-cw.svg",
         Action::EasySwitchChannel1 => "action-icons/square-1.svg",
         Action::EasySwitchChannel2 => "action-icons/square-2.svg",
         Action::EasySwitchChannel3 => "action-icons/square-3.svg",

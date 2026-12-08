@@ -19,7 +19,7 @@ use openlogi_core::binding::ActionRingSlot;
 use openlogi_ipc::client::{self, ConnectError, Observer, Stamped};
 use openlogi_ipc::{
     ActionRingInvocation, AgentClient, BacklightObservation, ClientKind, LockKeyObservation,
-    NoticeObservation, RingObservation,
+    NoticeObservation, RingObservation, SmoothScrollObservation,
 };
 use succession::Standing;
 use tarpc::context;
@@ -64,6 +64,8 @@ pub(crate) struct Handle {
     /// The lock-key change the agent says should be showing, each time that
     /// changes. `None` is no indicator, which is also how one ends.
     pub(crate) lock_keys: mpsc::UnboundedReceiver<LockKeyObservation>,
+    /// The transient smooth-scrolling toggle indicator.
+    pub(crate) smooth_scrolls: mpsc::UnboundedReceiver<SmoothScrollObservation>,
     /// Where the view reports hover, activation, and cancellation.
     pub(crate) commands: mpsc::UnboundedSender<OverlayCommand>,
 }
@@ -75,6 +77,7 @@ pub(crate) fn spawn() -> Handle {
     let (backlight_tx, backlights) = mpsc::unbounded_channel();
     let (notice_tx, notices) = mpsc::unbounded_channel();
     let (lock_key_tx, lock_keys) = mpsc::unbounded_channel();
+    let (smooth_scroll_tx, smooth_scrolls) = mpsc::unbounded_channel();
     let (commands, mut command_rx) = mpsc::unbounded_channel();
     let started = openlogi_core::worker::spawn("openlogi-overlay-ipc", move |runtime| {
         runtime.block_on(async {
@@ -91,6 +94,9 @@ pub(crate) fn spawn() -> Handle {
                 observe(connect, LOCK_KEYS, |observed| lock_key_tx
                     .send(observed)
                     .is_ok()),
+                observe(connect, SMOOTH_SCROLL, |observed| smooth_scroll_tx
+                    .send(observed)
+                    .is_ok()),
                 send_commands(&mut command_rx)
             );
         });
@@ -103,6 +109,7 @@ pub(crate) fn spawn() -> Handle {
         backlights,
         notices,
         lock_keys,
+        smooth_scrolls,
         commands,
     }
 }
@@ -149,6 +156,13 @@ const LOCK_KEYS: Cell<LockKeyObservation> = Cell {
     lost: Some(no_lock_key),
 };
 
+/// The smooth-scrolling toggle indicator, which the agent hides when its time is up.
+const SMOOTH_SCROLL: Cell<SmoothScrollObservation> = Cell {
+    open: Observer::smooth_scroll,
+    what: "smooth-scroll",
+    lost: Some(no_smooth_scroll),
+};
+
 /// The observation that closes the indicator when the agent that was driving
 /// it is gone. The generation is meaningless to the window, which only reads
 /// `visible`.
@@ -175,6 +189,14 @@ const fn no_notices() -> NoticeObservation {
 /// gone. The window reads only `shown`.
 const fn no_lock_key() -> LockKeyObservation {
     LockKeyObservation {
+        generation: 0,
+        shown: None,
+        language: None,
+    }
+}
+
+const fn no_smooth_scroll() -> SmoothScrollObservation {
+    SmoothScrollObservation {
         generation: 0,
         shown: None,
         language: None,

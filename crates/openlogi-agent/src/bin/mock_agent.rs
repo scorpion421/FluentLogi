@@ -1605,6 +1605,18 @@ impl Agent for MockAgent {
     }
 
     async fn preview_hud_overlay(self, _: Context, _language: Option<String>, _duration_ms: u16) {}
+
+    async fn observe_smooth_scroll(
+        self,
+        _: Context,
+        since: Generation,
+    ) -> openlogi_ipc::SmoothScrollObservation {
+        openlogi_ipc::SmoothScrollObservation {
+            generation: since.max(1),
+            shown: None,
+            language: None,
+        }
+    }
 }
 
 #[cfg(test)]

@@ -33,12 +33,14 @@ use tokio::sync::watch;
 
 use crate::lock_keys::LockKeyIndicator;
 use crate::notices::NoticeBoard;
+use crate::smooth_scroll_overlay::SmoothScrollIndicator;
 
 /// The agent's observable state, and the notification that it changed.
 pub struct ObservableState {
     tx: watch::Sender<Observation>,
     notices: NoticeBoard,
     lock_keys: LockKeyIndicator,
+    smooth_scroll: SmoothScrollIndicator,
 }
 
 impl ObservableState {
@@ -88,6 +90,7 @@ impl ObservableState {
             tx,
             notices: NoticeBoard::default(),
             lock_keys: LockKeyIndicator::default(),
+            smooth_scroll: SmoothScrollIndicator::default(),
         }
     }
 
@@ -101,6 +104,12 @@ impl ObservableState {
     #[must_use]
     pub fn lock_keys(&self) -> &LockKeyIndicator {
         &self.lock_keys
+    }
+
+    /// The smooth-scrolling toggle indicator the overlay shows.
+    #[must_use]
+    pub fn smooth_scroll(&self) -> &SmoothScrollIndicator {
+        &self.smooth_scroll
     }
 
     /// Clone the whole current state.

@@ -119,6 +119,9 @@ pub const LOW_BATTERY_ICON: &str = "action-icons/battery-low.svg";
 /// The glyph on the overlay's lock-key indicator.
 pub const LOCK_KEY_ICON: &str = "action-icons/keyboard.svg";
 
+/// The glyph on the overlay's smooth-scrolling toggle indicator.
+pub const SMOOTH_SCROLL_ICON: &str = "action-icons/mouse.svg";
+
 /// The embedded SVG for an `action-icons/…` asset path — the same path
 /// `ActionRingIcon::asset_path` names — or `None` for any other path.
 #[must_use]
@@ -180,6 +183,15 @@ mod tests {
     fn the_lock_key_indicator_icon_is_embedded() {
         let loaded = ActionIcons.load(LOCK_KEY_ICON);
         assert!(matches!(loaded, Ok(Some(_))), "{LOCK_KEY_ICON} is missing");
+    }
+
+    #[test]
+    fn the_smooth_scroll_indicator_icon_is_embedded() {
+        let loaded = ActionIcons.load(SMOOTH_SCROLL_ICON);
+        assert!(
+            matches!(loaded, Ok(Some(_))),
+            "{SMOOTH_SCROLL_ICON} is missing"
+        );
     }
 
     #[test]

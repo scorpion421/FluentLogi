@@ -99,6 +99,19 @@ pub(crate) fn window_title() -> String {
     rust_i18n::t!("overlay.lock_keys_window_title").into_owned()
 }
 
+/// Close any open lock-key indicator window (e.g. when another transient
+/// indicator takes the shared HUD anchor).
+pub(crate) fn close_open(cx: &mut App) {
+    let open: Vec<WindowHandle<LockKeyView>> = cx
+        .windows()
+        .iter()
+        .filter_map(AnyWindowHandle::downcast::<LockKeyView>)
+        .collect();
+    for view in open {
+        let _ = view.update(cx, |_, window, _| window.remove_window());
+    }
+}
+
 /// Show `shown`, or close the indicator when it is `None`.
 ///
 /// A change while the window is open replaces its text in place, so presses
@@ -115,6 +128,7 @@ pub(crate) fn present(cx: &mut App, shown: Option<LockKeyChange>) {
         }
         return;
     };
+    crate::smooth_scroll::close_open(cx);
     let hud = crate::hud_config::current();
     let title = window_title();
     if open.is_empty() {

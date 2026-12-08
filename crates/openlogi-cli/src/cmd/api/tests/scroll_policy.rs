@@ -106,6 +106,21 @@ fn parser_supports_all_scroll_policy_subcommands_and_device_positions() {
             "unit:12345678",
         ],
         vec!["fluentlogi", "api", "scroll-policy", "remove", "code.exe"],
+        vec!["fluentlogi", "api", "scroll-policy", "toggle"],
+        vec![
+            "fluentlogi",
+            "api",
+            "scroll-policy",
+            "set-hotkey",
+            "Ctrl+Alt+S",
+        ],
+        vec![
+            "fluentlogi",
+            "api",
+            "scroll-policy",
+            "set-hotkey",
+            "--clear",
+        ],
         vec![
             "fluentlogi",
             "api",
@@ -534,4 +549,44 @@ async fn eval_reports_four_tier_precedence_and_wildcards_for_global_and_device_s
     ] {
         assert_scope_precedence(&path, device, scope).await;
     }
+}
+
+#[tokio::test]
+async fn toggle_and_set_hotkey_round_trip_and_preserve_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(CONFIG_FILE);
+
+    let set_hk = run_offline(
+        &path,
+        None,
+        ScrollPolicyCommand::SetHotkey {
+            hotkey: Some("Ctrl+Alt+S".to_string()),
+            clear: false,
+        },
+    )
+    .await;
+    assert_eq!(set_hk["ok"], true);
+    assert_eq!(set_hk["data"]["toggle_hotkey"], "Ctrl+Alt+S");
+
+    let on = run_offline(&path, None, ScrollPolicyCommand::Toggle).await;
+    assert_eq!(on["ok"], true);
+    assert_eq!(on["data"]["mode"], "selective");
+    assert_eq!(on["data"]["toggle_hotkey"], "Ctrl+Alt+S");
+
+    let off = run_offline(&path, None, ScrollPolicyCommand::Toggle).await;
+    assert_eq!(off["ok"], true);
+    assert_eq!(off["data"]["mode"], "off");
+    assert_eq!(off["data"]["toggle_hotkey"], "Ctrl+Alt+S");
+
+    let cleared = run_offline(
+        &path,
+        None,
+        ScrollPolicyCommand::SetHotkey {
+            hotkey: None,
+            clear: true,
+        },
+    )
+    .await;
+    assert_eq!(cleared["ok"], true);
+    assert_eq!(cleared["data"]["toggle_hotkey"], Value::Null);
 }

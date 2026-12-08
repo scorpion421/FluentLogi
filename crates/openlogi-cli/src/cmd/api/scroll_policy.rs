@@ -7,6 +7,7 @@ use clap::{Args, Subcommand, ValueEnum};
 use openlogi_core::app::{
     BUILTIN_SMOOTH_BROWSERS, SmoothReason, SmoothVerdict, normalize_app_pattern,
 };
+use openlogi_core::binding::KeyCombo;
 use openlogi_core::config::{
     AppSettings, Config, ConfigEdit, ConfigError, SmoothWheelMode, SmoothWheelPolicy,
 };
@@ -65,6 +66,18 @@ pub enum ScrollPolicyCommand {
     Eval {
         /// Executable name, full path, or application identifier to evaluate.
         target: String,
+    },
+    /// Toggle global smooth scrolling between `selective` and `off` while
+    /// preserving all application rules.
+    Toggle,
+    /// Set or clear the global keyboard shortcut that toggles smooth scrolling.
+    SetHotkey {
+        /// Keyboard chord (for example `Ctrl+Alt+S` or `Ctrl+Shift+F9`).
+        #[arg(required_unless_present = "clear", conflicts_with = "clear")]
+        hotkey: Option<String>,
+        /// Clear the configured global keyboard shortcut.
+        #[arg(long)]
+        clear: bool,
     },
 }
 
@@ -130,8 +143,7 @@ impl PolicyScope {
 }
 
 fn store_app_smooth_scroll_policy(settings: &mut AppSettings, normalized: SmoothWheelPolicy) {
-    settings.smooth_scroll = normalized.mode != SmoothWheelMode::Off;
-    settings.smooth_scroll_policy = (!normalized.is_default()).then_some(normalized);
+    settings.store_smooth_scroll_policy(normalized);
 }
 
 /// Execute a `scroll-policy` subcommand against `path`, optionally notifying
@@ -157,7 +169,9 @@ pub(super) async fn execute_with_snapshot(
         | ScrollPolicyCommand::Remove { pattern } => Some(require_pattern(pattern)?),
         ScrollPolicyCommand::Get
         | ScrollPolicyCommand::SetMode { .. }
-        | ScrollPolicyCommand::Eval { .. } => None,
+        | ScrollPolicyCommand::Eval { .. }
+        | ScrollPolicyCommand::Toggle
+        | ScrollPolicyCommand::SetHotkey { .. } => None,
     };
 
     let edit =
@@ -173,7 +187,12 @@ pub(super) async fn execute_with_snapshot(
     match &args.command {
         ScrollPolicyCommand::Get => {
             let policy = scope.read_policy(edit.config());
-            Ok(policy_json(&scope, &policy, None))
+            let hotkey = global_hotkey_label(&scope, edit.config());
+            Ok(policy_json(&scope, &policy, hotkey.as_deref(), None))
+        }
+        ScrollPolicyCommand::Toggle => handle_toggle(edit, &scope, client).await,
+        ScrollPolicyCommand::SetHotkey { hotkey, clear } => {
+            handle_set_hotkey(edit, &scope, hotkey.as_deref(), *clear, client).await
         }
         ScrollPolicyCommand::Eval { target } => {
             let policy = scope.read_policy(edit.config());
@@ -188,22 +207,7 @@ pub(super) async fn execute_with_snapshot(
         ScrollPolicyCommand::SetMode {
             mode,
             include_builtin_browsers,
-        } => {
-            let mut policy = scope.read_policy(edit.config());
-            let target_mode = SmoothWheelMode::from(*mode);
-            if target_mode == SmoothWheelMode::Selective
-                && policy.mode != SmoothWheelMode::Selective
-                && policy.enabled_apps.is_empty()
-                && policy.disabled_apps.is_empty()
-            {
-                policy.enabled_apps = SmoothWheelPolicy::selective_with_defaults().enabled_apps;
-            }
-            policy.mode = target_mode;
-            if let Some(include) = include_builtin_browsers {
-                policy.include_builtin_browsers = *include;
-            }
-            commit_and_reload(edit, &scope, policy, client).await
-        }
+        } => handle_set_mode(edit, &scope, *mode, *include_builtin_browsers, client).await,
         ScrollPolicyCommand::Allow { .. } => {
             let pattern = validated_pattern.unwrap_or_default();
             let mut policy = scope.read_policy(edit.config());
@@ -348,6 +352,121 @@ fn resolve_device_from_snapshot(
     })
 }
 
+async fn handle_set_mode(
+    edit: ConfigEdit,
+    scope: &PolicyScope,
+    mode: ScrollPolicyModeArg,
+    include_builtin_browsers: Option<bool>,
+    client: Option<&AgentClient>,
+) -> Result<Value, ApiError> {
+    let mut policy = scope.read_policy(edit.config());
+    let target_mode = SmoothWheelMode::from(mode);
+    if target_mode == SmoothWheelMode::Selective
+        && policy.mode != SmoothWheelMode::Selective
+        && policy.enabled_apps.is_empty()
+        && policy.disabled_apps.is_empty()
+    {
+        policy.enabled_apps = SmoothWheelPolicy::selective_with_defaults().enabled_apps;
+    }
+    policy.mode = target_mode;
+    if let Some(include) = include_builtin_browsers {
+        policy.include_builtin_browsers = include;
+    }
+    commit_and_reload(edit, scope, policy, client).await
+}
+
+async fn handle_toggle(
+    mut edit: ConfigEdit,
+    scope: &PolicyScope,
+    client: Option<&AgentClient>,
+) -> Result<Value, ApiError> {
+    if !matches!(scope, PolicyScope::Global) {
+        return Err(ApiError::new(
+            "invalid_scope",
+            "`toggle` applies only to the global smooth-scrolling policy (omit `--device`)",
+        ));
+    }
+    let _ = edit.config_mut().toggle_smooth_scroll();
+    let policy = scope.read_policy(edit.config());
+    let hotkey = global_hotkey_label(scope, edit.config());
+    edit.commit().map_err(|error| commit_error(&error))?;
+    let agent_reloaded = reload_agent_if_online(client).await?;
+    Ok(policy_json(
+        scope,
+        &policy,
+        hotkey.as_deref(),
+        Some(agent_reloaded),
+    ))
+}
+
+async fn handle_set_hotkey(
+    mut edit: ConfigEdit,
+    scope: &PolicyScope,
+    raw_hotkey: Option<&str>,
+    clear: bool,
+    client: Option<&AgentClient>,
+) -> Result<Value, ApiError> {
+    if !matches!(scope, PolicyScope::Global) {
+        return Err(ApiError::new(
+            "invalid_scope",
+            "`set-hotkey` applies only to the global smooth-scrolling policy (omit `--device`)",
+        ));
+    }
+    let parsed = if clear {
+        None
+    } else {
+        let raw = raw_hotkey.unwrap_or_default().trim();
+        let combo: KeyCombo = raw.parse().map_err(|error| {
+            ApiError::new("invalid_value", format!("invalid hotkey `{raw}`: {error}"))
+        })?;
+        Some(combo)
+    };
+    let rendered = parsed.as_ref().map(KeyCombo::rendered_label);
+    edit.config_mut().app_settings.smooth_scroll_hotkey = parsed;
+    edit.commit().map_err(|error| commit_error(&error))?;
+    let agent_reloaded = reload_agent_if_online(client).await?;
+    Ok(json!({
+        "scope": scope.label(),
+        "toggle_hotkey": rendered,
+        "agent_reloaded": agent_reloaded,
+    }))
+}
+
+fn global_hotkey_label(scope: &PolicyScope, config: &Config) -> Option<String> {
+    matches!(scope, PolicyScope::Global)
+        .then(|| {
+            config
+                .app_settings
+                .smooth_scroll_hotkey
+                .as_ref()
+                .map(KeyCombo::rendered_label)
+        })
+        .flatten()
+}
+
+async fn reload_agent_if_online(client: Option<&AgentClient>) -> Result<bool, ApiError> {
+    if let Some(client) = client {
+        match agent::call(client.reload_config(context::current())).await {
+            Ok(Ok(())) => Ok(true),
+            Ok(Err(error)) => Err(ApiError::new(
+                "config_reload_failed",
+                format!(
+                    "configuration was saved, but the agent rejected reload: {}",
+                    error.message
+                ),
+            )
+            .after_write("saved")),
+            Err(error) => Err(ApiError::new(
+                "config_reload_unknown",
+                format!("configuration was saved, but reload acknowledgement was lost: {error:?}"),
+            )
+            .after_write("saved")),
+        }
+    } else {
+        Ok(false)
+    }
+}
+
 async fn commit_and_reload(
     mut edit: ConfigEdit,
     scope: &PolicyScope,
@@ -356,36 +475,16 @@ async fn commit_and_reload(
 ) -> Result<Value, ApiError> {
     let normalized = policy.normalized();
     scope.write_policy(edit.config_mut(), &normalized);
+    let hotkey = global_hotkey_label(scope, edit.config());
     edit.commit().map_err(|error| commit_error(&error))?;
+    let agent_reloaded = reload_agent_if_online(client).await?;
 
-    let agent_reloaded = if let Some(client) = client {
-        match agent::call(client.reload_config(context::current())).await {
-            Ok(Ok(())) => true,
-            Ok(Err(error)) => {
-                return Err(ApiError::new(
-                    "config_reload_failed",
-                    format!(
-                        "configuration was saved, but the agent rejected reload: {}",
-                        error.message
-                    ),
-                )
-                .after_write("saved"));
-            }
-            Err(error) => {
-                return Err(ApiError::new(
-                    "config_reload_unknown",
-                    format!(
-                        "configuration was saved, but reload acknowledgement was lost: {error:?}"
-                    ),
-                )
-                .after_write("saved"));
-            }
-        }
-    } else {
-        false
-    };
-
-    Ok(policy_json(scope, &normalized, Some(agent_reloaded)))
+    Ok(policy_json(
+        scope,
+        &normalized,
+        hotkey.as_deref(),
+        Some(agent_reloaded),
+    ))
 }
 
 fn commit_error(error: &ConfigError) -> ApiError {
@@ -431,6 +530,7 @@ fn reason_json(reason: &SmoothReason) -> Value {
 fn policy_json(
     scope: &PolicyScope,
     policy: &SmoothWheelPolicy,
+    toggle_hotkey: Option<&str>,
     agent_reloaded: Option<bool>,
 ) -> Value {
     let mut data = json!({
@@ -441,6 +541,9 @@ fn policy_json(
         "enabled_apps": policy.enabled_apps,
         "disabled_apps": policy.disabled_apps,
     });
+    if let Some(hotkey) = toggle_hotkey {
+        data["toggle_hotkey"] = json!(hotkey);
+    }
     if let Some(reloaded) = agent_reloaded {
         data["agent_reloaded"] = json!(reloaded);
     }

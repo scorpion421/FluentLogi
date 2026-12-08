@@ -1,0 +1,302 @@
+//! Windows global keyboard hotkey listener for toggling smooth scrolling.
+//!
+//! Uses a dedicated lightweight Win32 `HWND_MESSAGE` thread and kernel-managed
+//! `RegisterHotKey(..., MOD_NOREPEAT, vk)` so there is zero idle CPU cost,
+//! zero `WH_KEYBOARD_LL` anti-cheat/typing overhead, and live hotkey updates
+//! whenever `config.toml` reloads.
+
+#![expect(unsafe_code, reason = "Win32 RegisterHotKey and message-only HWND FFI")]
+
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+use openlogi_agent_core::runtime::ActionRequest;
+use openlogi_core::binding::KeyCombo;
+use tokio::sync::mpsc;
+use tracing::{debug, info, warn};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey,
+    VkKeyScanW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG,
+    PostMessageW, RegisterClassW, TranslateMessage, WM_APP, WM_HOTKEY, WNDCLASSW,
+};
+
+const HOTKEY_ID: i32 = 1;
+const WM_SYNC_HOTKEY: u32 = WM_APP + 1;
+
+static HOTKEY_HWND: AtomicIsize = AtomicIsize::new(0);
+static DESIRED_HOTKEY: OnceLock<Mutex<Option<KeyCombo>>> = OnceLock::new();
+static TRIGGER_TX: OnceLock<mpsc::UnboundedSender<ActionRequest>> = OnceLock::new();
+
+/// Start the global smooth-scrolling hotkey watcher thread with `initial`.
+pub(crate) fn spawn(triggers: mpsc::UnboundedSender<ActionRequest>, initial: Option<KeyCombo>) {
+    let _ = TRIGGER_TX.set(triggers);
+    let desired = DESIRED_HOTKEY.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = desired.lock() {
+        *guard = initial;
+    }
+    let result = std::thread::Builder::new()
+        .name("openlogi-global-hotkey".into())
+        .spawn(run_hotkey_loop);
+    if let Err(error) = result {
+        warn!(%error, "could not start Windows global hotkey thread");
+    }
+}
+
+/// Update (or clear) the registered global smooth-scrolling hotkey live.
+pub(crate) fn set_hotkey(hotkey: Option<KeyCombo>) {
+    let desired = DESIRED_HOTKEY.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = desired.lock() {
+        *guard = hotkey;
+    }
+    let raw = HOTKEY_HWND.load(Ordering::Acquire);
+    if raw != 0 {
+        // SAFETY: `raw` is a valid HWND created on the global-hotkey thread
+        // and remains alive for the lifetime of the agent process.
+        unsafe {
+            let _ = PostMessageW(raw as HWND, WM_SYNC_HOTKEY, 0, 0);
+        }
+    }
+}
+
+fn run_hotkey_loop() {
+    let class_name: Vec<u16> = "FluentLogiGlobalHotkeyWindow\0".encode_utf16().collect();
+    // SAFETY: Retrieving the current module handle and registering a private
+    // window class with our `wnd_proc` is standard Win32 boilerplate.
+    let hwnd = unsafe {
+        let hinstance = GetModuleHandleW(null());
+        let wc = WNDCLASSW {
+            style: 0,
+            lpfnWndProc: Some(wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinstance,
+            hIcon: null_mut(),
+            hCursor: null_mut(),
+            hbrBackground: null_mut(),
+            lpszMenuName: null(),
+            lpszClassName: class_name.as_ptr(),
+        };
+        let _ = RegisterClassW(&raw const wc);
+        CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            class_name.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            null_mut(),
+            hinstance,
+            null(),
+        )
+    };
+    if hwnd.is_null() {
+        warn!("could not create Win32 message-only window for global hotkey");
+        return;
+    }
+    HOTKEY_HWND.store(hwnd as isize, Ordering::Release);
+    sync_registered_hotkey(hwnd);
+
+    let mut msg = MSG {
+        hwnd: null_mut(),
+        message: 0,
+        wParam: 0,
+        lParam: 0,
+        time: 0,
+        pt: windows_sys::Win32::Foundation::POINT { x: 0, y: 0 },
+    };
+    loop {
+        // SAFETY: `GetMessageW` blocks until a Win32 message arrives for this
+        // thread's message-only window; returns <= 0 on WM_QUIT or error.
+        let status = unsafe { GetMessageW(&raw mut msg, null_mut(), 0, 0) };
+        if status <= 0 {
+            break;
+        }
+        // SAFETY: Standard Win32 message pump for our own message-only window.
+        unsafe {
+            TranslateMessage(&raw const msg);
+            DispatchMessageW(&raw const msg);
+        }
+    }
+    // SAFETY: Unregister on thread exit; harmless if none is registered.
+    unsafe {
+        let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
+    }
+    HOTKEY_HWND.store(0, Ordering::Release);
+}
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_SYNC_HOTKEY => {
+            sync_registered_hotkey(hwnd);
+            0
+        }
+        WM_HOTKEY if wparam == HOTKEY_ID as usize => {
+            if let Some(tx) = TRIGGER_TX.get() {
+                debug!("global smooth-scrolling hotkey pressed");
+                let _ = tx.send(ActionRequest::ToggleSmoothScroll);
+            }
+            0
+        }
+        // SAFETY: Forward all unhandled messages to `DefWindowProcW`.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn sync_registered_hotkey(hwnd: HWND) {
+    // SAFETY: Always clear any prior registration before installing the new one.
+    unsafe {
+        let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
+    }
+    let combo = DESIRED_HOTKEY
+        .get()
+        .and_then(|mutex| mutex.lock().ok().and_then(|guard| guard.clone()));
+    let Some(combo) = combo else {
+        debug!("global smooth-scrolling hotkey cleared");
+        return;
+    };
+    let Some((modifiers, vk)) = combo_to_win32_hotkey(&combo) else {
+        warn!(hotkey = %combo.rendered_label(), "global smooth-scrolling hotkey cannot map to a Win32 virtual key");
+        return;
+    };
+    // SAFETY: `hwnd` belongs to the calling thread and `(modifiers, vk)` are
+    // validated Win32 hotkey constants.
+    let ok = unsafe { RegisterHotKey(hwnd, HOTKEY_ID, modifiers, vk) };
+    if ok != 0 {
+        info!(hotkey = %combo.rendered_label(), vk, "registered global smooth-scrolling hotkey");
+    } else {
+        warn!(
+            hotkey = %combo.rendered_label(),
+            vk,
+            "Windows refused RegisterHotKey (shortcut may already be claimed by another application)"
+        );
+    }
+}
+
+/// Translate a platform-neutral [`KeyCombo`] into Win32 `RegisterHotKey`
+/// `(fsModifiers, vk)` arguments.
+pub(crate) fn combo_to_win32_hotkey(combo: &KeyCombo) -> Option<(u32, u32)> {
+    let mut mods = MOD_NOREPEAT;
+    if combo.has_control() || combo.has_command() {
+        mods |= MOD_CONTROL;
+    }
+    if combo.has_option() {
+        mods |= MOD_ALT;
+    }
+    if combo.has_shift() {
+        mods |= MOD_SHIFT;
+    }
+    if combo.has_super() {
+        mods |= MOD_WIN;
+    }
+    let vk = combo_key_to_vk(combo)?;
+    Some((mods, u32::from(vk)))
+}
+
+fn combo_key_to_vk(combo: &KeyCombo) -> Option<u16> {
+    if let Some(ch) = combo.key().ascii_char()
+        && let Some(vk) = layout_vk_for_ascii(ch)
+    {
+        return Some(vk);
+    }
+    hid_usage_to_win32_vk(combo.key().code())
+}
+
+fn layout_vk_for_ascii(ch: char) -> Option<u16> {
+    if !ch.is_ascii() {
+        return None;
+    }
+    // SAFETY: `VkKeyScanW` is a pure read-only lookup against the active
+    // thread's keyboard layout.
+    let packed = unsafe { VkKeyScanW(ch as u16) };
+    if packed == -1 {
+        return None;
+    }
+    let bits = packed.cast_unsigned();
+    let vk = bits & 0x00ff;
+    let shift_state = (bits >> 8) & 0x00ff;
+    // Accept unmodified layout keys (or Shift-only for punctuation fallback
+    // avoided when Ctrl/Alt are needed on the layout itself).
+    if shift_state == 0 && vk != 0 {
+        Some(vk)
+    } else {
+        None
+    }
+}
+
+const fn hid_usage_to_win32_vk(usage: u8) -> Option<u16> {
+    match usage {
+        0x04..=0x1d => Some((b'A' + usage - 0x04) as u16),
+        0x1e..=0x26 => Some((b'1' + usage - 0x1e) as u16),
+        0x27 => Some(b'0' as u16),
+        0x3a..=0x45 => Some(0x70 + (usage - 0x3a) as u16),
+        0x68..=0x6f => Some(0x7c + (usage - 0x68) as u16),
+        0x28 | 0x58 => Some(0x0d),
+        0x29 => Some(0x1b),
+        0x2a => Some(0x08),
+        0x2b => Some(0x09),
+        0x2c => Some(0x20),
+        0x2d => Some(0xbd),
+        0x2e => Some(0xbb),
+        0x2f => Some(0xdb),
+        0x30 => Some(0xdd),
+        0x31 => Some(0xdc),
+        0x33 => Some(0xba),
+        0x34 => Some(0xde),
+        0x35 => Some(0xc0),
+        0x36 => Some(0xbc),
+        0x37 => Some(0xbe),
+        0x38 => Some(0xbf),
+        0x46 => Some(0x2c),
+        0x49 => Some(0x2d),
+        0x4a => Some(0x24),
+        0x4b => Some(0x21),
+        0x4c => Some(0x2e),
+        0x4d => Some(0x23),
+        0x4e => Some(0x22),
+        0x4f => Some(0x27),
+        0x50 => Some(0x25),
+        0x51 => Some(0x28),
+        0x52 => Some(0x26),
+        0x54 => Some(0x6f),
+        0x55 => Some(0x6a),
+        0x56 => Some(0x6d),
+        0x57 => Some(0x6b),
+        0x59..=0x61 => Some(0x61 + (usage - 0x59) as u16),
+        0x62 => Some(0x60),
+        0x63 => Some(0x6e),
+        0x67 => Some(0x92),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_ctrl_alt_s_and_function_keys() {
+        let chord: KeyCombo = "Ctrl+Alt+S".parse().expect("valid chord");
+        let (mods, vk) = combo_to_win32_hotkey(&chord).expect("maps to Win32 hotkey");
+        assert_eq!(mods, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT);
+        assert_eq!(vk, u32::from(b'S'));
+
+        let f9: KeyCombo = "Ctrl+Shift+F9".parse().expect("valid chord");
+        let (mods, vk) = combo_to_win32_hotkey(&f9).expect("maps to Win32 hotkey");
+        assert_eq!(mods, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT);
+        assert_eq!(vk, 0x78);
+    }
+}

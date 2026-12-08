@@ -198,7 +198,10 @@ pub use succession::Identity;
 ///      floating status popup preview with the current locale and duration.
 /// v48: `ReceiverSelector::Bluetooth` and `PairingFailure::BluetoothUnavailable`
 ///      appended for native Bluetooth pairing and device removal.
-pub const PROTOCOL_VERSION: u32 = 48;
+/// v49: `Action::ToggleSmoothScroll`, `SmoothScrollObservation`, and
+///      `Agent::observe_smooth_scroll` appended for global smooth-scrolling
+///      hotkey toggling and floating OSD feedback.
+pub const PROTOCOL_VERSION: u32 = 49;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -889,6 +892,19 @@ pub struct LockKeyObservation {
     pub language: Option<String>,
 }
 
+/// One observation from [`Agent::observe_smooth_scroll`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmoothScrollObservation {
+    /// Monotonic counter incremented on each state transition.
+    pub generation: Generation,
+    /// `Some(true)` when showing "Smooth scrolling: On", `Some(false)` for
+    /// "Smooth scrolling: Off", and `None` when hidden.
+    pub shown: Option<bool>,
+    /// Configured UI locale, or `None` to follow the overlay host's system
+    /// locale.
+    pub language: Option<String>,
+}
+
 /// A lock key that a keyboard reported turning on or off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LockKeyChange {
@@ -1273,4 +1289,6 @@ pub trait Agent {
     /// Trigger a live preview of the floating status popup using the current
     /// UI locale and display duration.
     async fn preview_hud_overlay(language: Option<String>, duration_ms: u16);
+    /// Long-poll the transient smooth-scrolling toggle indicator.
+    async fn observe_smooth_scroll(since: Generation) -> SmoothScrollObservation;
 }

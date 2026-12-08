@@ -34,7 +34,8 @@ use tarpc::context::{self, Context};
 
 use crate::{
     AgentClient, BacklightObservation, ClientKind, Generation, LockKeyObservation,
-    NoticeObservation, OBSERVE_HOLD, Observation, PROTOCOL_VERSION, RingObservation, transport,
+    NoticeObservation, OBSERVE_HOLD, Observation, PROTOCOL_VERSION, RingObservation,
+    SmoothScrollObservation, transport,
 };
 
 /// Why a client could not be established.
@@ -233,6 +234,12 @@ impl Stamped for LockKeyObservation {
     }
 }
 
+impl Stamped for SmoothScrollObservation {
+    fn generation(&self) -> Generation {
+        self.generation
+    }
+}
+
 /// One connection's view of the agent's generation counter.
 ///
 /// Starts at 0 — "I have seen nothing" — so the first answer is the agent's
@@ -357,6 +364,17 @@ impl Observer<LockKeyObservation> {
         Self::new(client, |client, since| {
             let client = client.clone();
             Box::pin(async move { client.observe_lock_keys(observe_context(), since).await })
+        })
+    }
+}
+
+impl Observer<SmoothScrollObservation> {
+    /// Observe the transient smooth-scrolling toggle indicator over `client`.
+    #[must_use]
+    pub fn smooth_scroll(client: AgentClient) -> Self {
+        Self::new(client, |client, since| {
+            let client = client.clone();
+            Box::pin(async move { client.observe_smooth_scroll(observe_context(), since).await })
         })
     }
 }

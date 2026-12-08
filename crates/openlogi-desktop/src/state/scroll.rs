@@ -326,6 +326,27 @@ impl AppState {
         self.config.app_settings.effective_smooth_scroll_policy()
     }
 
+    /// Configured global keyboard shortcut for toggling smooth scrolling, if set.
+    #[must_use]
+    pub fn smooth_scroll_hotkey(&self) -> Option<&openlogi_core::binding::KeyCombo> {
+        self.config.app_settings.smooth_scroll_hotkey.as_ref()
+    }
+
+    /// Save (or clear) the global smooth-scrolling toggle keyboard shortcut.
+    pub fn commit_smooth_scroll_hotkey(
+        &mut self,
+        hotkey: Option<openlogi_core::binding::KeyCombo>,
+    ) -> StateEvents {
+        if self.config.app_settings.smooth_scroll_hotkey == hotkey {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config.edit(|config| {
+            config.app_settings.smooth_scroll_hotkey = hotkey;
+        });
+        self.persist_and_reload("smooth scroll hotkey");
+        StateEvent::SettingsChanged.into()
+    }
+
     /// The live foreground application evaluated for smooth-scrolling previews:
     /// the current foreground app when it is not FluentLogi itself, otherwise
     /// the most recent external application.
@@ -417,12 +438,7 @@ impl AppState {
 }
 
 fn store_app_smooth_scroll_policy(settings: &mut AppSettings, normalized: SmoothWheelPolicy) {
-    settings.smooth_scroll = normalized.mode != SmoothWheelMode::Off;
-    settings.smooth_scroll_policy = if normalized.is_default() {
-        None
-    } else {
-        Some(normalized)
-    };
+    settings.store_smooth_scroll_policy(normalized);
 }
 
 fn apply_mode_transition(policy: &mut SmoothWheelPolicy, mode: SmoothWheelMode) -> bool {

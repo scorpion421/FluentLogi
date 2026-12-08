@@ -25,6 +25,7 @@ mod notice;
 mod platform;
 mod ring;
 mod session;
+mod smooth_scroll;
 #[cfg(target_os = "macos")]
 mod warm_up;
 mod windowing;
@@ -62,6 +63,7 @@ fn main() -> Result<()> {
         mut backlights,
         mut notices,
         mut lock_keys,
+        mut smooth_scrolls,
         commands,
     } = ipc::spawn();
 
@@ -121,6 +123,19 @@ fn main() -> Result<()> {
                     continue;
                 }
                 cx.update(|cx| lock_key::present(cx, observed.shown));
+            }
+        })
+        .detach();
+        cx.spawn(async move |cx| {
+            while let Some(observed) = smooth_scrolls.recv().await {
+                openlogi_core::locale::activate(observed.language.as_deref());
+                if observed.shown.is_some()
+                    && let Err(error) = cx.update(windowing::connect).await
+                {
+                    warn!(%error, "could not connect to the display for a smooth-scrolling indicator");
+                    continue;
+                }
+                cx.update(|cx| smooth_scroll::present(cx, observed.shown));
             }
         })
         .detach();

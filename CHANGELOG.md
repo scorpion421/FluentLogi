@@ -5,6 +5,21 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-08
+
+Restored the classic Logitech "Toggle Smooth Scrolling" keybind with both a system-wide Windows keyboard shortcut and a bindable mouse, keyboard, and Actions Ring action, backed by an instant Fluent 2 floating status popup.
+
+### Added
+
+- **Global "Toggle Smooth Scrolling" keyboard shortcut (`Settings -> General -> Smooth scrolling`)**: Record any system-wide Windows keyboard shortcut (such as `Ctrl+Alt+S` or `Ctrl+Shift+F9`) directly in Settings to switch smooth scrolling on or off from any application without losing your saved allow/exclude application lists. Ideal for browser-based web apps, remote-desktop tabs, and web games running inside an otherwise whitelisted browser.
+- **Bindable "Toggle Smooth Scrolling" action across all inputs**: Added **Toggle Smooth Scrolling** under the **Scroll** category for mouse buttons, gestures, long-press bindings, keyboard function keys, and Actions Ring slots.
+- **Transient floating status popup on smooth-scrolling toggle**: Toggling smooth scrolling via the global shortcut or a bound device action briefly displays a Fluent 2 status popup (**Smooth scrolling: On** / **Smooth scrolling: Off**) honoring your configured screen position, monitor target, opacity, margin, and duration.
+- **CLI toggle and shortcut commands**: Added `fluentlogi api scroll-policy toggle` and `fluentlogi api scroll-policy set-hotkey <CHORD> | --clear` for scripted automation.
+
+### Fixed
+
+- **Hi-Res mice staying smoothed when app-wide smooth scrolling is toggled off with empty lists**: Fixed an edge case where switching global smooth scrolling to `Off` after clearing custom application lists could still leave high-resolution Logitech mice in selective mode instead of immediately switching to discrete `120`-delta wheel notches.
+
 ## [0.4.1] - 2026-12-08
 
 Completed open-source license and upstream attribution compliance across source files, installers, and the in-app About page, enabled cryptographic minisign-verified in-app Windows updates via GitHub, and configured GitHub Actions CI for FluentLogi.

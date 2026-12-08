@@ -63,7 +63,7 @@ use openlogi_ipc::{
     LockKeyObservation, MonitorEvent, Notice, NoticeKind, NoticeObservation, Observation,
     ObservedLight, PROTOCOL_VERSION, PairingCommandError, PairingFailure, PairingPhase,
     PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict, SecureInput,
-    VirtualKeyboardStatus,
+    SmoothScrollObservation, VirtualKeyboardStatus,
 };
 use succession::{Compat, Run};
 
@@ -119,7 +119,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 48);
+    assert_eq!(PROTOCOL_VERSION, 49);
 }
 
 #[test]
@@ -518,6 +518,16 @@ fn easy_switch_channel_actions() {
     assert_wire(&Action::EasySwitchChannel1, "3e");
     assert_wire(&Action::EasySwitchChannel2, "3f");
     assert_wire(&Action::EasySwitchChannel3, "40");
+    assert_wire(&Action::ToggleSmoothScroll, "41");
+    assert_wire(
+        &SmoothScrollObservation {
+            generation: 3,
+            shown: Some(true),
+            language: Some("de".to_string()),
+        },
+        "03010101026465",
+    );
+    assert_wire(&AgentRequest::ObserveSmoothScroll { since: 3 }, "3b03");
 }
 
 /// The Easy-Switch channel icons are unit variants appended after `Ban`, so

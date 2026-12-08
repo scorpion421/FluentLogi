@@ -38,8 +38,8 @@ pub(crate) struct Core {
     pub(crate) inputs: InputServices,
     pub(crate) backlight_overlay: BacklightOverlayManager,
     pub(crate) ring_haptics: server::RingHapticPlayer,
-    /// The IPC server, whose device settings the tray items change too.
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    /// The IPC server, whose device settings and config reloads the tray and
+    /// global hotkey actions drive too.
     pub(crate) server: AgentServer,
     /// Client declarations forwarded by the IPC server - the dormancy gate's
     /// demand channel. It buffers, so a declaration that lands before the
@@ -58,12 +58,17 @@ pub(crate) async fn bootstrap(config: Config) -> Option<Core> {
     let observable = Arc::new(ObservableState::new(env!("CARGO_PKG_VERSION").to_string()));
     #[cfg(target_os = "macos")]
     seed_permission_facts(&observable);
+    let initial_hotkey = config.app_settings.smooth_scroll_hotkey.clone();
     let orchestrator = Arc::new(Mutex::new(Orchestrator::new(
         config,
         Arc::clone(&observable),
     )));
     let shared = orchestrator.lock().await.shared();
     let inputs = InputServices::start(&shared)?;
+    #[cfg(target_os = "windows")]
+    crate::hotkey_windows::spawn(inputs.trigger_tx.clone(), initial_hotkey);
+    #[cfg(not(target_os = "windows"))]
+    let _ = initial_hotkey;
     let backlight_overlay = BacklightOverlayManager::default();
 
     // Shared between the hook callback (which mirrors events into it) and
@@ -94,7 +99,6 @@ pub(crate) async fn bootstrap(config: Config) -> Option<Core> {
         inputs,
         backlight_overlay,
         ring_haptics: server.ring_haptics.clone(),
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
         server,
         demand,
     })
@@ -130,6 +134,7 @@ fn spawn_ipc_server(
 /// until an action is dispatched, so [`bootstrap`] may start them.
 pub(crate) struct InputServices {
     pub(crate) ring: Arc<ActionRingManager>,
+    pub(crate) trigger_tx: tokio::sync::mpsc::UnboundedSender<ActionRequest>,
     pub(crate) triggers: tokio::sync::mpsc::UnboundedReceiver<ActionRequest>,
     pub(crate) dispatcher: ActionDispatcher,
     action_runtime: ActionRuntime,
@@ -141,6 +146,7 @@ impl InputServices {
     fn start(shared: &SharedHandles) -> Option<Self> {
         let ring = Arc::new(ActionRingManager::default());
         let (sender, triggers) = tokio::sync::mpsc::unbounded_channel();
+        let trigger_tx = sender.clone();
         let action_runtime = match ActionRuntime::new(
             shared.dpi_cycle.clone(),
             shared.pointer_speeds(),
@@ -164,6 +170,7 @@ impl InputServices {
         let scroll_input = scroll_runtime.input();
         Some(Self {
             ring,
+            trigger_tx,
             triggers,
             dispatcher,
             action_runtime,

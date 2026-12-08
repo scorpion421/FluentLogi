@@ -1011,6 +1011,22 @@ impl Orchestrator {
         self.shared.clone()
     }
 
+    /// Config keys of currently online HID++ devices that report `0x2121
+    /// HiResWheel` support (deduplicated in inventory order).
+    #[must_use]
+    pub fn online_hires_wheel_config_keys(&self) -> Vec<String> {
+        let mut keys = Vec::new();
+        for device in &self.devices {
+            if device.online
+                && device.capabilities.is_some_and(|caps| caps.hires_wheel)
+                && !keys.iter().any(|existing| existing == &device.config_key)
+            {
+                keys.push(device.config_key.clone());
+            }
+        }
+        keys
+    }
+
     /// The selected inventory entry. A device seen on two links has an entry
     /// per link under one key; this is the one [`pick_current`] chose.
     fn current_device(&self) -> Option<&AgentDevice> {
