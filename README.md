@@ -1,7 +1,7 @@
 # FluentLogi
 
-![Version](https://img.shields.io/badge/version-0.2.1-0078D4?style=flat)
-![Tests](https://img.shields.io/badge/tests-4%2C806%20passing-107C10?style=flat)
+![Version](https://img.shields.io/badge/version-0.3.0-0078D4?style=flat)
+![Tests](https://img.shields.io/badge/tests-4%2C816%20passing-107C10?style=flat)
 ![Stack](https://img.shields.io/badge/stack-Rust%201.99%20%2B%20GPUI%20%2B%20Fluent%202-B7410E?style=flat)
 ![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-5C2D91?style=flat)
 
@@ -24,7 +24,7 @@ FluentLogi is a lightweight, local-first Windows 11 companion for Logitech HID++
 | Windows tray quick controls | Native system tray icon and menu exposing device battery state, DPI presets, SmartShift mode, smooth-scroll mode toggles, and window launch without opening the main window. |
 | CLI automation | Scriptable `fluentlogi` CLI with JSON envelopes for device diagnostics, DPI, SmartShift, backlight, and `api scroll-policy` inspection, updates, and rule evaluation. |
 | Local-first privacy | Zero cloud accounts, zero telemetry, native Windows `%APPDATA%\FluentLogi\config.toml` storage (self-contained in the executable directory for portable copies), open editable `locales\*.toml` catalogs, and plain-text TOML config. |
-| Full Logitech peripheral coverage | Supports Logi Bolt, Unifying, Lightspeed, Bluetooth, and wired USB devices, per-app button and gesture remapping, Actions Ring, Easy-Switch, Flow, and UVC webcams. |
+| Full Logitech peripheral coverage | Supports Logi Bolt, Unifying, Lightspeed, native in-app Windows Bluetooth pairing and unpairing, and wired USB devices, per-app button and gesture remapping, Actions Ring, Easy-Switch, Flow, and UVC webcams. |
 
 ## Installation and quickstart
 
@@ -35,8 +35,8 @@ FluentLogi is a lightweight, local-first Windows 11 companion for Logitech HID++
 
 Release packages are staged under `dist/` with matching checksums in `dist/SHA256SUMS.txt`:
 
-- **Windows installer (`.msi`)**: Run `dist/FluentLogi-0.2.1-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). Settings and data live in `%APPDATA%\FluentLogi`, editable translation catalogs live in `locales\`, and `bin\fluentlogi.exe` is added to your user `PATH`.
-- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-0.2.1-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker keeps `config.toml`, `locales\`, `data\`, and `state\` completely self-contained inside the executable directory, and `bin/fluentlogi.exe` provides the CLI.
+- **Windows installer (`.msi`)**: Run `dist/FluentLogi-0.3.0-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). Settings and data live in `%APPDATA%\FluentLogi`, editable translation catalogs live in `locales\`, and `bin\fluentlogi.exe` is added to your user `PATH`.
+- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-0.3.0-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker keeps `config.toml`, `locales\`, `data\`, and `state\` completely self-contained inside the executable directory, and `bin/fluentlogi.exe` provides the CLI.
 
 ### Building from source
 
@@ -56,7 +56,7 @@ cargo test --workspace
 cargo build --release -p openlogi -p openlogi-desktop -p openlogi-agent -p openlogi-overlay
 
 # Package portable ZIP, MSI installer, and SHA256SUMS.txt into dist/
-pwsh -File scripts/package-windows.ps1 -Version 0.2.1
+pwsh -File scripts/package-windows.ps1 -Version 0.3.0
 ```
 
 ## Usage and commands

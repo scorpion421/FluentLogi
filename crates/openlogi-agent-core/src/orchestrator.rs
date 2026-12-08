@@ -643,6 +643,32 @@ impl SharedHandles {
         }
     }
 
+    /// Drop open HID++ handles for a direct `(vendor_id, product_id)` device
+    /// across capture slots and the inventory watcher before OS Bluetooth unpair.
+    pub async fn close_direct_device(&self, vendor_id: u16, product_id: u16) {
+        let target = DeviceRoute::Direct {
+            vendor_id,
+            product_id,
+        };
+        for slot in [&self.capture_channel, &self.keyboard_channel] {
+            if let Ok(mut guard) = slot.write()
+                && guard
+                    .as_ref()
+                    .is_some_and(|channel| channel.matches(&target))
+            {
+                *guard = None;
+            }
+        }
+        let refresh = self
+            .inventory_refresh
+            .read()
+            .ok()
+            .and_then(|guard| guard.clone());
+        if let Some(refresh) = refresh {
+            refresh.close_direct_device(vendor_id, product_id).await;
+        }
+    }
+
     /// [`Self::set_fn_lock`] without waiting, for the config-reload and
     /// reconnect paths; the outcome is logged.
     fn write_fn_lock_in_background(&self, route: &DeviceRoute, fn_lock: bool) {

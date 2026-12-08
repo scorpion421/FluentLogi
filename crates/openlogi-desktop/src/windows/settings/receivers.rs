@@ -1,8 +1,8 @@
-//! Receivers settings page: every pairing slot of each connected receiver —
+//! Receivers settings page: every pairing slot of each connected receiver -
 //! which device sits in it, whether it is connected, and which slots are
 //! empty or hold a leftover pairing that can be removed on its own.
 
-use gpui::App;
+use gpui::{App, prelude::FluentBuilder as _};
 use openlogi_core::hid::ReceiverBrand;
 
 use super::assets::action_button;
@@ -102,18 +102,52 @@ fn occupant_field(
         SlotOccupant::Empty => row
             .text_color(pal.text_muted)
             .child(tr!("receivers.empty_slot")),
-        SlotOccupant::Device { online, .. } => row
-            .child(div().text_color(pal.text_primary).child(name.to_string()))
-            .child(
-                div()
-                    .text_caption()
-                    .text_color(pal.text_muted)
-                    .child(if *online {
-                        tr!("device.connected")
-                    } else {
-                        tr!("device.offline")
-                    }),
-            ),
+        SlotOccupant::Device {
+            record_key,
+            online,
+            route,
+            ..
+        } => {
+            let occupant = occupant.clone();
+            let record_key = record_key.clone();
+            row.child(div().text_color(pal.text_primary).child(name.to_string()))
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(if *online {
+                            tr!("device.connected")
+                        } else {
+                            tr!("device.offline")
+                        }),
+                )
+                .when_some(route.clone(), |row, route| {
+                    row.child(action_button(
+                        SharedString::from(format!("receiver-{receiver_index}-unpair-{slot}")),
+                        tr!("receivers.unpair"),
+                        pal,
+                        move |cx| {
+                            let name = slot_name(cx, &occupant);
+                            AppState::apply(cx, |state| {
+                                if let Some(key) = record_key.as_deref()
+                                    && state
+                                        .devices()
+                                        .iter()
+                                        .any(|record| record.record_key() == key)
+                                {
+                                    state.forget_device(key)
+                                } else {
+                                    state.remove_stale_pairing(
+                                        route.clone(),
+                                        &name,
+                                        RemovalOrigin::Settings,
+                                    )
+                                }
+                            });
+                        },
+                    ))
+                })
+        }
         SlotOccupant::OldPairing { route, .. } => {
             let occupant = occupant.clone();
             let route = route.clone();
@@ -278,5 +312,63 @@ mod tests {
             }
         );
         assert!(ipc.try_recv().is_err(), "only the clicked slot is unpaired");
+    }
+
+    #[gpui::test]
+    fn active_receiver_slot_unpair_from_settings(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        let inventory = bolt_keyboard_leftovers_inventory();
+        let (commands, mut ipc) = tokio::sync::mpsc::unbounded_channel();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::register_builtin_themes(cx);
+            let config = Config::ephemeral();
+            let state = cx.new(|_| {
+                AppState::new(Sources {
+                    inventories: std::slice::from_ref(&inventory),
+                    ..Sources::in_memory(config, &AssetResolver::new(), commands)
+                })
+            });
+            AppState::set_global(state, cx);
+        });
+        let active_route = DeviceRoute::Bolt {
+            receiver_uid: "OL-BOLT-UID-0002".to_string(),
+            slot: 4,
+        };
+        let occupant = cx.update(|cx| {
+            let record_key = AppState::try_read(cx)
+                .and_then(|state| state.devices().first().map(DeviceRecord::record_key))
+                .expect("active bolt keyboard builds one card");
+            SlotOccupant::Device {
+                record_key: Some(record_key),
+                reported_name: "MX MCHNCL".to_string(),
+                online: true,
+                route: Some(active_route.clone()),
+            }
+        });
+        let handle = cx.open_window(size(px(480.), px(120.)), |window, cx| {
+            let harness = cx.new(|_| Harness { occupant, slot: 4 });
+            gpui_kit::component::Root::new(harness, window, cx)
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        let button = visual
+            .debug_bounds("receiver-0-unpair-4")
+            .expect("slot 4's Unpair button renders for an online device");
+        visual.simulate_click(button.center(), Modifiers::default());
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+
+        let command = ipc.try_recv().expect("Unpair was sent to the agent");
+        assert!(
+            matches!(
+                command,
+                Command::UnpairDevice(UnpairDevice {
+                    intent: UnpairIntent::Forget { .. },
+                    ..
+                })
+            ),
+            "expected Forget unpair command for active slot"
+        );
     }
 }

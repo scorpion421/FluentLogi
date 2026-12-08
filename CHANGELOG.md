@@ -5,6 +5,19 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-08
+
+Added native in-app Windows Bluetooth device discovery and pairing directly inside the Add Device window, and introduced full device removal (including hardware unpairing from USB receivers and Windows Bluetooth) across the home gallery, navigation rail, Device tab, and Receivers settings page.
+
+### Added
+
+- **Native in-app Windows Bluetooth pairing (`Add Device`)**: Pair Logitech Bluetooth LE and Classic Bluetooth mice and keyboards directly inside FluentLogi without leaving the app or opening Windows Bluetooth Settings. **Add Device** now presents **Bluetooth** alongside connected Logi Bolt and Unifying receivers (even when no USB receiver is plugged in), checks Bluetooth radio availability upfront, discovers nearby pairable Logitech peripherals in real time, renders keyboard pairing passkeys directly inside FluentLogi, and automatically rescans so newly paired devices appear immediately.
+- **Full "Remove device" lifecycle across all device surfaces**: Added **Remove device...** for online and offline wireless devices across the **Devices** gallery card menu and right-click context menu, the left navigation rail context menu, the device **Device** tab (**Configuration** card), and active occupied slots under **Settings -> Receivers**. Removing a receiver-paired device unpairs its active and stale receiver slots and deletes its saved FluentLogi settings; removing a Bluetooth device safely releases open agent HID handles, unpairs it from Windows Bluetooth, and removes its saved settings; clicking **Remove device...** on a plugged-in wired USB device explains clearly to unplug the cable first.
+
+### Changed
+
+- **Unified Add Device connection picker and localized messaging**: Updated the Add Device flow and all 24 `locales\*.toml` catalogs with dedicated Bluetooth pairing copy, transport-specific removal confirmations, and updated connection help text. Bumped the agent IPC wire protocol to `v48`.
+
 ## [0.2.1] - 2026-12-08
 
 Fixed Settings sidebar section jump anchors, wrapped long update error messages cleanly above 100% interface scale, and eliminated flaky hover highlighting when moving directly across adjacent rows in the keyboard Keys list.

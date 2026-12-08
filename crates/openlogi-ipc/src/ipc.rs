@@ -196,7 +196,9 @@ pub use succession::Identity;
 ///      button or an Actions Ring slot.
 /// v47: `Agent::preview_hud_overlay` appended so Settings can trigger a live
 ///      floating status popup preview with the current locale and duration.
-pub const PROTOCOL_VERSION: u32 = 47;
+/// v48: `ReceiverSelector::Bluetooth` and `PairingFailure::BluetoothUnavailable`
+///      appended for native Bluetooth pairing and device removal.
+pub const PROTOCOL_VERSION: u32 = 48;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -717,6 +719,8 @@ pub enum PairingFailure {
     NoActiveSession,
     /// The receiver has no free slot.
     ReceiverFull,
+    /// Native host Bluetooth adapter is missing, powered off, or inaccessible.
+    BluetoothUnavailable { message: String },
 }
 
 /// Immediate command-acceptance failure for pairing RPCs.
@@ -773,6 +777,7 @@ impl From<PairingError> for PairingFailure {
                 message: format!("malformed pairing notification ({what})"),
             },
             PairingError::ReceiverFull => Self::ReceiverFull,
+            PairingError::BluetoothUnavailable(message) => Self::BluetoothUnavailable { message },
         }
     }
 }

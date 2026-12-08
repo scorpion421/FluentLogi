@@ -55,8 +55,8 @@ impl AppState {
     ///
     /// No-op (reporting nothing) when the rebuilt list equals the current one,
     /// so the caller skips the window refresh. The comparison is whole-record,
-    /// which is what lets every input tier — the agent snapshot, the camera
-    /// scan, and the asset cache — share one rebuild path without any of them
+    /// which is what lets every input tier - the agent snapshot, the camera
+    /// scan, and the asset cache - share one rebuild path without any of them
     /// needing to announce which fields it might have touched.
     pub fn refresh_inventories(
         &mut self,
@@ -72,7 +72,7 @@ impl AppState {
         //
         // Ordering is load-bearing: `persist_identities` keys off each
         // record's `config_key`, so running it first would write a bare
-        // canonical entry beside the un-folded legacy one — and a bare entry
+        // canonical entry beside the un-folded legacy one - and a bare entry
         // is exactly what `Config::resolve_device_key` must not let out-rank
         // the legacy entry holding the user's settings.
         let adopted = self.config.edit(|config| adopt_routes(config, &new_list));
@@ -83,7 +83,7 @@ impl AppState {
         //
         // The rebuild only fixes `new_list`; `merge_inventory_snapshot` below
         // can still re-inject a grace-kept record naming the consumed key
-        // from the previous list — even one still shown online. What keeps
+        // from the previous list - even one still shown online. What keeps
         // that record from getting a bare entry written back under it is
         // that `persist_identities` writes only a record's `sighting_key`,
         // and a grace-kept `Presence` is never a sighting.
@@ -104,7 +104,7 @@ impl AppState {
             // reload, and the identity update rides along with it. A failed
             // write rolls `self.config` back to the pre-fold, legacy-keyed
             // state (`persist_config`'s `restore_config_projections`), which
-            // makes `merged_list` — built from the folded config — name a
+            // makes `merged_list` - built from the folded config - name a
             // `config_key` that no longer exists in `self.config`. Bail out
             // before it can be assigned to the record list: the list this
             // struct is still showing (built from the pre-fold config) is the
@@ -118,7 +118,7 @@ impl AppState {
         // Whole-record equality, not a field allowlist. Most fields of a
         // `DeviceRecord` are rendered somewhere, so almost any of them
         // differing is a real change; an allowlist silently drops the fields
-        // nobody thought to add — `battery` and the resolved `asset` were
+        // nobody thought to add - `battery` and the resolved `asset` were
         // both being swallowed here. Structural comparison also makes the
         // guard immune to new fields, which is what an allowlist can never
         // be. The one exception is a grace-kept card's miss count: nothing
@@ -151,7 +151,7 @@ impl AppState {
         );
 
         // A device that came back on a different route must re-run its device
-        // queries — their subscriptions targeted the now-dead route.
+        // queries - their subscriptions targeted the now-dead route.
         let rerouted: Vec<DeviceKey> = merged_list
             .iter()
             .filter(|new| {
@@ -211,14 +211,14 @@ impl AppState {
         // tracks the now-current device rather than the old one.
         self.pointer.dpi = self.dpi_for_current();
         self.refresh_binding_projections();
-        // Display state only — the agent runs its own inventory watcher and
+        // Display state only - the agent runs its own inventory watcher and
         // rebuilds the live binding/DPI maps itself.
         StateEvent::InventoryChanged.into()
     }
 
-    /// A receiver's slots can change while every card stays the same — a
+    /// A receiver's slots can change while every card stays the same - a
     /// receiver plugged in with nothing on it, or a leftover pairing already
-    /// gone from the list — so they are stored and compared on their own.
+    /// gone from the list - so they are stored and compared on their own.
     fn replace_receivers(
         &mut self,
         inventories: &[DeviceInventory],
@@ -291,8 +291,8 @@ impl AppState {
     /// Pair each transient direct record in the snapshot with the device it
     /// physically is. A transient key (`…:unit:00000000`) is a half-read probe
     /// of some existing device, not a new one (#482): when exactly one known
-    /// card sharing its `direct:<vid>:<pid>` wire identity is not live online —
-    /// so the half-read probe can only be that device — the transient record is
+    /// card sharing its `direct:<vid>:<pid>` wire identity is not live online -
+    /// so the half-read probe can only be that device - the transient record is
     /// folded into that card instead of surfacing beside it (or evicting it).
     /// With no such card the transient is dropped as probe noise when its wire
     /// product is already live online, and an ambiguous one (two known
@@ -329,7 +329,7 @@ impl AppState {
             // directly. An offline placeholder carries no live route, so
             // fall back first to its persisted link index (the route it was
             // last adopted on) and, failing that, to a wire-pid match
-            // against the transient probe itself — the only proof available
+            // against the transient probe itself - the only proof available
             // for a same-model sibling that has never been adopted, since a
             // shared `direct:<vid>:<pid>` route can be indexed to at most one
             // device at a time.
@@ -345,7 +345,7 @@ impl AppState {
                             && record_wire_pid(record) == transient_wire_pid)
             };
             // A live online sibling is accounted for and never a candidate,
-            // but it must not discard the transient — the half-read probe may
+            // but it must not discard the transient - the half-read probe may
             // be the *other* same-model device.
             let mut candidates: Vec<String> = by_key
                 .iter()
@@ -392,7 +392,7 @@ impl AppState {
     }
     /// Make the device at `idx` active. Out-of-range indices are silently
     /// ignored so callers can pass them straight through from UI events.
-    /// Persists the new selection (by config key, not index — index isn't
+    /// Persists the new selection (by config key, not index - index isn't
     /// stable across restarts), reloads bindings for the new device, and
     /// pushes the new map into the hook-shared `Arc`. Reports
     /// [`StateEvent::DeviceSelected`] only when the selection changed.
@@ -438,43 +438,151 @@ impl AppState {
     }
 }
 
+/// How FluentLogi removes a device record when the user chooses "Remove device".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DeviceRemovalKind {
+    /// Paired to a connected Bolt/Unifying/Lightspeed/Nano receiver (online or offline).
+    /// Unpairs the active slot (plus any stale pairings) and deletes saved settings.
+    Receiver,
+    /// Paired via host Bluetooth (online via Direct route, or offline with a saved
+    /// Bluetooth direct link). Unpairs from Windows Bluetooth and deletes saved settings.
+    Bluetooth { route: Option<DeviceRoute> },
+    /// Offline device with no live wireless pairing to unpair. Deletes saved settings immediately.
+    OfflineSaved,
+    /// Online physically wired USB device (USB HID++, USB RawHid light, or UVC camera).
+    WiredOnline,
+}
+
 impl super::AppState {
-    /// Forget an offline device: drop its persisted identity, custom name,
-    /// and per-device settings, and remove its placeholder card. Live devices
-    /// are never offered this — the next inventory snapshot would simply
-    /// re-register them. Reports [`StateEvent::InventoryChanged`] once the
-    /// card is gone.
-    ///
-    /// A receiver keeps a device's pairing until it is told to drop it, and
-    /// the next inventory would bring that card back (#1581), so a device on
-    /// a receiver is unpaired first; [`Self::apply_device_unpaired`] finishes
-    /// once the receiver has answered. A connected receiver lists every slot
-    /// it pairs, so a card without a route is one whose receiver is absent:
-    /// there is nothing to unpair, and once the receiver returns its slot
-    /// shows again with a route to unpair through. The card's leftover slots
-    /// ([`DeviceRecord::stale_pairings`]) are unpaired first, one at a time,
-    /// so none of them returns as a card without its settings.
+    /// Classify how `record` can be removed from FluentLogi and the host OS.
+    pub(crate) fn device_removal_kind(&self, record: &DeviceRecord) -> DeviceRemovalKind {
+        use openlogi_core::device::ModelTransport;
+        use openlogi_core::device_order::DeviceStableId;
+        use openlogi_core::hid::LOGITECH_VENDOR_ID;
+
+        match &record.route {
+            Some(DeviceRoute::Bolt { .. } | DeviceRoute::Unifying { .. }) => {
+                DeviceRemovalKind::Receiver
+            }
+            Some(route @ DeviceRoute::Direct { product_id, .. }) => {
+                let transport = record
+                    .model_info
+                    .as_ref()
+                    .and_then(|model| model.transport_for_product_id(*product_id));
+                let is_bluetooth = match transport {
+                    Some(ModelTransport::Bluetooth | ModelTransport::Btle) => true,
+                    Some(ModelTransport::Usb | ModelTransport::Equad) => false,
+                    None => record
+                        .model_info
+                        .as_ref()
+                        .map(|m| m.transports)
+                        .is_none_or(|t| t.bluetooth || t.btle || (!t.usb && !t.equad)),
+                };
+                if is_bluetooth {
+                    DeviceRemovalKind::Bluetooth {
+                        route: Some(route.clone()),
+                    }
+                } else if record.is_online() {
+                    DeviceRemovalKind::WiredOnline
+                } else {
+                    DeviceRemovalKind::OfflineSaved
+                }
+            }
+            Some(DeviceRoute::RawHid { .. }) => {
+                if record.is_online() {
+                    DeviceRemovalKind::WiredOnline
+                } else {
+                    DeviceRemovalKind::OfflineSaved
+                }
+            }
+            None => {
+                if let Some(super::ObservedConnection::Direct(
+                    ModelTransport::Bluetooth | ModelTransport::Btle,
+                )) = self.offline_connection(record)
+                {
+                    let saved_route = self.config.devices.get(&record.config_key).and_then(|cfg| {
+                        cfg.links
+                            .keys()
+                            .filter_map(|key| DeviceStableId::direct_route_of_key(key))
+                            .find(|route| {
+                                matches!(
+                                    route,
+                                    DeviceRoute::Direct { vendor_id, product_id }
+                                        if *vendor_id == LOGITECH_VENDOR_ID
+                                            && record
+                                                .model_info
+                                                .as_ref()
+                                                .and_then(|m| m.transport_for_product_id(*product_id))
+                                                .is_none_or(|t| matches!(
+                                                    t,
+                                                    ModelTransport::Bluetooth | ModelTransport::Btle
+                                                ))
+                                )
+                            })
+                    });
+                    return DeviceRemovalKind::Bluetooth { route: saved_route };
+                }
+                if record.is_online() {
+                    DeviceRemovalKind::WiredOnline
+                } else {
+                    DeviceRemovalKind::OfflineSaved
+                }
+            }
+        }
+    }
+
+    /// Look up [`Self::device_removal_kind`] by a card's `record_key`.
+    pub(crate) fn device_removal_kind_for_key(
+        &self,
+        record_key: &str,
+    ) -> Option<DeviceRemovalKind> {
+        self.devices
+            .records
+            .iter()
+            .find(|record| record.record_key() == record_key)
+            .map(|record| self.device_removal_kind(record))
+    }
+
+    /// Forget a device: drop its persisted identity, custom name, and
+    /// per-device settings, and remove its card. Wireless devices paired to a
+    /// connected receiver or Windows Bluetooth are unpaired first (whether
+    /// online or offline) so the next inventory snapshot does not bring them
+    /// back; [`Self::apply_device_unpaired`] finishes once the agent answers.
+    /// Physically wired online USB devices cannot be wireless-unpaired and are
+    /// ignored here.
     pub(crate) fn forget_device(&mut self, record_key: &str) -> StateEvents {
         let Some(record) = self
             .devices
             .records
             .iter()
             .find(|record| record.record_key() == record_key)
+            .cloned()
         else {
             return StateEvents::none();
         };
-        if record.is_online() {
-            return StateEvents::none();
-        }
         let config_key = record.persistent_config_key().map(str::to_string);
-        let Some(route @ (DeviceRoute::Bolt { .. } | DeviceRoute::Unifying { .. })) =
-            record.route.clone()
-        else {
-            return self.drop_device(record_key, config_key.as_deref());
-        };
-        let mut pending = record.stale_pairings.clone();
-        pending.push(route);
-        self.send_forget_unpair(record_key.to_string(), config_key, pending)
+        match self.device_removal_kind(&record) {
+            DeviceRemovalKind::Receiver => {
+                let mut pending = record.stale_pairings;
+                if let Some(route) = record.route {
+                    pending.push(route);
+                }
+                if pending.is_empty() {
+                    return self.drop_device(record_key, config_key.as_deref());
+                }
+                self.send_forget_unpair(record_key.to_string(), config_key, pending)
+            }
+            DeviceRemovalKind::Bluetooth { route: Some(route) } => {
+                if !record.is_online() && self.agent_status().is_none() {
+                    return self.drop_device(record_key, config_key.as_deref());
+                }
+                self.send_forget_unpair(record_key.to_string(), config_key, vec![route])
+            }
+            DeviceRemovalKind::Bluetooth { route: None } | DeviceRemovalKind::OfflineSaved => {
+                self.drop_device(record_key, config_key.as_deref())
+            }
+            DeviceRemovalKind::WiredOnline => StateEvents::none(),
+        }
     }
 
     /// Ask the receiver to drop the first of `pending`, carrying the rest so
@@ -546,7 +654,7 @@ impl super::AppState {
     }
 
     /// Ask the receiver to drop one leftover slot of the device named `name`
-    /// — the Receivers page's per-slot action. Nothing local changes; the
+    /// - the Receivers page's per-slot action. Nothing local changes; the
     /// agent's next inventory stops listing the slot. `origin` names the
     /// window that asked, so its own failure dialog answers.
     pub(crate) fn remove_stale_pairing(
@@ -610,7 +718,7 @@ impl super::AppState {
     /// The receiver's answer to [`Self::forget_device`]'s unpair. The
     /// inventory rescan the unpair triggers may already have dropped the
     /// card, so the settings go by `config_key` whether it is still shown or
-    /// not — unless the device is online again through another route, in
+    /// not - unless the device is online again through another route, in
     /// which case the card and settings are that pairing's now. Online
     /// through the `route` just unpaired can only be a sighting from before
     /// the unpair, so it does not count.
@@ -633,7 +741,7 @@ impl super::AppState {
     }
 
     /// Whether the forgotten device is online again through a route other
-    /// than `unpaired` — as its old card, or as a new card that owns the same
+    /// than `unpaired` - as its old card, or as a new card that owns the same
     /// settings.
     fn device_is_back(
         &self,
@@ -732,20 +840,20 @@ pub(super) fn persist_identities(config: &mut Config, list: &[DeviceRecord]) -> 
 /// entry, so a device reached both ways in one snapshot resolves to the one
 /// entry its settings actually live under.
 ///
-/// A route two online records share cannot be attributed to either one —
+/// A route two online records share cannot be attributed to either one -
 /// `route_key` for a Direct route strips the device's own identity, so two
 /// same-model direct devices seen online in the same snapshot report the
 /// *same* route key. `Config::adopt_route` is exclusive per route, so
 /// adopting it for one twin only gets it stolen back by the other on the
-/// very next tick — a persist-and-reload storm that also churns the loser's
+/// very next tick - a persist-and-reload storm that also churns the loser's
 /// `LinkConfig` (including any per-link overrides) on every refresh. Such a
 /// route is therefore skipped entirely; the route-derived key each twin
 /// already falls back to is the correct answer when nothing can tell them
 /// apart by route alone. Returns whether any entry changed.
 ///
 /// The fold target is the record's *canonical* key, never its `config_key`:
-/// those differ precisely in the case adoption exists to resolve — settings
-/// still under a pre-schema-5 route key — so folding onto `config_key` would
+/// those differ precisely in the case adoption exists to resolve - settings
+/// still under a pre-schema-5 route key - so folding onto `config_key` would
 /// fold the legacy entry onto itself and the branch would never converge.
 pub(super) fn adopt_routes(config: &mut Config, list: &[DeviceRecord]) -> bool {
     let mut route_counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -773,8 +881,8 @@ pub(super) fn adopt_routes(config: &mut Config, list: &[DeviceRecord]) -> bool {
     adopted
 }
 
-/// The devices in `new` that changed a setting themselves since `old` — Fn
-/// lock toggled on the keyboard, a DPI button — and whose readings must be
+/// The devices in `new` that changed a setting themselves since `old` - Fn
+/// lock toggled on the keyboard, a DPI button - and whose readings must be
 /// re-read. Only a record still on its route qualifies: a revision is
 /// counted per channel, and a device that moved has its reads dropped
 /// instead.
@@ -804,4 +912,165 @@ pub(super) fn reconnected(old: &[DeviceRecord], new: &[DeviceRecord]) -> Vec<Dev
         })
         .map(DeviceRecord::device_key)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use openlogi_core::config::Config;
+    use openlogi_core::device::{
+        Capabilities, DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports, PairedDevice,
+        ReceiverInfo,
+    };
+    use openlogi_core::hid::DeviceRoute;
+    use tokio::sync::mpsc;
+
+    use super::DeviceRemovalKind;
+    use crate::services::assets::AssetResolver;
+    use crate::services::ipc::{Command, UnpairDevice, UnpairIntent};
+    use crate::state::{AppState, Sources};
+
+    fn bolt_mouse_inventory(online: bool) -> DeviceInventory {
+        DeviceInventory {
+            receiver: ReceiverInfo {
+                name: "Bolt Receiver".to_string(),
+                vendor_id: 0x046d,
+                product_id: 0xc548,
+                unique_id: Some("BOLT-UID-1".to_string()),
+            },
+            paired: vec![PairedDevice {
+                slot: 1,
+                codename: Some("MX Master 3S".to_string()),
+                wpid: Some(0xb034),
+                kind: DeviceKind::Mouse,
+                online,
+                battery: None,
+                model_info: Some(DeviceModelInfo {
+                    entity_count: 1,
+                    serial_number: Some("SER001".to_string()),
+                    unit_id: [1, 2, 3, 4],
+                    transports: DeviceTransports {
+                        btle: true,
+                        ..Default::default()
+                    },
+                    model_ids: [0xb034, 0, 0],
+                    extended_model_id: 0,
+                }),
+                capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Mouse)),
+                settings_revision: 0,
+                hidpp10: false,
+            }],
+        }
+    }
+
+    fn direct_mouse_inventory(product_id: u16, transports: DeviceTransports) -> DeviceInventory {
+        DeviceInventory {
+            receiver: ReceiverInfo {
+                name: "MX Master 3S".to_string(),
+                vendor_id: 0x046d,
+                product_id,
+                unique_id: None,
+            },
+            paired: vec![PairedDevice {
+                slot: openlogi_core::hid::DIRECT_DEVICE_INDEX,
+                codename: Some("MX Master 3S".to_string()),
+                wpid: Some(product_id),
+                kind: DeviceKind::Mouse,
+                online: true,
+                battery: None,
+                model_info: Some(DeviceModelInfo {
+                    entity_count: 1,
+                    serial_number: Some("SER-BT".to_string()),
+                    unit_id: [5, 6, 7, 8],
+                    transports,
+                    model_ids: [product_id, 0, 0],
+                    extended_model_id: 0,
+                }),
+                capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Mouse)),
+                settings_revision: 0,
+                hidpp10: false,
+            }],
+        }
+    }
+
+    #[test]
+    fn online_bolt_device_can_be_removed_and_unpaired() {
+        let inventory = bolt_mouse_inventory(true);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut state = AppState::new(Sources {
+            inventories: std::slice::from_ref(&inventory),
+            ..Sources::in_memory(Config::ephemeral(), &AssetResolver::new(), tx)
+        });
+        let record = state.devices()[0].clone();
+        assert_eq!(state.device_removal_kind(&record), DeviceRemovalKind::Receiver);
+
+        let _ = state.forget_device(&record.record_key());
+        let Command::UnpairDevice(UnpairDevice { route, intent }) =
+            rx.try_recv().expect("online Bolt device sends UnpairDevice")
+        else {
+            panic!("expected UnpairDevice");
+        };
+        assert_eq!(
+            route,
+            DeviceRoute::Bolt {
+                receiver_uid: "BOLT-UID-1".to_string(),
+                slot: 1,
+            }
+        );
+        assert!(matches!(intent, UnpairIntent::Forget { .. }));
+    }
+
+    #[test]
+    fn online_bluetooth_device_sends_direct_unpair_while_wired_usb_is_guarded() {
+        let bt_inv = direct_mouse_inventory(
+            0xb034,
+            DeviceTransports {
+                btle: true,
+                ..Default::default()
+            },
+        );
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut state = AppState::new(Sources {
+            inventories: std::slice::from_ref(&bt_inv),
+            ..Sources::in_memory(Config::ephemeral(), &AssetResolver::new(), tx)
+        });
+        let bt_record = state.devices()[0].clone();
+        let expected_route = DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb034,
+        };
+        assert_eq!(
+            state.device_removal_kind(&bt_record),
+            DeviceRemovalKind::Bluetooth {
+                route: Some(expected_route.clone()),
+            }
+        );
+
+        let _ = state.forget_device(&bt_record.record_key());
+        let Command::UnpairDevice(UnpairDevice { route, .. }) =
+            rx.try_recv().expect("online Bluetooth device sends Direct unpair")
+        else {
+            panic!("expected UnpairDevice");
+        };
+        assert_eq!(route, expected_route);
+
+        let usb_inv = direct_mouse_inventory(
+            0xc094,
+            DeviceTransports {
+                usb: true,
+                ..Default::default()
+            },
+        );
+        let (usb_tx, mut usb_rx) = mpsc::unbounded_channel();
+        let mut usb_state = AppState::new(Sources {
+            inventories: std::slice::from_ref(&usb_inv),
+            ..Sources::in_memory(Config::ephemeral(), &AssetResolver::new(), usb_tx)
+        });
+        let usb_record = usb_state.devices()[0].clone();
+        assert_eq!(
+            usb_state.device_removal_kind(&usb_record),
+            DeviceRemovalKind::WiredOnline
+        );
+        let _ = usb_state.forget_device(&usb_record.record_key());
+        assert!(usb_rx.try_recv().is_err());
+    }
 }

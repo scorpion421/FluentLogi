@@ -49,6 +49,8 @@ pub(crate) enum SlotOccupant {
         /// What the receiver reported, for a slot with no card.
         reported_name: String,
         online: bool,
+        /// The receiver slot route, when the receiver carries a unique ID.
+        route: Option<DeviceRoute>,
     },
     /// An offline leftover pairing of the device named, folded into that
     /// device's card and removable on its own.
@@ -198,13 +200,14 @@ fn occupant(
     online: bool,
     records: &[DeviceRecord],
 ) -> SlotOccupant {
-    let reported = || SlotOccupant::Device {
+    let reported = |route: Option<DeviceRoute>| SlotOccupant::Device {
         record_key: None,
         reported_name: codename.unwrap_or_default().to_string(),
         online,
+        route,
     };
     let Some(route) = route else {
-        return reported();
+        return reported(None);
     };
     if let Some(record) = records
         .iter()
@@ -214,14 +217,18 @@ fn occupant(
             record_key: Some(record.record_key()),
             reported_name: codename.unwrap_or_default().to_string(),
             online,
+            route: Some(route),
         };
     }
-    records
+    if let Some(record) = records
         .iter()
         .find(|record| record.stale_pairings.contains(&route))
-        .map_or_else(reported, |record| SlotOccupant::OldPairing {
+    {
+        return SlotOccupant::OldPairing {
             record_key: record.record_key(),
             reported_name: codename.unwrap_or_default().to_string(),
             route,
-        })
+        };
+    }
+    reported(Some(route))
 }

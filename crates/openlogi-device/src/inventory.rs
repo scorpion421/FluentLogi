@@ -79,8 +79,8 @@ pub struct Enumerator {
     /// has seen nothing and missed nothing (see [`Self::evict_unseen`]).
     node_cache_keys: HashMap<NodeId, HashSet<CacheKey>>,
     /// Open HID++ channels reused across reconciliations, keyed by OS node id.
-    /// Opening (and tearing down) a device every pass is the churn issue #99 is about —
-    /// each open also leaks an `io_service_t` in async-hid's macOS backend — so a
+    /// Opening (and tearing down) a device every pass is the churn issue #99 is about -
+    /// each open also leaks an `io_service_t` in async-hid's macOS backend - so a
     /// steadily-connected node is opened once here and reused until it
     /// disconnects. A channel retired for failing probes stays marked through
     /// its drain, so the node's reopen can report the replacement (see
@@ -98,7 +98,7 @@ pub struct Enumerator {
     /// Where the immutable probe cache is kept across restarts, `None` for a
     /// memory-only enumerator (one-shot CLI calls, tests).
     store: Option<Arc<dyn ProbeCacheStore>>,
-    /// Whether the persistable cache content changed since the last save —
+    /// Whether the persistable cache content changed since the last save -
     /// fresh full probes and evictions, not per-pass battery refreshes.
     cache_dirty: bool,
     /// Whether the most recent pass failed to open at least one HID++ node.
@@ -176,10 +176,10 @@ fn settle_unhealthy_node<Node: Eq + Hash + Clone>(
 ///
 /// Combines two data sources per receiver:
 ///
-/// - `trigger_device_arrival` events — the only path to a device's wireless
+/// - `trigger_device_arrival` events - the only path to a device's wireless
 ///   PID in hidpp 0.2 (the `wpid` field on `BoltDevicePairingInformation` is
 ///   private). Only online, responsive devices show up here.
-/// - `get_device_pairing_information` polled per slot — covers paired-but-
+/// - `get_device_pairing_information` polled per slot - covers paired-but-
 ///   offline devices (sleeping mice, devices on a different host) that the
 ///   arrival ping doesn't wake. No wpid for these.
 ///
@@ -192,7 +192,7 @@ pub async fn enumerate(
     // transient probe miss replays the node's last good inventory. A one-shot
     // caller (CLI `list` / `diag`) builds a fresh `Enumerator` whose ledger is
     // empty, so a miss has nothing to replay and would surface as an empty or
-    // partial list — the two isolated runs in #218 read 3 devices and 0. Retry a
+    // partial list - the two isolated runs in #218 read 3 devices and 0. Retry a
     // few times instead, reusing the same enumerator so its ledger accumulates a
     // snapshot a later attempt can replay and the opened channel stays warm.
     // #226's 5 s request timeout inside `HidppChannel::send` makes a dead probe
@@ -219,7 +219,7 @@ pub async fn enumerate(
             attempt = scan.attempt,
             complete = pass.complete,
             healthy = pass.healthy,
-            "one-shot enumerate inventory incomplete or still changing — retrying"
+            "one-shot enumerate inventory incomplete or still changing - retrying"
         );
         scan.advance(inventories, pass);
         tokio::time::sleep(ONESHOT_RETRY_DELAY).await;
@@ -231,7 +231,7 @@ pub async fn enumerate(
 struct ScanPass {
     /// Every expected device is present in the snapshot.
     complete: bool,
-    /// Every probe answered — the only kind of pass that counts as stability
+    /// Every probe answered - the only kind of pass that counts as stability
     /// evidence.
     healthy: bool,
 }
@@ -240,7 +240,7 @@ struct ScanPass {
 /// evidence, and how many passes have run. [`Self::is_settled`] is the stop
 /// rule the tests pin.
 struct OneShotScan {
-    /// The previous pass's snapshot, kept only when that pass was healthy —
+    /// The previous pass's snapshot, kept only when that pass was healthy -
     /// the unchanged-inventory stop only ever compares two consecutive
     /// healthy snapshots. A failed/timed-out probe (a replayed last-good or
     /// partial live result) is cleared so it can't count as one of the two
@@ -339,7 +339,7 @@ impl Enumerator {
     /// open at least one HID++ node. `false` before the first pass.
     ///
     /// On macOS a run of passes with this set is the observable signature of a
-    /// denied Input Monitoring grant or a stale permission session — paired
+    /// denied Input Monitoring grant or a stale permission session - paired
     /// with the grant state it separates "grant it" from "log out", which the
     /// bare open error cannot (the denial is silent).
     #[must_use]
@@ -354,10 +354,24 @@ impl Enumerator {
         self.retry_needed_last_tick
     }
 
+    /// Immediately close and unpublish any cached direct-device HID++ channels
+    /// matching `(vendor_id, product_id)`, dropping the enumerator's and
+    /// registry's channel references without waiting for another scan pass.
+    pub fn close_direct_device(&mut self, vendor_id: u16, product_id: u16) {
+        let removed = self.channels.remove_where(|_, cached| {
+            cached.info.vendor_id == vendor_id && cached.info.product_id == product_id
+        });
+        if let Some(registry) = &self.registry {
+            for node in &removed {
+                registry.remove_node(node);
+            }
+        }
+    }
+
     /// Whether the last pass opened a replacement for a channel it had retired
     /// for failing probes. The device came back without the published
-    /// inventory ever showing it offline — the ledger replayed it as online
-    /// throughout — so no offline→online transition will prompt a re-apply,
+    /// inventory ever showing it offline - the ledger replayed it as online
+    /// throughout - so no offline→online transition will prompt a re-apply,
     /// yet its firmware may have lost its volatile settings. `false` before
     /// the first pass, for a node whose replay grace expired before the
     /// reopening pass, and for one the reopening pass publishes nothing for:
@@ -369,7 +383,7 @@ impl Enumerator {
         self.channels.has_replacement()
     }
 
-    /// An enumerator that walks `backend` — this host's HID stack, a scripted
+    /// An enumerator that walks `backend` - this host's HID stack, a scripted
     /// device tree in tests, or another host's.
     #[must_use]
     pub fn with_backend(backend: Arc<dyn HidBackend>) -> Self {
@@ -461,7 +475,7 @@ impl Enumerator {
         for node in nodes {
             registry.remove_node(&node);
             if self.channels.evict(&node) {
-                warn!("capture reported the channel dead — retiring it before reopen");
+                warn!("capture reported the channel dead - retiring it before reopen");
             }
         }
     }
@@ -486,7 +500,7 @@ impl Enumerator {
                 .channels
                 .prepare_open(&node, |cached| Arc::strong_count(&cached.channel) == 1)
             {
-                debug!("node still retiring — waiting for its channel's remaining users to drop");
+                debug!("node still retiring - waiting for its channel's remaining users to drop");
                 retiring.push(node);
                 continue;
             }
@@ -502,7 +516,7 @@ impl Enumerator {
             // stays empty for every occurrence until the concurrent opens
             // below finish and fold their results back in, so without this
             // check a duplicate would queue here again and end up open
-            // through two live channels — the exact split-delivery state
+            // through two live channels - the exact split-delivery state
             // `ChannelCache` exists to prevent.
             if !queued_to_open.insert(node) {
                 continue;
@@ -557,7 +571,7 @@ impl Enumerator {
                 }
                 Ok(None) => {}
                 Err(e) => {
-                    warn!(error = ?e, "failed to open HID++ channel — requesting repair");
+                    warn!(error = ?e, "failed to open HID++ channel - requesting repair");
                     open_failures.push(node);
                 }
             }
@@ -615,7 +629,7 @@ impl Enumerator {
     /// unanswered, probe timeout, open failure) is **not** reported as absent:
     /// its last completed inventory is replayed for a bounded grace and its
     /// channel is reopened, so a transient HID++ glitch can't masquerade as
-    /// "no devices" (#218) — see the node ledger.
+    /// "no devices" (#218) - see the node ledger.
     pub async fn enumerate(&mut self) -> Result<Vec<DeviceInventory>, InventoryError> {
         self.enumerate_reporting_completeness()
             .await
@@ -705,7 +719,7 @@ impl Enumerator {
             // over its own documented worst case, so a legitimate deep walk
             // plus a single lost reply (5 s `SEND_RESPONSE_TIMEOUT`) already
             // exceeds it. Evicting on that unpublishes *every* device behind
-            // the receiver — a Bolt publishes all six slots under one node —
+            // the receiver - a Bolt publishes all six slots under one node -
             // and tears down each one's capture plan. A channel whose delivery
             // really is dead times out again on the repair pass and is replaced
             // then, with the ledger replaying its last-good inventory
@@ -716,7 +730,7 @@ impl Enumerator {
                 }
                 if self.channels.evict(&node) {
                     self.ledger.record_eviction(&node, retirement);
-                    warn!("node probe keeps failing — retiring its channel before reopen");
+                    warn!("node probe keeps failing - retiring its channel before reopen");
                 }
             } else if let Some(registry) = &self.registry {
                 let routes = settled
@@ -785,7 +799,7 @@ impl Enumerator {
                     // writing through; battery `Update`s are not (they would
                     // rewrite the file every pass for a value that is re-read
                     // live anyway), and neither are keys `persist::save`
-                    // filters out — dirtying on those would rewrite an
+                    // filters out - dirtying on those would rewrite an
                     // unchanged file on every refresh of a direct-only system.
                     self.cache_dirty |= persist::is_persistable(&key);
                     self.cache.insert(key, cached);
@@ -809,7 +823,7 @@ impl Enumerator {
     /// deferred tick knows which entries are the node's. A deferred probe
     /// adds those to `frozen`: the entries [`Self::evict_unseen`] holds out
     /// of miss aging this pass. A tick that never asked the node has seen
-    /// nothing and missed nothing — its empty outcomes are not the node
+    /// nothing and missed nothing - its empty outcomes are not the node
     /// reporting its devices gone, and four such ticks must not delete the
     /// last-good capabilities the ledger is still replaying the inventory
     /// for, nor persist that deletion.
@@ -817,9 +831,9 @@ impl Enumerator {
     /// A node deferred before this process has successfully probed it has no record
     /// yet, but its entries may well be in the cache: a warm start loads the
     /// persisted Bolt entries before any receiver answers. Every entry no
-    /// node has claimed is held for it then — nothing that was checked
+    /// node has claimed is held for it then - nothing that was checked
     /// contributed them, so nothing that was checked can have found them
-    /// missing — and the node's first healthy probe attributes what is its.
+    /// missing - and the node's first healthy probe attributes what is its.
     fn hold_or_note_cache_keys(
         &mut self,
         node: &NodeId,
@@ -863,7 +877,7 @@ impl Enumerator {
     /// Drop cache entries for devices not seen this pass, after a short grace so
     /// a transient receiver timeout doesn't discard a still-present device.
     ///
-    /// Entries in `frozen` — those of nodes whose probe was deferred — are
+    /// Entries in `frozen` - those of nodes whose probe was deferred - are
     /// neither seen nor missed: their counters stand until the node is
     /// actually probed again.
     fn evict_unseen(&mut self, seen_keys: &HashSet<CacheKey>, frozen: &HashSet<CacheKey>) {

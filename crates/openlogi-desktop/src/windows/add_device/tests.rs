@@ -149,7 +149,10 @@ fn a_refused_start_keeps_its_error_and_target_after_empty_snapshots(cx: &mut Tes
     assert_eq!(request.selector, receiver_selector(&bolt).unwrap());
     visual.update(|_, cx| {
         assert!(matches!(cx.global::<PairingUi>(), PairingUi::Searching));
-        assert_eq!(cx.global::<PairingSelection>().0.as_ref(), Some(&bolt));
+        assert_eq!(
+            cx.global::<PairingSelection>().0.as_ref(),
+            Some(&PairingTarget::Receiver(bolt))
+        );
     });
 }
 
@@ -312,7 +315,10 @@ fn choosing_bolt_and_retrying_keep_the_explicit_target(cx: &mut TestAppContext) 
     };
     assert_eq!(request.selector, receiver_selector(&bolt).unwrap());
     cx.update(|_, cx| {
-        assert_eq!(cx.global::<PairingSelection>().0.as_ref(), Some(&bolt));
+        assert_eq!(
+            cx.global::<PairingSelection>().0.as_ref(),
+            Some(&PairingTarget::Receiver(bolt))
+        );
     });
 }
 
@@ -768,7 +774,11 @@ fn the_flow_can_be_walked_with_the_keyboard_alone(cx: &mut TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let (mut cx, mut commands) = opened_window(cx, None);
 
-    press(&mut cx, "down down enter");
+    if SUPPORTS_BLUETOOTH_PAIRING {
+        press(&mut cx, "down down down enter");
+    } else {
+        press(&mut cx, "down down enter");
+    }
     assert_eq!(searched_receiver(&mut commands), Some(0xc548));
 
     show_phase(&mut cx, PairingPhase::Found(long_device_list()));
@@ -904,12 +914,20 @@ fn pressing_a_cut_off_row_does_not_scroll_it(cx: &mut TestAppContext) {
 fn the_keyboard_survives_unplugging_the_focused_receiver(cx: &mut TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let (mut cx, mut commands) = opened_window(cx, None);
-    press(&mut cx, "tab tab");
+    if SUPPORTS_BLUETOOTH_PAIRING {
+        press(&mut cx, "tab tab tab");
+    } else {
+        press(&mut cx, "tab tab");
+    }
     cx.update(|_, cx| show_receivers(cx, vec![unifying_receiver()]));
     redraw(&mut cx);
     assert!(cx.debug_bounds(BOLT_ROW).is_none());
 
-    press(&mut cx, "tab");
+    if SUPPORTS_BLUETOOTH_PAIRING {
+        press(&mut cx, "tab tab");
+    } else {
+        press(&mut cx, "tab");
+    }
     press(&mut cx, "enter");
     assert_eq!(searched_receiver(&mut commands), Some(0xc52b));
 }
@@ -1026,4 +1044,52 @@ fn the_wheel_still_scrolls_away_from_the_focused_row(cx: &mut TestAppContext) {
     );
     let after = cx.debug_bounds(selector).expect("the row is listed");
     assert_eq!(after.top(), before.top() - px(200.));
+}
+
+#[cfg(target_os = "windows")]
+#[gpui::test]
+fn bluetooth_target_renders_without_usb_receivers_and_retries_after_failure(
+    cx: &mut TestAppContext,
+) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (mut cx, mut commands) = opened_window(cx, None);
+    cx.update(|_, cx| show_receivers(cx, vec![]));
+    redraw(&mut cx);
+
+    let bt_row = cx
+        .debug_bounds("pairing-target-bluetooth")
+        .expect("Bluetooth target renders even with zero USB receivers");
+    cx.simulate_click(bt_row.center(), Modifiers::default());
+    let Command::StartPairing(request) = commands
+        .try_recv()
+        .expect("clicking Bluetooth starts pairing")
+    else {
+        panic!("expected StartPairing");
+    };
+    assert_eq!(request.selector, ReceiverSelector::Bluetooth);
+    cx.update(|_, cx| {
+        assert_eq!(
+            cx.global::<PairingSelection>().0.as_ref(),
+            Some(&PairingTarget::Bluetooth)
+        );
+    });
+
+    show_phase(
+        &mut cx,
+        PairingPhase::Failed(PairingFailure::BluetoothUnavailable {
+            message: "Bluetooth is off".to_string(),
+        }),
+    );
+    let retry = cx
+        .debug_bounds("pairing-retry")
+        .expect("BluetoothUnavailable offers retry");
+    cx.simulate_click(retry.center(), Modifiers::default());
+    let Command::StartPairing(retry_request) = commands
+        .try_recv()
+        .expect("retrying Bluetooth sends StartPairing")
+    else {
+        panic!("expected StartPairing retry");
+    };
+    assert_eq!(retry_request.selector, ReceiverSelector::Bluetooth);
 }

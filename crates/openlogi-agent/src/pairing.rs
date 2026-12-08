@@ -1,6 +1,6 @@
 //! Agent-side device pairing, exposed to the GUI over IPC.
 //!
-//! The agent owns all device I/O, so pairing — which opens the receiver — must
+//! The agent owns all device I/O, so pairing - which opens the receiver - must
 //! run here: a GUI that opened a receiver channel would clash with the agent's
 //! live capture session on the same Bolt receiver (one process can't read the
 //! same HID node through two channels). The GUI drives this over IPC
@@ -10,7 +10,7 @@
 //! While a session runs, the agent holds an exclusive receiver lease through
 //! [`SharedHandles::receiver_access`], so `run_pairing` can own the receiver's
 //! HID node. Dropping that lease lets HID++ capture resume when the session ends
-//! (every end — including cancel — emits a terminal event).
+//! (every end - including cancel - emits a terminal event).
 
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
@@ -89,7 +89,12 @@ impl PairingManager {
         let (ctrl, raw_events) = pairing::spawn_with_hardware(shared.hardware());
         let (upd_tx, upd_rx) = mpsc::unbounded_channel();
         let session = Arc::new(PublishedSession::new(observable));
-        tokio::spawn(translate(raw_events, upd_tx.clone(), Arc::clone(&session)));
+        tokio::spawn(translate(
+            raw_events,
+            upd_tx.clone(),
+            Arc::clone(&session),
+            shared.clone(),
+        ));
         Self {
             ctrl,
             updates: Mutex::new(upd_rx),
@@ -144,6 +149,13 @@ impl PairingManager {
             warn!(%route, "timed out waiting for the receiver; device not unpaired");
             return Err(PairingFailure::ReceiverBusy);
         };
+        if let DeviceRoute::Direct {
+            vendor_id,
+            product_id,
+        } = *route
+        {
+            self.shared.close_direct_device(vendor_id, product_id).await;
+        }
         let result = self.shared.hardware().unpair(route).await;
         drop(receiver_lease);
         match result {
@@ -154,6 +166,9 @@ impl PairingManager {
             }
             Err(error) => {
                 warn!(%route, %error, "unpair failed");
+                if matches!(route, DeviceRoute::Direct { .. }) {
+                    self.shared.request_receiver_rescan();
+                }
                 Err(error.into())
             }
         }
@@ -278,16 +293,29 @@ async fn translate(
     mut raw: mpsc::UnboundedReceiver<PairingSessionEvent>,
     upd_tx: mpsc::UnboundedSender<PairingUpdate>,
     session: Arc<PublishedSession>,
+    shared: SharedHandles,
 ) {
     while let Some(event) = raw.recv().await {
         let Some(update) = apply_session_event(event, &session) else {
             continue;
         };
+        if matches!(update, PairingUpdate::Paired { slot: 0 }) {
+            // Native Bluetooth pairing emits slot 0; Windows finishes exposing
+            // the new HOGP HID++ collection shortly after PairAsync completes.
+            shared.request_receiver_rescan();
+            let delayed = shared.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                delayed.request_receiver_rescan();
+                tokio::time::sleep(Duration::from_millis(1300)).await;
+                delayed.request_receiver_rescan();
+            });
+        }
         if upd_tx.send(update).is_err() {
             break;
         }
     }
-    // The watcher channel closed — its thread exited, most likely because its
+    // The watcher channel closed - its thread exited, most likely because its
     // session panicked. Drop any admission/session resource so capture resumes.
     session.transition(SessionOwner::abort);
 }

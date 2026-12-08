@@ -1,4 +1,4 @@
-//! Wire-format types for the Bolt/Unifying pairing flow — pure data, no I/O.
+//! Wire-format types for the Bolt/Unifying pairing flow - pure data, no I/O.
 //!
 //! The pairing session itself (discovery, notification decoding, the
 //! register writes) lives in `openlogi_hid::pairing`.
@@ -8,12 +8,12 @@ use thiserror::Error;
 
 /// Selects which receiver a pairing operation targets.
 ///
-/// Crosses the agent↔GUI IPC (`start_pairing`), so variant order is wire
-/// format — changes require a `PROTOCOL_VERSION` bump (guarded by
+/// Crosses the agent-GUI IPC (`start_pairing`), so variant order is wire
+/// format - changes require a `PROTOCOL_VERSION` bump (guarded by
 /// `openlogi-ipc/tests/wire_format.rs`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReceiverSelector {
-    /// The first supported receiver found — fine for the common single-receiver case.
+    /// The first supported receiver found - fine for the common single-receiver case.
     First,
     /// A specific Bolt receiver by its unique ID.
     BoltUid(String),
@@ -25,6 +25,8 @@ pub enum ReceiverSelector {
         /// HID++ unique ID from the receiver inventory.
         uid: String,
     },
+    /// The host computer's native Bluetooth adapter.
+    Bluetooth,
 }
 
 /// A single click in a pointer passkey sequence.
@@ -38,8 +40,8 @@ pub enum Click {
 
 /// How the user authenticates the device during Bolt pairing.
 ///
-/// Crosses the agent↔GUI IPC (inside `PairingUpdate::Passkey`, [`Click`]
-/// included), so variant and field order are wire format — changes require a
+/// Crosses the agent-GUI IPC (inside `PairingUpdate::Passkey`, [`Click`]
+/// included), so variant and field order are wire format - changes require a
 /// `PROTOCOL_VERSION` bump (guarded by
 /// `openlogi-ipc/tests/wire_format.rs`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,7 +60,7 @@ pub enum PasskeyMethod {
 
 /// Errors raised by pairing operations.
 ///
-/// Pure data — no `hidpp` or HID-backend types — but not itself a wire type:
+/// Pure data - no `hidpp` or HID-backend types - but not itself a wire type:
 /// the agent maps it to `openlogi_ipc::PairingFailure`, which crosses
 /// the IPC boundary. The conversion from `openlogi_hid::BackendError` lives in
 /// `openlogi_hid::pairing`, which this crate must never depend on.
@@ -92,4 +94,7 @@ pub enum PairingError {
     /// The receiver has no free slot.
     #[error("the receiver has no free pairing slot")]
     ReceiverFull,
+    /// Native host Bluetooth adapter is missing, powered off, or inaccessible.
+    #[error("Bluetooth pairing unavailable: {0}")]
+    BluetoothUnavailable(String),
 }

@@ -34,7 +34,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use openlogi_core::device::ReceiverInfo;
-use openlogi_core::hid::{Click, PasskeyMethod, ReceiverSelector, find_receiver};
+use openlogi_core::hid::{Click, PasskeyMethod, ReceiverBrand, ReceiverSelector, find_receiver};
 use openlogi_ipc::{FoundDevice, PairingFailure, PairingPhase};
 
 use crate::app::menu::{DIALOG_KEY_CONTEXT, Dismiss};
@@ -72,10 +72,41 @@ pub enum PairingUi {
 
 impl Global for PairingUi {}
 
+/// Whether this platform supports native in-app Bluetooth discovery and pairing.
+const SUPPORTS_BLUETOOTH_PAIRING: bool = cfg!(target_os = "windows");
+
+/// The connection target chosen in step one: a plugged-in USB receiver or the
+/// host computer's native Bluetooth adapter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PairingTarget {
+    Receiver(ReceiverInfo),
+    Bluetooth,
+}
+
+impl PairingTarget {
+    fn selector(&self) -> Option<ReceiverSelector> {
+        match self {
+            Self::Receiver(receiver) => receiver_selector(receiver),
+            Self::Bluetooth => Some(ReceiverSelector::Bluetooth),
+        }
+    }
+
+    fn label(&self) -> SharedString {
+        match self {
+            Self::Receiver(receiver) => receiver_label(receiver),
+            Self::Bluetooth => tr!("device.bluetooth"),
+        }
+    }
+
+    fn is_bluetooth(&self) -> bool {
+        matches!(self, Self::Bluetooth)
+    }
+}
+
 /// The user's pairing target outlives the auxiliary window, just like the
 /// agent's session. Closing a window must not discard the target for Retry.
 #[derive(Default)]
-struct PairingSelection(Option<ReceiverInfo>);
+struct PairingSelection(Option<PairingTarget>);
 
 impl Global for PairingSelection {}
 
@@ -177,6 +208,9 @@ pub(crate) fn pairing_failure_text(failure: &PairingFailure) -> String {
         }
         PairingFailure::NoActiveSession => tr!("pairing.no_pairing_session_is_active").to_string(),
         PairingFailure::ReceiverFull => tr!("pairing.receiver_full").to_string(),
+        PairingFailure::BluetoothUnavailable { message } => {
+            tr!("pairing.bluetooth_unavailable", message => message.clone()).to_string()
+        }
     }
 }
 
@@ -339,8 +373,10 @@ impl AddDeviceView {
         self.revealed = focus;
     }
 
-    /// Step one's body: the receivers that can pair, or why there are none.
+    /// Step one's body: native Bluetooth (on Windows) plus connected pairing
+    /// receivers, or a hint when nothing can pair.
     fn receiver_picker(rows: &mut Rows, last: &Rows, pal: Palette, cx: &App) -> gpui::Div {
+        let agent_live = AppState::try_read(cx).is_some_and(|state| state.agent_status().is_some());
         let receivers: Vec<_> = AppState::try_read(cx)
             .filter(|state| state.agent_status().is_some())
             .into_iter()
@@ -350,30 +386,76 @@ impl AddDeviceView {
             .cloned()
             .collect();
         let mut col = v_flex().w_full().gap_3();
-        if receivers.is_empty() {
-            return col.child(hint(tr!("pairing.connect_receiver"), pal));
+        let mut child_index = 0usize;
+
+        if agent_live && SUPPORTS_BLUETOOTH_PAIRING {
+            let element_id = ElementId::from("pairing-target-bluetooth");
+            let focus = rows.push(element_id.clone(), child_index, last, cx);
+            child_index += 1;
+            col = col.child(
+                target_choice_row(
+                    element_id,
+                    &focus,
+                    "action-icons/bluetooth.svg",
+                    tr!("device.bluetooth"),
+                    Some(tr!("pairing.bluetooth_target_description")),
+                    pal,
+                )
+                .debug_selector(|| "pairing-target-bluetooth".to_string())
+                .on_click(move |_, _, cx| {
+                    cx.set_global(PairingSelection(Some(PairingTarget::Bluetooth)));
+                    start_search(cx, ReceiverSelector::Bluetooth);
+                }),
+            );
         }
-        for (child, receiver) in receivers.into_iter().enumerate() {
+
+        if receivers.is_empty() {
+            if !(agent_live && SUPPORTS_BLUETOOTH_PAIRING) {
+                return col.child(hint(tr!("pairing.connect_receiver"), pal));
+            }
+            return col;
+        }
+        for receiver in receivers {
             let Some(selector) = receiver_selector(&receiver) else {
                 col = col.child(hint(
                     tr!("pairing.receiver_unavailable", name => receiver.name.clone()),
                     pal,
                 ));
+                child_index += 1;
                 continue;
             };
             let id = receiver_element_id(&receiver);
             let element_id = ElementId::from(SharedString::from(id.clone()));
-            let focus = rows.push(element_id.clone(), child, last, cx);
+            let focus = rows.push(element_id.clone(), child_index, last, cx);
+            child_index += 1;
+            let icon_path = receiver_icon_path(&receiver);
             col = col.child(
-                choice_row(element_id, &focus, receiver_label(&receiver), pal)
-                    .debug_selector(move || id.clone())
-                    .on_click(move |_, _, cx| {
-                        cx.set_global(PairingSelection(Some(receiver.clone())));
-                        start_search(cx, selector.clone());
-                    }),
+                target_choice_row(
+                    element_id,
+                    &focus,
+                    icon_path,
+                    receiver_label(&receiver),
+                    None,
+                    pal,
+                )
+                .debug_selector(move || id.clone())
+                .on_click(move |_, _, cx| {
+                    cx.set_global(PairingSelection(Some(PairingTarget::Receiver(
+                        receiver.clone(),
+                    ))));
+                    start_search(cx, selector.clone());
+                }),
             );
         }
         col
+    }
+}
+
+fn receiver_icon_path(receiver: &ReceiverInfo) -> &'static str {
+    match find_receiver(receiver.vendor_id, receiver.product_id).map(|desc| desc.brand) {
+        Some(ReceiverBrand::Bolt) => "action-icons/bolt.svg",
+        Some(ReceiverBrand::Unifying) => "action-icons/unifying.svg",
+        Some(ReceiverBrand::Nano | ReceiverBrand::Lightspeed) | None => "action-icons/usb.svg",
     }
 }
 
@@ -424,20 +506,32 @@ impl Render for AddDeviceView {
         let rows = &mut self.rows;
         // The window is already titled "Add Device", so the page heading names
         // the step instead, with the step's context muted beneath it.
+        let is_bluetooth = selected.as_ref().is_some_and(PairingTarget::is_bluetooth);
         let (title, subtitle, body) = if state == PairingUi::Idle {
+            let (step_title, step_hint) = if SUPPORTS_BLUETOOTH_PAIRING {
+                (
+                    tr!("pairing.choose_connection"),
+                    tr!("pairing.choose_connection_hint"),
+                )
+            } else {
+                (
+                    tr!("pairing.choose_receiver"),
+                    tr!("pairing.choose_receiver_hint"),
+                )
+            };
             (
-                tr!("pairing.choose_receiver"),
-                Some(tr!("pairing.choose_receiver_hint")),
+                step_title,
+                Some(step_hint),
                 Self::receiver_picker(rows, &last, pal, cx),
             )
         } else {
             (
                 tr!("pairing.pair_a_device"),
-                selected.as_ref().map(receiver_label),
-                pairing_body(&state, rows, &last, pal, cx),
+                selected.as_ref().map(PairingTarget::label),
+                pairing_body(&state, is_bluetooth, rows, &last, pal, cx),
             )
         };
-        let target = selected.as_ref().and_then(receiver_selector);
+        let target = selected.as_ref().and_then(PairingTarget::selector);
         self.reveal_focused_row(window);
 
         let canvas_bg = theme::window_canvas_bg(window, pal);
@@ -498,6 +592,7 @@ impl Render for AddDeviceView {
 /// [`action_bar`].
 fn pairing_body(
     state: &PairingUi,
+    is_bluetooth: bool,
     rows: &mut Rows,
     last: &Rows,
     pal: Palette,
@@ -509,7 +604,14 @@ fn pairing_body(
         PairingUi::Cancelling => col.child(busy_line(tr!("pairing.cancelling"), pal)),
         PairingUi::Searching => col
             .child(busy_line(tr!("pairing.searching_for_devices"), pal))
-            .child(hint(tr!("pairing.pairing_search_hint"), pal)),
+            .child(hint(
+                if is_bluetooth {
+                    tr!("pairing.bluetooth_search_hint")
+                } else {
+                    tr!("pairing.pairing_search_hint")
+                },
+                pal,
+            )),
         PairingUi::Found(devices) => {
             let col = col.child(busy_line(tr!("pairing.searching_for_devices"), pal));
             if devices.is_empty() {
@@ -531,11 +633,13 @@ fn pairing_body(
             )),
         PairingUi::Passkey(method) => col.child(passkey_panel(method, pal)),
         PairingUi::Paired { slot } => {
+            let details = if is_bluetooth || *slot == 0 {
+                tr!("pairing.paired_via_bluetooth")
+            } else {
+                tr!("pairing.paired_receiver_slot", slot => slot.to_string())
+            };
             col.child(status_line(tr!("pairing.device_paired")))
-                .child(hint(
-                    tr!("pairing.paired_receiver_slot", slot => slot.to_string()),
-                    pal,
-                ))
+                .child(hint(details, pal))
         }
         PairingUi::Failed(failure) | PairingUi::CommandFailed(failure) => col
             .child(status_line(tr!("pairing.pairing_failed")))
@@ -586,7 +690,11 @@ fn action_bar(state: &PairingUi, target: Option<ReceiverSelector>) -> impl IntoE
         PairingUi::Failed(_) | PairingUi::CommandFailed(_) => bar
             .child(
                 control_button("ad-change-receiver")
-                    .label(tr!("pairing.change_receiver"))
+                    .label(if SUPPORTS_BLUETOOTH_PAIRING {
+                        tr!("pairing.change_connection")
+                    } else {
+                        tr!("pairing.change_receiver")
+                    })
                     .debug_selector(|| "pairing-change-receiver".to_string())
                     .on_click(|_, _, cx| cancel_search(cx)),
             )
@@ -606,6 +714,64 @@ fn cancel_button() -> Button {
     control_button("ad-cancel")
         .label(tr!("common.cancel"))
         .debug_selector(|| "pairing-cancel".to_string())
+}
+
+/// A step-one connection choice row with a leading icon and optional caption.
+fn target_choice_row(
+    id: ElementId,
+    focus: &FocusHandle,
+    icon_path: &'static str,
+    label: SharedString,
+    caption: Option<SharedString>,
+    pal: Palette,
+) -> BaseButton {
+    BaseButton::new(id)
+        .track_focus(focus)
+        .accessibility_label(label.clone())
+        .w_full()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .px_4()
+        .py_3()
+        .rounded(pal.control_radius)
+        .border_1()
+        .border_color(pal.border)
+        .bg(pal.control)
+        .cursor_pointer()
+        .pressable_fill(false, pal)
+        .focus_visible(move |s| s.focus_ring(pal))
+        .child(
+            svg()
+                .path(icon_path)
+                .size_4()
+                .flex_none()
+                .text_color(pal.text_muted),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(div().truncate().text_body().child(label))
+                .when_some(caption, |this, caption| {
+                    this.child(
+                        div()
+                            .truncate()
+                            .text_caption()
+                            .text_color(pal.text_muted)
+                            .child(caption),
+                    )
+                }),
+        )
+        .child(
+            Icon::new(IconName::ChevronRight)
+                .size_4()
+                .flex_none()
+                .text_color(pal.text_muted),
+        )
 }
 
 /// A full-width row that advances the flow: a receiver to search on, or a

@@ -153,8 +153,8 @@ fn family_for(product_id: u16) -> Option<ReceiverFamily> {
 /// A pairing-capable receiver currently connected to the host.
 #[derive(Clone, Debug)]
 pub struct PairingReceiver {
-    /// The receiver's unique ID — the Bolt unique ID or the Unifying serial
-    /// number — in the form [`ReceiverSelector::ReceiverUid`] matches. `None`
+    /// The receiver's unique ID - the Bolt unique ID or the Unifying serial
+    /// number - in the form [`ReceiverSelector::ReceiverUid`] matches. `None`
     /// when the read fails or another OpenLogi process holds the receiver's
     /// register phase.
     pub uid: Option<String>,
@@ -281,8 +281,8 @@ enum ReceiverTarget<'a> {
 struct OpenReceiver {
     channel: Arc<HidppChannel>,
     family: ReceiverFamily,
-    /// Held for the whole session: every register write in the flow — the
-    /// notification flags, discovery, pairing — is receiver register I/O,
+    /// Held for the whole session: every register write in the flow - the
+    /// notification flags, discovery, pairing - is receiver register I/O,
     /// and the flow waits on the user between them, so the phase is taken
     /// once up front rather than around each write. Inventory probes in
     /// every OpenLogi process defer to it meanwhile, replaying their last
@@ -311,6 +311,7 @@ impl ReceiverTarget<'_> {
                 product_id: wanted,
                 uid: want,
             }) => product_id == *wanted && !want.is_empty() && uid.eq_ignore_ascii_case(want),
+            Self::Selector(ReceiverSelector::Bluetooth) => false,
             Self::Route { family, uid: want } => {
                 family_for(product_id) == Some(*family) && uid.eq_ignore_ascii_case(want)
             }
@@ -323,6 +324,9 @@ async fn open_receiver_with_inventory(
     target: &ReceiverTarget<'_>,
     identities: Option<&ReceiverIdentityCache>,
 ) -> Result<OpenReceiver, PairingError> {
+    if matches!(target, ReceiverTarget::Selector(ReceiverSelector::Bluetooth)) {
+        return Err(PairingError::UnsupportedCommand);
+    }
     for node in backend.enumerate_hidpp().await? {
         // Do not open unrelated devices before reaching an explicitly chosen
         // receiver: a failed open on one must not prevent pairing on another.
@@ -381,6 +385,7 @@ async fn open_receiver_with_inventory(
                         .await
                         .is_some_and(|actual| actual.eq_ignore_ascii_case(uid))
             }
+            ReceiverTarget::Selector(ReceiverSelector::Bluetooth) => false,
             ReceiverTarget::Route {
                 family: wanted,
                 uid,
@@ -570,7 +575,7 @@ async fn drive(
                     return Err(PairingError::Hid("receiver channel closed".into()));
                 };
                 let (device_index, sub_id, payload) = decode(&msg);
-                // Reverse-engineered wire format — log every notification so a
+                // Reverse-engineered wire format - log every notification so a
                 // mis-parse can be diagnosed against real hardware.
                 trace!(sub_id = format_args!("{sub_id:#04x}"), ?payload, "pairing notification");
                 let Some(note) = parse_notification(sub_id, device_index, payload) else {

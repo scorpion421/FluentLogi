@@ -7,18 +7,18 @@ use gpui::{
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Icon, IconName,
-    h_flex,
+    Icon, IconName, h_flex,
+    menu::ContextMenuExt as _,
     scroll::ScrollableElement as _,
     tooltip::Tooltip,
     v_flex,
 };
 use openlogi_core::device::DeviceKind;
 
-use super::home::ordered_device_indices;
+use super::home::{device_menu, ordered_device_indices};
 use super::widgets::{Connectivity, agent_live, connectivity_dot};
 use super::{AppView, Route};
-use crate::state::AppState;
+use crate::state::{AppState, DeviceRecord};
 use crate::ui::theme::{
     self, CONTROL_H, FocusRingStyle as _, HEADER_H, NAV_RAIL_W, Palette, PressableStyle as _,
     SelectableStyle as _, Typography as _,
@@ -164,9 +164,8 @@ fn collect_device_entries(route: &Route, cx: &Context<AppView>) -> Vec<DeviceNav
                 let connectivity = Connectivity::new(record.is_online(), live);
                 DeviceNavEntry {
                     position,
+                    record: record.clone(),
                     record_key,
-                    display_name: record.display_name.clone(),
-                    kind: record.kind,
                     connectivity,
                     active,
                 }
@@ -216,9 +215,8 @@ fn nav_item(
 
 struct DeviceNavEntry {
     position: usize,
+    record: DeviceRecord,
     record_key: String,
-    display_name: String,
-    kind: DeviceKind,
     connectivity: Connectivity,
     active: bool,
 }
@@ -230,15 +228,15 @@ fn device_nav_item(
 ) -> impl IntoElement + use<> {
     let DeviceNavEntry {
         position,
+        record,
         record_key,
-        display_name,
-        kind,
         connectivity,
         active,
     } = entry;
     let click_key = record_key.clone();
-    let label = SharedString::from(display_name);
+    let label = SharedString::from(record.display_name.clone());
     let tip = label.clone();
+    let kind = record.kind;
     let selector = format!("nav-device-{position}");
     let pill_selector = format!("nav-device-{position}-pill");
 
@@ -283,6 +281,7 @@ fn device_nav_item(
         .on_click(cx.listener(move |this, _, _, cx| {
             this.open_device(click_key.clone(), cx);
         }))
+        .context_menu(device_menu(&record))
 }
 
 fn accent_pill(selector: &'static str, active: bool, pal: Palette) -> gpui::Div {

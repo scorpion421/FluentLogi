@@ -113,6 +113,9 @@ impl HardwareContext {
         commands: mpsc::UnboundedReceiver<PairingCommand>,
         events: mpsc::UnboundedSender<PairingEvent>,
     ) -> Result<(), PairingError> {
+        if matches!(target, ReceiverSelector::Bluetooth) {
+            return super::bluetooth::run_pairing(commands, events).await;
+        }
         openlogi_hid::pairing::run_pairing_with_inventory(
             &*self.backend,
             target,
@@ -123,8 +126,16 @@ impl HardwareContext {
         .await
     }
 
-    /// Remove the device `route` reaches from its receiver's pairing table.
+    /// Remove the device `route` reaches from its receiver's pairing table, or
+    /// unpair a direct Bluetooth peripheral from the host OS.
     pub async fn unpair(&self, route: &DeviceRoute) -> Result<(), PairingError> {
+        if let DeviceRoute::Direct {
+            vendor_id,
+            product_id,
+        } = *route
+        {
+            return super::bluetooth::unpair_direct(vendor_id, product_id).await;
+        }
         openlogi_hid::pairing::unpair(&*self.backend, route).await
     }
 

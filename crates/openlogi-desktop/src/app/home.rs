@@ -37,7 +37,7 @@ use super::widgets::{
 };
 use crate::features::lighting::visual as light_visual;
 use crate::services::assets::GlowGeometry;
-use crate::state::{AppState, DeviceRecord, ObservedConnection};
+use crate::state::{AppState, DeviceRecord, DeviceRemovalKind, ObservedConnection};
 use crate::ui::battery::{BatteryIndicator, glance_hint};
 use crate::ui::components::{control_input, save_cancel_footer};
 use crate::ui::theme::{self, ContentWidth, Palette, Typography as _};
@@ -385,8 +385,9 @@ pub(super) fn custom_model_subtitle(record: &DeviceRecord) -> Option<SharedStrin
     (record.display_name != record.model_name).then(|| record.model_name.clone().into())
 }
 
-/// The card's action menu - rename, and for an offline device, delete. One
-/// builder serves both the corner menu button and the card's context menu.
+/// The card's action menu - rename, stale-pairing cleanup, and remove device.
+/// One builder serves the gallery card menu button, card right-click menu, and
+/// left navigation rail right-click menu.
 pub(super) fn device_menu(
     record: &DeviceRecord,
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
@@ -398,9 +399,7 @@ pub(super) fn device_menu(
     };
     let model_name = record.model_name.clone();
     let display_name = record.display_name.clone();
-    // A live device would simply re-register on the next inventory snapshot,
-    // so deletion is only offered once it is offline.
-    let deletable = record.persistent && !record.is_online();
+    let removable = record.persistent || record.route.is_some();
     let has_stale_pairings = !record.stale_pairings.is_empty();
     move |menu, _window, _cx| {
         let menu = menu.item(
@@ -441,11 +440,11 @@ pub(super) fn device_menu(
         } else {
             menu
         };
-        if !deletable {
+        if !removable {
             return menu;
         }
         menu.item(PopupMenuItem::separator()).item(
-            PopupMenuItem::new(tr!("device.delete_device_dialog"))
+            PopupMenuItem::new(tr!("device.remove_device_dialog"))
                 .icon(IconName::Delete)
                 .on_click({
                     let record_key = record_key.clone();
@@ -477,16 +476,48 @@ pub(super) fn device_menu_button(record: &DeviceRecord, pal: Palette) -> impl In
         .dropdown_menu_with_anchor(Anchor::TopRight, device_menu(record))
 }
 
-/// Confirm before forgetting a device: the record, its custom name, and its
-/// per-device settings all go.
-fn open_delete_confirmation(window: &mut Window, cx: &mut App, record_key: String, name: String) {
+/// Confirm before removing a device: explains whether the wireless pairing
+/// (USB receiver or Windows Bluetooth) will also be unpaired, or explains why a
+/// plugged-in wired USB device must be unplugged first.
+pub(super) fn open_delete_confirmation(
+    window: &mut Window,
+    cx: &mut App,
+    record_key: String,
+    name: String,
+) {
+    let removal_kind = AppState::try_read(cx)
+        .and_then(|state| state.device_removal_kind_for_key(&record_key))
+        .unwrap_or(DeviceRemovalKind::OfflineSaved);
+
+    if matches!(removal_kind, DeviceRemovalKind::WiredOnline) {
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            alert
+                .title(tr!("device.remove_wired_device_title", name => name.clone()))
+                .description(tr!("device.remove_wired_device_description"))
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(tr!("common.done"))
+                        .show_cancel(false),
+                )
+        });
+        return;
+    }
+
+    let description = match removal_kind {
+        DeviceRemovalKind::Receiver => tr!("device.remove_receiver_device_description"),
+        DeviceRemovalKind::Bluetooth { .. } => tr!("device.remove_bluetooth_device_description"),
+        DeviceRemovalKind::OfflineSaved | DeviceRemovalKind::WiredOnline => {
+            tr!("device.delete_device_description")
+        }
+    };
+
     window.open_alert_dialog(cx, move |alert, _, _| {
         alert
-            .title(tr!("device.delete_named_device_confirmation", name => name.clone()))
-            .description(tr!("device.delete_device_description"))
+            .title(tr!("device.remove_named_device_confirmation", name => name.clone()))
+            .description(description.clone())
             .button_props(
                 DialogButtonProps::default()
-                    .ok_text(tr!("device.delete_device"))
+                    .ok_text(tr!("device.remove_device"))
                     .ok_variant(ButtonVariant::Danger)
                     .cancel_text(tr!("common.cancel"))
                     .show_cancel(true),

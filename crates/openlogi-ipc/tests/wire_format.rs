@@ -119,7 +119,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 47);
+    assert_eq!(PROTOCOL_VERSION, 48);
 }
 
 #[test]
@@ -1513,5 +1513,16 @@ fn disable_keys_requests_are_appended() {
             desired: DisableKeysMask::CAPS_LOCK,
         },
         "2d000846303044434146450101",
+    );
+}
+
+#[test]
+fn bluetooth_pairing_wire_variants_are_appended() {
+    assert_wire(&ReceiverSelector::Bluetooth, "03");
+    assert_wire(
+        &PairingFailure::BluetoothUnavailable {
+            message: "off".into(),
+        },
+        "0e036f6666",
     );
 }

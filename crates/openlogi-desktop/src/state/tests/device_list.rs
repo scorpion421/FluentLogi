@@ -237,7 +237,7 @@ fn canonical_profile_snapshots_replace_online_state_and_remove_absent_receivers(
 }
 
 /// A device whose receiver drops out of the snapshot keeps its card as the
-/// last listing showed it — online, writable on its route — through the miss
+/// last listing showed it - online, writable on its route - through the miss
 /// grace, and goes on the next miss. The card itself does not report a
 /// change until then. The receiver leaving or returning does: the Receivers
 /// page lists it. A listing in between starts the grace over.
@@ -397,7 +397,7 @@ fn failed_fold_persist_does_not_orphan_the_device_list() {
     // folds a legacy route-keyed config entry into the device's canonical
     // identity key, then tries to persist. When the write fails (here,
     // `ConfigPersistence::ReadOnly`), `persist_config` rolls `self.config`
-    // back to its pre-fold, legacy-keyed state — but without the fix,
+    // back to its pre-fold, legacy-keyed state - but without the fix,
     // `refresh_inventories` still assigned `self.device_list` from the
     // now-stale, folded `merged_list`. From then on `device_list` names a
     // `config_key` that does not exist in `config`, so every
@@ -416,12 +416,12 @@ fn failed_fold_persist_does_not_orphan_the_device_list() {
 
     assert!(
         changed.is_empty(),
-        "a failed fold-persist must not report a change — a caller \
+        "a failed fold-persist must not report a change - a caller \
          acting on it would treat the now-discarded `merged_list` as live"
     );
     assert!(
         state.devices().is_empty(),
-        "device_list must stay at its pre-refresh value — built from the \
+        "device_list must stay at its pre-refresh value - built from the \
          folded config that failed to persist and was rolled back, the new \
          list would no longer agree with `state.config`"
     );
@@ -444,7 +444,7 @@ fn failed_fold_persist_does_not_orphan_the_device_list() {
         assert!(
             state.config.devices.contains_key(config_key),
             "device_list record names {config_key}, which must exist in \
-             `config` — device_list and config must never disagree"
+             `config` - device_list and config must never disagree"
         );
     }
 }
@@ -482,8 +482,8 @@ fn a_grace_kept_card_does_not_bring_back_the_key_adoption_retired() {
 
 /// A battery reading that changed on an otherwise identical device must reach
 /// the device list. The old guard compared nine hand-picked fields and
-/// `battery` was not among them, so the rebuilt list — carrying the fresh
-/// percentage — was discarded and every battery readout in the UI (gallery
+/// `battery` was not among them, so the rebuilt list - carrying the fresh
+/// percentage - was discarded and every battery readout in the UI (gallery
 /// card, detail page, native Device menu) stayed frozen until some *other*
 /// compared field happened to move.
 #[test]
@@ -547,7 +547,7 @@ fn inventory_with_battery(unit_id: [u8; 4], percentage: u8) -> DeviceInventory {
     inventory
 }
 
-/// One offline placeholder seeded from a persisted identity — the shape a
+/// One offline placeholder seeded from a persisted identity - the shape a
 /// sleeping Bluetooth mouse leaves behind after a restart.
 fn state_with_an_offline_identity(persistence: ConfigPersistence) -> AppState {
     let mut config = Config::ephemeral();
@@ -605,14 +605,23 @@ fn forgetting_an_offline_device_drops_its_card_and_config_entry() {
     );
 }
 
-/// A live device refuses deletion — the next snapshot would simply
-/// re-register it.
+/// A live wireless device is never dropped locally without agent unpair
+/// confirmation: when the IPC channel is closed it reports removal failure and
+/// keeps the card.
 #[test]
 fn a_live_device_refuses_to_be_forgotten() {
     let mut state = state_with_a_known_mouse();
     let record_key = state.devices()[0].record_key();
+    let name = state.devices()[0].display_name.clone();
 
-    assert!(state.forget_device(&record_key).is_empty());
+    let events = state.forget_device(&record_key);
+    assert!(
+        events.contains(&StateEvent::DeviceRemovalFailed {
+            name,
+            failure: crate::services::ipc::UnpairFailure::AgentUnreachable,
+        }),
+        "online Bluetooth removal must wait for agent unpair rather than dropping locally"
+    );
     assert_eq!(state.devices().len(), 1);
 }
 
@@ -651,7 +660,7 @@ fn state_with_an_offline_receiver_mouse() -> (
     (state, receiver)
 }
 
-/// The record to forget, and the settings entry it owns — given a DPI, so
+/// The record to forget, and the settings entry it owns - given a DPI, so
 /// there is an entry to lose.
 fn forget_target(state: &mut AppState) -> (String, String) {
     let record = &state.devices()[0];
@@ -861,7 +870,7 @@ fn leftover_pairings_of_one_device_fold_into_its_live_card() {
     assert_eq!(card.stale_pairings, [bolt_slot(2), bolt_slot(3)]);
 }
 
-/// Asleep, the keyboard is still one card — on the slot that owns its
+/// Asleep, the keyboard is still one card - on the slot that owns its
 /// settings, so its panels keep reading the same entry.
 #[test]
 fn an_asleep_device_stays_one_card_on_the_slot_owning_its_settings() {
@@ -994,7 +1003,7 @@ fn a_refused_leftover_removal_says_why() {
 }
 
 /// Forgetting a folded card unpairs its leftover slots too, one at a time,
-/// and the settings go only once the last slot is gone — otherwise the next
+/// and the settings go only once the last slot is gone - otherwise the next
 /// inventory would bring a leftover back as a card without them.
 #[test]
 fn forgetting_a_folded_card_unpairs_every_slot_before_dropping_settings() {
@@ -1222,7 +1231,8 @@ fn a_bolt_receiver_lists_every_slot_with_its_leftovers_marked() {
                 SlotOccupant::Device {
                     record_key: Some(record_key.clone()),
                     reported_name: reported_name.clone(),
-                    online: true
+                    online: true,
+                    route: Some(bolt_slot(4)),
                 }
             ),
             (5, SlotOccupant::Empty),
@@ -1307,7 +1317,7 @@ fn an_empty_receiver_appearing_is_an_inventory_change() {
 }
 
 /// One leftover slot removed from the Receivers page unpairs that slot only,
-/// as a leftover — the device and its settings stay.
+/// as a leftover - the device and its settings stay.
 #[test]
 fn removing_one_leftover_slot_unpairs_only_that_slot() {
     use crate::services::ipc::{Command, UnpairDevice, UnpairIntent};

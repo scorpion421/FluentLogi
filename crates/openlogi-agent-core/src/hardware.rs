@@ -8,12 +8,12 @@
 //! awaits [`DeviceOp::run`] (the IPC server's reads/writes, which must report
 //! their result to the GUI) or fires [`DeviceOp::detach`] (the OS-hook and
 //! reconnect paths, which must never block their caller). Both resolve the
-//! channel the same way every caller always did — a registry-confirmed
+//! channel the same way every caller always did - a registry-confirmed
 //! capture channel or the exact current inventory channel; a registry miss is
 //! unavailable, never a fallback to re-enumerating and opening a competing
 //! connection.
 //!
-//! `detach` spawns a one-shot tokio runtime on a dedicated OS thread — cheap
+//! `detach` spawns a one-shot tokio runtime on a dedicated OS thread - cheap
 //! at the cadence these fire at (≤ once per slider release / button press)
 //! and avoids holding a long-lived async runtime alongside GPUI's executor.
 
@@ -40,6 +40,7 @@ use crate::dpi::DpiBeforeShift;
 use crate::pointer_speed::SpeedTarget;
 use crate::receiver_access::ReceiverAccess;
 
+mod bluetooth;
 mod context;
 mod disable_keys;
 mod light;
@@ -273,7 +274,7 @@ pub(crate) fn known_unit(unit: [u8; 4]) -> Option<[u8; 4]> {
 /// One device's HID++ write or read, bound to the agent's capture and
 /// inventory channels for `route`. Built via [`DeviceAccess::op`], usually
 /// through [`crate::orchestrator::SharedHandles::device`] or
-/// [`crate::orchestrator::SharedHandles::keyboard_device`] — the receiver-side
+/// [`crate::orchestrator::SharedHandles::keyboard_device`] - the receiver-side
 /// counterpart of `openlogi_hid::write::with_route`'s "boilerplate-eater"
 /// pattern, applied to an already-open channel instead of a fresh one.
 pub struct DeviceOp {
@@ -374,7 +375,7 @@ impl DeviceOp {
     ///
     /// Lease-then-turn-then-resolve, not the other way around: both waits are
     /// unbounded, and a channel resolved before them could be retired by the
-    /// inventory enumerator while still queued — the write itself would likely
+    /// inventory enumerator while still queued - the write itself would likely
     /// still succeed on the stale handle, but anything that caches a feature
     /// off it (see the haptic feature cache's `EpochGuarded` note) would then
     /// pin a channel the enumerator can never reopen. The response budget
@@ -402,8 +403,8 @@ impl DeviceOp {
 
     /// [`Self::run`] for a write ordered by `ticket`: lease the receiver,
     /// wait for the device's earlier writes of the same setting, then resolve
-    /// the channel and give `write` — or `superseded`, when a newer write was
-    /// requested meanwhile — the whole `WRITE_TIMEOUT`.
+    /// the channel and give `write` - or `superseded`, when a newer write was
+    /// requested meanwhile - the whole `WRITE_TIMEOUT`.
     ///
     /// The wait is not part of the deadline: a pick queued behind a reconnect
     /// write to a mouse that stopped answering still gets its full budget once
@@ -587,8 +588,8 @@ impl DeviceOp {
 
     /// Core of [`Self::detach`], with the outcome handed to `log` instead of
     /// an assumed logging shape. Used directly (bypassing `detach`) by any
-    /// write whose input carries a value worth logging — a written DPI, a
-    /// SmartShift config, an `on`/`off` flag, an RGB triple — so that value
+    /// write whose input carries a value worth logging - a written DPI, a
+    /// SmartShift config, an `on`/`off` flag, an RGB triple - so that value
     /// stays in the log line instead of collapsing to the generic
     /// `label`-only outcome message; native wheel-mode writes use the same
     /// seam to log a `FeatureUnsupported` result at `debug` (unsupported
@@ -676,7 +677,7 @@ impl DeviceOp {
             } else {
                 debug!(
                     label,
-                    "host device I/O suspended — background write skipped"
+                    "host device I/O suspended - background write skipped"
                 );
             }
         }))
@@ -796,7 +797,7 @@ pub(crate) fn switch_host_in_background(
                 if sent {
                     info!(index, slot, "Easy-Switch host switch sent");
                 } else {
-                    debug!(index, slot, "device already on the channel — nothing sent");
+                    debug!(index, slot, "device already on the channel - nothing sent");
                 }
             });
         },
@@ -956,7 +957,7 @@ pub(crate) fn write_pointer_speed_in_background(
                     // the mouse stays at its DPI until one is set.
                     warn!(
                         index,
-                        "mouse reports no default DPI — DPI left as it is; set a DPI to leave the lowest one"
+                        "mouse reports no default DPI - DPI left as it is; set a DPI to leave the lowest one"
                     );
                     on_applied();
                 }
@@ -1276,7 +1277,7 @@ impl VolatileMouseSettings {
 /// Agent-start reapply used to fire DPI / SmartShift / wheel-mode each on its
 /// own thread, and each opened a fresh HID++ channel when capture was not yet
 /// ready. Concurrent opens of the same Bolt/Unifying node share the OS input
-/// stream while correlating responses only by software id — they cross-talk and
+/// stream while correlating responses only by software id - they cross-talk and
 /// produce the intermittent SmartShift `InvalidArgument` seen in #485. One
 /// sequential writer removes that self-race, so this deliberately does NOT
 /// decompose into three [`DeviceOp::detach`] calls: the lease is held for the
@@ -1284,7 +1285,7 @@ impl VolatileMouseSettings {
 /// here. Each write resolves the current channel only after it holds the
 /// transport turn, so a connection retired while the sequence is queued is
 /// not pinned. Takes `op` by reference (unlike every other function here)
-/// because it only ever reads its fields — it never hands the operation
+/// because it only ever reads its fields - it never hands the operation
 /// itself to [`DeviceOp::run`] or [`DeviceOp::detach`].
 ///
 /// The report rate is the one setting here the GUI also writes on its own, so
@@ -1327,7 +1328,7 @@ pub(crate) fn reapply_mouse_volatile_in_background(
             if !access.device_io.allows_io() {
                 debug!(
                     index,
-                    "host device I/O suspended — volatile reapply skipped"
+                    "host device I/O suspended - volatile reapply skipped"
                 );
                 return;
             }
@@ -1843,7 +1844,7 @@ mod tests {
     }
 
     fn unresolvable_route() -> DeviceRoute {
-        // A route no capture/registry in this test ever publishes — every
+        // A route no capture/registry in this test ever publishes - every
         // resolve attempt against it takes the registry-miss path.
         DeviceRoute::Direct {
             vendor_id: 0x046d,
@@ -1852,7 +1853,7 @@ mod tests {
     }
 
     /// `DeviceOp::run` must fail fast on a registry miss ([`DeviceNotFound`])
-    /// and must never invoke `f` — a route that can't be resolved has no
+    /// and must never invoke `f` - a route that can't be resolved has no
     /// channel to hand it, so running the caller's write would be a bug, not a
     /// no-op.
     #[tokio::test]
@@ -2121,8 +2122,8 @@ mod tests {
     /// A reply-confirmed SmartShift or DPI write checks the device's echo inside
     /// the same response budget as the request. Slots on one receiver share a
     /// writer, so a confirmed write queued behind the other slot must not spend
-    /// that budget while it waits, and must still have the whole budget — long
-    /// enough to send and confirm — once the writer is free. Another transport
+    /// that budget while it waits, and must still have the whole budget - long
+    /// enough to send and confirm - once the writer is free. Another transport
     /// is not queued behind that receiver.
     #[tokio::test(start_paused = true)]
     async fn queued_reply_confirmed_write_keeps_its_whole_response_budget() {

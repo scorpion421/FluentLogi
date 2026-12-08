@@ -16,7 +16,7 @@ use openlogi_core::device::{DeviceInventory, StandaloneDevice};
 use openlogi_hid::inventory::events::{BacklightUpdate, HidppEventSource, LockKeyUpdate};
 use openlogi_hid::{ChannelRegistry, DeviceIoGate};
 use openlogi_ipc::LockKeyChange;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
 
 use schedule::{
@@ -46,13 +46,13 @@ const RAW_NODE_MISS_GRACE: u8 = 2;
 /// What the watcher tells the agent.
 #[derive(Debug)]
 pub enum InventoryEvent {
-    /// A completed enumeration — empty means "checked, no devices".
+    /// A completed enumeration - empty means "checked, no devices".
     Snapshot {
         /// HID++ receiver/direct inventory.
         inventories: Vec<DeviceInventory>,
         /// Recognized standalone raw-HID devices.
         standalone: Vec<StandaloneDevice>,
-        /// Whether this pass failed to open at least one HID++ node — on
+        /// Whether this pass failed to open at least one HID++ node - on
         /// macOS the observable signature of a missing or stale Input
         /// Monitoring grant (the open denial itself is silent).
         hid_open_failures: bool,
@@ -82,8 +82,8 @@ pub enum InventoryEvent {
     LockKeyChanged(LockKeyChange),
     /// A device reconnected without any reconciliation observing it offline:
     /// its `WirelessDeviceStatus` feature (`0x1d4b`) broadcast a reconnection
-    /// — the firmware explicitly asking the host to reconfigure it after a
-    /// nap — or the enumerator replaced a channel it had retired for failing
+    /// - the firmware explicitly asking the host to reconfigure it after a
+    /// nap - or the enumerator replaced a channel it had retired for failing
     /// probes, while the ledger kept replaying the device as online. Either
     /// way the agent must not rely on an offline→online transition in the
     /// snapshot that follows: it re-applies volatile settings on the next
@@ -194,7 +194,7 @@ impl WatchState {
             Err(e) => {
                 warn!(
                     error = ?e,
-                    "standalone enumerate failed during reconciliation — keeping last raw snapshot"
+                    "standalone enumerate failed during reconciliation - keeping last raw snapshot"
                 );
                 self.raw_nodes.snapshot()
             }
@@ -209,8 +209,8 @@ impl WatchState {
 
     /// Decide what (if anything) a reconciliation pass emits.
     ///
-    /// - `Ok(snapshot)` — a completed enumeration (an empty one included: that's
-    ///   a genuine disconnect) — is forwarded so the agent's device set tracks
+    /// - `Ok(snapshot)` - a completed enumeration (an empty one included: that's
+    ///   a genuine disconnect) - is forwarded so the agent's device set tracks
     ///   reality. A transient per-node probe miss never reaches here as an empty
     ///   `Ok`: `openlogi_hid`'s `NodeLedger` replays the node's last inventory
     ///   (#218/#222).
@@ -229,7 +229,7 @@ impl WatchState {
                 Some(self.classify_parts(inventories, Ok(standalone), false, false))
             }
             Err(e) => {
-                warn!(error = ?e, "enumerate failed during reconciliation — keeping last snapshot");
+                warn!(error = ?e, "enumerate failed during reconciliation - keeping last snapshot");
                 if self.succeeded {
                     return None;
                 }
@@ -241,6 +241,12 @@ impl WatchState {
     }
 }
 
+struct CloseDirectRequest {
+    vendor_id: u16,
+    product_id: u16,
+    done: oneshot::Sender<()>,
+}
+
 /// A handle for requesting inventory work whose purpose belongs to the
 /// authoritative orchestrator rather than a HID event source.
 #[derive(Clone)]
@@ -249,6 +255,9 @@ pub struct InventoryRefresh {
     /// Receiver rescans have their own one-slot channel, so a queued settings
     /// confirmation never crowds one out; a full slot means one is pending.
     rescan: mpsc::Sender<()>,
+    /// Direct-device close requests run on their own unbounded channel so
+    /// coalesced settings confirmations never drop or delay an unpair.
+    close_direct: mpsc::UnboundedSender<CloseDirectRequest>,
 }
 
 impl InventoryRefresh {
@@ -257,12 +266,20 @@ impl InventoryRefresh {
     pub(crate) fn test_settings_confirmation() -> (Self, impl Future<Output = ()> + Send) {
         let (sender, mut requests) = mpsc::channel(1);
         let (rescan, _rescans) = mpsc::channel(1);
-        (Self { sender, rescan }, async move {
-            assert!(matches!(
-                requests.recv().await,
-                Some(RefreshRequest::SettingsConfirmation)
-            ));
-        })
+        let (close_direct, _close_rx) = mpsc::unbounded_channel();
+        (
+            Self {
+                sender,
+                rescan,
+                close_direct,
+            },
+            async move {
+                assert!(matches!(
+                    requests.recv().await,
+                    Some(RefreshRequest::SettingsConfirmation)
+                ));
+            },
+        )
     }
 
     /// Request the next delayed confirmation pass for volatile settings.
@@ -276,6 +293,25 @@ impl InventoryRefresh {
     /// triggers a scan, but removing one sends none the watcher listens to.
     pub fn request_receiver_rescan(&self) {
         let _ = self.rescan.try_send(());
+    }
+
+    /// Ask the inventory watcher to drop open HID++ channels matching a direct
+    /// `(vendor_id, product_id)` immediately so OS Bluetooth unpairing does not
+    /// race open handles.
+    pub async fn close_direct_device(&self, vendor_id: u16, product_id: u16) {
+        let (done_tx, done_rx) = oneshot::channel();
+        if self
+            .close_direct
+            .send(CloseDirectRequest {
+                vendor_id,
+                product_id,
+                done: done_tx,
+            })
+            .is_err()
+        {
+            return;
+        }
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), done_rx).await;
     }
 }
 
@@ -315,17 +351,23 @@ fn spawn_inner(registry: Option<ChannelRegistry>, hardware: HardwareContext) -> 
     let worker_tx = event_tx.clone();
     let (refresh_tx, refresh_rx) = mpsc::channel(1);
     let (rescan_tx, rescan_rx) = mpsc::channel(1);
+    let (close_direct_tx, close_direct_rx) = mpsc::unbounded_channel();
     let started = openlogi_core::worker::spawn("openlogi-inventory-watcher", move |runtime| {
         runtime.block_on(run_watcher(
-            worker_tx, refresh_rx, rescan_rx, registry, hardware,
+            worker_tx,
+            refresh_rx,
+            rescan_rx,
+            close_direct_rx,
+            registry,
+            hardware,
         ));
     });
     if let Err(error) = started {
         // OS thread / fork / runtime limits are non-fatal for the agent as a
-        // whole, but enumeration will never run. Say so — sending an empty
+        // whole, but enumeration will never run. Say so - sending an empty
         // *snapshot* here would forge a "checked, no devices" answer for a
         // check that never happened.
-        warn!(%error, "could not start the inventory watcher — device scanning unavailable");
+        warn!(%error, "could not start the inventory watcher - device scanning unavailable");
         let _ = event_tx.send(InventoryEvent::Unavailable);
     }
     InventoryWatcher {
@@ -333,6 +375,7 @@ fn spawn_inner(registry: Option<ChannelRegistry>, hardware: HardwareContext) -> 
         refresh: InventoryRefresh {
             sender: refresh_tx,
             rescan: rescan_tx,
+            close_direct: close_direct_tx,
         },
     }
 }
@@ -341,6 +384,7 @@ async fn run_watcher(
     events: mpsc::UnboundedSender<InventoryEvent>,
     refresh_requests: mpsc::Receiver<RefreshRequest>,
     rescans: mpsc::Receiver<()>,
+    close_direct_requests: mpsc::UnboundedReceiver<CloseDirectRequest>,
     registry: Option<ChannelRegistry>,
     hardware: HardwareContext,
 ) {
@@ -359,7 +403,7 @@ async fn run_watcher(
         Err(error) => {
             warn!(
                 ?error,
-                "hotplug watch unavailable — recovery scan remains active"
+                "hotplug watch unavailable - recovery scan remains active"
             );
             None
         }
@@ -374,6 +418,7 @@ async fn run_watcher(
         events,
         refresh_requests,
         rescans,
+        close_direct_requests,
         enumerator,
         state: WatchState::default(),
         hotplug,
@@ -384,6 +429,7 @@ async fn run_watcher(
         hardware,
         refresh_open: true,
         rescans_open: true,
+        close_direct_open: true,
     };
     tokio::select! {
         () = worker.run() => {}
@@ -459,6 +505,7 @@ struct InventoryWorker {
     events: mpsc::UnboundedSender<InventoryEvent>,
     refresh_requests: mpsc::Receiver<RefreshRequest>,
     rescans: mpsc::Receiver<()>,
+    close_direct_requests: mpsc::UnboundedReceiver<CloseDirectRequest>,
     enumerator: openlogi_hid::inventory::Enumerator,
     hardware: HardwareContext,
     state: WatchState,
@@ -469,6 +516,7 @@ struct InventoryWorker {
     device_io: DeviceIoGate,
     refresh_open: bool,
     rescans_open: bool,
+    close_direct_open: bool,
 }
 
 impl InventoryWorker {
@@ -499,18 +547,18 @@ impl InventoryWorker {
                     while let Some(drained) = futures_lite::future::poll_once(stream.next()).await {
                         if drained.is_none() {
                             self.hotplug = None;
-                            warn!("hotplug stream ended — recovery scan remains active");
+                            warn!("hotplug stream ended - recovery scan remains active");
                             break;
                         }
                     }
                 }
             }
             ReconcileTrigger::HidEvent(source) => {
-                debug!(?source, "HID++ lifecycle event — reconciling inventory");
+                debug!(?source, "HID++ lifecycle event - reconciling inventory");
                 tokio::time::sleep(HID_EVENT_SETTLE).await;
                 // The settle drain coalesces a burst into one reconciliation,
                 // but a `0x1d4b` reconnect broadcast anywhere in the burst
-                // still means a device asked to be reconfigured — that intent
+                // still means a device asked to be reconfigured - that intent
                 // must survive the drain.
                 let mut device_wake = source == HidppEventSource::WirelessDeviceStatus;
                 while let Ok(drained) = self.hid_events.try_recv() {
@@ -521,14 +569,14 @@ impl InventoryWorker {
                 }
             }
             ReconcileTrigger::SystemResume => {
-                info!("system resume — replaying settings on a settled inventory");
+                info!("system resume - replaying settings on a settled inventory");
                 if self.events.send(InventoryEvent::SystemWake).is_err() {
                     return false;
                 }
                 tokio::time::sleep(SYSTEM_RESUME_SETTLE).await;
             }
             ReconcileTrigger::DeadChannel => {
-                info!("capture reported a dead channel — replacing it");
+                info!("capture reported a dead channel - replacing it");
             }
             ReconcileTrigger::Initial
             | ReconcileTrigger::RepairRetry
@@ -582,23 +630,23 @@ impl InventoryWorker {
         if !self.device_io.allows_io() {
             debug!(
                 ?trigger,
-                "device I/O suspended during inventory reconciliation — result discarded"
+                "device I/O suspended during inventory reconciliation - result discarded"
             );
             return true;
         }
         // Request the reconnect re-apply before the snapshot that publishes
         // the replacement channel, so that snapshot carries it out.
         if replaced {
-            info!("reopened a channel retired for failing probes — re-applying volatile settings");
+            info!("reopened a channel retired for failing probes - re-applying volatile settings");
             if self.events.send(InventoryEvent::DeviceWake).is_err() {
-                debug!("inventory watcher receiver dropped — exiting");
+                debug!("inventory watcher receiver dropped - exiting");
                 return false;
             }
         }
         if let Some(event) = event
             && self.events.send(event).is_err()
         {
-            debug!("inventory watcher receiver dropped — exiting");
+            debug!("inventory watcher receiver dropped - exiting");
             return false;
         }
         self.schedule.scan_finished(
@@ -624,11 +672,11 @@ impl InventoryWorker {
                         None => pending().await,
                     }
                 } => if let Some(event) = hotplug_event {
-                    debug!(?event, "hotplug event — scheduling settled reconciliation");
+                    debug!(?event, "hotplug event - scheduling settled reconciliation");
                     break ReconcileTrigger::Hotplug;
                 } else {
                     self.hotplug = None;
-                    warn!("hotplug stream ended — recovery scan remains active");
+                    warn!("hotplug stream ended - recovery scan remains active");
                 },
                 Some(source) = self.hid_events.recv() => {
                     break ReconcileTrigger::HidEvent(source);
@@ -667,6 +715,19 @@ impl InventoryWorker {
                         break ReconcileTrigger::HidEvent(HidppEventSource::ReceiverConnection);
                     }
                     None => self.rescans_open = false,
+                },
+                close_req = async {
+                    if self.close_direct_open {
+                        self.close_direct_requests.recv().await
+                    } else {
+                        pending().await
+                    }
+                } => match close_req {
+                    Some(req) => {
+                        self.enumerator.close_direct_device(req.vendor_id, req.product_id);
+                        let _ = req.done.send(());
+                    }
+                    None => self.close_direct_open = false,
                 },
                 () = &mut sleep => {
                     match purpose {
@@ -711,7 +772,7 @@ mod tests {
 
     use super::{INITIAL_FAILURE_LIMIT, InventoryEvent, WatchState};
 
-    /// A transport-level enumerate failure — what the watcher's `Err` arm now
+    /// A transport-level enumerate failure - what the watcher's `Err` arm now
     /// sees (a partial per-node read is replayed by the hid ledger as `Ok`).
     fn enumerate_failed() -> InventoryError {
         InventoryError::Hid(BackendError::Disconnected)
@@ -720,7 +781,7 @@ mod tests {
     #[test]
     fn completed_enumeration_is_forwarded_even_when_empty() {
         let mut state = WatchState::default();
-        // A genuine "checked, nothing there" still propagates as a disconnect —
+        // A genuine "checked, nothing there" still propagates as a disconnect -
         // the resilience must not swallow a real empty.
         assert_matches!(
             state.classify(Ok((vec![], vec![]))),
@@ -737,7 +798,7 @@ mod tests {
             state.classify(Ok((vec![], vec![]))),
             Some(InventoryEvent::Snapshot { .. })
         );
-        // Then transient enumerate failures emit nothing — the agent keeps the
+        // Then transient enumerate failures emit nothing - the agent keeps the
         // last snapshot instead of flapping to "No devices" (#218).
         assert!(state.classify(Err(enumerate_failed())).is_none());
         assert!(state.classify(Err(enumerate_failed())).is_none());

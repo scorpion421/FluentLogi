@@ -1190,6 +1190,10 @@ fn configuration_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoEleme
             },
         );
 
+    let management_row = AppState::try_read(cx)
+        .and_then(AppState::current_record)
+        .map(device_management_row);
+
     let content = v_flex()
         .gap_3()
         .child(device_enabled_row(device_enabled, pal))
@@ -1202,6 +1206,7 @@ fn configuration_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoEleme
             ],
             pal,
         ))
+        .children(management_row)
         .child(
             h_flex()
                 .gap_2()
@@ -1225,6 +1230,57 @@ fn configuration_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoEleme
         Icon::new(IconName::Folder),
         content,
     )
+}
+
+fn device_management_row(record: &DeviceRecord) -> impl IntoElement {
+    let record_key = record.record_key();
+    let custom_name = if record.display_name == record.model_name {
+        String::new()
+    } else {
+        record.display_name.clone()
+    };
+    let model_name = record.model_name.clone();
+    let display_name = record.display_name.clone();
+    let removable = record.persistent || record.route.is_some();
+    h_flex()
+        .gap_2()
+        .pt_1()
+        .child(
+            crate::ui::components::control_button("detail-rename-device")
+                .debug_selector(|| "detail-rename-device".into())
+                .flex_1()
+                .icon(Icon::empty().path("action-icons/pencil.svg"))
+                .label(tr!("common.rename_dialog"))
+                .on_click({
+                    let record_key = record_key.clone();
+                    move |_event, window, cx| {
+                        super::home::open_rename_dialog(
+                            window,
+                            cx,
+                            record_key.clone(),
+                            custom_name.clone(),
+                            model_name.clone(),
+                        );
+                    }
+                }),
+        )
+        .when(removable, |row| {
+            row.child(
+                crate::ui::components::control_button("detail-remove-device")
+                    .debug_selector(|| "detail-remove-device".into())
+                    .flex_1()
+                    .icon(IconName::Delete)
+                    .label(tr!("device.remove_device_dialog"))
+                    .on_click(move |_event, window, cx| {
+                        super::home::open_delete_confirmation(
+                            window,
+                            cx,
+                            record_key.clone(),
+                            display_name.clone(),
+                        );
+                    }),
+            )
+        })
 }
 
 /// "Manage this device": the device-wide switch, labelled On/Off like every

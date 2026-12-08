@@ -34,6 +34,16 @@ tracing = { workspace = true }
 gethostname = "1.1.0"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Devices_Bluetooth",
+    "Devices_Bluetooth_Advertisement",
+    "Devices_Enumeration",
+    "Devices_Enumeration_Pnp",
+    "Devices_Radios",
+    "Foundation",
+    "Foundation_Collections",
+] }
+windows-collections = "0.3.2"
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
 
 [lints]

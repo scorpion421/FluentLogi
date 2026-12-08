@@ -45,6 +45,15 @@ impl<Channel> ChannelState<Channel> {
         }
     }
 
+    fn inner_channel(&self) -> Option<&Channel> {
+        match self {
+            Self::Active(channel) | Self::Replaced(channel) | Self::Retiring(channel, _) => {
+                Some(channel)
+            }
+            Self::AwaitingReopen => None,
+        }
+    }
+
     /// Move to the state `step` makes of this one.
     fn advance(&mut self, step: impl FnOnce(Self) -> Self) {
         *self = step(std::mem::replace(self, Self::AwaitingReopen));
@@ -61,8 +70,8 @@ impl<Channel> ChannelState<Channel> {
 
 /// Per-node channel lifecycle, generic so ownership transitions can be tested
 /// without constructing a platform HID node. One map on purpose: a node
-/// holding an active *and* a retiring channel — two live opens of one OS
-/// node, the state the macOS dead-delivery hazard rides on — used to be
+/// holding an active *and* a retiring channel - two live opens of one OS
+/// node, the state the macOS dead-delivery hazard rides on - used to be
 /// representable across two maps and guarded only by a release-silent
 /// `debug_assert`; keyed by node in a single map, it cannot exist. The
 /// failed-channel retirement and the replacement it leads to live here for
@@ -102,7 +111,7 @@ impl<Node: Eq + Hash + Clone, Channel> ChannelCache<Node, Channel> {
 
     /// Serve a freshly opened channel for `node`. Reopening a node whose
     /// failed channel drained replaces that channel, unobserved only while
-    /// `replayed_online` — the ledger still replays the node's last-good
+    /// `replayed_online` - the ledger still replays the node's last-good
     /// inventory, so no published snapshot showed it offline.
     pub(super) fn open(
         &mut self,
@@ -119,13 +128,13 @@ impl<Node: Eq + Hash + Clone, Channel> ChannelCache<Node, Channel> {
         };
         match state {
             // A retiring channel is still draining toward quiescence, and
-            // `prepare_open` refuses the node until it has — so this arm is
+            // `prepare_open` refuses the node until it has - so this arm is
             // unreachable through current callers. Keeping the draining
             // channel (and dropping the newcomer, which closes its OS handle
             // promptly) preserves the one-channel-per-node invariant either
             // way.
             ChannelState::Retiring(..) => {
-                warn!("refusing to replace a retiring channel — dropping the fresh open");
+                warn!("refusing to replace a retiring channel - dropping the fresh open");
                 drop(channel);
             }
             ChannelState::AwaitingReopen if replayed_online() => {
@@ -177,8 +186,8 @@ impl<Node: Eq + Hash + Clone, Channel> ChannelCache<Node, Channel> {
     }
 
     /// Whether this node may be opened during the current pass. A quiescent
-    /// retirement is dropped here — a failed one leaves the node awaiting
-    /// its replacement — but opening remains deferred to a later pass.
+    /// retirement is dropped here - a failed one leaves the node awaiting
+    /// its replacement - but opening remains deferred to a later pass.
     pub(super) fn prepare_open(
         &mut self,
         node: &Node,
@@ -241,8 +250,56 @@ impl<Node: Eq + Hash + Clone, Channel> ChannelCache<Node, Channel> {
         });
     }
 
+    /// Immediately drop every cached channel matching `predicate`, returning the
+    /// removed node identifiers so callers can unpublish them from any registry.
+    pub(super) fn remove_where(
+        &mut self,
+        mut predicate: impl FnMut(&Node, &Channel) -> bool,
+    ) -> Vec<Node> {
+        let matched: Vec<Node> = self
+            .channels
+            .iter()
+            .filter_map(|(node, state)| {
+                let channel = state.inner_channel()?;
+                predicate(node, channel).then(|| node.clone())
+            })
+            .collect();
+        for node in &matched {
+            self.channels.remove(node);
+        }
+        matched
+    }
+
     #[cfg(test)]
     pub(super) fn is_retiring(&self, node: &Node) -> bool {
         matches!(self.channels.get(node), Some(ChannelState::Retiring(..)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::ChannelCache;
+
+    #[test]
+    fn remove_where_drops_active_and_retiring_channels_immediately() {
+        let mut cache = ChannelCache::<u8, Arc<u16>>::default();
+        let active = Arc::new(0xb034);
+        let retiring = Arc::new(0xb366);
+        let other = Arc::new(0xc548);
+        let active_weak = Arc::downgrade(&active);
+        let retiring_weak = Arc::downgrade(&retiring);
+
+        cache.open(1, active, || false);
+        cache.open(2, retiring, || false);
+        cache.open(3, other, || false);
+        assert!(cache.evict(&2));
+
+        let removed = cache.remove_where(|_, pid| **pid == 0xb034 || **pid == 0xb366);
+        assert_eq!(removed.len(), 2);
+        assert!(active_weak.upgrade().is_none());
+        assert!(retiring_weak.upgrade().is_none());
+        assert!(cache.get(&3).is_some());
     }
 }

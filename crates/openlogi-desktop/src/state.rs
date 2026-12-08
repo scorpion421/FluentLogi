@@ -38,6 +38,7 @@ pub(crate) use flow::{
     FlowDeviceRow, FlowHealth, FlowHost, FlowIssue, FlowPairingRefusal, FlowReadiness,
 };
 pub(crate) use gaming_keys::GamingKeys;
+pub(crate) use inventory::DeviceRemovalKind;
 pub use light::LightCommandStatus;
 pub(crate) use load::Load;
 pub use load::{

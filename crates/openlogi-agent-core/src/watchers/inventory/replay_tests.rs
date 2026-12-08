@@ -58,12 +58,14 @@ async fn failed_confirmation_and_repairs_keep_delayed_work_until_recovery() {
     let (events, mut published) = tokio::sync::mpsc::unbounded_channel();
     let (_refresh, refresh_requests) = tokio::sync::mpsc::channel(1);
     let (_rescan, rescans) = tokio::sync::mpsc::channel(1);
+    let (_close_direct, close_direct_requests) = tokio::sync::mpsc::unbounded_channel();
     let (_notifier, hid_events) = openlogi_hid::inventory::events::event_channel();
     let start = Instant::now();
     let mut worker = super::InventoryWorker {
         events,
         refresh_requests,
         rescans,
+        close_direct_requests,
         enumerator: hardware.enumerator(),
         hardware,
         state: super::WatchState::default(),
@@ -74,6 +76,7 @@ async fn failed_confirmation_and_repairs_keep_delayed_work_until_recovery() {
         device_io,
         refresh_open: true,
         rescans_open: true,
+        close_direct_open: true,
     };
     assert!(worker.reconcile(ReconcileTrigger::Initial).await);
     assert!(matches!(
@@ -539,12 +542,14 @@ async fn reopening_a_retired_channel_requests_device_wake_before_its_snapshot() 
     let (events, mut published) = tokio::sync::mpsc::unbounded_channel();
     let (_refresh, refresh_requests) = tokio::sync::mpsc::channel(1);
     let (_rescan, rescans) = tokio::sync::mpsc::channel(1);
+    let (_close_direct, close_direct_requests) = tokio::sync::mpsc::unbounded_channel();
     let (_notifier, hid_events) = openlogi_hid::inventory::events::event_channel();
     let start = Instant::now();
     let mut worker = super::InventoryWorker {
         events,
         refresh_requests,
         rescans,
+        close_direct_requests,
         enumerator: hardware.enumerator().with_registry(registry.clone()),
         hardware,
         state: super::WatchState::default(),
@@ -555,6 +560,7 @@ async fn reopening_a_retired_channel_requests_device_wake_before_its_snapshot() 
         device_io,
         refresh_open: true,
         rescans_open: true,
+        close_direct_open: true,
     };
     let is_device_wake = |event: &InventoryEvent| matches!(event, InventoryEvent::DeviceWake);
 
@@ -648,12 +654,14 @@ async fn a_capture_dead_channel_report_wakes_the_worker_and_replaces_the_channel
     let (events, mut published) = tokio::sync::mpsc::unbounded_channel();
     let (_refresh, refresh_requests) = tokio::sync::mpsc::channel(1);
     let (_rescan, rescans) = tokio::sync::mpsc::channel(1);
+    let (_close_direct, close_direct_requests) = tokio::sync::mpsc::unbounded_channel();
     let (_notifier, hid_events) = openlogi_hid::inventory::events::event_channel();
     let start = Instant::now();
     let mut worker = super::InventoryWorker {
         events,
         refresh_requests,
         rescans,
+        close_direct_requests,
         enumerator: hardware.enumerator().with_registry(registry.clone()),
         hardware,
         state: super::WatchState::default(),
@@ -664,6 +672,7 @@ async fn a_capture_dead_channel_report_wakes_the_worker_and_replaces_the_channel
         device_io,
         refresh_open: true,
         rescans_open: true,
+        close_direct_open: true,
     };
     let is_device_wake = |event: &InventoryEvent| matches!(event, InventoryEvent::DeviceWake);
 
