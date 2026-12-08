@@ -601,49 +601,172 @@ pub fn is_process_elevated() -> bool {
     false
 }
 
-/// Launch an elevated copy of the current FluentLogi executable via Win32
-/// `ShellExecuteW("runas")`, passing [`ELEVATED_RESTART_ARG`].
+/// Build the command-line parameters passed to an elevated FluentLogi instance
+/// during an in-app "Restart as Administrator" handoff so it waits for the
+/// single-instance lock, replaces any unprivileged agent, and opens directly on
+/// Settings -> General.
+#[must_use]
+pub fn elevated_restart_parameters() -> String {
+    format!(
+        "{ELEVATED_RESTART_ARG} {}",
+        openlogi_core::brand::DeeplinkCommand::OpenSettings.to_url()
+    )
+}
+
+/// Whether `name` identifies a FluentLogi desktop GUI executable.
 ///
-/// Returns `Ok(())` only after Windows accepts the UAC prompt and starts the
-/// elevated child process. If the user cancels UAC, returns `Err(...)` and
-/// leaves the current session untouched.
+/// Matches exact-case `FluentLogi.exe` (so the lowercase CLI `bin\fluentlogi.exe`
+/// is never mistaken for a GUI window process) and case-insensitive
+/// `fluentlogi-desktop.exe` for development builds.
+#[must_use]
+pub fn is_gui_executable_name(name: &str) -> bool {
+    name == "FluentLogi.exe" || name.eq_ignore_ascii_case("fluentlogi-desktop.exe")
+}
+
+/// Extract the raw Win32 `HWND` integer for `window`, or `0` when unavailable
+/// (such as headless test windows).
+#[cfg(target_os = "windows")]
+#[must_use]
+pub fn window_hwnd_raw(window: &Window) -> isize {
+    extract_hwnd(window).map_or(0, |hwnd| hwnd as isize)
+}
+
+/// Non-Windows stub returning `0`.
+#[cfg(not(target_os = "windows"))]
+#[must_use]
+pub fn window_hwnd_raw(_window: &Window) -> isize {
+    0
+}
+
+#[cfg(target_os = "windows")]
+static ELEVATED_RESTART_IN_FLIGHT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Launch an elevated copy of the current FluentLogi executable off the UI
+/// thread via Win32 `ShellExecuteExW("runas")`, attaching the UAC prompt to
+/// `parent_hwnd` and passing [`elevated_restart_parameters`].
+///
+/// Once Windows approves UAC and starts the elevated child, this process exits
+/// immediately via `std::process::exit(0)` so the kernel releases
+/// `fluentlogi.lock` in under a millisecond without stalling in GPUI teardown.
+/// If the user cancels UAC, the current session stays alive and responsive.
+#[cfg(target_os = "windows")]
+pub fn request_relaunch_as_administrator(parent_hwnd: isize) {
+    use std::sync::atomic::Ordering;
+
+    if ELEVATED_RESTART_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+
+    if let Err(error) = std::thread::Builder::new()
+        .name("fluentlogi-uac-relaunch".to_owned())
+        .spawn(move || {
+            match run_elevated_shell_execute(parent_hwnd) {
+                Ok(()) => {
+                    crate::services::ipc::mark_suite_quitting();
+                    #[expect(
+                        clippy::exit,
+                        reason = "immediately release fluentlogi.lock after UAC launches the elevated child"
+                    )]
+                    std::process::exit(0);
+                }
+                Err(error) => {
+                    ELEVATED_RESTART_IN_FLIGHT.store(false, Ordering::Release);
+                    tracing::info!(%error, "elevated restart was cancelled or did not launch");
+                }
+            }
+        })
+    {
+        ELEVATED_RESTART_IN_FLIGHT.store(false, Ordering::Release);
+        tracing::warn!(%error, "could not spawn UAC relaunch worker thread");
+    }
+}
+
 #[cfg(target_os = "windows")]
 #[expect(
     unsafe_code,
-    reason = "ShellExecuteW with the documented 'runas' verb for UAC elevation"
+    reason = "ShellExecuteExW with the documented 'runas' verb and parent HWND for UAC elevation"
 )]
-pub fn relaunch_as_administrator() -> Result<(), String> {
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+fn run_elevated_shell_execute(parent_hwnd: isize) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let dir_wide = exe
+        .parent()
+        .map(|parent| wide_null(&parent.to_string_lossy()));
     let verb = wide_null("runas");
     let file = wide_null(&exe.to_string_lossy());
-    let params = wide_null(ELEVATED_RESTART_ARG);
-
-    // SAFETY: all wide buffers are NUL-terminated and outlive the synchronous ShellExecuteW call.
-    let result = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            verb.as_ptr(),
-            file.as_ptr(),
-            params.as_ptr(),
-            std::ptr::null(),
-            SW_SHOWNORMAL,
-        )
+    let params_text = elevated_restart_parameters();
+    let params = wide_null(&params_text);
+    let Ok(cb_size) = u32::try_from(std::mem::size_of::<SHELLEXECUTEINFOW>()) else {
+        return Err("invalid SHELLEXECUTEINFOW size".to_owned());
     };
-    if (result as isize) > 32 {
+
+    // SAFETY: zero-initialized SHELLEXECUTEINFOW with cbSize set and live UTF-16 pointers.
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = cb_size;
+    info.fMask = SEE_MASK_NOASYNC;
+    info.hwnd = parent_hwnd as HWND;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = params.as_ptr();
+    if let Some(dir) = dir_wide.as_ref() {
+        info.lpDirectory = dir.as_ptr();
+    }
+    info.nShow = SW_SHOWNORMAL;
+
+    // SAFETY: all wide buffers remain alive for the duration of the synchronous ShellExecuteExW call.
+    if unsafe { ShellExecuteExW(&raw mut info) } != 0 {
         Ok(())
     } else {
-        Err("UAC elevation was cancelled or failed".to_owned())
+        Err("UAC elevation was cancelled or declined".to_owned())
     }
 }
 
 /// Non-Windows stub: elevated relaunch is Windows-only.
 #[cfg(not(target_os = "windows"))]
-pub fn relaunch_as_administrator() -> Result<(), String> {
-    Err("elevated restart is only supported on Windows".to_owned())
+pub fn request_relaunch_as_administrator(_parent_hwnd: isize) {}
+
+/// Terminate any other running FluentLogi desktop GUI processes (excluding the
+/// current PID) so an `--elevated-restart` launch cannot stay blocked behind a
+/// lingering unprivileged parent window holding `fluentlogi.lock`.
+#[cfg(target_os = "windows")]
+#[expect(
+    unsafe_code,
+    reason = "OpenProcess/TerminateProcess/WaitForSingleObject on sibling FluentLogi GUI processes"
+)]
+pub fn stop_other_gui_processes() {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+    };
+
+    let current_pid = std::process::id();
+    for pid in running_matching_pids(is_gui_executable_name) {
+        if pid == current_pid {
+            continue;
+        }
+        // SAFETY: opening a sibling FluentLogi GUI process with terminate + wait rights.
+        let handle = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) };
+        if !handle.is_null() {
+            // SAFETY: handle is a valid process handle owned locally.
+            unsafe {
+                let _ = TerminateProcess(handle, 0);
+                let _ = WaitForSingleObject(handle, 1_000);
+                CloseHandle(handle);
+            }
+        }
+    }
 }
+
+/// Non-Windows no-op.
+#[cfg(not(target_os = "windows"))]
+pub fn stop_other_gui_processes() {}
 
 /// Gracefully stop any running `fluentlogi-agent.exe` processes so an elevated
 /// GUI launch spawns a fresh elevated agent instead of attaching to an older
@@ -661,8 +784,12 @@ pub fn stop_running_agent_processes() {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOSE};
 
-    // Ask the existing tray window to perform a clean shutdown (removes tray
-    // icon and releases HID++ wheel diversions cleanly).
+    if running_agent_pids().is_empty() {
+        return;
+    }
+
+    // When the tray icon is enabled, ask the hidden tray window to perform a
+    // clean shutdown (removes tray icon and restores HID++ wheel diversions).
     let class_name = wide_null("FluentLogiAgentTray");
     // SAFETY: class_name is NUL-terminated UTF-16.
     let tray_hwnd = unsafe { FindWindowW(class_name.as_ptr(), std::ptr::null()) };
@@ -671,17 +798,18 @@ pub fn stop_running_agent_processes() {
         unsafe {
             let _ = PostMessageW(tray_hwnd, WM_CLOSE, 0, 0);
         }
-    }
-
-    for _ in 0..30 {
-        if running_agent_pids().is_empty() {
-            return;
+        for _ in 0..50 {
+            if running_agent_pids().is_empty() {
+                std::thread::sleep(Duration::from_millis(150));
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
-        std::thread::sleep(Duration::from_millis(50));
     }
 
-    // Fallback for headless agents (tray disabled) or older builds without the
-    // WM_CLOSE handler: terminate remaining agent processes and wait briefly.
+    // Headless agents (`show_in_menu_bar = false`, where no tray window exists)
+    // or processes that did not finish `WM_CLOSE` in time are terminated
+    // directly, followed by a brief settle pause for named-pipe/lock cleanup.
     for pid in running_agent_pids() {
         // SAFETY: opening a sibling agent process with terminate + wait rights.
         let handle = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) };
@@ -689,11 +817,12 @@ pub fn stop_running_agent_processes() {
             // SAFETY: handle is a valid process handle owned locally.
             unsafe {
                 let _ = TerminateProcess(handle, 0);
-                let _ = WaitForSingleObject(handle, 1_000);
+                let _ = WaitForSingleObject(handle, 2_000);
                 CloseHandle(handle);
             }
         }
     }
+    std::thread::sleep(Duration::from_millis(150));
 }
 
 /// Non-Windows no-op.
@@ -701,18 +830,23 @@ pub fn stop_running_agent_processes() {
 pub fn stop_running_agent_processes() {}
 
 #[cfg(target_os = "windows")]
+fn running_agent_pids() -> Vec<u32> {
+    let target_exe = format!("{}.exe", openlogi_core::brand::Helper::Agent.executable());
+    running_matching_pids(|name| name.eq_ignore_ascii_case(&target_exe))
+}
+
+#[cfg(target_os = "windows")]
 #[expect(
     unsafe_code,
     reason = "CreateToolhelp32Snapshot / Process32FirstW / Process32NextW read-only enumeration"
 )]
-fn running_agent_pids() -> Vec<u32> {
+fn running_matching_pids(mut predicate: impl FnMut(&str) -> bool) -> Vec<u32> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
     };
 
-    let target_exe = format!("{}.exe", openlogi_core::brand::Helper::Agent.executable());
     // SAFETY: read-only process snapshot closed before return.
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
@@ -746,7 +880,7 @@ fn running_agent_pids() -> Vec<u32> {
                 .position(|&ch| ch == 0)
                 .unwrap_or(entry.szExeFile.len());
             let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-            if name.eq_ignore_ascii_case(&target_exe) {
+            if predicate(&name) {
                 pids.push(entry.th32ProcessID);
             }
             // SAFETY: snapshot and entry remain valid.
@@ -1449,6 +1583,24 @@ mod tests {
 
         let _ = schtasks_args_for_elevated_autostart(true, None).unwrap_err();
         let _ = is_process_elevated();
+    }
+
+    #[test]
+    fn elevated_restart_parameters_include_flag_and_settings_deeplink() {
+        assert_eq!(
+            elevated_restart_parameters(),
+            "--elevated-restart fluentlogi://open-settings"
+        );
+    }
+
+    #[test]
+    fn gui_executable_matcher_distinguishes_gui_from_cli_and_agent() {
+        assert!(is_gui_executable_name("FluentLogi.exe"));
+        assert!(is_gui_executable_name("fluentlogi-desktop.exe"));
+        assert!(is_gui_executable_name("FLUENTLOGI-DESKTOP.EXE"));
+        assert!(!is_gui_executable_name("fluentlogi.exe"));
+        assert!(!is_gui_executable_name("fluentlogi-agent.exe"));
+        assert!(!is_gui_executable_name("fluentlogi-overlay.exe"));
     }
 
     #[test]

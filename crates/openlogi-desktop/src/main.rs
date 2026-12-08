@@ -201,13 +201,16 @@ fn main() -> Result<()> {
 fn acquire_gui_instance(
     elevated_restart: bool,
 ) -> Result<Option<openlogi_core::single_instance::InstanceGuard>> {
-    let max_attempts = if elevated_restart { 40 } else { 1 };
+    let max_attempts = if elevated_restart { 160 } else { 1 };
     for attempt in 0..max_attempts {
         match openlogi_core::single_instance::acquire(openlogi_core::single_instance::Role::Gui) {
             Ok(guard) => return Ok(Some(guard)),
             Err(openlogi_core::single_instance::InstanceError::AlreadyRunning { path }) => {
+                if elevated_restart && attempt == 30 {
+                    platform::windows_fluent::stop_other_gui_processes();
+                }
                 if attempt + 1 < max_attempts {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    std::thread::sleep(std::time::Duration::from_millis(50));
                     continue;
                 }
                 for arg in std::env::args().skip(1) {

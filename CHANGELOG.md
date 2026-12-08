@@ -5,6 +5,20 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.5] - 2026-12-08
+
+Completed the German UI translation pass across all Windows settings and navigation pages, replaced leftover technical scroll jargon with clear everyday labels, and fixed the "Restart as Administrator" handoff so elevation completes reliably without hanging.
+
+### Fixed
+
+- **Reliable "Restart as Administrator" handoff**: Moved the UAC elevation request off the main UI thread, attached the UAC prompt to the active FluentLogi window handle so Windows surfaces it in the foreground, released the single-instance lock immediately once UAC is accepted, and fixed background agent replacement when the taskbar notification icon is turned off. After approval, the elevated FluentLogi window now opens directly back on `Settings -> General`.
+- **Stale agent filename in troubleshooting notice**: Updated the Windows background-service troubleshooting message across all 24 locale catalogs to reference `fluentlogi-agent.exe` instead of the legacy upstream filename.
+
+### Changed
+
+- **Complete German localization audit**: Professionally translated all remaining English strings in `de.toml` (including **Receivers**, **Target window picker**, **Administrator privileges**, **Language files**, and the **Logi Options+** conflict notice) and cleaned up compound nouns and Windows terminology.
+- **Clear smooth-scrolling status labels**: Replaced the confusing developer jargon badges (`Smooth HiDPI` / `Weiches HiDPI` and `Standard 120-delta`) with plain labels (`Smooth scrolling` / `Weiches Scrollen` and `Standard (notched)` / `Standard (Rasterstufen)`) and aligned the Smooth wheel description with the unified global rules in `Settings -> General`.
+
 ## [0.1.4] - 2026-12-08
 
 Unified smooth-scrolling rules onto a single global whitelist in `Settings -> General` shared by all mice and simplified the per-mouse Pointer tab to a single Smooth wheel switch with a direct shortcut to General settings.

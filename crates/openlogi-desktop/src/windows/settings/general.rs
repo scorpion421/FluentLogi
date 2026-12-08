@@ -194,16 +194,9 @@ fn restart_as_admin_button(cx: &App) -> BaseButton {
         .pressable_fill(false, pal)
         .focus_visible(move |s| s.focus_ring(pal))
         .child(tr!("app.restart_as_admin"))
-        .on_click(|_, _, cx| {
-            match crate::platform::windows_fluent::relaunch_as_administrator() {
-                Ok(()) => {
-                    crate::services::ipc::mark_suite_quitting();
-                    cx.quit();
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "elevated restart did not launch");
-                }
-            }
+        .on_click(|_, window, _cx| {
+            let hwnd = crate::platform::windows_fluent::window_hwnd_raw(window);
+            crate::platform::windows_fluent::request_relaunch_as_administrator(hwnd);
         })
 }
 

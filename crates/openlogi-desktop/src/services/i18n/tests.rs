@@ -112,3 +112,47 @@ fn czech_pairing_translations_resolve() {
         "Spárováno na pozici 2."
     );
 }
+
+#[test]
+fn german_translations_cover_windows_admin_receivers_and_smooth_scroll() {
+    assert_eq!(
+        rust_i18n::t!("app.admin_privileges_title", locale = "de"),
+        "Administratorrechte"
+    );
+    assert_eq!(
+        rust_i18n::t!("app.restart_as_admin", locale = "de"),
+        "Als Administrator neu starten"
+    );
+    assert_eq!(
+        rust_i18n::t!("receivers.receivers", locale = "de"),
+        "Empfänger"
+    );
+    assert_eq!(
+        rust_i18n::t!("appearance.language_files", locale = "de"),
+        "Sprachdateien"
+    );
+    assert_eq!(
+        rust_i18n::t!("pointer.smooth_target_picker", locale = "de"),
+        "Zielfensterauswahl"
+    );
+    assert_eq!(
+        rust_i18n::t!("pointer.smooth_verdict_hidpi", locale = "de"),
+        "Weiches Scrollen"
+    );
+    assert_eq!(
+        rust_i18n::t!("pointer.smooth_verdict_standard", locale = "de"),
+        "Standard (Rasterstufen)"
+    );
+    assert_eq!(
+        rust_i18n::t!("agent.options_plus_conflict_title", locale = "de"),
+        "Logi Options+ läuft im Hintergrund"
+    );
+    assert!(
+        rust_i18n::t!("agent.agent_unreachable_windows", locale = "de")
+            .contains("fluentlogi-agent.exe")
+    );
+    assert!(
+        rust_i18n::t!("agent.agent_unreachable_windows", locale = "en")
+            .contains("fluentlogi-agent.exe")
+    );
+}
