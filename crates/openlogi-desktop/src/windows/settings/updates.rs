@@ -91,13 +91,46 @@ pub(super) fn updates_page(updater: Entity<Updater>) -> SettingPage {
 /// The Updates hero row: logo, name + version, a status pill, the live status
 /// message (or channel), and the one contextual action button.
 fn update_hero(updater: &Entity<Updater>, cx: &mut App) -> gpui::Div {
-    let pal = crate::ui::theme::palette(cx);
     let status = updater.read(cx).status().clone();
     let channel = crate::platform::updater::channel_in_use(cx);
+    render_update_hero(&status, channel, updater, cx)
+}
+
+fn update_hero_action(status: &UpdateStatus, updater: &Entity<Updater>) -> Button {
+    let u = updater.clone();
+    match status {
+        UpdateStatus::Available(_) => Button::new("update-install")
+            .outline()
+            .label(tr!("updates.download_install"))
+            .on_click(move |_, _, cx| {
+                u.update(cx, Updater::download_and_install);
+            }),
+        UpdateStatus::Staged(_) => Button::new("update-restart")
+            .outline()
+            .label(tr!("updates.restart_to_update"))
+            .on_click(move |_, _, cx| {
+                u.update(cx, Updater::restart);
+            }),
+        _ => Button::new("update-check")
+            .outline()
+            .label(tr!("updates.check_for_updates_action"))
+            .on_click(move |_, _, cx| {
+                u.update(cx, Updater::check);
+            }),
+    }
+}
+
+fn render_update_hero(
+    status: &UpdateStatus,
+    channel: UpdateChannel,
+    updater: &Entity<Updater>,
+    cx: &mut App,
+) -> gpui::Div {
+    let pal = crate::ui::theme::palette(cx);
 
     // A short status tag for the settled states (semantic colours from the theme);
     // transient states carry their detail in the message line instead.
-    let pill = match &status {
+    let pill = match status {
         UpdateStatus::UpToDate => Some(Tag::success().child(tr!("updates.up_to_date"))),
         UpdateStatus::Available(_) => Some(Tag::info().child(tr!("updates.update_available"))),
         UpdateStatus::Staged(_) => Some(Tag::success().child(tr!("updates.update_ready"))),
@@ -105,7 +138,7 @@ fn update_hero(updater: &Entity<Updater>, cx: &mut App) -> gpui::Div {
         _ => None,
     };
 
-    let message = match &status {
+    let message = match status {
         UpdateStatus::Idle | UpdateStatus::UpToDate => None,
         UpdateStatus::Checking => Some(tr!("updates.checking_for_updates")),
         UpdateStatus::Available(v) => Some(tr!("updates.update_version_available", version => v)),
@@ -128,30 +161,7 @@ fn update_hero(updater: &Entity<Updater>, cx: &mut App) -> gpui::Div {
         status,
         UpdateStatus::Checking | UpdateStatus::Downloading { .. } | UpdateStatus::Installing
     );
-
-    let action = {
-        let u = updater.clone();
-        match &status {
-            UpdateStatus::Available(_) => Button::new("update-install")
-                .outline()
-                .label(tr!("updates.download_install"))
-                .on_click(move |_, _, cx| {
-                    u.update(cx, Updater::download_and_install);
-                }),
-            UpdateStatus::Staged(_) => Button::new("update-restart")
-                .outline()
-                .label(tr!("updates.restart_to_update"))
-                .on_click(move |_, _, cx| {
-                    u.update(cx, Updater::restart);
-                }),
-            _ => Button::new("update-check")
-                .outline()
-                .label(tr!("updates.check_for_updates_action"))
-                .on_click(move |_, _, cx| {
-                    u.update(cx, Updater::check);
-                }),
-        }
-    };
+    let action = update_hero_action(status, updater);
 
     h_flex()
         .w_full()
@@ -159,23 +169,29 @@ fn update_hero(updater: &Entity<Updater>, cx: &mut App) -> gpui::Div {
         .justify_between()
         .gap_4()
         .child(
-            // The left block yields and ellipsizes; the action button never
-            // shrinks - mirrors the library's own SettingItem rows, which
-            // otherwise protect themselves the same way. Without this a long
-            // status line (or a wide UI font) shoves the button past the
-            // window edge.
+            // The left block yields and wraps multi-line status/error text inside
+            // `flex_1().min_w_0()` while the trailing action button never shrinks,
+            // so long update errors stay readable even above 100% UI scale.
             h_flex()
                 .items_center()
                 .gap_3()
                 .flex_1()
                 .min_w_0()
-                .child(img(crate::app_assets::LOGO).w(px(52.)).h(px(52.)))
+                .child(
+                    img(crate::app_assets::LOGO)
+                        .w(px(52.))
+                        .h(px(52.))
+                        .flex_shrink_0(),
+                )
                 .child(
                     v_flex()
-                        .gap_1()
+                        .flex_1()
                         .min_w_0()
+                        .gap_1()
                         .child(
                             h_flex()
+                                .w_full()
+                                .flex_wrap()
                                 .items_center()
                                 .gap_2()
                                 .child(
@@ -187,14 +203,21 @@ fn update_hero(updater: &Entity<Updater>, cx: &mut App) -> gpui::Div {
                         )
                         .child(
                             div()
+                                .w_full()
+                                .debug_selector(|| "update-hero-message".into())
                                 .text_caption()
                                 .text_color(pal.text_muted)
-                                .truncate()
+                                .whitespace_normal()
                                 .child(message.unwrap_or_else(|| channel_label(channel))),
                         ),
                 ),
         )
-        .child(div().flex_shrink_0().child(action.disabled(busy)))
+        .child(
+            div()
+                .flex_shrink_0()
+                .debug_selector(|| "update-hero-action".into())
+                .child(action.disabled(busy)),
+        )
 }
 
 /// The hero line's name for the channel this launch follows.
@@ -587,5 +610,88 @@ mod tests {
             visual.simulate_event(KeyUpEvent { keystroke });
             assert_eq!(visual.opened_url().as_deref(), Some(RELEASES_URL));
         }
+    }
+
+    #[gpui::test]
+    fn long_update_error_wraps_without_clipping_action_at_125_percent(cx: &mut TestAppContext) {
+        use gpui_kit::component::group_box::GroupBoxVariant;
+
+        struct HeroErrorHarness {
+            updater: Entity<Updater>,
+        }
+
+        impl Render for HeroErrorHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let updater = self.updater.clone();
+                crate::windows::settings::kit::Settings::new("updates-error-scale-test")
+                    .with_group_variant(GroupBoxVariant::Fill)
+                    .sidebar_width(px(250.))
+                    .page(
+                        SettingPage::new("Updates").group(SettingGroup::new().item(
+                            SettingItem::render(move |_, _, cx| {
+                                render_update_hero(
+                                    &UpdateStatus::Errored(
+                                        "verification policy not satisfied: policy requires a signature, but no trusted release public key is configured"
+                                            .into(),
+                                    ),
+                                    UpdateChannel::Stable,
+                                    &updater,
+                                    cx,
+                                )
+                            }),
+                        )),
+                    )
+            }
+        }
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::theme::register_builtin_themes(cx);
+            let (commands, _) = tokio::sync::mpsc::unbounded_channel();
+            let mut config = Config::ephemeral();
+            config.app_settings.ui_scale = UiScale::ExtraLarge;
+            let state = cx.new(|_| {
+                AppState::new(Sources::in_memory(
+                    config,
+                    &AssetResolver::new(),
+                    commands,
+                ))
+            });
+            AppState::set_global(state, cx);
+        });
+        let handle = cx.open_window(gpui::size(px(920.), px(640.)), |window, cx| {
+            let updater = crate::platform::updater::new_entity(cx);
+            let harness = cx.new(|_| HeroErrorHarness { updater });
+            gpui_kit::component::Root::new(harness, window, cx)
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.update(|window, cx| {
+            crate::ui::theme::apply_scale(window, UiScale::ExtraLarge);
+            window.draw(cx).clear(cx);
+        });
+
+        let msg = visual
+            .debug_bounds("update-hero-message")
+            .expect("update error message must render");
+        let action = visual
+            .debug_bounds("update-hero-action")
+            .expect("update action button must render");
+        assert!(
+            msg.size.height > px(30.),
+            "long update error must wrap across multiple lines at 125% scale, got height {:?}",
+            msg.size.height
+        );
+        assert!(
+            action.right() <= px(920.),
+            "action button must stay within the 920px window, got right {:?}",
+            action.right()
+        );
+        assert!(
+            msg.right() <= action.left(),
+            "wrapped error message must not overlap the action button"
+        );
+        rust_i18n::set_locale("en");
     }
 }

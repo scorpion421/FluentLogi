@@ -578,6 +578,7 @@ impl SettingPage {
                 div()
                     .w_full()
                     .px_4()
+                    .debug_selector(move || format!("settings-group-{page_ix}-{group_ix}"))
                     .child(self.groups[group_ix].clone().py_4().render(
                         query,
                         &options.with_group_ix(group_ix),
@@ -649,7 +650,7 @@ impl Settings {
             group_variant: GroupBoxVariant::default(),
             size: ComponentSize::default(),
             sidebar_width: px(250.0),
-            sidebar_size_range: px(160.0)..px(360.0),
+            sidebar_size_range: px(180.0)..px(380.0),
             default_selected_index: SelectIndex::default(),
         }
     }
@@ -687,13 +688,47 @@ impl Settings {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let (page_ix, scroll_handle) = {
+        let (page_ix, scroll_handle, deferred_group, switched_page) = {
             let st = state.read(cx);
-            (st.selected_index.page_ix, st.scroll_handle.clone())
+            (
+                st.selected_index.page_ix,
+                st.scroll_handle.clone(),
+                st.deferred_scroll_group_ix,
+                st.deferred_scroll_switched_page,
+            )
         };
+        if deferred_group.is_some() {
+            state.update(cx, |st, _| {
+                st.deferred_scroll_group_ix = None;
+                st.deferred_scroll_switched_page = false;
+            });
+        }
         if let Some(page) = self.pages.get(page_ix)
             && !filter.groups[page_ix].is_empty()
         {
+            if let Some(group_ix) = deferred_group
+                && let Some(visible_ix) = filter.groups[page_ix]
+                    .iter()
+                    .position(|&ix| ix == group_ix)
+            {
+                scroll_handle.scroll_to_top_of_item(visible_ix);
+                if switched_page || scroll_handle.bounds().size.height == px(0.) {
+                    let handle_for_fixup = scroll_handle.clone();
+                    window.on_next_frame(move |window, _cx| {
+                        if let (Some(first), Some(target)) = (
+                            handle_for_fixup.bounds_for_item(0),
+                            handle_for_fixup.bounds_for_item(visible_ix),
+                        ) {
+                            let desired_y = -(target.top() - first.top())
+                                .clamp(px(0.), handle_for_fixup.max_offset().y);
+                            if (handle_for_fixup.offset().y - desired_y).abs() > px(0.5) {
+                                handle_for_fixup.set_offset(gpui::point(px(0.), desired_y));
+                                window.refresh();
+                            }
+                        }
+                    });
+                }
+            }
             return page
                 .render(
                     &filter.groups[page_ix],
@@ -719,6 +754,42 @@ impl Settings {
             .into_any_element()
     }
 
+    fn render_sidebar_group_item(
+        page_ix: usize,
+        group_ix: usize,
+        title: SharedString,
+        is_active: bool,
+        label_style: StyleRefinement,
+        state: &Entity<SettingsState>,
+    ) -> SidebarMenuItem {
+        let state = state.clone();
+        let item = SidebarMenuItem::new(title)
+            .label_style(label_style)
+            .active(is_active)
+            .on_click(move |_, _, cx| {
+                state.update(cx, |state, cx| {
+                    let switched_page = state.selected_index.page_ix != page_ix;
+                    state.selected_index = SelectIndex {
+                        page_ix,
+                        group_ix: Some(group_ix),
+                    };
+                    if switched_page {
+                        state.scroll_handle.set_offset(gpui::point(px(0.), px(0.)));
+                    }
+                    state.deferred_scroll_group_ix = Some(group_ix);
+                    state.deferred_scroll_switched_page = switched_page;
+                    cx.notify();
+                });
+            });
+        #[cfg(test)]
+        let item = item.suffix(move |_, _| {
+            div()
+                .size(px(1.))
+                .debug_selector(move || format!("settings-nav-group-{page_ix}-{group_ix}"))
+        });
+        item
+    }
+
     fn render_sidebar(
         &self,
         state: &Entity<SettingsState>,
@@ -727,6 +798,12 @@ impl Settings {
     ) -> impl IntoElement {
         let selected_index = state.read(cx).selected_index;
         let search_input = state.read(cx).search_input.clone();
+        let ellipsis_label = div()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .style()
+            .clone();
 
         Sidebar::new("settings-sidebar")
             .w(relative(1.))
@@ -745,7 +822,8 @@ impl Settings {
                     let groups = &filter.groups[page_ix];
                     let is_page_active = selected_index.page_ix == page_ix
                         && (selected_index.group_ix.is_none() || groups.len() == 1);
-                    SidebarMenuItem::new(page.title.clone())
+                    let page_item = SidebarMenuItem::new(page.title.clone())
+                        .label_style(ellipsis_label.clone())
                         .click_to_open(true)
                         .when_some(page.icon.clone(), SidebarMenuItem::icon)
                         .default_open(page.default_open)
@@ -758,37 +836,43 @@ impl Settings {
                                         page_ix,
                                         group_ix: None,
                                     };
+                                    state.deferred_scroll_group_ix = None;
+                                    state.deferred_scroll_switched_page = false;
                                     state.scroll_handle.set_offset(gpui::point(px(0.), px(0.)));
                                     cx.notify();
                                 });
                             }
                         })
                         .when(groups.len() > 1, |this| {
+                            let group_label_style = ellipsis_label.clone();
                             this.children(
                                 groups
                                     .iter()
                                     .copied()
                                     .filter(|&ix| page.groups[ix].title.is_some())
                                     .map(|group_ix| {
-                                        let group = &page.groups[group_ix];
                                         let is_active = selected_index.page_ix == page_ix
                                             && selected_index.group_ix == Some(group_ix);
-                                        let title = group.title.clone().unwrap_or_default();
-                                        SidebarMenuItem::new(title).active(is_active).on_click({
-                                            let state = state.clone();
-                                            move |_, _, cx| {
-                                                state.update(cx, |state, cx| {
-                                                    state.selected_index = SelectIndex {
-                                                        page_ix,
-                                                        group_ix: Some(group_ix),
-                                                    };
-                                                    cx.notify();
-                                                });
-                                            }
-                                        })
+                                        let title =
+                                            page.groups[group_ix].title.clone().unwrap_or_default();
+                                        Self::render_sidebar_group_item(
+                                            page_ix,
+                                            group_ix,
+                                            title,
+                                            is_active,
+                                            group_label_style.clone(),
+                                            state,
+                                        )
                                     }),
                             )
-                        })
+                        });
+                    #[cfg(test)]
+                    let page_item = page_item.suffix(move |_, _| {
+                        div()
+                            .size(px(1.))
+                            .debug_selector(move || format!("settings-nav-page-{page_ix}"))
+                    });
+                    page_item
                 })),
             )
     }
@@ -850,6 +934,8 @@ impl SettingsFilter {
 
 struct SettingsState {
     selected_index: SelectIndex,
+    deferred_scroll_group_ix: Option<usize>,
+    deferred_scroll_switched_page: bool,
     search_input: Entity<InputState>,
     scroll_handle: ScrollHandle,
     last_locale: String,
@@ -874,6 +960,8 @@ impl RenderOnce for Settings {
             SettingsState {
                 search_input,
                 selected_index: self.default_selected_index,
+                deferred_scroll_group_ix: self.default_selected_index.group_ix,
+                deferred_scroll_switched_page: false,
                 scroll_handle: ScrollHandle::new(),
                 last_locale: current_locale.clone(),
                 _search_sub: search_sub,
@@ -916,7 +1004,12 @@ impl RenderOnce for Settings {
         let sidebar_size_range = self.sidebar_size_range.clone();
         let sidebar = self.render_sidebar(&state, &filter, cx).into_any_element();
 
-        h_resizable(self.id.clone())
+        let resizable_id = SharedString::from(format!(
+            "{}-rem-{}",
+            self.id,
+            f32::from(window.rem_size()).to_bits()
+        ));
+        h_resizable(resizable_id)
             .child(
                 resizable_panel()
                     .size(self.sidebar_width)

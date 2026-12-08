@@ -354,6 +354,17 @@ impl FunctionRowView {
         }
     }
 
+    /// Update hovered key ownership safely when adjacent rows or hit targets
+    /// transition in the same mouse-move dispatch (leaving an older row must
+    /// never clear a newer row's hover).
+    pub(crate) fn update_key_hover(&mut self, idx: usize, hovered: bool, cx: &mut Context<Self>) {
+        if hovered {
+            self.set_hovered_key(Some(idx), cx);
+        } else if self.hovered_key == Some(idx) {
+            self.set_hovered_key(None, cx);
+        }
+    }
+
     /// Keep `height`, which the last frame measured into `slot`, and lay the
     /// row out again when it moved.
     fn remeasure(
@@ -1506,8 +1517,7 @@ fn overview_row(
                 ),
         )
         .on_hover(move |hovered, _window, cx| {
-            let next = (*hovered).then_some(idx);
-            view_hover.update(cx, |v, vcx| v.set_hovered_key(next, vcx));
+            view_hover.update(cx, |v, vcx| v.update_key_hover(idx, *hovered, vcx));
         })
         .on_click(move |_ev, _window, cx| {
             // The key's panel replaces the overview, so this row never
@@ -1702,8 +1712,7 @@ impl RenderOnce for KeyCallout {
                     .into_any_element()
             })
             .on_hover(move |hovered, _window, cx| {
-                let next = (*hovered).then_some(idx);
-                view_hover.update(cx, |v, vcx| v.set_hovered_key(next, vcx));
+                view_hover.update(cx, |v, vcx| v.update_key_hover(idx, *hovered, vcx));
             })
             .on_click(move |_ev, _window, cx| {
                 view_click.update(cx, |v, vcx| v.click_key(idx, vcx));
@@ -1763,8 +1772,7 @@ fn key_click_target(
             )
         })
         .on_hover(move |hovered, _window, cx| {
-            let next = (*hovered).then_some(idx);
-            view_hover.update(cx, |v, vcx| v.set_hovered_key(next, vcx));
+            view_hover.update(cx, |v, vcx| v.update_key_hover(idx, *hovered, vcx));
         })
         .on_click(move |_ev, _window, cx| {
             view_click.update(cx, |v, vcx| v.click_key(idx, vcx));

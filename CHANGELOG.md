@@ -5,6 +5,16 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-08
+
+Fixed Settings sidebar section jump anchors, wrapped long update error messages cleanly above 100% interface scale, and eliminated flaky hover highlighting when moving directly across adjacent rows in the keyboard Keys list.
+
+### Fixed
+
+- **Settings sidebar jump anchors**: Clicking any nested section link under **General** or **Appearance** (such as **Floating status popups**, **Administrator privileges**, **Momentum scrolling**, or **Theme**) now scrolls the target section straight to the top of the Settings pane, both within the current page and when jumping from another page. Scaled the Settings sidebar width cleanly for higher interface scales (`228-250 px`) with ellipsis fallback so section labels stay readable.
+- **Truncated update error messages above 100% UI scale**: Removed single-line truncation on the **Settings -> Updates** status banner so detailed update errors wrap cleanly onto multiple lines at `110%` and `125%` interface scale while keeping the **Check for Updates** button aligned inside the card.
+- **Inconsistent mouseover highlighting in the keyboard Keys list**: Fixed a hover-transition race where moving the pointer directly between adjacent key rows allowed the leaving row to clear the newly entered row's highlight and keyboard leader line. Hover ownership now tracks the active key reliably when sweeping in either direction across keyboard rows, callouts, and keypad targets.
+
 ## [0.2.0] - 2026-12-08
 
 Added full customization for floating status popups (Caps Lock, Num Lock, Scroll Lock, keyboard backlight, and low-battery alerts), added an option to always launch FluentLogi with Administrator privileges on startup, localized the Settings search bar, and fixed the blank Settings view after switching languages.

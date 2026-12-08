@@ -873,6 +873,46 @@ fn an_overview_row_points_at_its_key_and_opens_it(cx: &mut gpui::TestAppContext)
     });
 }
 
+/// Moving directly between flush adjacent rows in the Keys overview list must
+/// track every hovered key in both downward and upward sweeps without a leaving
+/// row's `on_hover(false)` clobbering the newly entered row.
+#[gpui::test]
+fn sweeping_mouse_across_adjacent_overview_rows_tracks_every_key(cx: &mut gpui::TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (view, cx) = keys_tab(cx);
+
+    let sweep: [(usize, &str); 9] = [
+        (0, "key-overview-row-0"),
+        (1, "key-overview-row-1"),
+        (2, "key-overview-row-2"),
+        (3, "key-overview-row-3"),
+        (4, "key-overview-row-4"),
+        (3, "key-overview-row-3"),
+        (2, "key-overview-row-2"),
+        (1, "key-overview-row-1"),
+        (0, "key-overview-row-0"),
+    ];
+
+    for (idx, selector) in sweep {
+        let row = cx
+            .debug_bounds(selector)
+            .expect("overview row must render");
+        cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::default());
+        redraw(cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.hovered_key,
+                Some(idx),
+                "expected hovered_key Some({idx}) during adjacent-row sweep"
+            );
+        });
+    }
+
+    cx.simulate_mouse_move(point(px(2.), px(2.)), None, gpui::Modifiers::default());
+    redraw(cx);
+    view.read_with(cx, |view, _| assert_eq!(view.hovered_key, None));
+}
+
 /// A key's action list is taller than its cap. It must show the app's
 /// scrollbar over a viewport of exactly the cap, and the wheel must scroll
 /// the rows under it; without a scrollbar nothing says the list goes on.

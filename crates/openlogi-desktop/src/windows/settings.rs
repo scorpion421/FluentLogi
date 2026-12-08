@@ -767,7 +767,7 @@ impl Render for SettingsView {
         // colour for a large card.
         let settings = Settings::new(("settings", self.nav_generation))
             .with_group_variant(GroupBoxVariant::Fill)
-            .sidebar_width(px(210.))
+            .sidebar_width((window.rem_size() * 14.25).clamp(px(228.), px(250.)))
             .default_selected_index(SelectIndex {
                 page_ix: self.initial_page.index(),
                 group_ix: None,
@@ -1086,6 +1086,112 @@ mod tests {
         assert!(
             visual.debug_bounds("settings-page-0").is_some(),
             "Settings content must not go blank after switching languages"
+        );
+        rust_i18n::set_locale("en");
+    }
+
+    #[gpui::test]
+    fn sidebar_group_anchors_scroll_target_section_into_view(cx: &mut TestAppContext) {
+        use gpui::{AppContext as _, Modifiers, px, size};
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::theme::register_builtin_themes(cx);
+            let (commands, _) = tokio::sync::mpsc::unbounded_channel();
+            let state = cx.new(|_| {
+                AppState::new(Sources::in_memory(
+                    Config::ephemeral(),
+                    &AssetResolver::new(),
+                    commands,
+                ))
+            });
+            AppState::set_global(state, cx);
+        });
+
+        let handle = cx.open_window(size(px(920.), px(640.)), |window, cx| {
+            let settings = cx.new(|cx| SettingsView::new(SettingsPage::General, window, cx));
+            gpui_kit::component::Root::new(settings, window, cx)
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Expand General's sidebar submenu so its group jump anchors are visible.
+        let general_nav = visual
+            .debug_bounds("settings-nav-page-0")
+            .expect("General sidebar page item must render");
+        visual.simulate_click(general_nav.center(), Modifiers::default());
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+
+        let initial_top = visual
+            .debug_bounds("settings-group-0-1")
+            .expect("General floating status popups group must render")
+            .top();
+        let nav_anchor = visual
+            .debug_bounds("settings-nav-group-0-1")
+            .expect("General sidebar group anchor must render");
+
+        visual.simulate_click(nav_anchor.center(), Modifiers::default());
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+
+        let scrolled_top = visual
+            .debug_bounds("settings-group-0-1")
+            .expect("General floating status popups group must stay rendered after jump")
+            .top();
+        assert!(
+            scrolled_top < initial_top,
+            "clicking sidebar jump anchor must scroll group upward (initial={initial_top:?}, scrolled={scrolled_top:?})"
+        );
+
+        // Cross-page jump: expand Appearance, return to General, then jump
+        // directly to Appearance -> Theme.
+        let (appearance_nav_sel, theme_nav_sel, lang_sel, theme_sel) =
+            if cfg!(any(target_os = "macos", target_os = "linux")) {
+                (
+                    "settings-nav-page-3",
+                    "settings-nav-group-3-1",
+                    "settings-group-3-0",
+                    "settings-group-3-1",
+                )
+            } else {
+                (
+                    "settings-nav-page-2",
+                    "settings-nav-group-2-1",
+                    "settings-group-2-0",
+                    "settings-group-2-1",
+                )
+            };
+        let appearance_nav = visual
+            .debug_bounds(appearance_nav_sel)
+            .expect("Appearance sidebar page item must render");
+        visual.simulate_click(appearance_nav.center(), Modifiers::default());
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        let general_nav = visual
+            .debug_bounds("settings-nav-page-0")
+            .expect("General sidebar page item must render");
+        visual.simulate_click(general_nav.center(), Modifiers::default());
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+
+        let theme_anchor = visual
+            .debug_bounds(theme_nav_sel)
+            .expect("Appearance -> Theme sidebar anchor must render");
+        visual.simulate_click(theme_anchor.center(), Modifiers::default());
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+
+        let lang_top = visual
+            .debug_bounds(lang_sel)
+            .expect("Appearance -> Language group must render")
+            .top();
+        let theme_top = visual
+            .debug_bounds(theme_sel)
+            .expect("Appearance -> Theme group must render")
+            .top();
+        assert!(
+            lang_top < px(0.) && theme_top < px(200.),
+            "cross-page jump to Appearance -> Theme must scroll Theme to the top (lang_top={lang_top:?}, theme_top={theme_top:?})"
         );
         rust_i18n::set_locale("en");
     }

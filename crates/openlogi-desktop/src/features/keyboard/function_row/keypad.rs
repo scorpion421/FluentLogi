@@ -1,6 +1,6 @@
 //! The keypad's surfaces in the Keys view: its binding-page bar, the drawn
 //! keycaps beside a markerless render, and the keys mapped onto a render
-//! whose positions are known — each grid key wearing the face the agent
+//! whose positions are known - each grid key wearing the face the agent
 //! paints on its LCD.
 //!
 //! Selection, hover, and the config panel are the parent view's; these only
@@ -34,7 +34,7 @@ use crate::ui::theme::{
     self, ACCENT_BLUE, Palette, PressableStyle as _, SelectableStyle as _, Typography as _,
 };
 
-/// A keypad's last binding page — the one the page bar can remove.
+/// A keypad's last binding page - the one the page bar can remove.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct LastPage {
     /// The page.
@@ -133,7 +133,7 @@ pub(super) fn keypad_page_bar(
 }
 
 /// A markerless keypad: the device photo beside keycaps drawn from the
-/// device model — the nine LCD keys as the 3×3 array they physically are and
+/// device model - the nine LCD keys as the 3×3 array they physically are and
 /// the two paging keys as lower caps beneath the first two columns. The
 /// photo establishes identity; the keycaps are the click targets, so no
 /// marker coordinates are invented and nothing pretends the device has keys
@@ -216,8 +216,8 @@ impl RenderOnce for KeypadPane {
 /// A keypad drawn the way the device looks: its render with each key mapped
 /// onto the physical key the depot's markers (or the stock render's measured
 /// centres) name. An LCD
-/// grid key shows the face the agent paints on the device — the bound
-/// action's glyph, white on black, or nothing when the key does nothing —
+/// grid key shows the face the agent paints on the device - the bound
+/// action's glyph, white on black, or nothing when the key does nothing -
 /// and the paging keys stay the printed keys of the render, outlined when
 /// hovered or selected. Every key is its own click target, opening the same
 /// panel as any other key.
@@ -317,7 +317,7 @@ struct PhotoKey {
     state: KeyState,
     /// The key's outline on the render, in px.
     shape: KeyShape,
-    /// The render's size, in px — what the slot's marker fractions scale by.
+    /// The render's size, in px - what the slot's marker fractions scale by.
     render: (f32, f32),
     view: Entity<FunctionRowView>,
 }
@@ -361,8 +361,7 @@ impl RenderOnce for PhotoKey {
             .cursor_pointer()
             .children(face)
             .on_hover(move |hovered, _window, cx| {
-                let next = (*hovered).then_some(idx);
-                view_hover.update(cx, |v, vcx| v.set_hovered_key(next, vcx));
+                view_hover.update(cx, |v, vcx| v.update_key_hover(idx, *hovered, vcx));
             })
             .on_click(move |_ev, _window, cx| {
                 view_click.update(cx, |v, vcx| v.click_key(idx, vcx));
@@ -373,7 +372,7 @@ impl RenderOnce for PhotoKey {
 /// An LCD grid key's face as the device shows it: the key's whole top in
 /// black, carrying the bound action's glyph in white (the same icon the agent
 /// writes to the key) with the action's name beneath, or blank when the key
-/// does nothing — a blank key offers a faint plus while it is hovered or
+/// does nothing - a blank key offers a faint plus while it is hovered or
 /// selected.
 fn lcd_face(
     icon: Option<&'static str>,
@@ -438,7 +437,7 @@ pub(super) fn keypad_photo_render_size(
 }
 
 /// One keycap: face, binding line, click behavior. The keycap itself is the
-/// click target — no bubble, no leader line — and it wears the same
+/// click target - no bubble, no leader line - and it wears the same
 /// selected/hover treatment as the photo path's callout bubbles. `canvas`
 /// is the space `slot.point` positions it in (the keycap canvas or the
 /// render); `cap` is its size in that space.
@@ -521,8 +520,7 @@ impl RenderOnce for KeyCap {
                 &pal,
             ))
             .on_hover(move |hovered, _window, cx| {
-                let next = (*hovered).then_some(idx);
-                view_hover.update(cx, |v, vcx| v.set_hovered_key(next, vcx));
+                view_hover.update(cx, |v, vcx| v.update_key_hover(idx, *hovered, vcx));
             })
             .on_click(move |_ev, _window, cx| {
                 view_click.update(cx, |v, vcx| v.click_key(idx, vcx));
@@ -555,7 +553,7 @@ fn keycap_glyph(target: &KeyTarget) -> Option<&'static str> {
 }
 
 /// Position glyphs mirroring the physical keypad. Locales differ, geometries
-/// don't — and the full key name stays one tooltip away.
+/// don't - and the full key name stays one tooltip away.
 fn grid_glyph(key: GridKey) -> &'static str {
     match key {
         GridKey::TopLeft => "↖",
