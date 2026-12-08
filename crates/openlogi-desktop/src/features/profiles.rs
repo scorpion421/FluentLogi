@@ -234,14 +234,13 @@ pub(crate) fn app_pattern_picker_popover(
         .map(|pattern| openlogi_core::app::normalize_app_pattern(pattern))
         .filter(|pattern| !pattern.is_empty())
         .collect();
-    let recent_apps: Vec<(String, String)> = AppState::try_read(cx)
-        .map(|state| {
+    let recent_apps: Vec<(String, String)> =
+        AppState::try_read(cx).map_or_else(Vec::new, |state| {
             state
                 .recent_apps()
                 .map(|(app, name)| (app.to_string(), name.to_string()))
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     let observed_ids: HashSet<String> = recent_apps.iter().map(|(app, _)| app.clone()).collect();
     let recent: Vec<ProfileChoice> = recent_apps
         .into_iter()
