@@ -5,6 +5,20 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-08
+
+Unified the entire desktop interface onto a strict Fluent 2 visual grid with flush vertical and horizontal alignment across all screens, a two-size typography system, and two consistent interactive control heights.
+
+### Changed
+
+- **Unified flush alignment across every window and view**: Aligned the top header bar, Home gallery (Grid, List, and Carousel views), Device Detail workspaces, Settings pages, and auxiliary windows (Add Device, Flow, and Update Consent) onto one shared 20 px page margin with exact left-edge alignment between header titles and content cards at every window width and interface scale.
+- **Strict two-size typography scale**: Consolidated all interface text across every screen, dialog, and badge onto two crisp font sizes (14 px for headings, controls, and body copy; 12 px for captions and metadata), using Semibold vs Regular weight and text contrast for clean visual hierarchy without size clutter.
+- **Consistent 32 px and 24 px button and control heights**: Standardized all standalone buttons, segmented view switchers, inputs, dropdown selectors, navigation tabs, and Settings action buttons to 32 px height with identical label typography and spacing, while keeping nested micro-controls (card overflow menus, chip close buttons, and compact monitor-position cells) strictly at 24 px.
+
+### Fixed
+
+- **Aligned card metadata, list rows, and narrow Settings fields**: Centered top-row transport and battery indicators and bottom-row device names, category tags, and menu buttons inside gallery cards; aligned battery readouts horizontally inside List view rows; fixed undersized 24 px wrapper containers around 32 px Settings dropdowns; and enabled clean wrapping on right-aligned Settings text fields so long localized labels never clip at 125% interface scale.
+
 ## [0.3.0] - 2026-12-08
 
 Added native in-app Windows Bluetooth device discovery and pairing directly inside the Add Device window, and introduced full device removal (including hardware unpairing from USB receivers and Windows Bluetooth) across the home gallery, navigation rail, Device tab, and Receivers settings page.

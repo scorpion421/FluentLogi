@@ -30,6 +30,7 @@ use gpui_kit::component::{
 };
 
 use crate::ui::components::localize_placeholder;
+use crate::ui::theme::{self, Typography as _};
 
 const STACKED_LAYOUT_MAX_WIDTH: Pixels = px(480.);
 
@@ -343,23 +344,23 @@ impl SettingItem {
                             v_flex()
                                 .map(|this| {
                                     if effective_layout.is_horizontal() {
-                                        this.flex_1().max_w_3_5()
+                                        this.flex_1().min_w_0().max_w_3_5()
                                     } else {
                                         this.w_full()
                                     }
                                 })
-                                .child(Label::new(title.clone()).text_sm())
+                                .child(Label::new(title.clone()).text_body())
                                 .when_some(description, |this, desc| {
                                     this.child(
                                         div()
                                             .size_full()
-                                            .text_sm()
+                                            .text_body()
                                             .text_color(cx.theme().muted_foreground)
                                             .child(desc),
                                     )
                                 }),
                         )
-                        .child(div().id("field").child(field.render_control(
+                        .child(div().id("field").min_w_0().child(field.render_control(
                             title,
                             &options.with_layout(effective_layout).with_disabled(disabled),
                             window,
@@ -492,7 +493,7 @@ impl SettingGroup {
                     |this, description| {
                         this.child(
                             Label::new(description)
-                                .text_sm()
+                                .text_body()
                                 .text_color(cx.theme().muted_foreground),
                         )
                     },
@@ -577,7 +578,7 @@ impl SettingPage {
             .map(|&group_ix| {
                 div()
                     .w_full()
-                    .px_4()
+                    .px(theme::SCREEN_PAD.rems())
                     .debug_selector(move || format!("settings-group-{page_ix}-{group_ix}"))
                     .child(self.groups[group_ix].clone().py_4().render(
                         query,
@@ -596,15 +597,20 @@ impl SettingPage {
             .min_h_0()
             .child(
                 v_flex()
-                    .p_4()
+                    .px(theme::SCREEN_PAD.rems())
+                    .py_4()
                     .gap_3()
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .child(h_flex().justify_between().child(self.title.clone()))
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .child(div().text_heading().child(self.title.clone())),
+                    )
                     .when_some(self.description.clone(), |this, description| {
                         this.child(
                             Label::new(description)
-                                .text_sm()
+                                .text_body()
                                 .text_color(cx.theme().muted_foreground),
                         )
                     }),
@@ -748,7 +754,7 @@ impl Settings {
             .p_6()
             .child(
                 Label::new(tr!("common.no_results"))
-                    .text_sm()
+                    .text_body()
                     .text_color(cx.theme().muted_foreground),
             )
             .into_any_element()

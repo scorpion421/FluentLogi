@@ -7,7 +7,7 @@ use gpui::{
     Styled, Window, WindowControlArea, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, Sizable as _,
+    Disableable as _, Icon, IconName,
     button::{Button, ButtonVariants as _},
     h_flex,
 };
@@ -23,13 +23,17 @@ use crate::windows::CAPTION_IN_HEADER;
 
 /// The row every screen hangs its title and actions on. Where the window has
 /// no native caption this row is the drag region, and it keeps clear of the
-/// window controls pinned over its corner.
+/// window controls pinned over its corner. A transparent 1px left border
+/// mirrors `navigation-content-pane`'s 1px left border so the leading title
+/// aligns flush with page content below at every interface scale.
 pub(super) fn top_bar(_pal: Palette) -> gpui::Div {
     h_flex()
         .h(px(HEADER_H))
         .flex_shrink_0()
         .w_full()
-        .px_5()
+        .border_l_1()
+        .border_color(gpui::transparent_black())
+        .px(theme::SCREEN_PAD.rems())
         .gap_3()
         .items_center()
         .when(CAPTION_IN_HEADER, |this| {
@@ -43,13 +47,13 @@ pub(super) fn bar_action() -> gpui::Div {
     div().flex_shrink_0().occlude()
 }
 
-/// "← Devices" affordance on the detail screen; returns to the gallery without
-/// changing the active-device selection.
+/// "<- Devices" affordance on the detail and settings screens; returns to the
+/// gallery without changing the active-device selection.
 pub(super) fn back_button(cx: &mut Context<AppView>) -> impl IntoElement {
     let view = cx.entity();
     Button::new("detail-back")
         .ghost()
-        .small()
+        .compact()
         .icon(IconName::ChevronLeft)
         .label(tr!("device.devices"))
         .on_click(move |_, _, cx| view.update(cx, AppView::go_home))
@@ -143,7 +147,7 @@ impl RenderOnce for AddDeviceButton {
 pub(super) fn settings_header(cx: &mut Context<AppView>) -> impl IntoElement {
     let pal = theme::palette(cx);
     top_bar(pal)
-        .child(bar_action().child(back_button(cx)))
+        .child(bar_action().ml(-px(8.)).child(back_button(cx)))
         .child(
             div()
                 .flex_1()

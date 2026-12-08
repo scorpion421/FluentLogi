@@ -2,10 +2,10 @@
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use super::Axis;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use super::ButtonVariants;
 #[cfg(target_os = "linux")]
-use super::{
-    ActiveTheme, ButtonVariants, ClipboardItem, Context, FluentBuilder, Hsla, IntoElement,
-};
+use super::{ActiveTheme, ClipboardItem, Context, FluentBuilder, Hsla, IntoElement};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use super::{
     App, ParentElement, PermissionStatus, SettingField, SettingGroup, SettingItem, SharedString,
@@ -14,15 +14,9 @@ use super::{
 #[cfg(target_os = "macos")]
 use super::{AppState, InteractiveElement, Permission};
 use super::{Entity, IconName, Palette, SettingPage, SettingsView};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use crate::ui::components::control_button;
-#[cfg(target_os = "macos")]
-use crate::ui::theme::FocusRingStyle as _;
-#[cfg(target_os = "macos")]
-use crate::ui::theme::PressableStyle as _;
 use crate::ui::theme::Typography as _;
-#[cfg(target_os = "macos")]
-use gpui_kit::base::Button as BaseButton;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use openlogi_permissions as permissions;
 #[cfg(target_os = "linux")]
@@ -71,7 +65,7 @@ pub(super) fn permissions_page(view: Entity<SettingsView>, has_camera: bool) -> 
                 |_| permissions::bluetooth(),
             ));
         // Camera access is only worth asking for once a Logitech webcam is
-        // actually connected — it then appears on the main page, and granting
+        // actually connected - it then appears on the main page, and granting
         // access turns on its live preview.
         if has_camera {
             group = group.item(permission_item(
@@ -101,7 +95,7 @@ pub(super) fn permissions_page(view: Entity<SettingsView>, has_camera: bool) -> 
                 SettingField::render(move |_, _, cx| input_device_access_field(&view, cx)),
             )
             // Vertical: the hint runs to several sentences, not a compact
-            // right-side control — stacked full-width below the title it wraps
+            // right-side control - stacked full-width below the title it wraps
             // instead of running past the card edge.
             .layout(Axis::Vertical),
         ),
@@ -334,7 +328,7 @@ fn input_monitoring_item() -> SettingItem {
                 .and_then(AppState::agent_status);
             // Granted-but-still-failing is the one state the badge
             // alone cannot express: the grant exists, yet every
-            // open is refused — an exclusive open elsewhere (Logi
+            // open is refused - an exclusive open elsewhere (Logi
             // Options+, or Karabiner-Elements seizing a Bluetooth
             // keyboard, #2171), or a TCC session only a re-login
             // refreshes (#704).
@@ -429,8 +423,8 @@ fn permission_field(
     cx: &App,
 ) -> gpui::Div {
     let pal = theme::palette(cx);
-    // "Not determined" means never requested — Bluetooth deliberately never is
-    // (BLE mice go through IOHIDManager) — so don't label it "Unknown".
+    // "Not determined" means never requested - Bluetooth deliberately never is
+    // (BLE mice go through IOHIDManager) - so don't label it "Unknown".
     let never_requested = matches!(status, PermissionStatus::Unknown)
         && matches!(permission, Permission::Bluetooth | Permission::Camera);
     let status_el = if never_requested {
@@ -451,19 +445,10 @@ fn permission_field(
         .gap_3()
         .child(status_el)
         .child(
-            BaseButton::new(id)
+            control_button(id)
                 .accessibility_label(action_label.clone())
-                .px_2()
-                .py_1()
-                .rounded(pal.control_radius)
-                .border_1()
-                .border_color(pal.border)
-                .text_caption()
-                .cursor_pointer()
-                .bg(pal.control)
-                .pressable_fill(false, pal)
-                .focus_visible(move |s| s.focus_ring(pal))
-                .child(action_label)
+                .outline()
+                .label(action_label)
                 .on_click(move |event, window, cx| {
                     // Accessibility must be prompted in the agent (it owns the
                     // hook); prompting in the GUI would authorize the wrong

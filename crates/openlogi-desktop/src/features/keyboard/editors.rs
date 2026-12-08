@@ -31,7 +31,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, svg,
 };
 use gpui_kit::component::{
-    Icon, IconName, Sizable as _,
+    Icon, IconName,
     button::{Button, ButtonVariants},
     h_flex,
     input::InputState,
@@ -348,7 +348,6 @@ fn workflow_editor_card(
                 .child(
                     Button::new("wf-add-step")
                         .ghost()
-                        .small()
                         .label(tr!("actions.add_workflow_step"))
                         .on_click({
                             let v = view.clone();

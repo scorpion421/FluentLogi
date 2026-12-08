@@ -1,12 +1,8 @@
 //! Assets (device-image cache) settings page.
 
-use crate::ui::theme::FocusRingStyle as _;
-use crate::ui::theme::PressableStyle as _;
-use crate::ui::theme::Typography as _;
-use gpui_kit::base::Button as BaseButton;
 use std::time::Duration;
 
-use crate::ui::components::control_select;
+use crate::ui::components::{control_button, control_select};
 
 use super::{
     App, AppState, AssetCommand, AssetControl, AssetSourcePreference, Entity, IconName, IndexPath,
@@ -104,7 +100,7 @@ pub(super) fn assets_page(
                         send_asset_command(cx, AssetCommand::Refresh);
                         // Give the spawned sync a moment to land small fetches,
                         // then re-quote the size row so the click visibly did
-                        // something. Best-effort — a longer sync is caught by
+                        // something. Best-effort - a longer sync is caught by
                         // the next action or window reopen.
                         refresh_cache_desc_after(&view, Duration::from_secs(2), cx);
                     })
@@ -121,7 +117,7 @@ pub(super) fn assets_page(
                     action_button("assets-clear", tr!("common.clear"), pal, move |cx| {
                         send_asset_command(cx, AssetCommand::ClearCache);
                         // The wipe runs on the main loop's channel arm, not
-                        // synchronously here — without a recompute the row
+                        // synchronously here - without a recompute the row
                         // keeps quoting the pre-Clear size until the window
                         // reopens, which reads as the button doing nothing.
                         refresh_cache_desc_after(&view, Duration::from_millis(750), cx);
@@ -157,11 +153,15 @@ pub(super) fn assets_page(
 fn asset_source_select_field(
     asset_source_select: Entity<SelectState<Vec<AssetSourceOption>>>,
 ) -> impl IntoElement {
-    div().flex_shrink_0().w(px(220.)).h_6().child(
-        control_select(&asset_source_select)
-            .w(px(220.))
-            .menu_width(px(220.)),
-    )
+    div()
+        .flex_shrink_0()
+        .w(px(220.))
+        .h(px(crate::ui::theme::CONTROL_H))
+        .child(
+            control_select(&asset_source_select)
+                .w(px(220.))
+                .menu_width(px(220.)),
+        )
 }
 
 /// Re-walk the cache and swap the size blurb into the view after `delay`. The
@@ -195,30 +195,20 @@ pub(super) fn cache_size_description() -> SharedString {
     tr!("assets.downloaded_images_size", size => format!("{mb:.1} MB"))
 }
 
-/// A small bordered text button matching the permission rows' "Open" control.
+/// Standard `32px` bordered text button used across Settings rows.
 pub(super) fn action_button(
     id: impl Into<SharedString>,
     label: SharedString,
-    pal: Palette,
+    _pal: Palette,
     on_click: impl Fn(&mut App) + 'static,
 ) -> impl IntoElement {
     let id = id.into();
     let selector = id.clone();
-    BaseButton::new(id.clone())
+    control_button(id)
         .debug_selector(move || selector.to_string())
         .accessibility_label(label.clone())
-        .flex_shrink_0()
-        .px_2()
-        .py_1()
-        .rounded(pal.control_radius)
-        .border_1()
-        .border_color(pal.border)
-        .text_caption()
-        .cursor_pointer()
-        .bg(pal.control)
-        .pressable_fill(false, pal)
-        .focus_visible(move |s| s.focus_ring(pal))
-        .child(label)
+        .outline()
+        .label(label)
         .on_click(move |_, _, cx| on_click(cx))
 }
 

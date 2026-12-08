@@ -10,7 +10,7 @@
 
 use gpui::{
     AnyElement, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Window,
-    div, px,
+    div,
 };
 use gpui_kit::component::{
     Icon, IconName, Selectable as _, Sizable as _,
@@ -109,8 +109,8 @@ impl DpiPanel {
             // Only re-seat the thumb when `dpi` resolves to a *different
             // supported value* than the thumb currently rests on. Comparing in
             // the device's supported space (not raw slider units) keeps a drag
-            // that lands between supported stops — possible because the slider
-            // step is uniform but the supported set may not be — from yanking
+            // that lands between supported stops - possible because the slider
+            // step is uniform but the supported set may not be - from yanking
             // the thumb back every frame.
             current.slider.sync_snapped(
                 capabilities.nearest(dpi),
@@ -277,7 +277,7 @@ fn dpi_range_label(status: &DpiLoad, reachable: bool) -> AnyElement {
         DpiLoad::Ready(info) => h_flex()
             .gap_1()
             .child(format!(
-                "{}–{}",
+                "{}-{}",
                 info.capabilities.min(),
                 info.capabilities.max()
             ))
@@ -307,7 +307,7 @@ fn slider_element(
     pal: Palette,
 ) -> AnyElement {
     match (status, slider_state) {
-        // A device with one supported DPI has nothing to drag — show the value.
+        // A device with one supported DPI has nothing to drag - show the value.
         (DpiLoad::Ready(info), _) if info.capabilities.min() == info.capabilities.max() => {
             status_line(
                 tr!("pointer.fixed_dpi_value", dpi => info.capabilities.min()),
@@ -345,10 +345,8 @@ fn slider_element(
     }
 }
 
-const CHIP_H: f32 = 28.;
-
 /// One DPI preset rendered as a chip. Clicking the chip writes that DPI to
-/// the device and updates `AppState.dpi`; the small × removes the preset.
+/// the device and updates `AppState.dpi`; the small x removes the preset.
 fn preset_chip(idx: usize, value: Dpi, active: bool, presets: &[Dpi]) -> impl IntoElement {
     let presets_for_remove: Vec<Dpi> = presets.to_vec();
     let remove_label = tr!("common.remove_named_item", name => format!("{value} DPI"));
@@ -365,7 +363,7 @@ fn preset_chip(idx: usize, value: Dpi, active: bool, presets: &[Dpi]) -> impl In
                 .selected(active)
                 .on_click(move |_event, _window, cx| {
                     // Only apply once the supported DPI list is known, so the
-                    // click writes a snapped, device-valid value — and can't be
+                    // click writes a snapped, device-valid value - and can't be
                     // clobbered by a discovery result that lands afterwards.
                     let Some(dpi) = AppState::try_read(cx)
                         .and_then(|s| Some(s.active_dpi_capabilities()?.nearest(value)))
@@ -397,12 +395,11 @@ fn add_preset_chip() -> impl IntoElement {
     Button::new("dpi-preset-add")
         .compact()
         .outline()
-        .h(px(CHIP_H))
         .icon(IconName::Plus)
         .label(tr!("common.add"))
         .on_click(|_event, _window, cx| {
             // Append the current DPI to the active device's preset list.
-            // Duplicates are allowed — the user might want the same value
+            // Duplicates are allowed - the user might want the same value
             // appearing at multiple cycle positions for muscle-memory reasons.
             AppState::apply(cx, |state| {
                 let mut presets = state.dpi_presets();

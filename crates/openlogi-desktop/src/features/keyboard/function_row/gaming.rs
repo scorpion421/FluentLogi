@@ -1,5 +1,5 @@
 //! A G-series keyboard's gaming-cluster bar in the Keys view: whether
-//! OpenLogi runs G1–G5, what M1–M3 do then, and which M profile's G-keys
+//! OpenLogi runs G1-G5, what M1-M3 do then, and which M profile's G-keys
 //! the view edits.
 //!
 //! The G-keys and M keys themselves are ordinary key slots of the parent
@@ -9,7 +9,7 @@
 use gpui::{App, AppContext as _, Entity, IntoElement, ParentElement, Styled, Window, div, px};
 use gpui_kit::component::button::{Button, ButtonGroup};
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::{Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Selectable as _, WindowExt as _, h_flex, v_flex};
 use openlogi_core::binding::GKeyProfile;
 use openlogi_core::config::{GKeyOwner, GamingKeyMode};
 
@@ -18,8 +18,8 @@ use crate::state::{AppState, GamingKeys};
 use crate::ui::components::{Toggle, control_input, save_cancel_footer};
 use crate::ui::theme::{self, Palette, SelectableStyle as _, Typography as _};
 
-/// The bar over a G-series keyboard: the takeover switch, then — while
-/// OpenLogi runs the G-keys of a keyboard with M keys — the mode, and in
+/// The bar over a G-series keyboard: the takeover switch, then - while
+/// OpenLogi runs the G-keys of a keyboard with M keys - the mode, and in
 /// profile mode the profile being edited.
 pub(super) fn gaming_bar(
     gaming: GamingKeys,
@@ -44,7 +44,6 @@ pub(super) fn gaming_bar(
     let mode_group = shows_modes.then(|| {
         ButtonGroup::new("g-key-mode")
             .outline()
-            .small()
             .children(modes.iter().map(|mode| {
                 Button::new(mode_id(*mode))
                     .label(mode_label(*mode))
@@ -72,7 +71,6 @@ pub(super) fn gaming_bar(
             .child(
                 ButtonGroup::new("g-key-profiles")
                     .outline()
-                    .small()
                     .children(GKeyProfile::ALL.iter().enumerate().map(|(index, profile)| {
                         Button::new(("g-key-profile", index))
                             .label(profile.label())

@@ -7,7 +7,7 @@
 //! draw the keypad and report clicks and hovers back to it.
 
 use gpui::{
-    App, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    App, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     SharedString, StatefulInteractiveElement as _, Styled, Window, div, hsla,
     prelude::FluentBuilder as _, px, rgb, svg,
 };
@@ -15,7 +15,7 @@ use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVari
 use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+    Disableable as _, Icon, IconName, Selectable as _, WindowExt as _, h_flex, v_flex,
 };
 use openlogi_core::binding::{Cid, GridKey, KeypadPage};
 
@@ -66,7 +66,6 @@ pub(super) fn keypad_page_bar(
     };
     let group = ButtonGroup::new("keypad-pages")
         .outline()
-        .small()
         .children(pages.iter().map(|candidate| {
             Button::new(("keypad-page", usize::from(candidate.number())))
                 .label(candidate.to_string())
@@ -79,7 +78,6 @@ pub(super) fn keypad_page_bar(
         let view = view.clone();
         Button::new("keypad-add-page")
             .ghost()
-            .small()
             .icon(IconName::Plus)
             .label(tr!("keyboard.add_page"))
             .disabled(added.is_none())
@@ -92,7 +90,6 @@ pub(super) fn keypad_page_bar(
     let remaining = KeypadPage::new(last.number().saturating_sub(1));
     let remove = Button::new("keypad-remove-page")
         .ghost()
-        .small()
         .label(tr!("keyboard.remove_page", page => last.number()))
         .disabled(remaining.is_none())
         .on_click(move |_, window, cx| {
@@ -500,8 +497,7 @@ impl RenderOnce for KeyCap {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .text_base()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_subheading()
                     .text_color(if highlighted {
                         rgb(ACCENT_BLUE).into()
                     } else {

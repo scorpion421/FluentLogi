@@ -4,9 +4,9 @@
 //! line at the body step, what it does in a caption under the label, the
 //! slider across its container, and an optional caption under the slider for
 //! its range and step or a note about it. The device pages and Settings had
-//! drifted into three dialects — a muted label over a primary value, a caption
+//! drifted into three dialects - a muted label over a primary value, a caption
 //! label over an accent value that read as a link, and a narrow slider with
-//! the value beside it — so [`SliderRow`] is the single rendering of that row.
+//! the value beside it - so [`SliderRow`] is the single rendering of that row.
 //! The slider is still a [`CommitSlider`](super::commit_slider::CommitSlider)
 //! the caller owns and renders; the row only lays it out.
 
@@ -14,8 +14,7 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FontFeatures, InteractiveElement as _,
-    IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
-    prelude::FluentBuilder as _, px, rems,
+    IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, px,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{h_flex, v_flex};
@@ -62,8 +61,8 @@ impl SliderRow {
     }
 
     /// Show `value` at the end of the label line, right-aligned in tabular
-    /// figures in a column as wide as the widest of `widest` — the value's
-    /// longest renderings, usually its formatted maximum — so neither the
+    /// figures in a column as wide as the widest of `widest` - the value's
+    /// longest renderings, usually its formatted maximum - so neither the
     /// number nor the label moves while the thumb is dragged.
     #[must_use]
     pub(crate) fn value(
@@ -158,7 +157,7 @@ impl RenderOnce for SliderRow {
                 // The kit's description: its title's size, muted, at the
                 // line height the page gives it.
                 div()
-                    .text_sm()
+                    .text_body()
                     .text_color(pal.text_muted)
                     .child(description)
             } else {
@@ -192,14 +191,7 @@ impl RenderOnce for SliderRow {
                         h_flex()
                             .items_start()
                             .gap_4()
-                            .map(|line| {
-                                if compact {
-                                    // The kit's title: its `Label` at `text_sm`.
-                                    line.text_sm().line_height(rems(1.25))
-                                } else {
-                                    line.text_body()
-                                }
-                            })
+                            .text_body()
                             .text_color(text)
                             .child(div().flex_1().min_w_0().child(self.label))
                             .children(value),
@@ -253,7 +245,10 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use gpui::{Bounds, Context, Modifiers, Pixels, Render, TestAppContext, VisualTestContext};
+    use gpui::{
+        Bounds, Context, Modifiers, Pixels, Render, TestAppContext, VisualTestContext,
+        prelude::FluentBuilder as _,
+    };
 
     use super::*;
 
@@ -291,7 +286,7 @@ mod tests {
 
     /// A short value keeps the column as wide as the widest one, and the
     /// copies that hold it there add no height, so dragging the thumb moves
-    /// neither the label nor the slider — whether the value is plain text or
+    /// neither the label nor the slider - whether the value is plain text or
     /// a button that opens its exact entry.
     #[gpui::test]
     fn the_value_column_keeps_the_widest_values_width_on_one_line(cx: &mut TestAppContext) {

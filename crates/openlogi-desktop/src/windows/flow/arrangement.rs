@@ -12,7 +12,7 @@ use gpui::{
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Icon, Sizable as _,
+    Icon,
     button::{Button, ButtonVariants as _},
     h_flex, v_flex,
 };
@@ -125,7 +125,7 @@ pub(super) fn canvas(
         .items_center()
         .justify_center()
         .gap_4()
-        .p_4()
+        .p(theme::SCREEN_PAD.rems())
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
             let edge = match event.keystroke.key.as_str() {
                 "left" => FlowEdge::Left,
@@ -185,7 +185,6 @@ fn empty_state(pal: Palette, cx: &Context<FlowView>) -> impl IntoElement {
             div().pt_2().child(
                 Button::new("flow-add-empty")
                     .primary()
-                    .small()
                     .label(tr!("flow.add"))
                     .debug_selector(|| "flow-add-empty".into())
                     .on_click(cx.listener(|this, _, window, cx| this.open_pairing(window, cx))),

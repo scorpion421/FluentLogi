@@ -1,9 +1,9 @@
 //! About settings page.
 
 use super::{
-    ActiveTheme, App, Button, ButtonVariants, ClipboardItem, Entity, FontWeight, HELP_URL, Icon,
-    IconName, ParentElement, RELEASES_URL, REPO_URL, SettingGroup, SettingItem, SettingPage,
-    SettingsView, SharedString, Sizable, Styled, div, h_flex, img, px, v_flex,
+    ActiveTheme, App, Button, ButtonVariants, ClipboardItem, Entity, HELP_URL, Icon, IconName,
+    ParentElement, RELEASES_URL, REPO_URL, SettingGroup, SettingItem, SettingPage, SettingsView,
+    SharedString, Styled, div, h_flex, img, px, v_flex,
 };
 use crate::app::menu::open_config_folder;
 use crate::ui::theme::Typography as _;
@@ -125,7 +125,6 @@ fn copy_diagnostics_action(
         .child(
             Button::new("about-copy-diagnostics")
                 .ghost()
-                .small()
                 .flex_none()
                 .min_w(gpui::rems(8.5))
                 .icon(IconName::Copy)
@@ -178,7 +177,7 @@ fn about_config(cx: &App) -> gpui::Div {
                 .min_w_0()
                 .child(
                     div()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_subheading()
                         .child(openlogi_core::paths::CONFIG_FILE),
                 )
                 .child(
@@ -211,7 +210,6 @@ fn link_button(
     let href = href.into();
     Button::new(id)
         .ghost()
-        .small()
         .flex_none()
         .icon(icon)
         .label(label)

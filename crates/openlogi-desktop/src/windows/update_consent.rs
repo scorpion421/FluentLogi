@@ -108,7 +108,7 @@ impl Render for UpdateConsentView {
                             .w_full()
                             .items_center()
                             .gap_4()
-                            .p_6()
+                            .p(theme::SCREEN_PAD.rems())
                             .child(
                                 div()
                                     .text_heading()
@@ -134,8 +134,8 @@ impl Render for UpdateConsentView {
                     .flex_wrap()
                     .justify_center()
                     .gap_3()
-                    .px_6()
-                    .pb_6()
+                    .px(theme::SCREEN_PAD.rems())
+                    .pb(theme::SCREEN_PAD.rems())
                     .pt_2()
                     .child(
                         control_button("update-consent-decline")

@@ -2258,3 +2258,99 @@ fn navigation_view_rail_routes_devices_and_inline_settings_in_one_window(
     click("nav-devices", cx);
     cx.update(|_, cx| assert_eq!(view.read(cx).route, Route::Home));
 }
+
+#[gpui::test]
+fn home_header_and_gallery_share_exact_alignment_and_uniform_control_heights(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{AppContext as _, px, size};
+    use gpui_kit::component::Root;
+    use openlogi_ipc::SecureInput;
+
+    use super::AppView;
+    use crate::services::{assets::AssetResolver, i18n::LOCALE_LOCK};
+    use crate::state::tests::direct_inventory;
+    use crate::state::{AgentLink, AppState, Sources};
+    use crate::ui::theme;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::register_builtin_themes(cx);
+        let (commands, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let resolver = AssetResolver::new();
+        let inventories = [
+            direct_inventory([0xa3, 0x93, 0xca, 0x01]),
+            direct_inventory([0xb3, 0x69, 0xca, 0x02]),
+        ];
+        let state = cx.new(|_| {
+            let mut state = AppState::new(Sources {
+                inventories: &inventories,
+                ..Sources::in_memory(
+                    openlogi_core::config::Config::ephemeral(),
+                    &resolver,
+                    commands,
+                )
+            });
+            let _ = state.set_agent_link(AgentLink::Ready(status_with(SecureInput::Off)));
+            state
+        });
+        AppState::set_global(state, cx);
+    });
+
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| AppView::new(window, cx));
+        Root::new(view, window, cx)
+    });
+
+    for width in [960., 1680.] {
+        cx.simulate_resize(size(px(width), px(820.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let title = cx
+            .debug_bounds("home-header-title")
+            .expect("home header title renders");
+        let count = cx
+            .debug_bounds("home-header-count")
+            .expect("home header count renders");
+        let first_card = cx
+            .debug_bounds("home-grid-card-0")
+            .expect("first gallery card renders");
+
+        assert!(
+            (title.left() - first_card.left()).abs() <= px(0.5),
+            "at {width}px, header title left {:?} must align flush with first card left {:?}",
+            title.left(),
+            first_card.left()
+        );
+        assert!(
+            (title.center().y - count.center().y).abs() <= px(0.5),
+            "at {width}px, header title center y {:?} must align with count center y {:?}",
+            title.center().y,
+            count.center().y
+        );
+
+        let expected_h = px(theme::CONTROL_H);
+        let toolbar_controls = [
+            "device-view-grid",
+            "home-flow",
+            "home-settings",
+            "header-add-device",
+        ]
+        .map(|selector| (selector, cx.debug_bounds(selector).expect(selector)));
+        let reference_top = toolbar_controls[0].1.top();
+        for (selector, bounds) in toolbar_controls {
+            assert!(
+                (bounds.size.height - expected_h).abs() <= px(0.5),
+                "at {width}px, {selector} height {:?} must equal CONTROL_H ({expected_h:?})",
+                bounds.size.height
+            );
+            assert!(
+                (bounds.top() - reference_top).abs() <= px(0.5),
+                "at {width}px, {selector} top {:?} must match toolbar axis {reference_top:?}",
+                bounds.top()
+            );
+        }
+    }
+}

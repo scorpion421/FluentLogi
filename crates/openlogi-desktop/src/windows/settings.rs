@@ -12,10 +12,9 @@
 pub(super) use std::rc::Rc;
 
 pub(super) use gpui::{
-    App, AppContext, Axis, ClipboardItem, Context, Entity, FocusHandle, FontWeight, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Size,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, img, prelude::FluentBuilder, px,
-    rgb,
+    App, AppContext, Axis, ClipboardItem, Context, Entity, FocusHandle, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, Size, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, img, prelude::FluentBuilder, px, rgb,
 };
 pub(super) use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, IconName, IndexPath, Selectable, Sizable, TITLE_BAR_HEIGHT,

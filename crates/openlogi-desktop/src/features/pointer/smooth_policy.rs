@@ -1004,7 +1004,7 @@ fn pattern_chip(
     let tip = remove_a11y.clone();
 
     h_flex()
-        .h(px(28.))
+        .h(px(theme::CONTROL_H))
         .max_w_full()
         .min_w_0()
         .pl_2()
@@ -1031,7 +1031,7 @@ fn pattern_chip(
             .debug_selector(move || format!("{prefix}-{kind_slug}-remove-{index}"))
             .accessibility_label(remove_a11y)
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .size_5()
+            .size(px(theme::COMPACT_CONTROL_H))
             .flex_none()
             .flex()
             .items_center()

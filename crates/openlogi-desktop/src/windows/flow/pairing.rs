@@ -345,7 +345,7 @@ fn choose_body(
         let form = form.clone();
         Button::new("flow-pair-address-toggle")
             .ghost()
-            .xsmall()
+            .small()
             .icon(if address_open {
                 IconName::ChevronDown
             } else {
@@ -483,9 +483,11 @@ fn code_body(
                 .w_full()
                 .py_3()
                 .rounded(pal.card_radius)
+                .border_1()
+                .border_color(pal.border)
                 .bg(pal.muted)
                 .text_center()
-                .text_size(px(34.))
+                .text_title()
                 .font_family(cx.theme().mono_font_family.clone())
                 .text_color(if confirmed {
                     pal.text_muted

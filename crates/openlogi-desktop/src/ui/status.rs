@@ -1,7 +1,7 @@
 //! Status and retry lines for lazily loaded device settings.
 //!
 //! The DPI and SmartShift panels both resolve their device state in the
-//! background and surface the same handful of non-`Ready` states — "reading…",
+//! background and surface the same handful of non-`Ready` states - "reading...",
 //! "offline", "unsupported", and a clickable "retry". This module is the single
 //! rendering of those rows so they read identically across panels; only the
 //! retry action differs, injected by the caller.
@@ -9,13 +9,13 @@
 use gpui::{App, ElementId, ParentElement, SharedString, Styled, div, px};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 
-use crate::ui::theme::{Palette, Typography as _};
+use crate::ui::theme::{self, Palette, Typography as _};
 
-/// Fixed height for a status / retry row, so swapping a slider out for a status
-/// message (or back) doesn't make the panel jump.
-const ROW_H: f32 = 28.;
+/// Fixed height for a status / retry row, aligned to `CONTROL_H` (`32px`) so
+/// swapping a slider or control out for a status message never shifts layout.
+const ROW_H: f32 = theme::CONTROL_H;
 
-/// A muted, non-interactive status line — "Reading…", "offline", "unsupported".
+/// A muted, non-interactive status line - "Reading...", "offline", "unsupported".
 /// The text is pre-localized by the caller (panels hold their own `tr!` keys).
 pub fn status_line(text: impl Into<SharedString>, pal: Palette) -> gpui::Div {
     div()

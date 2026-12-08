@@ -8,7 +8,7 @@ use gpui::{
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    IconName, Selectable as _, Sizable as _,
+    IconName, Selectable as _,
     button::{Button, ButtonGroup},
     h_flex,
     menu::ContextMenuExt as _,
@@ -70,6 +70,7 @@ pub(super) fn device_view_switcher(
                 };
                 let selected = current == mode;
                 Button::new(id)
+                    .debug_selector(move || id.into())
                     .icon(icon)
                     .accessibility_label(tooltip.clone())
                     .tooltip(tooltip)
@@ -79,7 +80,6 @@ pub(super) fn device_view_switcher(
 
             ButtonGroup::new("device-view")
                 .outline()
-                .small()
                 .children(MODES.map(segment))
                 .on_click(move |clicks, _, cx| {
                     let Some(&mode) = clicks.first().and_then(|&index| MODES.get(index)) else {
@@ -99,9 +99,9 @@ pub(super) fn device_view_switcher(
 
 /// Gap between gallery cards.
 const GALLERY_GAP: Rems = rems(1.);
-/// Inset of the grid from the window edges.
-const GALLERY_PAD: Rems = rems(1.5);
-/// Most cards a grid row holds; a wider window centres the grid instead.
+/// Inset of the gallery from the pane edges, matching `top_bar` and `Detail`.
+const GALLERY_PAD: Rems = theme::SCREEN_PAD.rems();
+/// Most cards a grid row holds.
 const GALLERY_MAX_COLUMNS: u16 = 3;
 /// Fixed carousel width: three cards plus navigation fit the default window.
 const CAROUSEL_CARD_W: Rems = rems(21.25);
@@ -146,9 +146,10 @@ fn device_grid(window: &Window, cx: &mut Context<AppView>) -> impl IntoElement {
     let view = cx.entity();
     let pal = theme::palette(cx);
     let rem = window.rem_size();
-    let available_w =
-        (window.viewport_size().width - px(theme::NAV_RAIL_W) - GALLERY_PAD.to_pixels(rem) * 2.)
-            .max(Pixels::ZERO);
+    let available_w = (window.viewport_size().width
+        - px(theme::NAV_RAIL_W + 1.)
+        - GALLERY_PAD.to_pixels(rem) * 2.)
+        .max(Pixels::ZERO);
     let columns = grid_columns(available_w, rem);
     let max_w = rems(
         f32::from(columns) * theme::GALLERY_CARD_MAX_W.0 + f32::from(columns - 1) * GALLERY_GAP.0,
@@ -170,7 +171,7 @@ fn device_grid(window: &Window, cx: &mut Context<AppView>) -> impl IntoElement {
         .flex_1()
         .w_full()
         .min_h_0()
-        .items_center()
+        .items_start()
         .overflow_y_scrollbar()
         .p(GALLERY_PAD)
         .child(
@@ -202,9 +203,9 @@ fn device_list(cx: &mut Context<AppView>) -> impl IntoElement {
         .flex_1()
         .w_full()
         .min_h_0()
-        .items_center()
+        .items_start()
         .overflow_y_scrollbar()
-        .p_4()
+        .p(GALLERY_PAD)
         .child(
             v_flex()
                 .w_full()
@@ -401,11 +402,11 @@ fn device_list_row(
                 )),
         )
         .child(
-            v_flex()
-                .min_w(rems(8.25))
+            h_flex()
                 .flex_none()
-                .items_end()
-                .gap_2()
+                .items_center()
+                .justify_end()
+                .gap_3()
                 .when_some(record.battery.as_ref(), |this, battery| {
                     this.child(battery_reading(
                         BatteryIndicator::status(battery, record.is_online()),

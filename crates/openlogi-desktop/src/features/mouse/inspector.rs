@@ -11,7 +11,7 @@ use gpui::{
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, Selectable as _, Sizable as _, button::Button, h_flex,
+    Disableable as _, Icon, IconName, Selectable as _, button::Button, h_flex,
     input::InputState, scroll::ScrollableElement as _, v_flex,
 };
 use openlogi_core::binding::{
@@ -421,7 +421,6 @@ fn inherited_gesture_inspector(
         )))
         .child(
             Button::new("inspector-edit-default-gestures")
-                .small()
                 .w_full()
                 .label(tr!("actions.edit_default_gestures"))
                 .on_click(move |_, _, cx| {
@@ -741,7 +740,6 @@ fn thumbwheel_inspector(
             let observer = picker.view.clone();
             panel.child(
                 Button::new("inspector-thumbwheel-use-default")
-                    .small()
                     .w_full()
                     .icon(IconName::Undo)
                     .label(tr!("profiles.use_the_default_profile"))

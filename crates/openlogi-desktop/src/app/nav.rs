@@ -209,7 +209,17 @@ fn nav_item(
         .child(accent_pill(selector, active, pal))
         .child(icon.size_4().flex_none())
         .child(div().flex_1().min_w_0().truncate().child(label))
-        .when_some(trailing, |row, trailing| row.child(trailing.flex_none()))
+        .when_some(trailing, |row, trailing| {
+            row.child(
+                div()
+                    .w_2()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(trailing),
+            )
+        })
         .on_click(on_click)
 }
 
@@ -277,7 +287,15 @@ fn device_nav_item(
         )
         .child(device_kind_icon(kind).size_4().flex_none())
         .child(div().flex_1().min_w_0().truncate().child(label))
-        .child(connectivity_dot(connectivity, pal))
+        .child(
+            div()
+                .w_2()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(connectivity_dot(connectivity, pal)),
+        )
         .on_click(cx.listener(move |this, _, _, cx| {
             this.open_device(click_key.clone(), cx);
         }))

@@ -15,7 +15,7 @@ use gpui::{
     prelude::FluentBuilder as _,
 };
 use gpui_kit::component::{
-    Disableable as _, IconName, Sizable as _,
+    Disableable as _, IconName,
     button::{Button, ButtonVariants as _},
     h_flex,
     slider::Slider,
@@ -159,7 +159,6 @@ fn reset_button(resettable: bool) -> impl IntoElement {
     div().debug_selector(|| "force-sensing-reset".into()).child(
         Button::new("force-sensing-reset")
             .ghost()
-            .small()
             .icon(IconName::Undo)
             .accessibility_label(label.clone())
             .tooltip(label)

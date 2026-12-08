@@ -19,7 +19,7 @@ use gpui::{
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::slider::Slider;
-use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Selectable as _, h_flex, v_flex};
 use openlogi_core::config::MomentumScrolling;
 
 use super::glide_shape::glide_shape_picker;
@@ -411,7 +411,6 @@ fn scope_line(scope: MomentumScope, shown: Snapshot, pal: Palette) -> impl IntoE
                 .child(
                     Button::new("momentum-use-general")
                         .ghost()
-                        .small()
                         .label(tr!("pointer.momentum_use_general"))
                         .on_click(|_, _, cx| {
                             AppState::apply(cx, |state| {
@@ -496,7 +495,6 @@ fn reset_button(scope: MomentumScope, momentum: MomentumScrolling) -> impl IntoE
     };
     Button::new("momentum-reset")
         .outline()
-        .small()
         .label(tr!("pointer.momentum_reset"))
         .disabled(momentum == defaults)
         .on_click(move |_, _, cx| commit(cx, scope, |m| *m = defaults))

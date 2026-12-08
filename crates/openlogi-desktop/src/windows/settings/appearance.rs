@@ -15,8 +15,8 @@ use super::{
 };
 use crate::platform::app_icon::AppIconExt as _;
 use crate::ui::choice_card::ChoiceCard;
-use crate::ui::components::control_input;
-use crate::ui::theme::{PressableStyle as _, SelectableStyle as _, Typography as _};
+use crate::ui::components::{control_button, control_input};
+use crate::ui::theme::{SelectableStyle as _, Typography as _};
 
 /// The Appearance page: light/dark mode, the theme grid, corner radius, and the
 /// interface language. Every theme here re-skins the whole app - the bespoke
@@ -129,20 +129,11 @@ fn language_files_actions(view: &Entity<SettingsView>, cx: &App) -> gpui::Div {
             },
         ))
         .child(
-            gpui_kit::base::Button::new("reload-locales")
+            control_button("reload-locales")
                 .debug_selector(|| "reload-locales".into())
                 .accessibility_label(tr!("appearance.reload_translations"))
-                .px_2()
-                .py_1()
-                .rounded(pal.control_radius)
-                .border_1()
-                .border_color(pal.border)
-                .text_caption()
-                .cursor_pointer()
-                .bg(pal.control)
-                .pressable_fill(false, pal)
-                .focus_visible(move |s| s.focus_ring(pal))
-                .child(tr!("appearance.reload_translations"))
+                .outline()
+                .label(tr!("appearance.reload_translations"))
                 .on_click(move |_, window, cx| {
                     reload_view.update(cx, |this, cx| this.reload_language_files(window, cx));
                 }),
@@ -677,7 +668,7 @@ fn theme_card(
                 .child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(9.))
+                        .text_caption()
                         .text_color(pal.text_muted)
                         .child(if dark {
                             tr!("appearance.dark")

@@ -959,7 +959,7 @@ impl AppView {
             div()
                 .w_full()
                 .flex_none()
-                .px_5()
+                .px(theme::SCREEN_PAD.rems())
                 .pt_3()
                 .child(banner)
                 .into_any_element(),

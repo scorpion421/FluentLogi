@@ -51,6 +51,9 @@ pub const DETAIL_RAIL_W: f32 = 168.;
 /// Minimum interactive hit height of standalone form controls on the 4px grid:
 /// buttons, text inputs, selects, and tabs (`32px`).
 pub const CONTROL_H: f32 = 32.;
+/// Secondary compact height for nested micro-controls inside cards, chips, and
+/// tracks (`24px`, strict 4px grid).
+pub const COMPACT_CONTROL_H: f32 = 24.;
 
 /// Fluent 2 semantic corner-radius bounds.
 ///
@@ -871,27 +874,27 @@ pub trait FocusRingStyle: Styled + Sized {
 
 impl<E: Styled> FocusRingStyle for E {}
 
-/// Microsoft Learn Windows 11 Fluent 2 type ramp (`Segoe UI Variable`),
-/// strictly using `Regular (400)` and `Semibold (600)` weights only (zero
-/// `FontWeight::BOLD`).
+/// Strict 2-font-size Fluent 2 type ramp (`Segoe UI Variable`),
+/// using only `14px` (`0.875rem`) and `12px` (`0.75rem`) with `Regular (400)`
+/// and `Semibold (600)` weights (zero `FontWeight::BOLD`).
 pub trait Typography: Styled + Sized {
-    /// Primary page header: Fluent 2 `Title` (`28 / 36 epx`, Semibold `600`).
+    /// Primary page header (`14 / 20 epx`, Semibold `600`).
     #[must_use]
     fn text_title(self) -> Self {
-        self.text_size(rems(1.75))
-            .line_height(rems(2.25))
+        self.text_size(rems(0.875))
+            .line_height(rems(1.25))
             .font_weight(FontWeight::SEMIBOLD)
     }
 
-    /// Section heading / sub-view title: Fluent 2 `Subtitle` (`20 / 28 epx`, Semibold `600`).
+    /// Section heading / sub-view title (`14 / 20 epx`, Semibold `600`).
     #[must_use]
     fn text_heading(self) -> Self {
-        self.text_size(rems(1.25))
-            .line_height(rems(1.75))
+        self.text_size(rems(0.875))
+            .line_height(rems(1.25))
             .font_weight(FontWeight::SEMIBOLD)
     }
 
-    /// Card title / field group label: Fluent 2 `Body Strong` (`14 / 20 epx`, Semibold `600`).
+    /// Card title / field group label (`14 / 20 epx`, Semibold `600`).
     #[must_use]
     fn text_subheading(self) -> Self {
         self.text_size(rems(0.875))
@@ -899,7 +902,7 @@ pub trait Typography: Styled + Sized {
             .font_weight(FontWeight::SEMIBOLD)
     }
 
-    /// Primary prose, table cells, and form labels: Fluent 2 `Body` (`14 / 20 epx`, Regular `400`).
+    /// Primary prose, table cells, and form labels (`14 / 20 epx`, Regular `400`).
     #[must_use]
     fn text_body(self) -> Self {
         self.text_size(rems(0.875))
@@ -907,7 +910,7 @@ pub trait Typography: Styled + Sized {
             .font_weight(FontWeight::NORMAL)
     }
 
-    /// Captions, footnotes, and secondary metadata: Fluent 2 `Caption` (`12 / 16 epx`, Regular `400`).
+    /// Captions, footnotes, and secondary metadata (`12 / 16 epx`, Regular `400`).
     #[must_use]
     fn text_caption(self) -> Self {
         self.text_size(rems(0.75))
@@ -1136,23 +1139,36 @@ mod tests {
     #[test]
     fn fluent_2_typography_uses_exact_microsoft_ramp_without_bold() {
         let rem = px(BASE_REM_SIZE);
-        let check = |el: gpui::Div, expected_px: f32, expected_lh: f32, expected_weight: FontWeight| {
-            let mut el = el;
-            let text = &el.style().text;
-            assert_eq!(text.font_size.unwrap().to_pixels(rem), px(expected_px));
-            assert_eq!(
-                text.line_height.unwrap().to_pixels(px(expected_px).into(), rem),
-                px(expected_lh)
-            );
-            assert_eq!(text.font_weight, Some(expected_weight));
-            assert_ne!(text.font_weight, Some(FontWeight::BOLD));
-        };
+        let mut distinct_sizes = Vec::new();
+        let mut check =
+            |el: gpui::Div, expected_px: f32, expected_lh: f32, expected_weight: FontWeight| {
+                let mut el = el;
+                let text = &el.style().text;
+                let size_px = text.font_size.unwrap().to_pixels(rem);
+                assert_eq!(size_px, px(expected_px));
+                assert_eq!(
+                    text.line_height.unwrap().to_pixels(px(expected_px).into(), rem),
+                    px(expected_lh)
+                );
+                assert_eq!(text.font_weight, Some(expected_weight));
+                assert_ne!(text.font_weight, Some(FontWeight::BOLD));
+                if !distinct_sizes.contains(&size_px) {
+                    distinct_sizes.push(size_px);
+                }
+            };
 
-        check(div().text_title(), 28., 36., FontWeight::SEMIBOLD);
-        check(div().text_heading(), 20., 28., FontWeight::SEMIBOLD);
+        check(div().text_title(), 14., 20., FontWeight::SEMIBOLD);
+        check(div().text_heading(), 14., 20., FontWeight::SEMIBOLD);
         check(div().text_subheading(), 14., 20., FontWeight::SEMIBOLD);
         check(div().text_body(), 14., 20., FontWeight::NORMAL);
         check(div().text_caption(), 12., 16., FontWeight::NORMAL);
+        assert_eq!(
+            distinct_sizes,
+            vec![px(14.), px(12.)],
+            "typography scale must expose at most 2 distinct font sizes"
+        );
+        assert_eq!(CONTROL_H, 32.);
+        assert_eq!(COMPACT_CONTROL_H, 24.);
     }
 
     #[test]

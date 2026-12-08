@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Context, Div, ElementId, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Rems, SharedString, StatefulInteractiveElement as _, Styled, Svg,
-    Window, canvas, div, fill, point, prelude::FluentBuilder as _, px, rems, rgb, svg,
+    IntoElement, ParentElement, SharedString, StatefulInteractiveElement as _, Styled, Svg, Window,
+    canvas, div, fill, point, prelude::FluentBuilder as _, px, rgb, svg,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
@@ -42,10 +42,6 @@ use crate::ui::battery::{BatteryIndicator, glance_hint};
 use crate::ui::components::{control_input, save_cancel_footer};
 use crate::ui::theme::{self, ContentWidth, Palette, Typography as _};
 
-/// What sets the device count on the title's baseline: the distance by which
-/// the title's line box runs further below its text than the caption's does.
-const COUNT_BASELINE_LIFT: Rems = rems(0.09375);
-
 /// Home (gallery) top bar: title/count, the persisted layout switcher, Settings,
 /// and Add Device.
 pub(super) fn home_header(cx: &mut Context<AppView>) -> impl IntoElement {
@@ -66,14 +62,17 @@ pub(super) fn home_header(cx: &mut Context<AppView>) -> impl IntoElement {
                 .flex_1()
                 .min_w_0()
                 .gap_2()
-                .items_end()
-                .child(div().text_heading().child(tr!("device.devices")))
+                .items_center()
                 .child(
                     div()
-                        // Flex has no text baselines to align: the title's box
-                        // ends lower under its text, so lift the count onto it.
-                        .mb(COUNT_BASELINE_LIFT)
-                        .text_caption()
+                        .debug_selector(|| "home-header-title".into())
+                        .text_heading()
+                        .child(tr!("device.devices")),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "home-header-count".into())
+                        .text_body()
                         .text_color(pal.text_muted)
                         .child(device_count_label),
                 ),
@@ -82,7 +81,7 @@ pub(super) fn home_header(cx: &mut Context<AppView>) -> impl IntoElement {
             bar_action()
                 .flex()
                 .items_center()
-                .gap_3()
+                .gap_2()
                 .child(views::device_view_switcher(current_mode, view))
                 .child(flow_button())
                 .child(settings_button())
@@ -219,6 +218,9 @@ fn device_card(
                         .absolute()
                         .top_0()
                         .left_0()
+                        .h_5()
+                        .flex()
+                        .items_center()
                         .child(transport_glance(record, connectivity, pal, saved_transport)),
                 )
                 .when_some(record.battery.as_ref(), |image, battery| {
@@ -227,6 +229,9 @@ fn device_card(
                             .absolute()
                             .top_0()
                             .right_0()
+                            .h_5()
+                            .flex()
+                            .items_center()
                             .child(battery_glance(battery, record, connectivity)),
                     )
                 }),
@@ -235,7 +240,7 @@ fn device_card(
             v_flex().w_full().gap_2().child(
                 h_flex()
                     .w_full()
-                    .items_start()
+                    .items_center()
                     .justify_between()
                     .gap_2()
                     .child(
@@ -370,8 +375,10 @@ fn device_ring(enabled: bool) -> Hsla {
 pub(super) fn kind_badge(kind: DeviceKind, pal: Palette) -> impl IntoElement {
     div()
         .flex_none()
+        .h_5()
+        .flex()
+        .items_center()
         .px_1p5()
-        .py_0p5()
         .rounded(pal.control_radius * 0.5)
         .bg(pal.muted)
         .text_caption()

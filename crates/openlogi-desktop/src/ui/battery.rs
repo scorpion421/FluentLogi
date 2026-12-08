@@ -140,7 +140,6 @@ fn glance_readout(battery: &BatteryInfo, pal: Palette) -> impl IntoElement {
 
 fn status_readout(battery: &BatteryInfo, online: bool, pal: Palette) -> impl IntoElement {
     h_flex()
-        .w_full()
         .items_center()
         .gap_2()
         .text_caption()

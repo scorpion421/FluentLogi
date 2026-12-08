@@ -6,7 +6,7 @@ use gpui::{
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
-    Icon, IconName, Selectable as _, Sizable as _, WindowExt as _,
+    Icon, IconName, Selectable as _, WindowExt as _,
     button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _},
     dialog::DialogButtonProps,
     h_flex,
@@ -18,7 +18,7 @@ use openlogi_core::device::DeviceKind;
 
 use super::{FlowModel, FlowView, PeerModel, channel_segment, edge_label, link_dot, link_label};
 use crate::state::{AppState, FlowDeviceRow, FlowHost};
-use crate::ui::theme::{Palette, SelectableStyle as _, Typography as _};
+use crate::ui::theme::{self, Palette, SelectableStyle as _, Typography as _};
 
 const EDGES: [openlogi_core::config::FlowEdge; 4] = [
     openlogi_core::config::FlowEdge::Left,
@@ -51,7 +51,7 @@ pub(super) fn panel(
         .border_l_1()
         .border_color(pal.border)
         .bg(pal.panel)
-        .p_4()
+        .p(theme::SCREEN_PAD.rems())
         .gap_5()
         .child(body)
 }
@@ -132,7 +132,6 @@ fn caption(text: SharedString, pal: Palette) -> impl IntoElement {
 fn edge_segment(peer: &PeerModel, cx: &App) -> ButtonGroup {
     ButtonGroup::new("flow-edge")
         .outline()
-        .small()
         .children(EDGES.map(|edge| {
             let chosen = peer.edges.contains(&edge);
             let name = peer.name.clone();
@@ -206,7 +205,6 @@ fn remove_button(peer: &FlowPeerName) -> impl IntoElement {
     h_flex().child(
         Button::new("flow-remove")
             .ghost()
-            .small()
             .icon(IconName::Delete)
             .label(tr!("flow.remove"))
             .debug_selector(|| "flow-remove".into())

@@ -8,7 +8,7 @@ use super::theme::FocusRingStyle as _;
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, Entity, InteractiveElement, Interactivity,
     IntoElement, ParentElement, RenderOnce, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px, rems,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
@@ -26,25 +26,17 @@ use gpui_kit::component::{
 
 use super::theme::{self, PressableStyle as _, SelectableStyle as _, Typography as _};
 
-/// A gpui-component button at the house control height.
-///
-/// gpui-component's size ladder (20/24/32/44 px) has no step at the app's
-/// 30 px control rhythm, and this rev's custom `Size::Size` is broken for
-/// heights (`input_h` falls through to 24 px, and the text scales with the
-/// size). Standalone form controls therefore take `.small()` typography and
-/// pin [`theme::CONTROL_H`] explicitly - construct them through these
-/// helpers; a bare `.small()` on one is a bug. Ghost and link affordances,
-/// pills, and icon-only toggles stay on the stock ladder on purpose.
+/// A gpui-component button at the unified Fluent 2 standard control height
+/// (`CONTROL_H = 32px`, `Size::Medium` with `14px` text and `10px` horizontal
+/// padding). Matches plain `Button::new(...)` pixel-for-pixel so buttons in
+/// the same bar never diverge in height, padding, or icon sizing.
 pub(crate) fn control_button(id: impl Into<ElementId>) -> gpui_kit::component::button::Button {
     gpui_kit::component::button::Button::new(id)
-        .small()
-        .h(px(theme::CONTROL_H))
 }
 
-/// A single-line input at the house control height; see [`control_button`].
-/// Pins via `min_h` because the inherent `Input::h` is multi-line-only.
+/// A single-line input at the unified `32px` standard control height.
 pub(crate) fn control_input(state: &Entity<InputState>) -> Input {
-    Input::new(state).small().min_h(px(theme::CONTROL_H))
+    Input::new(state)
 }
 
 /// Cancel and Save buttons for a form dialog opened with `open_dialog`.
@@ -91,11 +83,11 @@ pub(crate) fn localize_placeholder(
     }
 }
 
-/// A select trigger at the house control height; see [`control_button`].
+/// A select trigger at the unified `32px` standard control height.
 pub(crate) fn control_select<D: SearchableListDelegate + 'static>(
     state: &Entity<SelectState<D>>,
 ) -> Select<D> {
-    Select::new(state).small().min_h(px(theme::CONTROL_H))
+    Select::new(state)
 }
 
 /// A controlled on/off switch.
@@ -545,12 +537,13 @@ impl RenderOnce for MenuRow {
     }
 }
 
-/// The inset track behind a row of [`segment`]s.
+/// The inset track behind a row of [`segment`]s (`32px` outer height on the
+/// 4px grid: `4px` padding around `24px` segments).
 pub(crate) fn segment_track(pal: theme::Palette) -> gpui::Div {
     h_flex()
         .flex_shrink_0()
-        .gap_0p5()
-        .p_0p5()
+        .gap_1()
+        .p_1()
         .rounded(pal.control_radius)
         .bg(pal.muted)
 }
@@ -567,7 +560,7 @@ fn segment_style(base: BaseButton, selected: bool, pal: theme::Palette) -> BaseB
         .items_center()
         .justify_center()
         .gap_1()
-        .h(rems(1.5))
+        .h(px(theme::COMPACT_CONTROL_H))
         .px_2()
         .rounded(pal.control_radius * 0.75)
         .text_caption()
@@ -686,11 +679,11 @@ impl RenderOnce for ProfileTab {
                     BaseButton::new(id)
                         .accessibility_label(remove.clone())
                         .tooltip(move |window, cx| Tooltip::new(remove.clone()).build(window, cx))
-                        .size_5()
+                        .size(px(theme::COMPACT_CONTROL_H))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded_full()
+                        .rounded(pal.control_radius)
                         .text_color(pal.text_muted)
                         // The glyph brightens instead of taking a fill: a fill
                         // would match the tab's own hover fill under it, and
@@ -748,7 +741,7 @@ impl RenderOnce for PresetChip {
         let pal = theme::palette(cx);
         let selected = self.selected;
         self.base
-            .h(px(28.))
+            .h(px(theme::CONTROL_H))
             .px_2()
             .gap_2()
             .items_center()

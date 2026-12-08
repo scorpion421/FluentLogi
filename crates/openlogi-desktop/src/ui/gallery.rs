@@ -689,7 +689,7 @@ impl ComponentGallery {
         )
         // A title suffix, as the Pointer tab's momentum-scrolling card shows
         // its platform notice.
-        .title_suffix(Tag::secondary().small().child("Tag")),
+        .title_suffix(Tag::secondary().small().text_caption().child("Tag")),
         )
     }
 }

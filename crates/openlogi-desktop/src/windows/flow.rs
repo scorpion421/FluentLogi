@@ -213,8 +213,8 @@ impl Render for FlowView {
 fn toolbar(model: &FlowModel, pal: Palette, cx: &Context<FlowView>) -> impl IntoElement {
     h_flex()
         .flex_none()
-        .h(px(52.))
-        .px_4()
+        .h(px(theme::HEADER_H))
+        .px(theme::SCREEN_PAD.rems())
         .gap_4()
         .items_center()
         .border_b_1()
@@ -247,7 +247,6 @@ fn toolbar(model: &FlowModel, pal: Palette, cx: &Context<FlowView>) -> impl Into
         .child(
             Button::new("flow-add")
                 .outline()
-                .small()
                 .icon(IconName::Plus)
                 .label(tr!("flow.add"))
                 .debug_selector(|| "flow-add".into())
@@ -260,7 +259,7 @@ fn footer(model: &FlowModel, pal: Palette) -> impl IntoElement {
     let require_modifier = model.config.require_modifier;
     v_flex()
         .flex_none()
-        .px_4()
+        .px(theme::SCREEN_PAD.rems())
         .py_3()
         .gap_3()
         .border_t_1()
@@ -511,7 +510,7 @@ fn channel_segment(
     });
     gpui_kit::component::button::ButtonGroup::new(id("channels"))
         .outline()
-        .xsmall()
+        .small()
         .child(off)
         .children(slots)
 }

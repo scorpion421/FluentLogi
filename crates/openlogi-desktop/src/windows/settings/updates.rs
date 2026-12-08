@@ -1,10 +1,10 @@
 //! Updates settings page.
 
 use super::{
-    App, AppState, Button, ButtonGroup, Disableable, Entity, FontWeight, IconName,
-    InteractiveElement as _, ParentElement, RELEASES_URL, Selectable, SettingField, SettingGroup,
-    SettingItem, SettingPage, Sizable, StatefulInteractiveElement as _, Styled, Tag, UpdateStatus,
-    Updater, div, h_flex, img, px, v_flex,
+    App, AppState, Button, ButtonGroup, Disableable, Entity, IconName, InteractiveElement as _,
+    ParentElement, RELEASES_URL, Selectable, SettingField, SettingGroup, SettingItem, SettingPage,
+    Sizable, StatefulInteractiveElement as _, Styled, Tag, UpdateStatus, Updater, div, h_flex, img,
+    px, v_flex,
 };
 use crate::platform::installation::{HomebrewCask, Installation, InstallationSource, LinuxPackage};
 use crate::ui::theme::FocusRingStyle as _;
@@ -71,8 +71,9 @@ pub(super) fn updates_page(updater: Entity<Updater>) -> SettingPage {
         .footer(|_, cx| {
             // Kit aligns footers with the surface edge; this note follows the
             // filled group's setting labels and their standard content inset.
-            div().px_4().child(
+            div().w_full().px_4().child(
                 div()
+                    .w_full()
                     .text_caption()
                     .text_color(crate::ui::theme::palette(cx).text_muted)
                     .debug_selector(|| "update-connection-policy".into())
@@ -196,10 +197,12 @@ fn render_update_hero(
                                 .gap_2()
                                 .child(
                                     div()
-                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_subheading()
                                         .child(concat!("FluentLogi ", env!("CARGO_PKG_VERSION"))),
                                 )
-                                .children(pill.map(|tag| tag.small().rounded_full())),
+                                .children(pill.map(|tag| {
+                                    tag.small().text_caption().rounded(pal.control_radius)
+                                })),
                         )
                         .child(
                             div()
@@ -261,10 +264,11 @@ fn installation_value(cx: &App) -> gpui::Stateful<gpui::Div> {
     let label = installation_label(*cx.global::<Installation>());
     div()
         .id("installation-source")
+        .min_w_0()
         .role(gpui::Role::Status)
         .aria_label(label.clone())
         .text_right()
-        .text_sm()
+        .text_body()
         .text_color(crate::ui::theme::palette(cx).text_muted)
         .debug_selector(|| "installation-source-value".into())
         .child(label)
@@ -303,7 +307,7 @@ fn release_link(cx: &App) -> Link {
         .flex_shrink_0()
         .gap_1()
         .py_1()
-        .text_sm()
+        .text_body()
         .text_color(link_color)
         .rounded(pal.control_radius)
         .cursor_pointer()

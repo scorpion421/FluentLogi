@@ -17,7 +17,7 @@ use crate::app::menu::open_config_folder;
 use crate::state::AppState;
 use crate::ui::theme::{self, ContentWidth, FOOTER_H, Palette, Typography as _};
 
-/// Centered spinner over a muted one-line caption — the quiet "still working"
+/// Centered spinner over a muted one-line caption - the quiet "still working"
 /// body shared by the pre-connection frame and the scanning state, so the two
 /// loading phases render as one continuous frame with only the caption
 /// changing. The spinner's repeating animation re-renders the window every
@@ -35,7 +35,7 @@ pub(super) fn loading_body(caption: SharedString, cx: &App) -> Div {
         .child(div().text_body().text_color(pal.text_muted).child(caption))
 }
 
-/// Static centered notice — icon, headline, muted caption — for the
+/// Static centered notice - icon, headline, muted caption - for the
 /// connection-problem frames. Unlike [`loading_body`] there is deliberately
 /// no animation: these frames can stay up indefinitely, and an infinite
 /// animation would pin the render loop for as long as they do (the same
@@ -64,7 +64,7 @@ pub(super) fn notice_body(headline: SharedString, caption: SharedString, cx: &Ap
 }
 
 /// Whole-window placeholder shown from window-open until the agent's first
-/// IPC snapshot lands — normally a fraction of a second. Deliberately
+/// IPC snapshot lands - normally a fraction of a second. Deliberately
 /// neutral: no chrome, no claims about permissions or devices. If the agent
 /// stays unreachable, the IPC client downgrades the link and the Home header
 /// over [`unreachable_body`] replaces this frame.
@@ -74,7 +74,7 @@ pub(super) fn connecting_body(cx: &App) -> Div {
 
 /// Content frame once the agent has been unreachable well past startup or a
 /// loss: a spinner would be a lie at this point. It sits under the Home header,
-/// so Settings — where the usual causes are checked — stays reachable even
+/// so Settings - where the usual causes are checked - stays reachable even
 /// where there is no menu bar. Polling (and the spawn retry) keeps running
 /// underneath, Retry cuts its wait short, and the first snapshot swaps the
 /// real UI back in. `retrying` while a retry is under way: only then does the
@@ -230,7 +230,7 @@ pub(super) fn attention_footer(attention: Attention, cx: &App) -> impl IntoEleme
         .h(px(FOOTER_H))
         .flex_shrink_0()
         .w_full()
-        .px_5()
+        .px(theme::SCREEN_PAD.rems())
         .items_center()
         .border_t_1()
         .border_color(pal.border)
@@ -292,7 +292,7 @@ fn secure_input_status(app: Option<SharedString>, pal: Palette) -> impl IntoElem
 fn accessibility_status(pal: Palette) -> impl IntoElement {
     // Scoped here rather than at module level: these traits' only user is this
     // macOS-gated affordance (`.hover()` + `.on_click()`), so an ungated import
-    // would be unused — and a hard error under `-D warnings` — on Linux/Windows.
+    // would be unused - and a hard error under `-D warnings` - on Linux/Windows.
     use gpui::InteractiveElement as _;
     use gpui_kit::base::Button as BaseButton;
 

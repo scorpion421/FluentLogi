@@ -11,14 +11,13 @@ use super::{
 #[cfg(target_os = "windows")]
 use crate::ui::components::Toggle;
 use crate::ui::commit_slider::SliderUnit;
+use crate::ui::components::control_button;
 use crate::ui::slider_row::SliderRow;
-use crate::ui::theme::FocusRingStyle as _;
-use crate::ui::theme::PressableStyle as _;
 use crate::ui::theme::Typography as _;
-use gpui_kit::base::Button as BaseButton;
 #[cfg(target_os = "windows")]
 use gpui_kit::component::{Disableable as _, Selectable as _};
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use openlogi_core::config::MouseProfileTarget;
 
@@ -195,22 +194,12 @@ fn windows_privileges_group(
 }
 
 #[cfg(target_os = "windows")]
-fn restart_as_admin_button(cx: &App) -> BaseButton {
-    let pal = theme::palette(cx);
-    BaseButton::new("restart-as-administrator")
+fn restart_as_admin_button(_cx: &App) -> Button {
+    control_button("restart-as-administrator")
         .debug_selector(|| "restart-as-administrator".into())
         .accessibility_label(tr!("app.restart_as_admin"))
-        .px_2()
-        .py_1()
-        .rounded(pal.control_radius)
-        .border_1()
-        .border_color(pal.border)
-        .text_caption()
-        .cursor_pointer()
-        .bg(pal.control)
-        .pressable_fill(false, pal)
-        .focus_visible(move |s| s.focus_ring(pal))
-        .child(tr!("app.restart_as_admin"))
+        .outline()
+        .label(tr!("app.restart_as_admin"))
         .on_click(|_, window, _cx| {
             let hwnd = crate::platform::windows_fluent::window_hwnd_raw(window);
             crate::platform::windows_fluent::request_relaunch_as_administrator(hwnd);
@@ -368,23 +357,13 @@ fn login_item_approval_notice() -> SettingItem {
     .description(tr!("app.login_item_disabled_description"))
 }
 
-/// Deep link to System Settings › Login Items - the only place that can
+/// Deep link to System Settings > Login Items - the only place that can
 /// re-enable a service switched off there.
-fn open_login_items_button(cx: &App) -> BaseButton {
-    let pal = theme::palette(cx);
-    BaseButton::new("open-login-items")
+fn open_login_items_button(_cx: &App) -> Button {
+    control_button("open-login-items")
         .accessibility_label(tr!("app.open_login_items"))
-        .px_2()
-        .py_1()
-        .rounded(pal.control_radius)
-        .border_1()
-        .border_color(pal.border)
-        .text_caption()
-        .cursor_pointer()
-        .bg(pal.control)
-        .pressable_fill(false, pal)
-        .focus_visible(move |s| s.focus_ring(pal))
-        .child(tr!("app.open_login_items"))
+        .outline()
+        .label(tr!("app.open_login_items"))
         .on_click(|_, _, _| crate::platform::registration::open_login_items_settings())
 }
 

@@ -2031,7 +2031,7 @@ fn profile_key_panel(
                     .px_2()
                     .py_2()
                     .gap_3()
-                    .child(div().text_color(pal.text_muted).child(
+                    .child(div().text_caption().text_color(pal.text_muted).child(
                         tr!("keyboard.g_key_profile_description", profile => profile.label()),
                     ))
                     .child(rename),

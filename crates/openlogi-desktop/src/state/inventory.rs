@@ -654,7 +654,7 @@ impl super::AppState {
     }
 
     /// Ask the receiver to drop one leftover slot of the device named `name`
-    /// - the Receivers page's per-slot action. Nothing local changes; the
+    /// (the Receivers page's per-slot action). Nothing local changes; the
     /// agent's next inventory stops listing the slot. `origin` names the
     /// window that asked, so its own failure dialog answers.
     pub(crate) fn remove_stale_pairing(

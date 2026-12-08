@@ -556,11 +556,11 @@ impl Render for AddDeviceView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .pt_6()
+                    .pt(theme::SCREEN_PAD.rems())
                     .gap_5()
                     .child(
                         v_flex()
-                            .px_6()
+                            .px(theme::SCREEN_PAD.rems())
                             .gap_1()
                             .child(div().text_heading().child(title))
                             .when_some(subtitle, |this, subtitle| this.child(hint(subtitle, pal))),
@@ -575,7 +575,7 @@ impl Render for AddDeviceView {
                             .child(
                                 body.id("pairing-content")
                                     .size_full()
-                                    .px_6()
+                                    .px(theme::SCREEN_PAD.rems())
                                     .track_scroll(&self.scroll)
                                     .overflow_y_scroll(),
                             )
@@ -670,9 +670,9 @@ fn action_bar(state: &PairingUi, target: Option<ReceiverSelector>) -> impl IntoE
         .w_full()
         .justify_end()
         .gap_2()
-        .px_6()
+        .px(theme::SCREEN_PAD.rems())
         .pt_4()
-        .pb_6();
+        .pb(theme::SCREEN_PAD.rems());
     match state {
         PairingUi::Idle => {
             bar.child(cancel_button().on_click(|_, window, _| window.remove_window()))
@@ -838,7 +838,12 @@ fn passkey_panel(method: &PasskeyMethod, pal: Palette) -> impl IntoElement {
                 .child(status_line(tr!(
                     "pairing.keyboard_pairing_passkey_instructions"
                 )))
-                .child(div().text_title().child(SharedString::from(digits.clone())));
+                .child(
+                    div()
+                        .text_title()
+                        .font_family(theme::mono_font_family())
+                        .child(SharedString::from(digits.clone())),
+                );
         }
         PasskeyMethod::Pointer { clicks, .. } => {
             col = col

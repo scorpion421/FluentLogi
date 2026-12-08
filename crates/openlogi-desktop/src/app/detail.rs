@@ -8,7 +8,7 @@ use gpui::{
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
+    Disableable as _, Icon, IconName, Selectable as _,
     button::{Button, ButtonGroup},
     description_list::{DescriptionItem, DescriptionList},
     h_flex,
@@ -85,7 +85,7 @@ pub(super) fn detail_header(
     // The name takes the room the status leaves and truncates only when
     // that runs out, at any interface scale.
     top_bar(pal)
-        .child(bar_action().child(back_button(cx)))
+        .child(bar_action().ml(-px(8.)).child(back_button(cx)))
         .child(
             div()
                 .flex_1()
@@ -235,12 +235,12 @@ fn detail_navigation(
                 // carries the whole word.
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .w_full()
+                .h(px(theme::CONTROL_H))
                 .flex()
                 .items_center()
                 .justify_start()
                 .gap_2p5()
                 .px_3()
-                .py_2()
                 .rounded(pal.control_radius)
                 .cursor_pointer()
                 .text_body()
@@ -325,7 +325,6 @@ fn gshift_layer_bar(cx: &mut Context<AppView>) -> Option<impl IntoElement> {
             )
             .child(
                 ButtonGroup::new("gshift-layer")
-                    .small()
                     .outline()
                     .child(
                         Button::new("gshift-layer-normal")
@@ -365,7 +364,7 @@ fn tab_body(
         .w_full()
         .min_w_0()
         .min_h_0()
-        .items_center()
+        .items_start()
         .overflow_y_scrollbar()
         .id(("detail-tab-body", tab as usize))
         .debug_selector(|| "detail-tab-body".into())
@@ -398,6 +397,7 @@ fn keys_tab(
                 ContentWidth::DoubleExtraLarge,
                 keyboard_model.clone(),
             )
+            .items_center()
             .justify_center(),
         )
 }
@@ -927,36 +927,39 @@ fn camera_tab(
         .w_full()
         .min_h_0()
         .child(camera_presets.clone())
-        .child(tab_body(
-            DetailTab::Camera,
-            ContentWidth::DoubleExtraLarge,
-            h_flex()
-                .w_full()
-                .flex_wrap()
-                .justify_center()
-                .items_start()
-                .gap_6()
-                .child(
-                    v_flex()
-                        .w(PREVIEW_W)
-                        .flex_shrink_0()
-                        .gap_6()
-                        .child(
-                            v_flex()
-                                .w_full()
-                                .gap_2()
-                                .child(section_label(tr!("camera.camera"), pal).px_4())
-                                .child(camera_preview.clone()),
-                        )
-                        .child(camera_lens.clone()),
-                )
-                .child(
-                    div()
-                        .w(PREVIEW_W)
-                        .flex_shrink_0()
-                        .child(camera_controls.clone()),
-                ),
-        ))
+        .child(
+            tab_body(
+                DetailTab::Camera,
+                ContentWidth::DoubleExtraLarge,
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .justify_center()
+                    .items_start()
+                    .gap_6()
+                    .child(
+                        v_flex()
+                            .w(PREVIEW_W)
+                            .flex_shrink_0()
+                            .gap_6()
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .gap_2()
+                                    .child(section_label(tr!("camera.camera"), pal).px_3())
+                                    .child(camera_preview.clone()),
+                            )
+                            .child(camera_lens.clone()),
+                    )
+                    .child(
+                        div()
+                            .w(PREVIEW_W)
+                            .flex_shrink_0()
+                            .child(camera_controls.clone()),
+                    ),
+            )
+            .items_center(),
+        )
 }
 
 /// Standalone-light controls in a separate panel from HID++ keyboard RGB. The

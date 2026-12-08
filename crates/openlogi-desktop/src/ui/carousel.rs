@@ -196,7 +196,7 @@ impl Carousel {
             let stage = h_flex()
                 .w_full()
                 .items_center()
-                .px_4()
+                .px(crate::ui::theme::SCREEN_PAD.rems())
                 .when(multi, |this| {
                     this.child(arrow(
                         (id.clone(), "previous").into(),

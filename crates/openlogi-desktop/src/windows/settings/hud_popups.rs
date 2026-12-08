@@ -8,14 +8,20 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_kit::base::Button as BaseButton;
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Selectable as _,
+    button::{Button, ButtonGroup, ButtonVariants as _},
+    h_flex, v_flex,
+};
 use openlogi_core::config::{HudDisplayTarget, HudOverlaySettings, HudPosition};
 
 use super::{AppState, SettingField, SettingGroup, SettingItem, Slider, SliderState, theme};
 use crate::ui::commit_slider::SliderUnit as _;
+use crate::ui::components::control_button;
 use crate::ui::slider_row::SliderRow;
-use crate::ui::theme::{FocusRingStyle as _, PressableStyle as _, Typography as _};
+use crate::ui::theme::{
+    FocusRingStyle as _, PressableStyle as _, SelectableStyle as _, Typography as _,
+};
 
 /// Sliders owned by [`super::SettingsView`] for floating status popup tuning.
 pub(super) struct HudPopupSliders {
@@ -108,7 +114,7 @@ fn position_grid_picker(cx: &App) -> gpui::Div {
             .debug_selector(move || id.into())
             .accessibility_label(label.clone())
             .flex_1()
-            .h(px(26.))
+            .h(px(theme::COMPACT_CONTROL_H))
             .rounded(pal.control_radius)
             .border_1()
             .border_color(if active { accent } else { pal.border })
@@ -156,9 +162,9 @@ fn position_grid_picker(cx: &App) -> gpui::Div {
                     h_flex()
                         .w_full()
                         .gap_1p5()
-                        .child(div().flex_1().h(px(26.)))
+                        .child(div().flex_1().h(px(theme::COMPACT_CONTROL_H)))
                         .child(cell("hud-pos-center", HudPosition::Center))
-                        .child(div().flex_1().h(px(26.))),
+                        .child(div().flex_1().h(px(theme::COMPACT_CONTROL_H))),
                 )
                 .child(
                     h_flex()
@@ -177,15 +183,10 @@ fn position_grid_picker(cx: &App) -> gpui::Div {
         )
 }
 
-fn display_target_segment(cx: &App) -> gpui::Div {
-    let pal = theme::palette(cx);
-    let accent = cx.theme().primary;
-    let on_accent = cx.theme().primary_foreground;
+fn display_target_segment(cx: &App) -> ButtonGroup {
     let selected = current_hud(cx).display;
-
-    h_flex()
-        .items_center()
-        .gap_1()
+    ButtonGroup::new("hud-display-target")
+        .outline()
         .children(HudDisplayTarget::ALL.into_iter().map(|target| {
             let active = selected == target;
             let id = match target {
@@ -193,25 +194,21 @@ fn display_target_segment(cx: &App) -> gpui::Div {
                 HudDisplayTarget::Primary => "hud-display-primary",
             };
             let label = display_label(target);
-            BaseButton::new(id)
+            Button::new(id)
                 .debug_selector(move || id.into())
                 .accessibility_label(label.clone())
-                .px_2p5()
-                .py_1()
-                .rounded(pal.control_radius)
-                .border_1()
-                .border_color(if active { accent } else { pal.border })
-                .bg(if active { accent } else { pal.control })
-                .text_caption()
-                .text_color(if active { on_accent } else { pal.text_primary })
-                .cursor_pointer()
-                .when(!active, |btn| btn.pressable_fill(false, pal))
-                .focus_visible(move |s| s.focus_ring(pal))
-                .child(label)
-                .on_click(move |_, _, cx| {
-                    update_hud(cx, |hud| hud.display = target);
-                })
+                .label(label)
+                .selected(active)
+                .selected_segment(active, cx)
         }))
+        .on_click(|indices, _, cx| {
+            if let Some(&target) = indices
+                .first()
+                .and_then(|&index| HudDisplayTarget::ALL.get(index))
+            {
+                update_hud(cx, |hud| hud.display = target);
+            }
+        })
 }
 
 fn hud_opacity_item(slider: Entity<SliderState>) -> SettingItem {
@@ -275,10 +272,7 @@ fn hud_duration_item(slider: Entity<SliderState>) -> SettingItem {
 }
 
 fn hud_actions_row(cx: &App) -> gpui::Div {
-    let pal = theme::palette(cx);
     let is_default = current_hud(cx).is_default();
-    let accent = cx.theme().primary;
-    let on_accent = cx.theme().primary_foreground;
 
     h_flex()
         .w_full()
@@ -286,20 +280,11 @@ fn hud_actions_row(cx: &App) -> gpui::Div {
         .justify_between()
         .gap_2()
         .child(
-            BaseButton::new("hud-preview-button")
+            control_button("hud-preview-button")
                 .debug_selector(|| "hud-preview-button".into())
                 .accessibility_label(tr!("app.hud_preview"))
-                .px_3()
-                .py_1()
-                .rounded(pal.control_radius)
-                .border_1()
-                .border_color(accent)
-                .bg(accent)
-                .text_caption()
-                .text_color(on_accent)
-                .cursor_pointer()
-                .focus_visible(move |s| s.focus_ring(pal))
-                .child(tr!("app.hud_preview"))
+                .primary()
+                .label(tr!("app.hud_preview"))
                 .on_click(|_, _, cx| {
                     if let Some(state) = AppState::try_read(cx) {
                         state.preview_hud_overlay();
@@ -307,22 +292,12 @@ fn hud_actions_row(cx: &App) -> gpui::Div {
                 }),
         )
         .child(
-            BaseButton::new("hud-reset-defaults")
+            control_button("hud-reset-defaults")
                 .debug_selector(|| "hud-reset-defaults".into())
                 .accessibility_label(tr!("app.hud_reset_defaults"))
-                .px_2p5()
-                .py_1()
-                .rounded(pal.control_radius)
-                .border_1()
-                .border_color(pal.border)
-                .text_caption()
-                .text_color(pal.text_primary)
-                .bg(pal.control)
-                .when(!is_default, |btn| btn.cursor_pointer().pressable_fill(false, pal))
-                .when(is_default, |btn| btn.opacity(0.5))
+                .outline()
                 .disabled(is_default)
-                .focus_visible(move |s| s.focus_ring(pal))
-                .child(tr!("app.hud_reset_defaults"))
+                .label(tr!("app.hud_reset_defaults"))
                 .on_click(|_, _, cx| {
                     AppState::apply(cx, |state| {
                         state.commit_hud_overlay(HudOverlaySettings::default())
