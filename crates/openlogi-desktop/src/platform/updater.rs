@@ -7,13 +7,13 @@
 //! it, whichever backend runs it:
 //!
 //! - **Sparkle** ([`gpui_updater_sparkle`]) when the running bundle embeds
-//!   `Sparkle.framework` — the macOS release bundle `xtask macos package`
+//!   `Sparkle.framework` - the macOS release bundle `xtask macos package`
 //!   builds. It reads its per-architecture appcast and EdDSA key from
 //!   `Info.plist`, installs on quit, and can replace an `/Applications` copy
 //!   the user cannot write to.
-//! - **The built-in engine** otherwise — Windows, Linux, an unbundled
+//! - **The built-in engine** otherwise - Windows, Linux, an unbundled
 //!   `cargo run`, a bundle without Sparkle, or one whose Sparkle fails to
-//!   load — on the minisign-verified static `latest.json` manifest.
+//!   load - on the minisign-verified static `latest.json` manifest.
 //!
 //! Neither backend polls. With [`AppSettings::check_for_updates`] on, exactly
 //! one check runs per launch and it opens no window; the result shows in
@@ -49,11 +49,13 @@ use openlogi_core::update_feed::UpdateChannel;
 use crate::state::AppState;
 
 /// The update host, embedded at build time by the release workflow. A build
-/// without one reads the official host. So does a build with an empty one,
-/// which is what an unsigned CI build gets.
+/// without an override reads FluentLogi's signed GitHub update feed branch.
+const DEFAULT_UPDATE_BASE_URL: &str =
+    "https://raw.githubusercontent.com/scorpion421/FluentLogi/update-feed";
+
 const UPDATE_BASE_URL: &str = match option_env!("OPENLOGI_UPDATE_BASE_URL") {
     Some(url) if !url.is_empty() => url,
-    _ => "https://updates.openlogi.org",
+    _ => DEFAULT_UPDATE_BASE_URL,
 };
 
 /// The channel the shared updater follows this launch, as [`install`]
@@ -96,9 +98,17 @@ fn manifest_host_from_url(manifest_url: &str) -> Result<String, url::ParseError>
         .ok_or(url::ParseError::EmptyHost)
 }
 
-/// Base64 minisign public key, embedded at build time by the release workflow.
-/// Absent in local/dev builds, which then fail closed (see [`new_entity`]).
-const MINISIGN_PUBLIC_KEY: Option<&str> = option_env!("OPENLOGI_UPDATE_MINISIGN_PUBLIC_KEY");
+/// Default FluentLogi release minisign public key (Ed25519). Overridable at
+/// compile time via `OPENLOGI_UPDATE_MINISIGN_PUBLIC_KEY`.
+const DEFAULT_MINISIGN_PUBLIC_KEY: &str =
+    "RWST+LFbNn40SUOxBPbpEJjLgSLb6s3CKGf6t2B/noD59YGLISRUNhRl";
+
+/// Base64 minisign public key used to verify downloaded Windows installers
+/// under [`Verification::Strict`].
+const MINISIGN_PUBLIC_KEY: Option<&str> = match option_env!("OPENLOGI_UPDATE_MINISIGN_PUBLIC_KEY") {
+    Some(key) if !key.is_empty() => Some(key),
+    _ => Some(DEFAULT_MINISIGN_PUBLIC_KEY),
+};
 
 /// App-global handle to the shared updater entity.
 #[derive(Clone)]
@@ -173,8 +183,8 @@ fn release_format() -> &'static str {
     }
 }
 
-/// The Sparkle.framework the running bundle embeds, or `None` — and the engine
-/// takes over — when it embeds none or Sparkle cannot run.
+/// The Sparkle.framework the running bundle embeds, or `None` - and the engine
+/// takes over - when it embeds none or Sparkle cannot run.
 ///
 /// Sparkle always offers the appcast's untagged items, the stable releases.
 /// Off the stable channel it also offers the items tagged with `channel`.
@@ -203,15 +213,15 @@ pub fn install(cx: &mut App, settings: &AppSettings) {
         None => engine_updater(channel, cx),
     });
     with_sparkle(&updater, cx, |sparkle| {
-        // OpenLogi never polls — see the module docs.
+        // FluentLogi never polls - see the module docs.
         if sparkle.automatically_checks_for_updates() == Some(true) {
             sparkle.set_automatically_checks_for_updates(false);
         }
         mirror_auto_install(sparkle, settings.auto_install_updates);
     });
 
-    // Reads the setting live, so toggling it at runtime — or a later manual
-    // check — is honoured. Inert until the app state is up.
+    // Reads the setting live, so toggling it at runtime - or a later manual
+    // check - is honoured. Inert until the app state is up.
     let observer = cx.observe(&updater, |updater, cx| {
         let Some(auto_install) =
             AppState::try_read(cx).map(|state| state.app_settings().auto_install_updates)
@@ -240,8 +250,8 @@ pub fn shared(cx: &App) -> Option<Entity<Updater>> {
     cx.try_global::<SharedUpdater>().map(|g| g.0.clone())
 }
 
-/// Run the check OpenLogi starts on its own — at launch, or right after the
-/// user opts in — as opposed to one the user asks for. It opens no window, and
+/// Run the check FluentLogi starts on its own - at launch, or right after the
+/// user opts in - as opposed to one the user asks for. It opens no window, and
 /// a found update downloads only when the user opted into automatic install.
 pub(crate) fn check_in_background(cx: &mut App) {
     let Some(updater) = shared(cx) else {
@@ -303,7 +313,7 @@ fn with_sparkle<R>(
 }
 
 /// Write `enabled` to Sparkle's automatic downloads unless it already holds
-/// it — Sparkle persists every write in the user defaults.
+/// it - Sparkle persists every write in the user defaults.
 fn mirror_auto_install(sparkle: &SparkleDriver, enabled: bool) {
     if sparkle.automatically_downloads_updates() != Some(enabled) {
         sparkle.set_automatically_downloads_updates(enabled);
@@ -311,8 +321,8 @@ fn mirror_auto_install(sparkle: &SparkleDriver, enabled: bool) {
 }
 
 /// Mirror the automatic-install value the config retained into Sparkle. A save
-/// the config refuses — `config.toml` changed on disk, or it cannot be
-/// written — restores the previous value, and Sparkle must not keep
+/// the config refuses - `config.toml` changed on disk, or it cannot be
+/// written - restores the previous value, and Sparkle must not keep
 /// downloading on its own while the config says it does not.
 fn mirror_retained_auto_install(updater: &Entity<Updater>, cx: &mut App) {
     let Some(retained) =
@@ -496,5 +506,23 @@ mod tests {
                 configured
             );
         });
+    }
+
+    #[test]
+    fn default_update_feed_uses_fluentlogi_github_and_embedded_minisign_key() {
+        assert_eq!(
+            manifest_host_from_url(DEFAULT_UPDATE_BASE_URL).unwrap(),
+            "raw.githubusercontent.com"
+        );
+        assert_eq!(
+            UpdateChannel::Stable.manifest_url(DEFAULT_UPDATE_BASE_URL),
+            "https://raw.githubusercontent.com/scorpion421/FluentLogi/update-feed/channels/stable/latest.json"
+        );
+        assert_eq!(
+            UpdateChannel::Beta.manifest_url(DEFAULT_UPDATE_BASE_URL),
+            "https://raw.githubusercontent.com/scorpion421/FluentLogi/update-feed/channels/beta/latest.json"
+        );
+        let key = minisign_public_key().expect("default minisign public key must be embedded");
+        assert!(key.starts_with("RW"), "unexpected minisign public key: {key}");
     }
 }

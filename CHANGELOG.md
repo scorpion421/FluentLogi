@@ -5,6 +5,25 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-12-08
+
+Completed open-source license and upstream attribution compliance across source files, installers, and the in-app About page, enabled cryptographic minisign-verified in-app Windows updates via GitHub, and configured GitHub Actions CI for FluentLogi.
+
+### Added
+
+- **Comprehensive license and upstream attribution (`NOTICE` and `design/LICENSE`)**: Added a top-level `NOTICE` documenting FluentLogi's `MIT OR Apache-2.0` licensing, upstream derivation and changes from `AprilNEA/OpenLogi`, `0BSD` provenance for `openlogi-hidpp`, and trademark disclaimers, alongside `design/LICENSE` confirming that all FluentLogi icons are original geometric Fluent 2 artwork.
+- **Minisign-verified Windows update feed**: Added an automated signing and manifest pipeline (`xtask release windows-feed` and `scripts/publish-update-feed.ps1`) that signs Windows `.msi` and portable `.zip` packages with Ed25519 minisign keys and publishes signed `channels/stable/latest.json` and `channels/beta/latest.json` feeds to the `update-feed` branch on GitHub.
+- **GitHub Actions Windows CI workflow**: Added a dedicated Windows x64 CI workflow running Clippy, workspace tests, and release compilation automatically on pushes and pull requests to `main`.
+
+### Changed
+
+- **Bundled license and attribution notices in every Windows distribution**: Updated both the WiX `.msi` installer and the portable `.zip` packager to install `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`, `README.md`, and `CHANGELOG.md` into the application directory, and surfaced the `MIT OR Apache-2.0` license and clickable `AprilNEA/OpenLogi` attribution link directly in **Settings -> About**.
+- **FluentLogi-native update source and HTTP identification**: Pointed the built-in Windows updater to FluentLogi's signed GitHub update feed with an embedded minisign public key, updated the asset client User-Agent to identify `fluentlogi-assets`, and cleaned up `.github` templates and workflows for `scorpion421/FluentLogi`.
+
+### Removed
+
+- **Stale upstream translated READMEs**: Removed leftover translated OpenLogi README copies and language badges under `docs/` that referenced upstream OpenLogi's proprietary logo assets.
+
 ## [0.4.0] - 2026-12-08
 
 Unified the entire desktop interface onto a strict Fluent 2 visual grid with flush vertical and horizontal alignment across all screens, a two-size typography system, and two consistent interactive control heights.

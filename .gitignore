@@ -86,6 +86,7 @@ node_modules/
 # Packaging output.
 *.dmg
 /dist/
+/.release/
 
 # flatpak-builder output and scratch state.
 /.flatpak-builder/

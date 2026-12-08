@@ -1,10 +1,15 @@
 [CmdletBinding()]
 param(
-    [string]$Version = "0.4.0",
+    [string]$Version = "0.4.1",
     [ValidateSet("x64", "arm64")]
     [string]$Arch = "x64",
+    [string]$MinisignKeyPath = (Join-Path $env:USERPROFILE ".gemini\config\credentials\fluentlogi-minisign.key"),
+    [string]$ExpectedPublicKey = "RWST+LFbNn40SUOxBPbpEJjLgSLb6s3CKGf6t2B/noD59YGLISRUNhRl",
+    [string]$UpdateFeedDir = ".release\update-feed",
+    [string]$GitHubRepo = "scorpion421/FluentLogi",
     [switch]$SkipBuild,
-    [switch]$SkipMsi
+    [switch]$SkipMsi,
+    [switch]$SkipSign
 )
 
 Set-StrictMode -Version Latest
@@ -54,7 +59,7 @@ Copy-Item -LiteralPath $cliExe -Destination (Join-Path $stageDir "bin\fluentlogi
 Copy-Item -LiteralPath (Join-Path $repoRoot "packaging\windows\fluentlogi-installation.json") -Destination (Join-Path $stageDir "fluentlogi-installation.json")
 Copy-Item -Path (Join-Path $repoRoot "crates\openlogi-ui\locales\*.toml") -Destination $stageLocalesDir -Force
 
-foreach ($doc in @("README.md", "CHANGELOG.md", "LICENSE-MIT", "LICENSE-APACHE")) {
+foreach ($doc in @("README.md", "CHANGELOG.md", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE")) {
     Copy-Item -LiteralPath (Join-Path $repoRoot $doc) -Destination (Join-Path $stageDir $doc)
 }
 
@@ -105,6 +110,45 @@ if (-not $SkipMsi) {
 }
 
 Remove-Item -LiteralPath $stageDir -Recurse -Force
+
+if (-not $SkipSign -and -not [string]::IsNullOrWhiteSpace($MinisignKeyPath) -and (Test-Path -LiteralPath $MinisignKeyPath)) {
+    $feedOut = if ([System.IO.Path]::IsPathRooted($UpdateFeedDir)) {
+        $UpdateFeedDir
+    } else {
+        Join-Path $repoRoot $UpdateFeedDir
+    }
+    Write-Host "Signing Windows deliverables and generating update feed manifests..."
+    Push-Location $repoRoot
+    try {
+        $xtaskArgs = @(
+            "run", "-q", "-p", "xtask", "--",
+            "release", "windows-feed",
+            "--dist", $distDir,
+            "--key-file", $MinisignKeyPath,
+            "--tag", "v$Version",
+            "--repo", $GitHubRepo,
+            "--output-dir", $feedOut
+        )
+        if (-not [string]::IsNullOrWhiteSpace($ExpectedPublicKey)) {
+            $xtaskArgs += @("--expect-public-key", $ExpectedPublicKey)
+        }
+        & cargo @xtaskArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "cargo xtask release windows-feed failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        Pop-Location
+    }
+
+    foreach ($artifact in @($deliverables)) {
+        $sigPath = "$artifact.minisig"
+        if (Test-Path -LiteralPath $sigPath) {
+            $deliverables.Add($sigPath)
+        }
+    }
+} elseif (-not $SkipSign) {
+    Write-Warning "Minisign key not found at '$MinisignKeyPath'; skipping signature and update-feed generation."
+}
 
 $checksumPath = Join-Path $distDir "SHA256SUMS.txt"
 $lines = foreach ($file in $deliverables) {

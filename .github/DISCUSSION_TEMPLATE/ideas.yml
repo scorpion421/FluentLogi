@@ -4,16 +4,14 @@ body:
       value: |
         Share an idea or a feature wish. If the idea already exists, upvote it instead of posting a duplicate.
 
-        When an idea becomes planned work, a maintainer links the tracking issue and closes the discussion.
-
-        Want support for a specific device? Use the [device form](https://github.com/AprilNEA/OpenLogi/issues/new?template=device_support.yml) instead. It collects the diagnostic output that device support needs.
+        Want support for a specific device? Use the [device form](https://github.com/scorpion421/FluentLogi/issues/new?template=device_support.yml) instead. It collects the diagnostic output that device support needs.
 
   - type: checkboxes
     id: preflight
     attributes:
       label: Pre-flight checklist
       options:
-        - label: I searched [Ideas](https://github.com/AprilNEA/OpenLogi/discussions/categories/ideas), [open issues](https://github.com/AprilNEA/OpenLogi/issues), and the [feature list](https://github.com/AprilNEA/OpenLogi#features).
+        - label: I searched [Ideas](https://github.com/scorpion421/FluentLogi/discussions/categories/ideas) and [open issues](https://github.com/scorpion421/FluentLogi/issues).
           required: true
 
   - type: textarea
@@ -28,7 +26,7 @@ body:
     id: idea
     attributes:
       label: Idea
-      description: What would you like OpenLogi to do?
+      description: What would you like FluentLogi to do?
     validations:
       required: true
 
@@ -37,7 +35,7 @@ body:
     attributes:
       label: Device(s)
       description: The device this idea is for, if any.
-      placeholder: e.g. MX Master 4, MX Keys S
+      placeholder: e.g. MX Master 3S, MX Mechanical
 
   - type: textarea
     id: alternatives

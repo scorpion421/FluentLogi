@@ -1,4 +1,4 @@
-name: ✨ Feature Request
+name: Feature Request
 description: Suggest a new feature or an improvement to existing functionality.
 title: "[Feature]: "
 labels: ["type: feature", "needs: triage"]
@@ -7,21 +7,21 @@ body:
     attributes:
       value: |
         Have an idea? Great. If you want a **specific Logitech device supported**,
-        please use the **🖱️ Device Support / Compatibility** template instead.
+        please use the **Device Support / Compatibility** template instead.
 
   - type: checkboxes
     id: preflight
     attributes:
       label: Pre-flight checklist
       options:
-        - label: I searched existing issues and the [feature list](https://github.com/AprilNEA/OpenLogi#features), and this isn't already supported or tracked.
+        - label: I searched [existing issues](https://github.com/scorpion421/FluentLogi/issues?q=is%3Aissue) and this is not already supported or tracked.
           required: true
 
   - type: textarea
     id: problem
     attributes:
       label: Problem / motivation
-      description: What are you trying to do? What's missing or frustrating today?
+      description: What are you trying to do? What is missing or frustrating today?
     validations:
       required: true
 
@@ -29,7 +29,7 @@ body:
     id: solution
     attributes:
       label: Proposed solution
-      description: What would you like OpenLogi to do?
+      description: What would you like FluentLogi to do?
     validations:
       required: true
 
@@ -37,7 +37,7 @@ body:
     id: alternatives
     attributes:
       label: Alternatives considered
-      description: Workarounds you've tried, or how Logi Options+ / other tools handle this.
+      description: Workarounds you have tried, or how Logi Options+ / other tools handle this.
 
   - type: checkboxes
     id: area
@@ -46,9 +46,9 @@ body:
       options:
         - label: GUI
         - label: CLI
-        - label: Button actions / remapping
-        - label: DPI
-        - label: SmartShift
+        - label: Smooth scrolling
+        - label: Button or key remapping
+        - label: DPI / SmartShift
         - label: Per-application profiles
         - label: Configuration (TOML)
         - label: Auto-update

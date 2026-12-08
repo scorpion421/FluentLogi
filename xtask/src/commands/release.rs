@@ -8,6 +8,7 @@ pub(crate) mod next_beta;
 pub(crate) mod sparkle_deltas;
 pub(crate) mod stamp_version;
 pub(crate) mod version;
+pub(crate) mod windows_feed;
 
 use anyhow::Result;
 use clap::Subcommand;
@@ -37,6 +38,8 @@ pub(crate) enum Command {
     /// Print a release tag's channel, version, build version and the version
     /// its build stamps, checked against the tagged commit.
     Version(version::Args),
+    /// Generate minisign keys, sign Windows release packages, and emit channel manifests.
+    WindowsFeed(windows_feed::Args),
 }
 
 pub(crate) fn run(command: Command) -> Result<()> {
@@ -51,5 +54,6 @@ pub(crate) fn run(command: Command) -> Result<()> {
         Command::SparkleDeltas(args) => sparkle_deltas::run(&args),
         Command::StampVersion(args) => stamp_version::run(&args),
         Command::Version(args) => version::run(&args),
+        Command::WindowsFeed(args) => windows_feed::run(&args),
     }
 }

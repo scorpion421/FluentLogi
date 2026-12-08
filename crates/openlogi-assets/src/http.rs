@@ -1,8 +1,8 @@
 //! Blocking HTTP fetch + SHA-256 verification helpers.
 //!
-//! [`AssetClient`] wraps a single reused [`ureq::Agent`] — one connection
+//! [`AssetClient`] wraps a single reused [`ureq::Agent`] - one connection
 //! pool and TLS session kept alive across the many per-file pulls a sync
-//! performs — plus the shared User-Agent and connect-timeout policy.
+//! performs - plus the shared User-Agent and connect-timeout policy.
 //! Construct one per sync (per host) and call its `fetch_*` methods in a
 //! loop. Used by both the GUI runtime sync (per-device pull) and the CLI
 //! bundle sync (all-devices pull).
@@ -28,9 +28,9 @@ use crate::index::INDEX_NAME;
 use crate::index::{FileEntry, Index};
 
 const USER_AGENT: &str = concat!(
-    "openlogi-assets/",
+    "fluentlogi-assets/",
     env!("CARGO_PKG_VERSION"),
-    " (+https://github.com/AprilNEA/OpenLogi)"
+    " (+https://github.com/scorpion421/FluentLogi)"
 );
 
 /// Bound on DNS + TCP + TLS connect. Deliberately does *not* cap body-read
@@ -192,7 +192,7 @@ impl AssetClient {
     /// memory, before it is written*, so only correct bytes ever reach the
     /// cache directory and a mismatch leaves any existing file untouched. The
     /// cache-skip primitive shared by the CLI bundle sync and the GUI
-    /// runtime sync — callers branch on [`FetchOutcome`] to do their own
+    /// runtime sync - callers branch on [`FetchOutcome`] to do their own
     /// progress reporting.
     pub fn fetch_entry_if_stale(
         &self,
@@ -222,7 +222,7 @@ impl AssetClient {
     /// GET `url` on the shared agent and read the whole body into memory,
     /// retrying transient failures (timeouts, dropped connections, 5xx) with
     /// exponential backoff. Permanent failures (4xx, malformed request) fail
-    /// fast. `read_to_vec` caps the body at ureq's default 10 MB — ample for
+    /// fast. `read_to_vec` caps the body at ureq's default 10 MB - ample for
     /// the registry JSON and the device PNGs, and a safety net against a
     /// runaway response.
     ///
@@ -239,7 +239,7 @@ impl AssetClient {
             .retry(policy)
             .when(is_retryable)
             .notify(|e: &ureq::Error, dur: Duration| {
-                warn!(%url, backoff_ms = dur.as_millis(), error = ?e, "transient fetch error — retrying");
+                warn!(%url, backoff_ms = dur.as_millis(), error = ?e, "transient fetch error - retrying");
             })
             .call()
             .map_err(|source| AssetError::Http {
@@ -257,8 +257,8 @@ impl AssetClient {
 }
 
 /// Whether a failed fetch is worth retrying. Transport-level hiccups
-/// (timeouts, dropped/refused connections, DNS blips) and 5xx — plus the two
-/// "back off and retry" 4xx codes — are transient; a 4xx like 404 or a
+/// (timeouts, dropped/refused connections, DNS blips) and 5xx - plus the two
+/// "back off and retry" 4xx codes - are transient; a 4xx like 404 or a
 /// malformed-request error won't change on a retry.
 fn is_retryable(error: &ureq::Error) -> bool {
     use ureq::Error;
@@ -282,7 +282,7 @@ pub(crate) fn load_json<T: DeserializeOwned>(path: &Path) -> Result<T, AssetErro
     })
 }
 
-/// Raw bytes of `path`. Avoid for very large files — held entirely in
+/// Raw bytes of `path`. Avoid for very large files - held entirely in
 /// memory.
 pub fn read_bytes(path: &Path) -> Result<Vec<u8>, AssetError> {
     fs::read(path).map_err(|source| AssetError::ReadFile {
@@ -354,7 +354,7 @@ pub fn sha256_of_file(path: &Path) -> Result<String, AssetError> {
 
 /// Returns true when `path` exists and its SHA-256 matches `expected_sha`
 /// (case-insensitive). Any error opening or reading silently returns
-/// `false` — callers re-fetch instead of erroring out.
+/// `false` - callers re-fetch instead of erroring out.
 #[must_use]
 pub fn cached_matches(path: &Path, expected_sha: &str) -> bool {
     sha256_of_file(path).is_ok_and(|actual| actual.eq_ignore_ascii_case(expected_sha))

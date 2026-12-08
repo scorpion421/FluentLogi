@@ -2,11 +2,14 @@
 
 use super::{
     ActiveTheme, App, Button, ButtonVariants, ClipboardItem, Entity, HELP_URL, Icon, IconName,
-    ParentElement, RELEASES_URL, REPO_URL, SettingGroup, SettingItem, SettingPage, SettingsView,
-    SharedString, Styled, div, h_flex, img, px, v_flex,
+    InteractiveElement as _, ParentElement, RELEASES_URL, REPO_URL, SettingGroup, SettingItem,
+    SettingPage, SettingsView, SharedString, Styled, div, h_flex, img, px, v_flex,
 };
 use crate::app::menu::open_config_folder;
-use crate::ui::theme::Typography as _;
+use crate::ui::theme::{FocusRingStyle as _, PressableStyle as _, Typography as _};
+use gpui_kit::base::Link;
+
+const UPSTREAM_OPENLOGI_URL: &str = "https://github.com/AprilNEA/OpenLogi";
 
 /// The About page: a hero card with the build identity and outbound links, the
 /// on-disk config location, and a trademark disclaimer.
@@ -17,10 +20,39 @@ pub(super) fn about_page(view: Entity<SettingsView>, copied: bool) -> SettingPag
     let config = SettingGroup::new().item(SettingItem::render(move |_, _, cx| about_config(cx)));
     let footer = SettingGroup::new().item(SettingItem::render(move |_, _, cx| {
         let pal = crate::ui::theme::palette(cx);
-        div()
-            .text_caption()
-            .text_color(pal.text_muted)
-            .child(tr!("about.trademark_notice"))
+        let link_color = cx.theme().link;
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .text_caption()
+                    .text_color(pal.text_muted)
+                    .child("Forked from")
+                    .child(
+                        Link::new("about-upstream-openlogi")
+                            .href(UPSTREAM_OPENLOGI_URL)
+                            .open_with(|href, _, _, cx| cx.open_url(href))
+                            .text_caption()
+                            .text_color(link_color)
+                            .underline()
+                            .rounded(pal.control_radius)
+                            .cursor_pointer()
+                            .pressable_fill(false, pal)
+                            .focus_visible(move |style| style.focus_ring(pal))
+                            .child("AprilNEA/OpenLogi"),
+                    )
+                    .child("(Copyright (c) 2026 AprilNEA, MIT OR Apache-2.0)."),
+            )
+            .child(
+                div()
+                    .text_caption()
+                    .text_color(pal.text_muted)
+                    .child(tr!("about.trademark_notice")),
+            )
     }));
     SettingPage::new(tr!("about.about"))
         .icon(IconName::Info)
@@ -69,6 +101,12 @@ fn about_hero(view: &Entity<SettingsView>, copied: bool, cx: &mut App) -> gpui::
                                 .text_color(pal.text_muted)
                                 .child(env!("CARGO_PKG_VERSION")),
                         ),
+                )
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(tr!("about.licensed_under_mit_or_apache_2_0")),
                 )
                 .child(
                     h_flex()

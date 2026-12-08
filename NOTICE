@@ -1,0 +1,59 @@
+FluentLogi
+Copyright (c) 2026 FluentLogi Contributors
+
+This software is dual-licensed under the MIT License (LICENSE-MIT) or the
+Apache License, Version 2.0 (LICENSE-APACHE), at your option.
+
+========================================================================
+Upstream Attribution and Notice of Modifications
+========================================================================
+
+FluentLogi is a derivative work forked from OpenLogi:
+  Project:   OpenLogi
+  URL:       https://github.com/AprilNEA/OpenLogi
+  Copyright: Copyright (c) 2026 AprilNEA and OpenLogi Contributors
+  License:   MIT OR Apache-2.0
+
+In accordance with Section 4(b) of the Apache License, Version 2.0, major
+modifications introduced in FluentLogi include:
+- Native Windows 11 Fluent 2 desktop shell, typography, and layout alignment
+  with Win32 DWM Mica backdrop and system accent synchronization.
+- Selective four-tier per-application smooth scrolling policy, target window
+  picker, and discrete 120 WHEEL_DELTA notch fallback.
+- Native in-app Windows Bluetooth pairing, unpairing, and device removal.
+- Configurable floating HUD status popups and Windows administrator elevation
+  controls.
+- Complete replacement of all upstream OpenLogi brand assets and icons with
+  original FluentLogi geometric Fluent 2 artwork (scripts/generate-icons.ps1).
+- Independent FluentLogi Windows packaging (WiX MSI, portable ZIP),
+  open-editable localization catalogs, and minisign-verified update feeds.
+
+========================================================================
+Embedded Sub-Crates and Third-Party Components
+========================================================================
+
+1. crates/openlogi-hidpp (hidpp library)
+   Origin:    Forked from https://github.com/lus/logy (hidpp v0.3.0)
+   Copyright: Copyright (c) 2025 Lukas Schulte Pelkum
+   License:   BSD Zero Clause License (0BSD) - see crates/openlogi-hidpp/LICENSE
+
+2. crates/openlogi-ui/action-icons/*.svg
+   Origin:    Action icons bundled via upstream OpenLogi (Lucide icon set)
+   License:   MIT OR Apache-2.0 / ISC License
+
+3. Research Acknowledgments
+   Selective per-application smooth scrolling research was informed by:
+   https://github.com/igvk/LogiOptionsPlus-InMemoryPatching
+
+========================================================================
+Brand and Trademark Disclaimer
+========================================================================
+
+FluentLogi is an independent open-source project. It is not affiliated with,
+endorsed by, or sponsored by AprilNEA (OpenLogi), Logitech International S.A.,
+or Microsoft Corporation.
+
+"OpenLogi" and the OpenLogi logo/brand assets are the property of AprilNEA.
+"Logitech", "MX Master", "MX Mechanical", "Logi Bolt", "Unifying", and
+"Options+" are trademarks of Logitech International S.A.
+"Windows" and "Fluent" are trademarks of Microsoft Corporation.

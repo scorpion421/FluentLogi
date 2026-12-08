@@ -1,7 +1,7 @@
 # FluentLogi
 
-![Version](https://img.shields.io/badge/version-0.4.0-0078D4?style=flat)
-![Tests](https://img.shields.io/badge/tests-4%2C817%20passing-107C10?style=flat)
+![Version](https://img.shields.io/badge/version-0.4.1-0078D4?style=flat)
+![Tests](https://img.shields.io/badge/tests-4%2C820%20passing-107C10?style=flat)
 ![Stack](https://img.shields.io/badge/stack-Rust%201.99%20%2B%20GPUI%20%2B%20Fluent%202-B7410E?style=flat)
 ![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-5C2D91?style=flat)
 
@@ -35,8 +35,8 @@ FluentLogi is a lightweight, local-first Windows 11 companion for Logitech HID++
 
 Release packages are staged under `dist/` with matching checksums in `dist/SHA256SUMS.txt`:
 
-- **Windows installer (`.msi`)**: Run `dist/FluentLogi-0.4.0-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). Settings and data live in `%APPDATA%\FluentLogi`, editable translation catalogs live in `locales\`, and `bin\fluentlogi.exe` is added to your user `PATH`.
-- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-0.4.0-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker keeps `config.toml`, `locales\`, `data\`, and `state\` completely self-contained inside the executable directory, and `bin/fluentlogi.exe` provides the CLI.
+- **Windows installer (`.msi`)**: Run `dist/FluentLogi-0.4.1-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). Settings and data live in `%APPDATA%\FluentLogi`, editable translation catalogs live in `locales\`, license and attribution notices (`LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`) are installed beside the binaries, and `bin\fluentlogi.exe` is added to your user `PATH`.
+- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-0.4.1-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker keeps `config.toml`, `locales\`, `data\`, and `state\` completely self-contained inside the executable directory, and `bin/fluentlogi.exe` provides the CLI.
 
 ### Building from source
 
@@ -55,8 +55,8 @@ cargo test --workspace
 # Build optimized Windows x64 release binaries
 cargo build --release -p openlogi -p openlogi-desktop -p openlogi-agent -p openlogi-overlay
 
-# Package portable ZIP, MSI installer, and SHA256SUMS.txt into dist/
-pwsh -File scripts/package-windows.ps1 -Version 0.3.0
+# Package signed portable ZIP, MSI installer, .minisig signatures, and SHA256SUMS.txt into dist/
+pwsh -File scripts/package-windows.ps1 -Version 0.4.1
 ```
 
 ## Usage and commands
@@ -156,7 +156,7 @@ Logitech Mouse (HID++ 0x2121 HiResWheel diverted reports)
 
 ```text
 FluentLogi/
-|-- Cargo.toml                  Workspace manifest and unified SemVer 0.2.1
+|-- Cargo.toml                  Workspace manifest and unified SemVer 0.4.1
 |-- crates/
 |   |-- openlogi/               `fluentlogi.exe` CLI binary entrypoint
 |   |-- openlogi-cli/           CLI subcommands, diagnostics, and `api scroll-policy`
@@ -183,7 +183,7 @@ FluentLogi/
 
 FluentLogi follows [Semantic Versioning 2.0.0](https://semver.org/) and documents releases in [CHANGELOG.md](CHANGELOG.md) following [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/).
 
-- **Source code**: Dual-licensed under either the MIT License ([LICENSE-MIT](LICENSE-MIT)) or the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), at your option.
-- **Brand and icon assets**: All FluentLogi icons and visual assets under `design/` are original Fluent 2 artwork created for FluentLogi.
+- **Source code**: Dual-licensed under either the MIT License ([LICENSE-MIT](LICENSE-MIT)) or the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), at your option. See [NOTICE](NOTICE) for full third-party provenance and Apache-2.0 modification notices.
+- **Brand and icon assets**: All FluentLogi icons and visual assets under `design/` are original Fluent 2 artwork created for FluentLogi ([design/LICENSE](design/LICENSE)).
 - **Upstream attribution**: Built on the Rust HID++ and GPUI foundation of [AprilNEA/OpenLogi](https://github.com/AprilNEA/OpenLogi) (MIT / Apache-2.0). Selective per-application smooth scrolling research was informed by [igvk/LogiOptionsPlus-InMemoryPatching](https://github.com/igvk/LogiOptionsPlus-InMemoryPatching).
 - **Trademarks**: FluentLogi is an independent open-source project and is not affiliated with Logitech International S.A. or Microsoft Corporation.

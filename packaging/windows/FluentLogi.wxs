@@ -209,11 +209,31 @@
       <Files Include="$(var.LocalesDir)\*.toml" />
     </ComponentGroup>
 
+    <ComponentGroup Id="LegalAndDocs" Directory="INSTALLFOLDER">
+      <!-- Ship required MIT / Apache-2.0 license texts, attribution NOTICE, and docs with the MSI install. -->
+      <Component Id="LicenseMit">
+        <File Id="LicenseMitFile" Name="LICENSE-MIT" Source="$(sys.SOURCEFILEDIR)..\..\LICENSE-MIT" KeyPath="yes" />
+      </Component>
+      <Component Id="LicenseApache">
+        <File Id="LicenseApacheFile" Name="LICENSE-APACHE" Source="$(sys.SOURCEFILEDIR)..\..\LICENSE-APACHE" KeyPath="yes" />
+      </Component>
+      <Component Id="NoticeDoc">
+        <File Id="NoticeFile" Name="NOTICE" Source="$(sys.SOURCEFILEDIR)..\..\NOTICE" KeyPath="yes" />
+      </Component>
+      <Component Id="ReadmeDoc">
+        <File Id="ReadmeFile" Name="README.md" Source="$(sys.SOURCEFILEDIR)..\..\README.md" KeyPath="yes" />
+      </Component>
+      <Component Id="ChangelogDoc">
+        <File Id="ChangelogFile" Name="CHANGELOG.md" Source="$(sys.SOURCEFILEDIR)..\..\CHANGELOG.md" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
     <Feature Id="Main">
       <!-- App pulls in the GUI, agent, and overlay; Cli adds bin\fluentlogi.exe; Locales ships editable catalogs. -->
       <ComponentGroupRef Id="App" />
       <ComponentGroupRef Id="Cli" />
       <ComponentGroupRef Id="Locales" />
+      <ComponentGroupRef Id="LegalAndDocs" />
       <ComponentRef Id="StartMenuShortcut" />
     </Feature>
 

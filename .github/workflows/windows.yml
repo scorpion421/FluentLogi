@@ -1,0 +1,37 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: windows-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  windows:
+    name: Build and test (Windows x64)
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.99
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-windows
+          cache-targets: false
+      - name: Clippy check
+        run: cargo clippy --no-deps -p openlogi-desktop -p openlogi-ui -p openlogi-core -p openlogi-agent-core -p openlogi-assets -p xtask --all-targets -- -D warnings -A clippy::double_must_use
+      - name: Workspace tests
+        run: cargo test --workspace --exclude openlogi-desktop -- --test-threads=8
+      - name: Release build
+        run: cargo build --release -p openlogi -p openlogi-desktop -p openlogi-agent -p openlogi-overlay

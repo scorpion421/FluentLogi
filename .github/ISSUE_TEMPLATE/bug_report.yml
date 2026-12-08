@@ -1,4 +1,4 @@
-name: 🐞 Bug Report
+name: Bug Report
 description: Something is broken or behaves incorrectly.
 title: "[Bug]: "
 labels: ["type: bug", "needs: triage"]
@@ -6,32 +6,32 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for filing a bug report! OpenLogi talks to hardware over HID++, so
-        **device, connection, and version details are essential** — issues without
+        Thanks for filing a bug report! FluentLogi talks to hardware over HID++, so
+        **device, connection, and version details are essential** - issues without
         them are usually impossible to reproduce.
 
-        GUI users: open the **About** window and click **Copy Diagnostics** — it
-        captures most of what's asked below in one privacy-filtered paste.
+        GUI users: open **Settings -> About** and click **Copy Diagnostics** - it
+        captures most of what is asked below in one privacy-filtered paste.
 
   - type: checkboxes
     id: preflight
     attributes:
       label: Pre-flight checklist
       options:
-        - label: I searched [existing issues](https://github.com/AprilNEA/OpenLogi/issues?q=is%3Aissue) and this is not a duplicate.
+        - label: I searched [existing issues](https://github.com/scorpion421/FluentLogi/issues?q=is%3Aissue) and this is not a duplicate.
           required: true
-        - label: I am on the [latest release](https://github.com/AprilNEA/OpenLogi/releases/latest) or a recent `master` build.
+        - label: I am on the [latest release](https://github.com/scorpion421/FluentLogi/releases/latest) or a recent `main` build.
           required: true
-        - label: I quit **Logi Options+** before running OpenLogi (the two apps fight over HID++ access and only one can own a receiver at a time).
+        - label: I quit **Logi Options+** before running FluentLogi (the two apps compete over HID++ access and only one can own a receiver at a time).
           required: true
 
   - type: dropdown
     id: component
     attributes:
-      label: Which part of OpenLogi?
+      label: Which part of FluentLogi?
       options:
         - GUI (desktop app)
-        - CLI (the `openlogi` binary)
+        - CLI (the `fluentlogi` binary)
         - Both
         - Not sure
     validations:
@@ -40,29 +40,17 @@ body:
   - type: input
     id: version
     attributes:
-      label: OpenLogi version
-      description: GUI → About window, or run `openlogi --version`.
-      placeholder: e.g. 0.4.0
-    validations:
-      required: true
-
-  - type: dropdown
-    id: os
-    attributes:
-      label: Operating system
-      description: macOS and Linux are first-class; Windows is a younger but shipping port.
-      options:
-        - macOS
-        - Linux
-        - Windows
+      label: FluentLogi version
+      description: Settings -> About, or run `fluentlogi --version`.
+      placeholder: e.g. 0.4.1
     validations:
       required: true
 
   - type: input
     id: os-version
     attributes:
-      label: OS version & architecture
-      placeholder: e.g. macOS 15.5 (Sequoia), Apple Silicon
+      label: OS version and architecture
+      placeholder: e.g. Windows 11 24H2 (x64)
     validations:
       required: true
 
@@ -70,7 +58,7 @@ body:
     id: device
     attributes:
       label: Device model
-      description: The Logitech mouse — and receiver, if any — involved.
+      description: The Logitech device and receiver (if any) involved.
       placeholder: e.g. MX Master 3S + Logi Bolt receiver
     validations:
       required: true
@@ -95,14 +83,15 @@ body:
       label: Affected area(s)
       options:
         - label: Device discovery / detection
-        - label: Button remapping
+        - label: Smooth scrolling / scroll policy
+        - label: Button or key remapping
         - label: DPI control
         - label: SmartShift
         - label: Per-application profiles
-        - label: Battery status
-        - label: Settings / configuration (TOML)
+        - label: Bluetooth pairing / device removal
+        - label: Floating status popups
         - label: Auto-update
-        - label: Menu bar / tray
+        - label: System tray
         - label: Other
 
   - type: textarea
@@ -129,32 +118,13 @@ body:
     attributes:
       label: Diagnostics report
       description: |
-        In the GUI, open the **About** window and click **Copy Diagnostics**, then paste here.
-        It captures versions, OS, connection, capabilities, render state, and asset-cache state — and is privacy-filtered (no serial numbers or unit IDs). The fastest way to give us everything we need.
+        In the GUI, open **Settings -> About** and click **Copy Diagnostics**, then paste here.
+        It captures versions, OS, connection, capabilities, render state, and asset-cache state (privacy-filtered, no serial numbers or unit IDs).
       render: markdown
 
   - type: textarea
     id: device-list
     attributes:
-      label: "`openlogi list` output"
-      description: Run `openlogi list` and paste the output — it shows your receiver/device IDs and pairing state. Omit only if the CLI is unreachable.
+      label: "`fluentlogi list` output"
+      description: Run `fluentlogi list` and paste the output - it shows your receiver/device IDs and pairing state. Omit only if the CLI is unreachable.
       render: text
-
-  - type: textarea
-    id: logs
-    attributes:
-      label: Logs
-      description: |
-        Re-run with verbose logging and paste the relevant output.
-        CLI: `OPENLOGI_LOG=debug openlogi <command>`.
-        GUI: launch from a terminal with `OPENLOGI_LOG=debug /Applications/OpenLogi.app/Contents/MacOS/OpenLogi`.
-      render: shell
-
-  - type: checkboxes
-    id: permissions
-    attributes:
-      label: macOS permissions (if applicable)
-      description: System Settings → Privacy & Security
-      options:
-        - label: OpenLogi has **Accessibility** permission (needed to remap buttons via the event tap).
-        - label: OpenLogi has **Input Monitoring** permission (needed for Bluetooth-direct devices and capture).

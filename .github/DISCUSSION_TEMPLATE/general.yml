@@ -7,10 +7,10 @@ body:
 
         | You have | Post it in |
         |---|---|
-        | A usage or setup question | [Q&A](https://github.com/AprilNEA/OpenLogi/discussions/new?category=q-a) |
-        | A feature idea | [Ideas](https://github.com/AprilNEA/OpenLogi/discussions/new?category=ideas) |
-        | Something that is broken | [Bug form](https://github.com/AprilNEA/OpenLogi/issues/new?template=bug_report.yml) |
-        | A device that is not detected or not supported | [Device form](https://github.com/AprilNEA/OpenLogi/issues/new?template=device_support.yml) |
+        | A usage or setup question | [Q&A](https://github.com/scorpion421/FluentLogi/discussions/new?category=q-a) |
+        | A feature idea | [Ideas](https://github.com/scorpion421/FluentLogi/discussions/new?category=ideas) |
+        | Something that is broken | [Bug form](https://github.com/scorpion421/FluentLogi/issues/new?template=bug_report.yml) |
+        | A device that is not detected or not supported | [Device form](https://github.com/scorpion421/FluentLogi/issues/new?template=device_support.yml) |
 
   - type: checkboxes
     id: routing

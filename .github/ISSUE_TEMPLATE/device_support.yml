@@ -1,16 +1,16 @@
-name: 🖱️ Device Support / Compatibility
-description: A Logitech device isn't detected, isn't fully supported, or you'd like support added.
+name: Device Support / Compatibility
+description: A Logitech device is not detected, not fully supported, or you would like support added.
 title: "[Device]: "
 labels: ["area: hidpp", "needs: triage"]
 body:
   - type: markdown
     attributes:
       value: |
-        OpenLogi speaks HID++ — the diagnostic output below tells us exactly what
+        FluentLogi speaks HID++ - the diagnostic output below tells us exactly what
         your device reports, which is what we need to add or fix support.
 
-        OpenLogi works with Logi Bolt and Unifying receivers, Bluetooth, and wired
-        connections ([device list](https://github.com/AprilNEA/OpenLogi#devices)).
+        FluentLogi works with Logi Bolt and Unifying receivers, Bluetooth, and wired
+        connections.
 
   - type: checkboxes
     id: preflight
@@ -19,14 +19,14 @@ body:
       options:
         - label: I quit **Logi Options+** before testing.
           required: true
-        - label: I searched existing issues for my device.
+        - label: I searched [existing issues](https://github.com/scorpion421/FluentLogi/issues?q=is%3Aissue) for my device.
           required: true
 
   - type: input
     id: device
     attributes:
       label: Device model
-      placeholder: e.g. MX Master 3S, MX Anywhere 3, Lift, Signature M650
+      placeholder: e.g. MX Master 3S, MX Mechanical, Lift, Signature M650
     validations:
       required: true
 
@@ -47,10 +47,10 @@ body:
   - type: dropdown
     id: behavior
     attributes:
-      label: What's the problem?
+      label: What is the problem?
       options:
         - Device is not detected at all
-        - Device is detected but a feature doesn't work
+        - Device is detected but a feature does not work
         - Requesting support for a device not yet supported
     validations:
       required: true
@@ -58,8 +58,8 @@ body:
   - type: textarea
     id: list
     attributes:
-      label: "`openlogi list` output"
-      description: Run `openlogi list` and paste the full output (shows vendor/product IDs and pairing state).
+      label: "`fluentlogi list` output"
+      description: Run `fluentlogi list` and paste the full output (shows vendor/product IDs and pairing state).
       render: text
     validations:
       required: true
@@ -67,12 +67,12 @@ body:
   - type: textarea
     id: features
     attributes:
-      label: "`openlogi diag features` output"
-      description: If the device is detected, run `openlogi diag features` and paste the HID++ feature dump. Skip this if the device isn't detected at all.
+      label: "`fluentlogi diag features` output"
+      description: If the device is detected, run `fluentlogi diag features` and paste the HID++ feature dump. Skip this if the device is not detected at all.
       render: text
 
   - type: textarea
     id: details
     attributes:
       label: Details
-      description: What works, what doesn't, your OS + version, and how the device behaves in Logi Options+ for comparison.
+      description: What works, what does not, your OS version, and how the device behaves in Logi Options+ for comparison.
