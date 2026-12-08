@@ -5,8 +5,11 @@
 use gpui::{
     Bounds, DevicePixels, DisplayId, Pixels, Point, Size, WindowBounds, WindowOptions, point, size,
 };
+use openlogi_core::config::HudPosition;
 
-use crate::notice::{BOTTOM_MARGIN, notice_window_options};
+#[cfg(test)]
+use crate::notice::BOTTOM_MARGIN;
+use crate::notice::notice_window_options;
 use crate::ring::{Placement, ring_window_options};
 
 #[cfg(target_os = "windows")]
@@ -35,7 +38,7 @@ impl RingPlacement {
         WindowOptions {
             display_id: Some(self.display_id),
             // GPUI's Windows backend only sets up DWM transparency for a window
-            // created visible, so the ring opens shown — as a 1px bootstrap at
+            // created visible, so the ring opens shown - as a 1px bootstrap at
             // the selected monitor's centre until `native.rs` places it.
             window_bounds: Some(WindowBounds::Windowed(self.bootstrap_bounds())),
             show: true,
@@ -73,22 +76,33 @@ impl RingPlacement {
     }
 }
 
-/// One native monitor snapshot for the notice window, kept through
+/// One native monitor snapshot for a floating status popup window (notices,
+/// lock-key indicators, or keyboard-backlight indicators), kept through
 /// bootstrap-window creation.
 pub(crate) struct NoticePlacement {
     display_id: DisplayId,
     display: Bounds<DevicePixels>,
-    /// The monitor without the taskbar (`rcWork`), where the notice sits.
+    /// The monitor without the taskbar (`rcWork`), where the popup sits.
     work: Bounds<DevicePixels>,
     /// The selected monitor's effective DPI, as for the ring.
     dpi: u32,
-    /// The notice window's size in logical pixels.
+    /// The popup window's size in logical pixels.
     size: Size<Pixels>,
+    /// Screen anchor within `work`.
+    position: HudPosition,
+    /// Logical edge margin from the monitor work area.
+    margin_logical: f32,
+    /// Optional app_id override (defaults to [`crate::notice::NOTICE_APP_ID`]).
+    app_id: Option<String>,
 }
 
 impl NoticePlacement {
-    /// The notice window, opened as the same 1px bootstrap as the ring.
+    /// The popup window, opened as the same 1px bootstrap as the ring.
     pub(crate) fn openings(&self) -> Vec<WindowOptions> {
+        let mut options = notice_window_options();
+        if let Some(app_id) = &self.app_id {
+            options.app_id = Some(app_id.clone());
+        }
         vec![WindowOptions {
             display_id: Some(self.display_id),
             window_bounds: Some(WindowBounds::Windowed(bootstrap_bounds(
@@ -96,14 +110,15 @@ impl NoticePlacement {
                 self.dpi,
             ))),
             show: true,
-            ..notice_window_options()
+            ..options
         }]
     }
 
-    /// The notice at the bottom centre of the work area, above the taskbar.
+    /// Physical screen bounds anchored inside `work` according to
+    /// [`Self::position`] and [`Self::margin_logical`].
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "notice dimensions scaled by a native display DPI fit in screen-sized i32 pixels"
+        reason = "popup dimensions scaled by a native display DPI fit in screen-sized i32 pixels"
     )]
     fn bounds(&self, dpi: u32) -> Bounds<DevicePixels> {
         let scaled = |logical: f32| {
@@ -111,19 +126,45 @@ impl NoticePlacement {
         };
         let width = scaled(self.size.width.as_f32());
         let height = scaled(self.size.height.as_f32());
-        let work = self.work;
-        let desired = point(
-            work.left() + DevicePixels((work.size.width.0 - width.0) / 2),
-            work.bottom() - height - scaled(BOTTOM_MARGIN),
-        );
-        // A work area smaller than the notice anchors it to the top-left, as
-        // an undersized display does for the ring.
-        let max = point(
-            (work.right() - width).max(work.left()),
-            (work.bottom() - height).max(work.top()),
-        );
-        Bounds::new(desired.clamp(&work.origin, &max), size(width, height))
+        let margin = scaled(self.margin_logical);
+        anchored_work_bounds(self.work, size(width, height), self.position, margin)
     }
+}
+
+/// Anchor a window of `window_size` inside `work` at `position` with `margin`
+/// physical pixels of clearance from the work-area edge, clamping so an
+/// undersized work area anchors cleanly without inverting the clamp range.
+pub(crate) fn anchored_work_bounds(
+    work: Bounds<DevicePixels>,
+    window_size: Size<DevicePixels>,
+    position: HudPosition,
+    margin: DevicePixels,
+) -> Bounds<DevicePixels> {
+    let x = match position {
+        HudPosition::TopLeft | HudPosition::BottomLeft => work.left() + margin,
+        HudPosition::TopCenter | HudPosition::Center | HudPosition::BottomCenter => {
+            work.left() + DevicePixels((work.size.width.0 - window_size.width.0) / 2)
+        }
+        HudPosition::TopRight | HudPosition::BottomRight => {
+            work.right() - window_size.width - margin
+        }
+    };
+    let y = match position {
+        HudPosition::TopLeft | HudPosition::TopCenter | HudPosition::TopRight => {
+            work.top() + margin
+        }
+        HudPosition::Center => {
+            work.top() + DevicePixels((work.size.height.0 - window_size.height.0) / 2)
+        }
+        HudPosition::BottomLeft | HudPosition::BottomCenter | HudPosition::BottomRight => {
+            work.bottom() - window_size.height - margin
+        }
+    };
+    let max = point(
+        (work.right() - window_size.width).max(work.left()),
+        (work.bottom() - window_size.height).max(work.top()),
+    );
+    Bounds::new(point(x, y).clamp(&work.origin, &max), window_size)
 }
 
 /// The 1px bootstrap at the monitor's centre, in its logical pixels.
@@ -296,8 +337,11 @@ mod tests {
             display: rect_bounds(display),
             work: rect_bounds(work),
             dpi,
-            // One card: 344×88 logical pixels.
+            // One card: 344x88 logical pixels.
             size: stack_size(1),
+            position: HudPosition::BottomCenter,
+            margin_logical: BOTTOM_MARGIN,
+            app_id: None,
         }
     }
 
@@ -345,5 +389,31 @@ mod tests {
     fn a_work_area_smaller_than_the_notice_anchors_it_top_left() {
         let bounds = notice((0, 0, 200, 60), (0, 0, 200, 60), 96).bounds(96);
         assert_eq!(bounds.origin, point(DevicePixels(0), DevicePixels(0)));
+    }
+
+    #[test]
+    fn all_seven_hud_positions_anchor_inside_work_area_with_margin() {
+        let work = rect_bounds((0, 0, 1920, 1032));
+        let win = size(DevicePixels(360), DevicePixels(72));
+        let margin = DevicePixels(32);
+
+        let expected = [
+            (HudPosition::TopLeft, (32, 32)),
+            (HudPosition::TopCenter, (780, 32)),
+            (HudPosition::TopRight, (1528, 32)),
+            (HudPosition::Center, (780, 480)),
+            (HudPosition::BottomLeft, (32, 928)),
+            (HudPosition::BottomCenter, (780, 928)),
+            (HudPosition::BottomRight, (1528, 928)),
+        ];
+        for (pos, (x, y)) in expected {
+            let bounds = anchored_work_bounds(work, win, pos, margin);
+            assert_eq!(
+                bounds.origin,
+                point(DevicePixels(x), DevicePixels(y)),
+                "position {pos:?}"
+            );
+            assert_eq!(bounds.size, win);
+        }
     }
 }

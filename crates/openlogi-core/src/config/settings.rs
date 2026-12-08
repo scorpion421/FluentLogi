@@ -239,6 +239,161 @@ fn normalize_pattern_list(patterns: &[String]) -> Vec<String> {
     normalized
 }
 
+/// Screen anchor within the target monitor's usable work area for floating
+/// status popups (lock keys, keyboard backlight, and battery notices).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudPosition {
+    /// Top-left corner of the usable work area.
+    TopLeft,
+    /// Top center of the usable work area.
+    TopCenter,
+    /// Top-right corner of the usable work area.
+    TopRight,
+    /// Center of the usable work area.
+    Center,
+    /// Bottom-left corner of the usable work area.
+    BottomLeft,
+    /// Bottom center of the usable work area, above the taskbar.
+    #[default]
+    BottomCenter,
+    /// Bottom-right corner of the usable work area.
+    BottomRight,
+}
+
+impl HudPosition {
+    /// Every supported screen anchor, top-to-bottom and left-to-right.
+    pub const ALL: [Self; 7] = [
+        Self::TopLeft,
+        Self::TopCenter,
+        Self::TopRight,
+        Self::Center,
+        Self::BottomLeft,
+        Self::BottomCenter,
+        Self::BottomRight,
+    ];
+}
+
+/// Which monitor hosts transient floating status popups.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudDisplayTarget {
+    /// Monitor currently containing the mouse pointer.
+    #[default]
+    ActiveCursor,
+    /// Primary operating-system monitor.
+    Primary,
+}
+
+impl HudDisplayTarget {
+    /// Every supported monitor target, in Settings selection order.
+    pub const ALL: [Self; 2] = [Self::ActiveCursor, Self::Primary];
+}
+
+/// Appearance, placement, and timing preferences for floating status popups
+/// (Caps/Num/Scroll Lock, keyboard backlight, and low-battery notices).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HudOverlaySettings {
+    /// Anchor within the target monitor's usable work area.
+    pub position: HudPosition,
+    /// Which monitor shows transient status popups.
+    pub display: HudDisplayTarget,
+    /// Card surface opacity percentage (`30..=100`, default `95`).
+    pub opacity_percent: u8,
+    /// Clearance from the monitor work-area edge in logical pixels (`16..=120`, default `48`).
+    pub margin_px: u16,
+    /// Transient indicator lifetime in milliseconds (`800..=5000`, default `1500`).
+    pub duration_ms: u16,
+}
+
+impl HudOverlaySettings {
+    /// Minimum selectable card surface opacity percentage.
+    pub const MIN_OPACITY_PERCENT: u8 = 30;
+    /// Maximum selectable card surface opacity percentage.
+    pub const MAX_OPACITY_PERCENT: u8 = 100;
+    /// Default card surface opacity percentage.
+    pub const DEFAULT_OPACITY_PERCENT: u8 = 95;
+
+    /// Minimum selectable clearance from the screen or taskbar edge in logical pixels.
+    pub const MIN_MARGIN_PX: u16 = 16;
+    /// Maximum selectable clearance from the screen or taskbar edge in logical pixels.
+    pub const MAX_MARGIN_PX: u16 = 120;
+    /// Default clearance from the screen or taskbar edge in logical pixels.
+    pub const DEFAULT_MARGIN_PX: u16 = 48;
+
+    /// Minimum display duration for transient status indicators in milliseconds.
+    pub const MIN_DURATION_MS: u16 = 800;
+    /// Maximum display duration for transient status indicators in milliseconds.
+    pub const MAX_DURATION_MS: u16 = 5000;
+    /// Default display duration for transient status indicators in milliseconds.
+    pub const DEFAULT_DURATION_MS: u16 = 1500;
+
+    /// Whether every field matches [`Self::default`].
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Clamp hand-edited numeric values into their supported ranges.
+    #[must_use]
+    pub const fn resolved(self) -> Self {
+        Self {
+            position: self.position,
+            display: self.display,
+            opacity_percent: clamp_u8(
+                self.opacity_percent,
+                Self::MIN_OPACITY_PERCENT,
+                Self::MAX_OPACITY_PERCENT,
+            ),
+            margin_px: clamp_u16(self.margin_px, Self::MIN_MARGIN_PX, Self::MAX_MARGIN_PX),
+            duration_ms: clamp_u16(
+                self.duration_ms,
+                Self::MIN_DURATION_MS,
+                Self::MAX_DURATION_MS,
+            ),
+        }
+    }
+
+    /// Clamped display lifetime for transient lock-key and backlight indicators.
+    #[must_use]
+    pub const fn indicator_duration(self) -> Duration {
+        Duration::from_millis(self.resolved().duration_ms as u64)
+    }
+}
+
+impl Default for HudOverlaySettings {
+    fn default() -> Self {
+        Self {
+            position: HudPosition::BottomCenter,
+            display: HudDisplayTarget::ActiveCursor,
+            opacity_percent: Self::DEFAULT_OPACITY_PERCENT,
+            margin_px: Self::DEFAULT_MARGIN_PX,
+            duration_ms: Self::DEFAULT_DURATION_MS,
+        }
+    }
+}
+
+const fn clamp_u8(value: u8, min: u8, max: u8) -> u8 {
+    if value < min {
+        min
+    } else if value > max {
+        max
+    } else {
+        value
+    }
+}
+
+const fn clamp_u16(value: u16, min: u16, max: u16) -> u16 {
+    if value < min {
+        min
+    } else if value > max {
+        max
+    } else {
+        value
+    }
+}
+
 /// Which application supplies per-app mouse button bindings.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -421,6 +576,14 @@ pub struct AppSettings {
     /// Logi Options+; off switches instantly. Only macOS reads it.
     #[serde(default = "default_true")]
     pub animate_desktop_switch: bool,
+    /// Automatically request Windows Administrator privileges (UAC) whenever
+    /// FluentLogi starts so smooth scrolling also works inside elevated apps.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub always_run_as_admin: bool,
+    /// Placement, target monitor, opacity, margin, and duration for floating
+    /// status popups (lock keys, backlight, and low-battery notices).
+    #[serde(default, skip_serializing_if = "HudOverlaySettings::is_default")]
+    pub hud_overlay: HudOverlaySettings,
 }
 
 const SENSITIVITY_MIN: u8 = 1;
@@ -643,6 +806,8 @@ impl Default for AppSettings {
             low_battery_notifications: true,
             lock_key_notifications: true,
             animate_desktop_switch: true,
+            always_run_as_admin: false,
+            hud_overlay: HudOverlaySettings::default(),
         }
     }
 }

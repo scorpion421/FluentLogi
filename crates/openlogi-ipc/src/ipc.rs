@@ -1,7 +1,7 @@
 //! tarpc service contract between the GUI (client) and the agent (server).
 //!
 //! tarpc generates the `AgentClient` and the `serve` glue from this trait. tarpc
-//! is strict request/response — no server push — so anything the agent needs to
+//! is strict request/response - no server push - so anything the agent needs to
 //! *tell* a client is shaped as a request the client leaves open, and the agent
 //! holds it until there is something to say or its hold window elapses.
 //! [`Agent::observe`] is that channel for state: it answers the moment the
@@ -53,19 +53,19 @@ pub use succession::Identity;
 /// v17: `reload_config` returns a typed parse/validation result.
 /// v18: `identity` appended (supervised helpers bind to one agent run).
 /// v19: `observe` appended (level-triggered state channel; see [`Agent::observe`]).
-/// v20: `AgentSnapshot::pairing` appended — the pairing session is state now,
+/// v20: `AgentSnapshot::pairing` appended - the pairing session is state now,
 ///      not a stream of steps (see [`PairingPhase`]).
-/// v21: `observe_action_ring` appended — the showing ring is state too (see
+/// v21: `observe_action_ring` appended - the showing ring is state too (see
 ///      [`RingObservation`]).
 /// v22: DPI scalar values use the validated [`Dpi`] type end to end.
 /// v23: SmartShift writes carry one typed [`SmartShiftStatus`] value.
 /// v24: `StandaloneDevice::registry_model_id` is always encoded (bincode fix).
 /// v25: `AgentStatus::input_monitoring_granted` appended.
 /// v26: `AgentStatus::hid_open_failures` appended.
-/// v27: `AgentSnapshot::foreground` appended — the frontmost application the
+/// v27: `AgentSnapshot::foreground` appended - the frontmost application the
 ///      agent matches per-app profiles against, plus the ones it saw recently.
 /// v28: `Action::HoldShortcut` appended for lifecycle-held keyboard output.
-/// v29: `Agent::declare_client` + [`ClientKind`] appended — typed demand for
+/// v29: `Agent::declare_client` + [`ClientKind`] appended - typed demand for
 ///      the macOS dormancy gate.
 /// v30: `Agent::read_wheel` and `Agent::read_backlight` appended.
 /// v31: `Capabilities::dpi_gestures` appended.
@@ -76,69 +76,69 @@ pub use succession::Identity;
 /// v35: `HidppOperation::{ReadPointerScaling, WritePointerScaling}` appended.
 /// v36: `Action::TapKeyHoldingModifiers` appended for switcher-style output
 ///      that holds the modifiers and taps the ordinary key once;
-///      `WriteError::{DpiUnsupported, DpiNotApplied}` appended — `set_dpi`
+///      `WriteError::{DpiUnsupported, DpiNotApplied}` appended - `set_dpi`
 ///      rejects unsupported values and reports a write the device kept;
-///      `BatteryInfo::percentage` became `Option<u8>` — `None` when the
+///      `BatteryInfo::percentage` became `Option<u8>` - `None` when the
 ///      device reports only a level (a `0x1004` without the state-of-charge
 ///      capability) or has no reading yet; `PairedDevice::settings_revision`
-///      appended — it moves when the device reports a setting changed on it;
-///      `FnLockState::default_fn_lock` became `Option<bool>` — `None` for a
+///      appended - it moves when the device reports a setting changed on it;
+///      `FnLockState::default_fn_lock` became `Option<bool>` - `None` for a
 ///      `0x40a0` keyboard, which reports no default;
-///      `WriteError::HapticWaveformUnsupported` appended — a haptic play of a
+///      `WriteError::HapticWaveformUnsupported` appended - a haptic play of a
 ///      waveform the device does not advertise is refused before it is sent;
 ///      `Capabilities::os_layout` and `HidppOperation::WriteOsLayout`
-///      appended — a `0x4531` keyboard whose platform software can set is kept
+///      appended - a `0x4531` keyboard whose platform software can set is kept
 ///      on the host OS's key layout; `Agent::{read_report_rate,
 ///      set_report_rate}`, `Capabilities::report_rate`,
 ///      `HidppOperation::{ReadReportRate, WriteReportRate}` and
-///      `WriteError::{ReportRateUnsupported, ReportRateNotApplied}` appended —
+///      `WriteError::{ReportRateUnsupported, ReportRateNotApplied}` appended -
 ///      the `0x8061`/`0x8060` report rate in hertz; `BacklightState::{power_save,
 ///      controls}` and `WriteError::{BacklightChangeUnsupported,
-///      BacklightNotApplied}` appended — `0x1982` battery saving and the
+///      BacklightNotApplied}` appended - `0x1982` battery saving and the
 ///      backlight changes a keyboard offers; `Agent::set_backlight` and
-///      `Capabilities::backlight` appended — the keyboard backlight set from
-///      the settings app; `WriteError::HapticsUnavailable` appended — a
+///      `Capabilities::backlight` appended - the keyboard backlight set from
+///      the settings app; `WriteError::HapticsUnavailable` appended - a
 ///      haptic play is refused before it is sent while the device reports a
 ///      non-zero `0x19b0` haptic status; `Agent::{read_easy_switch_hosts,
 ///      rename_easy_switch_host}`, `Capabilities::easy_switch`,
 ///      `HidppOperation::{ReadHosts, RenameHost}` and
 ///      `WriteError::{HostRenameUnsupported, HostSlotEmpty, HostNameRejected,
-///      HostNameNotApplied}` appended — the `0x1815` Easy-Switch host names
+///      HostNameNotApplied}` appended - the `0x1815` Easy-Switch host names
 ///      and OS, and renaming a slot's computer.
-/// v37: `Capabilities::virtual_thumbwheel` appended — Back/Forward can hold
+/// v37: `Capabilities::virtual_thumbwheel` appended - Back/Forward can hold
 ///      the main wheel as a virtual thumb wheel; `AgentSnapshot::lights`
-///      appended — what each standalone light reached over HID++ `0x1990`
+///      appended - what each standalone light reached over HID++ `0x1990`
 ///      reads back, and the settings changed on the light itself;
-///      `Agent::reload_saved_config` appended — the reload after a save of
+///      `Agent::reload_saved_config` appended - the reload after a save of
 ///      the settings app, with the revision of the file it wrote. It keeps a
 ///      change made on a light unless the save holds its value, removes the
 ///      control's value, or the user chose that control. A file at another
 ///      revision loads as a plain reload. `Agent::observe_backlight`
-///      appended — the level a keyboard's backlight keys set, for the
+///      appended - the level a keyboard's backlight keys set, for the
 ///      overlay's transient indicator. `Agent::observe_notices`,
-///      [`NoticeObservation`], [`Notice`] and [`NoticeKind`] appended —
+///      [`NoticeObservation`], [`Notice`] and [`NoticeKind`] appended -
 ///      the notices the overlay shows, first among them a device's low
 ///      battery. `Agent::observe_lock_keys`, [`LockKeyObservation`] and
-///      [`LockKeyChange`] appended — the lock key a keyboard turned on or
+///      [`LockKeyChange`] appended - the lock key a keyboard turned on or
 ///      off over HID++ `0x4220`, for the overlay's transient indicator.
-/// v38: `AgentStatus::secure_input` and [`SecureInput`] appended — whether
+/// v38: `AgentStatus::secure_input` and [`SecureInput`] appended - whether
 ///      macOS Secure Event Input is hiding key presses from the hook, and
 ///      the app macOS attributes it to. `Capabilities::pointer_scaling`
-///      appended — a mouse without adjustable DPI whose speed HID++ `0x2205`
-///      scales; `Agent::{read_pointer_speed, set_pointer_speed}` appended —
+///      appended - a mouse without adjustable DPI whose speed HID++ `0x2205`
+///      scales; `Agent::{read_pointer_speed, set_pointer_speed}` appended -
 ///      that speed read and set from the settings app;
-///      `Action::TogglePrecisionMode` appended — precision mode bound to a
-///      button; `HidppOperation::WriteLed` appended — the `0x1300` DPI LED
+///      `Action::TogglePrecisionMode` appended - precision mode bound to a
+///      button; `HidppOperation::WriteLed` appended - the `0x1300` DPI LED
 ///      that precision mode lights. `ReceiverSelector::ReceiverUid`
-///      appended — a pairing target matched by receiver product ID and
+///      appended - a pairing target matched by receiver product ID and
 ///      unique ID, never falling back to another receiver.
 /// v39: `AgentStatus::virtual_keyboard` and [`VirtualKeyboardStatus`]
-///      appended — whether the agent types synthesized keys on its macOS
+///      appended - whether the agent types synthesized keys on its macOS
 ///      virtual HID keyboard.
-/// v40: `Capabilities::force_sensing` appended — a force-sensing button,
+/// v40: `Capabilities::force_sensing` appended - a force-sensing button,
 ///      the MX Master 4's Haptic Sense Panel, whose press force HID++
 ///      `0x19c0` lets software change; `Agent::{read_force_sensing,
-///      set_force_sensing}` appended — that force read and set from the
+///      set_force_sensing}` appended - that force read and set from the
 ///      settings app, with [`ForceSensingInfo`];
 ///      `HidppOperation::{ReadForceSensing, WriteForceSensing}` and
 ///      `WriteError::{ForceSensingUnchangeable, ForceSensingNotApplied}`
@@ -150,51 +150,53 @@ pub use succession::Identity;
 ///      saved revision from an external edit that replaced it before reload.
 ///      `BacklightControls` became the bit set of the changes the keyboard
 ///      offers, and `BacklightState::duration` and
-///      `BacklightChange::Duration` appended — the `0x1982` backlight
+///      `BacklightChange::Duration` appended - the `0x1982` backlight
 ///      timer, five-second steps up to two hours.
 /// v42: `KeyboardUsage` accepts Insert (`0x49`) and Print Screen (`0x46`),
 ///      so a `KeyCombo` can carry a usage a v41 agent rejects.
 /// v43: `Capabilities::{onboard_profiles, button_spy}`, the `NextDpiPreset`,
 ///      `PreviousDpiPreset`, `DpiShift` and `GShift` actions,
 ///      `Agent::read_onboard`, `HidppOperation::ReadOnboard` and
-///      `PairingFailure::ReceiverFull` appended — G-series onboard memory,
+///      `PairingFailure::ReceiverFull` appended - G-series onboard memory,
 ///      host mode and G-Shift. `HidppOperation::WriteKeyImage` appended after
-///      them — an image written to one of the MX Creative Keypad's LCD keys;
+///      them - an image written to one of the MX Creative Keypad's LCD keys;
 ///      `Action::{PreviousKeypadPage, NextKeypadPage}` appended after the
 ///      G-series actions, and `ButtonId` grid keys gain page-qualified names
-///      (`page2:gridMiddle`) — the keypad's binding pages. `PairedDevice::hidpp10`
+///      (`page2:gridMiddle`) - the keypad's binding pages. `PairedDevice::hidpp10`
 ///      appended, so the GUI can tell a HID++ 1.0 device from one it never
 ///      probed.
 /// v44: `Agent::switch_host`, `WriteError::HostOutOfRange` and
-///      `HidppOperation::ChangeHost` appended — software-initiated `0x1814`
-///      host switching of one device. `AgentSnapshot::flow` appended —
+///      `HidppOperation::ChangeHost` appended - software-initiated `0x1814`
+///      host switching of one device. `AgentSnapshot::flow` appended -
 ///      whether Flow is enabled, and the coarse link state of each
 ///      configured peer. `Capabilities::sidetone`,
 ///      `HidppOperation::{ReadSidetone, WriteSidetone}` and
-///      `Agent::{read_sidetone, set_sidetone}` appended after them — a
+///      `Agent::{read_sidetone, set_sidetone}` appended after them - a
 ///      headset's HID++ `0x8300` sidetone level, as a [`SidetoneLevel`].
 ///      `FlowStatus::pairing` with [`FlowPairingPhase`], and
 ///      `Agent::{read_flow_identity, start_flow_pairing, pair_flow_peer,
 ///      confirm_flow_pairing, cancel_flow_pairing, stop_flow_pairing}`
-///      appended after those — pairing another computer for Flow.
-/// v45: `Agent::action_ring_unhover` appended — the ring's held trigger
+///      appended after those - pairing another computer for Flow.
+/// v45: `Agent::action_ring_unhover` appended - the ring's held trigger
 ///      chooses on release, so the overlay reports the pointer leaving every
 ///      slot as well as entering one. `ActionRingInvocation::size` appended,
 ///      the size the overlay draws the ring at.
-/// v46: `Capabilities::{g_keys, m_keys, macro_record}` appended — a G-series
+/// v46: `Capabilities::{g_keys, m_keys, macro_record}` appended - a G-series
 ///      keyboard's HID++ `0x8010` G-keys, `0x8020` M-keys and `0x8030` MR
-///      key. `ButtonId::{GKey, ModeKey}` appended — the G1–G5 slot of an M
-///      profile and M1–M3/MR. `Capabilities::change_host` appended after
-///      them — `0x1814` ChangeHost without `0x1815` HostsInfo.
+///      key. `ButtonId::{GKey, ModeKey}` appended - the G1-G5 slot of an M
+///      profile and M1-M3/MR. `Capabilities::change_host` appended after
+///      them - `0x1814` ChangeHost without `0x1815` HostsInfo.
 ///      `Action::HoldModifier` appended for bare-modifier holds.
-///      `AgentSnapshot::config_revision` appended — the revision of
+///      `AgentSnapshot::config_revision` appended - the revision of
 ///      `config.toml` the agent last loaded, so the settings app learns of
 ///      a save another writer made.
 ///      `Action::{EasySwitchChannel1, EasySwitchChannel2, EasySwitchChannel3}`
 ///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
-///      them — a device's move to another Easy-Switch channel, bound to a
+///      them - a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
-pub const PROTOCOL_VERSION: u32 = 46;
+/// v47: `Agent::preview_hud_overlay` appended so Settings can trigger a live
+///      floating status popup preview with the current locale and duration.
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -212,14 +214,14 @@ pub struct ConfigReloadError {
 /// Where the agent's device enumeration stands. The distinction matters
 /// because an empty inventory list is ambiguous on its own: the GUI must keep
 /// its scanning state while the answer simply isn't in yet, show the empty
-/// state only for a *completed* scan that found nothing, and surface an error —
-/// rather than scan forever — when enumeration itself is broken.
+/// state only for a *completed* scan that found nothing, and surface an error -
+/// rather than scan forever - when enumeration itself is broken.
 ///
 /// bincode encodes the variant *index*, so variants are append-only, like the
 /// [`Agent`] trait methods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InventoryHealth {
-    /// The first enumeration hasn't completed yet — the device set is unknown.
+    /// The first enumeration hasn't completed yet - the device set is unknown.
     Scanning,
     /// At least one enumeration has completed; the inventory list is
     /// authoritative (an empty list really means no devices).
@@ -243,7 +245,7 @@ pub enum InventoryHealth {
 pub enum SecureInput {
     #[default]
     Off,
-    /// On, attributed to this app — or `None` when macOS names no running
+    /// On, attributed to this app - or `None` when macOS names no running
     /// app. The attribution is the window server's: a background process
     /// that turns it on is attributed to the frontmost app.
     On(Option<ForegroundApp>),
@@ -341,7 +343,7 @@ pub struct AgentSnapshot {
     /// each configured peer. See [`FlowStatus`].
     pub flow: FlowStatus,
     /// The revision of the `config.toml` the agent last loaded: it moves
-    /// when the agent reloads any writer's save — the settings app's,
+    /// when the agent reloads any writer's save - the settings app's,
     /// `openlogi api --save`, Flow pairing, or the agent's own. The default
     /// revision until the agent first reloads the file. A client holding the
     /// file at another revision reads the file to tell whether it is the one
@@ -598,7 +600,7 @@ pub struct ForegroundApps {
     /// The application whose profile is live right now, or `None` when nothing
     /// is frontmost or the platform cannot say (a pure-Wayland session with no
     /// usable backend). OpenLogi's own processes are reported here like any
-    /// other application — this is the matcher's view, not a filtered one.
+    /// other application - this is the matcher's view, not a filtered one.
     pub current: Option<ForegroundApp>,
     /// The most recently frontmost applications, newest first, deduplicated by
     /// identifier and capped at [`RECENT_APPS`]. Excludes OpenLogi's own
@@ -642,7 +644,7 @@ pub enum PairingPhase {
 
 /// How long the agent holds an [`Agent::observe`] request that has nothing to
 /// report before answering with the unchanged state. Exported so a client can
-/// set its request deadline above it — tarpc cancels a handler whose deadline
+/// set its request deadline above it - tarpc cancels a handler whose deadline
 /// passes, so a shorter deadline would kill the hold instead of waiting it out.
 pub const OBSERVE_HOLD: Duration = Duration::from_secs(20);
 
@@ -659,7 +661,7 @@ pub type Generation = u64;
 pub struct Observation {
     /// See [`Generation`]. Pass it back to the next [`Agent::observe`].
     pub generation: Generation,
-    /// The complete state at that generation — never a delta.
+    /// The complete state at that generation - never a delta.
     pub snapshot: AgentSnapshot,
 }
 
@@ -776,7 +778,7 @@ impl From<PairingError> for PairingFailure {
 }
 
 /// One step of a pairing session, streamed to the GUI via [`Agent::next_pairing`].
-/// Mirrors `openlogi_hid::PairingEvent` but in a wire-safe form — the discovered
+/// Mirrors `openlogi_hid::PairingEvent` but in a wire-safe form - the discovered
 /// device collapses to [`FoundDevice`] and terminal failures to
 /// [`PairingFailure`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -795,7 +797,7 @@ pub enum PairingUpdate {
 
 /// One input event the agent's mouse hook observed, streamed to the GUI's live
 /// event monitor via [`Agent::poll_event_monitor`]. Pointer-move events are
-/// deliberately excluded — they would flood the buffer — so this is the
+/// deliberately excluded - they would flood the buffer - so this is the
 /// button/scroll/interrupt view of what OpenLogi's hook actually receives.
 ///
 /// bincode encodes the variant *index*, so variants are append-only.
@@ -815,7 +817,7 @@ pub enum MonitorEvent {
 pub struct ActionRingPresentation {
     /// Localization key or user-defined label shown by the overlay.
     pub label: String,
-    /// When set, `label` is user-authored free text and renders verbatim —
+    /// When set, `label` is user-authored free text and renders verbatim -
     /// without this a custom label that collides with a localization key
     /// ("Copy") would be translated on non-English locales.
     pub literal: bool,
@@ -847,7 +849,7 @@ pub struct ActionRingInvocation {
 pub struct RingObservation {
     /// See [`Generation`]. Pass it back to the next [`Agent::observe_action_ring`].
     pub generation: Generation,
-    /// The ring to show, or `None` for none — which is also how a dismissal
+    /// The ring to show, or `None` for none - which is also how a dismissal
     /// arrives, so there is no "closed" message to invent.
     pub invocation: Option<ActionRingInvocation>,
 }
@@ -874,7 +876,7 @@ pub struct BacklightObservation {
 pub struct LockKeyObservation {
     /// See [`Generation`]. Pass it back to the next [`Agent::observe_lock_keys`].
     pub generation: Generation,
-    /// The change to show, or `None` for none — which is also how the
+    /// The change to show, or `None` for none - which is also how the
     /// indicator ends.
     pub shown: Option<LockKeyChange>,
     /// Configured UI locale, or `None` to follow the overlay host's system
@@ -958,7 +960,7 @@ pub enum ClientKind {
     Gui,
     /// The `openlogi` CLI reading a snapshot; served without arming.
     Cli,
-    /// The Actions Ring overlay helper; served without arming — one that
+    /// The Actions Ring overlay helper; served without arming - one that
     /// connects on its own is an orphan of a previous run.
     Overlay,
 }
@@ -969,8 +971,8 @@ pub trait Agent {
     ///
     /// Method *order* is part of the wire format: tarpc generates one request
     /// enum from this trait and bincode encodes the variant index, so this
-    /// method must stay **first** — and new methods must be appended at the
-    /// end, never inserted — or the handshake itself stops decoding across a
+    /// method must stay **first** - and new methods must be appended at the
+    /// end, never inserted - or the handshake itself stops decoding across a
     /// version skew and a mismatch can no longer be detected and reported.
     /// There is deliberately no minor version / compat negotiation: GUI and
     /// agent ship in one bundle and the agent re-execs itself when its binary
@@ -1001,10 +1003,10 @@ pub trait Agent {
     /// Read the current SmartShift config from `route`.
     async fn read_smartshift(route: DeviceRoute) -> Result<SmartShiftStatus, WriteError>;
     /// Prompt for Accessibility from the agent, so the system dialog names the
-    /// agent — the actually-trusted binary — rather than the GUI.
+    /// agent - the actually-trusted binary - rather than the GUI.
     async fn request_accessibility_prompt();
     /// Begin a pairing session against `selector`. The agent owns all device
-    /// I/O, so pairing (which opens the receiver) runs here, not in the GUI —
+    /// I/O, so pairing (which opens the receiver) runs here, not in the GUI -
     /// the GUI opening a receiver channel would clash with the agent's live
     /// capture session on the same Bolt receiver.
     async fn start_pairing(selector: ReceiverSelector) -> Result<(), PairingCommandError>;
@@ -1017,7 +1019,7 @@ pub trait Agent {
     /// window elapses with no event.
     ///
     /// Superseded by [`PairingPhase`] in [`AgentSnapshot::pairing`], which the
-    /// GUI observes instead — a session's progress is state, so it survives a
+    /// GUI observes instead - a session's progress is state, so it survives a
     /// missed poll and a reconnect. The agent still serves this faithfully; the
     /// method stays because trait order is wire format.
     async fn next_pairing() -> Option<PairingUpdate>;
@@ -1056,7 +1058,7 @@ pub trait Agent {
     ) -> Result<(), ActionRingCommandError>;
     /// Close a ring without executing an action.
     async fn action_ring_cancel(session_id: u64);
-    /// Identity of this agent *run* — the Actions Ring overlay latches it and
+    /// Identity of this agent *run* - the Actions Ring overlay latches it and
     /// exits when it changes, so a helper orphaned by an agent restart yields
     /// the `overlay.lock` role instead of wedging its replacement out of it
     /// (#621, #644).
@@ -1064,14 +1066,14 @@ pub trait Agent {
     /// **Frozen.** Both halves of [`Identity`] are plain `u64`s and this
     /// method's position never changes, so any past or future build can read
     /// it. New facts about the agent go on a new method or in [`AgentStatus`],
-    /// never in here — an identity a helper cannot decode is an identity that
+    /// never in here - an identity a helper cannot decode is an identity that
     /// cannot tell it to leave.
     async fn identity() -> Identity;
     /// Block until the agent's observable state differs from `since`, then
     /// return it whole.
     ///
-    /// This is the state channel the GUI runs on. The *timing* is edge-driven —
-    /// the agent answers the moment one of its watchers changes something — but
+    /// This is the state channel the GUI runs on. The *timing* is edge-driven -
+    /// the agent answers the moment one of its watchers changes something - but
     /// the *content* is always the complete current state, never a delta, so a
     /// client converges from any starting point (a fresh window, a reconnect, an
     /// agent restart) by asking once with the last generation it saw, or `0`.
@@ -1079,17 +1081,17 @@ pub trait Agent {
     /// gap detection: nothing has to be remembered on either side.
     ///
     /// With nothing to report the agent answers after [`OBSERVE_HOLD`] with the
-    /// unchanged state, which doubles as a liveness heartbeat — an agent that is
+    /// unchanged state, which doubles as a liveness heartbeat - an agent that is
     /// hung rather than gone stops answering, while a dead one drops the socket.
     async fn observe(since: Generation) -> Observation;
     /// Block until the ring the overlay should be showing differs from `since`,
-    /// then return it. Same contract as [`Agent::observe`] — whole state, hold
-    /// window, `0` for "seen nothing" — over the ring's own cell.
+    /// then return it. Same contract as [`Agent::observe`] - whole state, hold
+    /// window, `0` for "seen nothing" - over the ring's own cell.
     async fn observe_action_ring(since: Generation) -> RingObservation;
     /// Declare what kind of client this connection is. Informational for an
     /// armed agent, load-bearing for a dormant one: the macOS dormancy gate
-    /// arms only on [`ClientKind::Gui`]. The takeover probe never declares —
-    /// it speaks only [`Agent::protocol_version`] — and so never arms.
+    /// arms only on [`ClientKind::Gui`]. The takeover probe never declares -
+    /// it speaks only [`Agent::protocol_version`] - and so never arms.
     async fn declare_client(kind: ClientKind);
     /// Read the current HiResWheel reporting mode from `route`.
     async fn read_wheel(route: DeviceRoute) -> Result<ScrollWheelMode, WriteError>;
@@ -1114,7 +1116,7 @@ pub trait Agent {
     /// Write the report rate of the mouse on `route` now and answer with what
     /// it reads back. A rate the mouse does not list is refused with
     /// [`WriteError::ReportRateUnsupported`] before anything is written; one
-    /// it acknowledges but does not keep — an onboard profile owns the rate —
+    /// it acknowledges but does not keep - an onboard profile owns the rate -
     /// with [`WriteError::ReportRateNotApplied`].
     async fn set_report_rate(
         route: DeviceRoute,
@@ -1263,4 +1265,7 @@ pub trait Agent {
     /// held trigger cancels instead of choosing the slot last reported by
     /// [`Agent::action_ring_hover`].
     async fn action_ring_unhover(session_id: u64) -> Result<(), ActionRingCommandError>;
+    /// Trigger a live preview of the floating status popup using the current
+    /// UI locale and display duration.
+    async fn preview_hud_overlay(language: Option<String>, duration_ms: u16);
 }

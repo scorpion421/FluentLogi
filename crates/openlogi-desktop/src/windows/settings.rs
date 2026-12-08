@@ -25,7 +25,6 @@ pub(super) use gpui_kit::component::{
     h_flex,
     input::{InputEvent, InputState},
     select::{SelectEvent, SelectItem, SelectState},
-    setting::{SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, Settings},
     slider::{Slider, SliderState},
     tag::Tag,
     theme::ThemeConfig,
@@ -34,7 +33,8 @@ pub(super) use gpui_kit::component::{
 pub(super) use gpui_updater::{UpdateStatus, Updater};
 pub(super) use openlogi_core::brand::{HELP_URL, RELEASES_URL, REPO_URL};
 pub(super) use openlogi_core::config::{
-    Appearance, AssetSourcePreference, ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity,
+    Appearance, AssetSourcePreference, HudOverlaySettings, ThumbwheelSensitivity, UiScale,
+    VerticalScrollSensitivity,
 };
 
 use crate::features::pointer::momentum::{MomentumPanel, MomentumScope};
@@ -59,6 +59,8 @@ mod assets;
 #[cfg(target_os = "macos")]
 mod diagnostics;
 mod general;
+mod hud_popups;
+mod kit;
 mod language;
 // Windows needs no privacy grants - the WH_MOUSE_LL hook and raw HID access
 // work without one - so there the page would render empty; register it only
@@ -67,6 +69,8 @@ mod language;
 mod permissions;
 mod receivers;
 mod updates;
+
+pub(super) use kit::{SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, Settings};
 
 /// Which sidebar page Settings opens to. Maps to the page order in
 /// [`SettingsView::render`]; menu items and the `NavigationView` rail link here.
@@ -185,6 +189,11 @@ pub struct SettingsView {
     asset_source_select: Entity<SelectState<Vec<assets::AssetSourceOption>>>,
     thumbwheel_sensitivity: CommitSlider<ThumbwheelSensitivity>,
     vertical_scroll_sensitivity: CommitSlider<VerticalScrollSensitivity>,
+    /// Floating status popup opacity (`30..=100%`), edge distance (`16..=120 px`),
+    /// and indicator duration in tenths of a second (`8..=50` -> `0.8..=5.0 s`).
+    hud_opacity: CommitSlider<u8>,
+    hud_margin: CommitSlider<u16>,
+    hud_duration_tenths: CommitSlider<u8>,
     /// The General page's momentum-scrolling card: the app-wide default.
     momentum_panel: Entity<MomentumPanel>,
     /// The General page's selective per-application smooth-scrolling editor.
@@ -312,6 +321,9 @@ impl SettingsView {
 
         let thumbwheel_sensitivity = Self::thumbwheel_sensitivity_slider(cx);
         let vertical_scroll_sensitivity = Self::vertical_scroll_sensitivity_slider(cx);
+        let hud_opacity = Self::hud_opacity_slider(cx);
+        let hud_margin = Self::hud_margin_slider(cx);
+        let hud_duration_tenths = Self::hud_duration_slider(cx);
         let momentum_panel = cx.new(|cx| MomentumPanel::new(MomentumScope::General, cx));
         let smooth_policy_panel =
             cx.new(|cx| SmoothPolicyEditor::new(SmoothPolicyScope::General, icons, window, cx));
@@ -360,6 +372,9 @@ impl SettingsView {
             asset_source_select,
             thumbwheel_sensitivity,
             vertical_scroll_sensitivity,
+            hud_opacity,
+            hud_margin,
+            hud_duration_tenths,
             momentum_panel,
             smooth_policy_panel,
             updater,
@@ -538,6 +553,93 @@ impl SettingsView {
         AppState::apply(cx, |state| state.commit_language(language));
     }
 
+    /// Reload external `locales/*.toml` files from disk, refresh the language
+    /// dropdown so newly dropped custom locale files appear immediately, and
+    /// repaint all open desktop windows.
+    pub(super) fn reload_language_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        openlogi_core::locale::reload_external_catalogs();
+        let current = AppState::try_read(cx).and_then(|s| s.app_settings().language.clone());
+        let options = language::language_options();
+        let selected = language::selected_language_index(current.as_deref(), &options);
+        self.language_select.update(cx, |select, cx| {
+            select.set_items(options, window, cx);
+            select.set_selected_index(Some(selected), window, cx);
+        });
+        self.asset_cache_desc = assets::cache_size_description();
+        cx.notify();
+        cx.defer(|cx| {
+            crate::app::menu::rebuild(cx);
+            crate::windows::retitle_open(cx);
+            cx.refresh_windows();
+        });
+    }
+
+    fn hud_opacity_slider(cx: &mut Context<Self>) -> CommitSlider<u8> {
+        let current = AppState::try_read(cx).map_or(
+            HudOverlaySettings::DEFAULT_OPACITY_PERCENT,
+            |state| state.app_settings().hud_overlay.resolved().opacity_percent,
+        );
+        CommitSlider::new(
+            SliderRange::new(
+                HudOverlaySettings::MIN_OPACITY_PERCENT,
+                HudOverlaySettings::MAX_OPACITY_PERCENT,
+            ),
+            current,
+            cx,
+            |_, opacity_percent, cx| {
+                let mut hud = AppState::try_read(cx)
+                    .map_or_else(HudOverlaySettings::default, |s| {
+                        s.app_settings().hud_overlay.resolved()
+                    });
+                hud.opacity_percent = opacity_percent;
+                AppState::apply(cx, |state| state.commit_hud_overlay(hud));
+            },
+        )
+    }
+
+    fn hud_margin_slider(cx: &mut Context<Self>) -> CommitSlider<u16> {
+        let current = AppState::try_read(cx).map_or(HudOverlaySettings::DEFAULT_MARGIN_PX, |state| {
+            state.app_settings().hud_overlay.resolved().margin_px
+        });
+        CommitSlider::new(
+            SliderRange::new(
+                HudOverlaySettings::MIN_MARGIN_PX,
+                HudOverlaySettings::MAX_MARGIN_PX,
+            ),
+            current,
+            cx,
+            |_, margin_px, cx| {
+                let mut hud = AppState::try_read(cx)
+                    .map_or_else(HudOverlaySettings::default, |s| {
+                        s.app_settings().hud_overlay.resolved()
+                    });
+                hud.margin_px = margin_px;
+                AppState::apply(cx, |state| state.commit_hud_overlay(hud));
+            },
+        )
+    }
+
+    fn hud_duration_slider(cx: &mut Context<Self>) -> CommitSlider<u8> {
+        let current_ms =
+            AppState::try_read(cx).map_or(HudOverlaySettings::DEFAULT_DURATION_MS, |state| {
+                state.app_settings().hud_overlay.resolved().duration_ms
+            });
+        let current_tenths = u8::try_from((current_ms / 100).clamp(8, 50)).unwrap_or(15);
+        CommitSlider::new(
+            SliderRange::new(8u8, 50u8),
+            current_tenths,
+            cx,
+            |_, tenths, cx| {
+                let mut hud = AppState::try_read(cx)
+                    .map_or_else(HudOverlaySettings::default, |s| {
+                        s.app_settings().hud_overlay.resolved()
+                    });
+                hud.duration_ms = u16::from(tenths) * 100;
+                AppState::apply(cx, |state| state.commit_hud_overlay(hud));
+            },
+        )
+    }
+
     fn on_asset_source_select(
         &mut self,
         _: &Entity<SelectState<Vec<assets::AssetSourceOption>>>,
@@ -637,13 +739,18 @@ impl Render for SettingsView {
         // these independently owned sliders so neither can keep presenting the
         // rejected value after that rollback.
         if let Some(settings) = AppState::try_read(cx).map(AppState::app_settings) {
-            let (vertical_scroll, thumbwheel) = (
+            let (vertical_scroll, thumbwheel, hud) = (
                 settings.vertical_scroll_sensitivity,
                 settings.thumbwheel_sensitivity,
+                settings.hud_overlay.resolved(),
             );
+            let duration_tenths = u8::try_from((hud.duration_ms / 100).clamp(8, 50)).unwrap_or(15);
             self.vertical_scroll_sensitivity
                 .sync(vertical_scroll, window, cx);
             self.thumbwheel_sensitivity.sync(thumbwheel, window, cx);
+            self.hud_opacity.sync(hud.opacity_percent, window, cx);
+            self.hud_margin.sync(hud.margin_px, window, cx);
+            self.hud_duration_tenths.sync(duration_tenths, window, cx);
         }
         let pal = theme::palette(cx);
         let view = cx.entity();
@@ -670,6 +777,11 @@ impl Render for SettingsView {
                 general::SensitivitySliders {
                     vertical_scroll: self.vertical_scroll_sensitivity.slider().clone(),
                     thumbwheel: self.thumbwheel_sensitivity.slider().clone(),
+                },
+                hud_popups::HudPopupSliders {
+                    opacity: self.hud_opacity.slider().clone(),
+                    margin: self.hud_margin.slider().clone(),
+                    duration_tenths: self.hud_duration_tenths.slider().clone(),
                 },
                 self.smooth_policy_panel.clone(),
                 self.momentum_panel.clone(),
@@ -854,7 +966,6 @@ mod tests {
     #[gpui::test]
     fn receivers_page_unpair_controls_fit_at_125_percent(cx: &mut TestAppContext) {
         use gpui::{AppContext as _, Bounds, Modifiers, point, px, size};
-        use gpui_kit::component::setting::Settings;
         use openlogi_core::config::UiScale;
 
         struct ReceiversHarness;
@@ -923,5 +1034,59 @@ mod tests {
             ipc.try_recv().is_ok(),
             "the page wires the button to the agent"
         );
+    }
+
+    #[gpui::test]
+    fn language_switch_keeps_settings_visible_and_localizes_search_box(cx: &mut TestAppContext) {
+        use gpui::{AppContext as _, px, size};
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::theme::register_builtin_themes(cx);
+            let (commands, _) = tokio::sync::mpsc::unbounded_channel();
+            let state = cx.new(|_| {
+                AppState::new(Sources::in_memory(
+                    Config::ephemeral(),
+                    &AssetResolver::new(),
+                    commands,
+                ))
+            });
+            AppState::set_global(state, cx);
+        });
+
+        let handle = cx.open_window(size(px(920.), px(640.)), |window, cx| {
+            let settings = cx.new(|cx| SettingsView::new(SettingsPage::General, window, cx));
+            gpui_kit::component::Root::new(settings, window, cx)
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert!(
+            visual.debug_bounds("settings-search-box").is_some(),
+            "Settings search box must render"
+        );
+        assert!(
+            visual.debug_bounds("settings-page-0").is_some(),
+            "General settings page must render before language switch"
+        );
+
+        cx.update(|cx| {
+            AppState::apply(cx, |state| state.commit_language(Some("de".into())));
+        });
+        cx.run_until_parked();
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert_eq!(tr!("common.search_placeholder"), "Suchen…");
+        assert!(
+            visual.debug_bounds("settings-search-box").is_some(),
+            "Settings search box must stay visible after switching to German"
+        );
+        assert!(
+            visual.debug_bounds("settings-page-0").is_some(),
+            "Settings content must not go blank after switching languages"
+        );
+        rust_i18n::set_locale("en");
     }
 }

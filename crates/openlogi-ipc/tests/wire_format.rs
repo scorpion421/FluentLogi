@@ -1,9 +1,9 @@
 //! Golden-bytes guard for the agent↔GUI wire format.
 //!
 //! The IPC transport serializes with tokio-serde's `Bincode::default()`, which
-//! is bincode 1.3 `DefaultOptions` — varint integers, little-endian, reject
+//! is bincode 1.3 `DefaultOptions` - varint integers, little-endian, reject
 //! trailing. (The free functions `bincode::serialize`/`deserialize` use
-//! *fixint* encoding and would NOT match the wire — always go through
+//! *fixint* encoding and would NOT match the wire - always go through
 //! [`bincode::Options`] here.)
 //!
 //! bincode carries no field names or schema: struct field order, field types,
@@ -87,7 +87,7 @@ where
     let hex = wire_bytes(value);
     assert_eq!(
         hex, golden,
-        "wire encoding changed — if intentional, regenerate this golden and keep PROTOCOL_VERSION \
+        "wire encoding changed - if intentional, regenerate this golden and keep PROTOCOL_VERSION \
          above the latest release's (crates/openlogi-ipc/AGENTS.md)"
     );
     let bytes = (0..hex.len())
@@ -100,7 +100,7 @@ where
     let re_hex = wire_bytes(&decoded);
     assert_eq!(
         hex, re_hex,
-        "wire round-trip failed — re-encoded bytes differ"
+        "wire round-trip failed - re-encoded bytes differ"
     );
 }
 
@@ -119,7 +119,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 46);
+    assert_eq!(PROTOCOL_VERSION, 47);
 }
 
 #[test]
@@ -133,8 +133,8 @@ fn config_reload_result() {
 }
 
 /// tarpc encodes the request enum's variant index, so trait *method order* is
-/// wire format. `protocol_version` must stay variant 0 forever — it is the
-/// cross-version handshake (and the takeover probe) — and new methods append.
+/// wire format. `protocol_version` must stay variant 0 forever - it is the
+/// cross-version handshake (and the takeover probe) - and new methods append.
 #[test]
 fn request_variant_order() {
     assert_wire(&AgentRequest::ProtocolVersion {}, "00");
@@ -1088,7 +1088,7 @@ fn device_settings_payloads() {
     });
     assert_wire(&dpi, "00fb400603fb2003fb4006fb800c");
 
-    // The GUI matches on this variant to stop re-probing — its index is
+    // The GUI matches on this variant to stop re-probing - its index is
     // load-bearing beyond mere decodability.
     let unsupported: Result<DpiInfo, WriteError> = Err(WriteError::FeatureUnsupported {
         feature_hex: 0x2201,
@@ -1131,7 +1131,7 @@ fn device_settings_payloads() {
     assert_wire(&WriteError::AgentUnavailable, "0a");
 
     // serde encodes SmartShiftMode's variant *index* (Free=0, Ratchet=1), not
-    // the `#[repr(u8)]` firmware discriminants (1/2) — pinned here because it
+    // the `#[repr(u8)]` firmware discriminants (1/2) - pinned here because it
     // is exactly the kind of thing a refactor would "fix".
     let smartshift: Result<SmartShiftStatus, WriteError> = Ok(representative_smartshift_status());
     assert_wire(&smartshift, "0001103c");
@@ -1187,7 +1187,7 @@ fn semantic_read_payloads() {
             | BacklightControls::DURATION,
     });
     // v36 appends `power_save` and `controls`; the timer's `duration` and
-    // `duration` ride v41 as the controls bit set (30 seconds) — the
+    // `duration` ride v41 as the controls bit set (30 seconds) - the
     // validated timer now serializes as an `Option` tag plus its seconds.
     assert_wire(&backlight, "000101020408010b011e");
 

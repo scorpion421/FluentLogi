@@ -259,3 +259,58 @@ fn an_unknown_update_channel_is_rejected() {
     .expect_err("an unknown channel must not load as another one");
     assert!(error.to_string().contains("nightly"), "{error}");
 }
+
+#[test]
+fn always_run_as_admin_defaults_off_and_roundtrips() {
+    assert!(!Config::default().app_settings.always_run_as_admin);
+    let default_body = toml::to_string_pretty(&Config::default()).expect("serialize default");
+    assert!(
+        !default_body.contains("always_run_as_admin"),
+        "{default_body}"
+    );
+
+    let mut cfg = Config::default();
+    cfg.app_settings.always_run_as_admin = true;
+    assert!(write_and_read(&cfg).app_settings.always_run_as_admin);
+}
+
+#[test]
+fn hud_overlay_defaults_clamp_and_roundtrip() {
+    use crate::config::{HudDisplayTarget, HudOverlaySettings, HudPosition};
+
+    let defaults = HudOverlaySettings::default();
+    assert_eq!(defaults.position, HudPosition::BottomCenter);
+    assert_eq!(defaults.display, HudDisplayTarget::ActiveCursor);
+    assert_eq!(defaults.opacity_percent, 95);
+    assert_eq!(defaults.margin_px, 48);
+    assert_eq!(defaults.duration_ms, 1500);
+    assert!(defaults.is_default());
+
+    let clamped = HudOverlaySettings {
+        position: HudPosition::TopRight,
+        display: HudDisplayTarget::Primary,
+        opacity_percent: 5,
+        margin_px: 500,
+        duration_ms: 100,
+    }
+    .resolved();
+    assert_eq!(clamped.opacity_percent, HudOverlaySettings::MIN_OPACITY_PERCENT);
+    assert_eq!(clamped.margin_px, HudOverlaySettings::MAX_MARGIN_PX);
+    assert_eq!(clamped.duration_ms, HudOverlaySettings::MIN_DURATION_MS);
+
+    let default_body = toml::to_string_pretty(&Config::default()).expect("serialize default");
+    assert!(!default_body.contains("hud_overlay"), "{default_body}");
+
+    let mut cfg = Config::default();
+    cfg.app_settings.hud_overlay = HudOverlaySettings {
+        position: HudPosition::TopLeft,
+        display: HudDisplayTarget::Primary,
+        opacity_percent: 75,
+        margin_px: 32,
+        duration_ms: 2500,
+    };
+    assert_eq!(
+        write_and_read(&cfg).app_settings.hud_overlay,
+        cfg.app_settings.hud_overlay
+    );
+}

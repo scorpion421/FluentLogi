@@ -10,6 +10,7 @@ fn drawn_card(cx: &mut TestAppContext, name: &str) -> [Bounds<Pixels>; 3] {
     let view = NoticeView {
         cards: vec![low_battery(1, Some(name), Some(15))],
         shelf: Rc::new(RefCell::new(NoticeShelf::default())),
+        hud: HudOverlaySettings::default(),
     };
     let window = cx.open_window(stack_size(1), |_, _| view);
     let mut visual = VisualTestContext::from_window(window.into(), cx);

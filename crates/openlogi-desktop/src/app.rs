@@ -456,7 +456,8 @@ impl AppView {
             | StateEvent::InventoryChanged
             | StateEvent::DeviceSelected(_)
             | StateEvent::DeviceConfigChanged(_)
-            | StateEvent::FlowChanged => true,
+            | StateEvent::FlowChanged
+            | StateEvent::LanguageChanged => true,
             StateEvent::ForegroundChanged => on_device,
             StateEvent::BindingsChanged(key) => {
                 footer_tracks_bindings()
@@ -495,8 +496,7 @@ impl AppView {
             | StateEvent::DeviceRemovalFailed { .. }
             | StateEvent::StalePairingRemovalFailed { .. }
             | StateEvent::CameraPermissionChanged
-            | StateEvent::DiagnosticsChanged
-            | StateEvent::LanguageChanged => false,
+            | StateEvent::DiagnosticsChanged => false,
             // App-wide settings render in their own window. The root only
             // cares when a persistence/reload failure opens or closes its
             // fail-closed configuration-error screen.

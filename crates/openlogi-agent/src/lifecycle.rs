@@ -555,7 +555,9 @@ impl Running {
                 levels,
                 visible,
             } => {
-                self.backlight_overlay.show(current_level, levels, visible);
+                let duration = self.orchestrator.lock().await.hud_indicator_duration();
+                self.backlight_overlay
+                    .show_for(current_level, levels, visible, duration);
             }
             InventoryEvent::LockKeyChanged(change) => {
                 self.orchestrator.lock().await.announce_lock_key(change);

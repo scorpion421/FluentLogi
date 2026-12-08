@@ -18,6 +18,7 @@ rust_i18n::i18n!("../openlogi-ui/locales", fallback = "en");
 
 mod backlight;
 mod fluent;
+mod hud_config;
 mod ipc;
 mod lock_key;
 mod notice;

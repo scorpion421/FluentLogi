@@ -16,7 +16,7 @@ use super::{
 use crate::platform::app_icon::AppIconExt as _;
 use crate::ui::choice_card::ChoiceCard;
 use crate::ui::components::control_input;
-use crate::ui::theme::{SelectableStyle as _, Typography as _};
+use crate::ui::theme::{PressableStyle as _, SelectableStyle as _, Typography as _};
 
 /// The Appearance page: light/dark mode, the theme grid, corner radius, and the
 /// interface language. Every theme here re-skins the whole app - the bespoke
@@ -30,6 +30,7 @@ pub(super) fn appearance_page(
     // Titled groups so the sidebar shows them as sub-items (gpui-component
     // renders a page's groups as nested sidebar entries once there's more than
     // one and each is titled). Item titles stay distinct from their group title.
+    let theme_view = view.clone();
     let mut theme_group = SettingGroup::new()
         .title(tr!("appearance.theme"))
         .item(
@@ -44,7 +45,7 @@ pub(super) fn appearance_page(
             SettingItem::new(
                 tr!("appearance.color_theme"),
                 SettingField::render(move |_, _, cx| {
-                    theme_picker(&view, &theme_search, filter, cx)
+                    theme_picker(&theme_view, &theme_search, filter, cx)
                 }),
             )
             .layout(Axis::Vertical),
@@ -81,6 +82,7 @@ pub(super) fn appearance_page(
             .description(tr!("appearance.scale_text_and_interface_spacing")),
         );
 
+    let reload_view = view;
     let language_group = SettingGroup::new()
         .title(tr!("appearance.language"))
         .item(
@@ -93,7 +95,7 @@ pub(super) fn appearance_page(
         .item(
             SettingItem::new(
                 tr!("appearance.language_files"),
-                SettingField::render(|_, _, cx| language_files_actions(cx)),
+                SettingField::render(move |_, _, cx| language_files_actions(&reload_view, cx)),
             )
             .description(tr!("appearance.language_files_description")),
         );
@@ -107,8 +109,9 @@ pub(super) fn appearance_page(
 
 /// Quick actions to open the user-editable `locales/` folder and reload edited
 /// `.toml` translation catalogs live.
-fn language_files_actions(cx: &App) -> gpui::Div {
+fn language_files_actions(view: &Entity<SettingsView>, cx: &App) -> gpui::Div {
     let pal = theme::palette(cx);
+    let reload_view = view.clone();
     h_flex()
         .items_center()
         .gap_2()
@@ -125,15 +128,25 @@ fn language_files_actions(cx: &App) -> gpui::Div {
                 }
             },
         ))
-        .child(action_button(
-            "reload-locales",
-            tr!("appearance.reload_translations"),
-            pal,
-            |cx| {
-                openlogi_core::locale::reload_external_catalogs();
-                cx.refresh_windows();
-            },
-        ))
+        .child(
+            gpui_kit::base::Button::new("reload-locales")
+                .debug_selector(|| "reload-locales".into())
+                .accessibility_label(tr!("appearance.reload_translations"))
+                .px_2()
+                .py_1()
+                .rounded(pal.control_radius)
+                .border_1()
+                .border_color(pal.border)
+                .text_caption()
+                .cursor_pointer()
+                .bg(pal.control)
+                .pressable_fill(false, pal)
+                .focus_visible(move |s| s.focus_ring(pal))
+                .child(tr!("appearance.reload_translations"))
+                .on_click(move |_, window, cx| {
+                    reload_view.update(cx, |this, cx| this.reload_language_files(window, cx));
+                }),
+        )
 }
 
 /// The stored light/dark preference (defaults to following the OS).

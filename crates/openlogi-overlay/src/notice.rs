@@ -18,6 +18,7 @@ use gpui::{
     WindowBackgroundAppearance, WindowHandle, WindowKind, WindowOptions, div,
     prelude::FluentBuilder as _, px, size, svg,
 };
+use openlogi_core::config::HudOverlaySettings;
 use openlogi_ipc::{Notice, NoticeKind};
 use openlogi_ui::action_icons::LOW_BATTERY_ICON;
 use tracing::warn;
@@ -34,21 +35,13 @@ pub(crate) const CARD_GAP: f32 = 8.0;
 /// Clear space around the stack, so the cards' shadow is not cut off at the
 /// window edge.
 pub(crate) const STACK_INSET: f32 = 12.0;
-/// How far the stack sits above the bottom of the display's usable area.
+/// How far the stack sits above the bottom of the display's usable area by default.
+#[cfg(any(not(target_os = "windows"), test))]
 pub(crate) const BOTTOM_MARGIN: f32 = 48.0;
 /// Window identity for notices, distinct from the ring's so a compositor or a
 /// window rule can tell them apart.
 pub(crate) const NOTICE_APP_ID: &str = "openlogi-notice";
 
-/// Card colours. Like the ring, a notice floats over whatever is on screen, so
-/// it commits to the Fluent 2 dark charcoal surface instead of following the OS
-/// appearance.
-const CARD: Hsla = fluent::SURFACE_DARK;
-/// A hairline at the card's edge: over a dark desktop the shadow alone does
-/// not separate the card from what it floats on.
-const EDGE: Hsla = fluent::BORDER_DARK;
-const TITLE: Hsla = fluent::TEXT_PRIMARY_DARK;
-const DETAIL: Hsla = fluent::TEXT_SECONDARY_DARK;
 /// The battery glyph: amber, the colour of a warning that needs no action yet.
 const WARNING: Hsla = Hsla {
     h: 38.0 / 360.0,
@@ -202,6 +195,7 @@ pub(crate) fn open_window(
     attempts: Vec<WindowOptions>,
     shelf: &Rc<RefCell<NoticeShelf>>,
     cards: &[Notice],
+    hud: HudOverlaySettings,
 ) -> Option<WindowHandle<NoticeView>> {
     let title = window_title();
     let alternatives = attempts.into_iter().map(|options| vec![options]);
@@ -209,6 +203,7 @@ pub(crate) fn open_window(
         let view = NoticeView {
             cards: cards.to_vec(),
             shelf: Rc::clone(shelf),
+            hud,
         };
         cx.open_window(options, |window, cx| {
             window.set_window_title(&title);
@@ -223,6 +218,7 @@ pub(crate) fn present(cx: &mut App, shelf: &Rc<RefCell<NoticeShelf>>, cards: &[N
     if cards.is_empty() {
         return;
     }
+    let hud = crate::hud_config::current();
     #[cfg_attr(
         windows,
         expect(
@@ -230,14 +226,15 @@ pub(crate) fn present(cx: &mut App, shelf: &Rc<RefCell<NoticeShelf>>, cards: &[N
             reason = "only the macOS and Linux placements drain their openings"
         )
     )]
-    let mut placement = match NoticePlacement::capture(cx, stack_size(cards.len())) {
-        Ok(placement) => placement,
-        Err(error) => {
-            warn!(%error, "could not locate the notice display");
-            return;
-        }
-    };
-    let Some(handle) = open_window(cx, placement.openings(), shelf, cards) else {
+    let mut placement =
+        match NoticePlacement::capture_hud(cx, stack_size(cards.len()), None, hud, STACK_INSET) {
+            Ok(placement) => placement,
+            Err(error) => {
+                warn!(%error, "could not locate the notice display");
+                return;
+            }
+        };
+    let Some(handle) = open_window(cx, placement.openings(), shelf, cards, hud) else {
         return;
     };
     let placed = handle
@@ -266,6 +263,7 @@ fn close_notice_windows(cx: &mut gpui::App) {
 pub(crate) struct NoticeView {
     cards: Vec<Notice>,
     shelf: Rc<RefCell<NoticeShelf>>,
+    hud: HudOverlaySettings,
 }
 
 impl NoticeView {
@@ -277,6 +275,15 @@ impl NoticeView {
         } = notice_text(&notice.kind);
         let id = notice.id;
         let notice_shelf = Rc::clone(&self.shelf);
+        let opacity = self.hud.opacity_percent;
+        let card_bg = fluent::surface_dark(opacity);
+        let edge = fluent::border_dark(opacity);
+        let title_color = fluent::text_primary_dark(opacity);
+        let detail_color = fluent::text_secondary_dark(opacity);
+        let warning_color = Hsla {
+            a: fluent::content_alpha(opacity),
+            ..WARNING
+        };
         fluent::apply_overlay_font(div())
             .id(("notice", id))
             .debug_selector(move || format!("notice-{id}"))
@@ -288,9 +295,9 @@ impl NoticeView {
             .gap(px(12.0))
             .px(px(16.0))
             .rounded(px(fluent::OVERLAY_RADIUS))
-            .bg(CARD)
+            .bg(card_bg)
             .border_1()
-            .border_color(EDGE)
+            .border_color(edge)
             .shadow_lg()
             .cursor_pointer()
             .child(
@@ -298,7 +305,7 @@ impl NoticeView {
                     .path(LOW_BATTERY_ICON)
                     .size(px(24.0))
                     .flex_none()
-                    .text_color(WARNING),
+                    .text_color(warning_color),
             )
             .child(
                 div()
@@ -310,7 +317,7 @@ impl NoticeView {
                         div()
                             .text_sm()
                             .font_weight(fluent::TITLE_WEIGHT)
-                            .text_color(TITLE)
+                            .text_color(title_color)
                             .child(title),
                     )
                     .child(
@@ -320,7 +327,7 @@ impl NoticeView {
                             .gap(px(6.0))
                             .text_xs()
                             .font_weight(fluent::BODY_WEIGHT)
-                            .text_color(DETAIL)
+                            .text_color(detail_color)
                             // The name gives way; the charge never does.
                             .child(
                                 div()

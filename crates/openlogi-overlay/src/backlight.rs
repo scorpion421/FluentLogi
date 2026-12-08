@@ -1,30 +1,45 @@
 //! Compact transient keyboard-backlight indicator.
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, IntoElement, ParentElement, Render, Size, Styled,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, px,
+    App, AppContext as _, Context, Hsla, IntoElement, ParentElement, Render, Size, Styled, Window,
+    div, px,
 };
+#[cfg(any(not(target_os = "windows"), test))]
+use gpui::{Bounds, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions};
+use openlogi_core::config::HudOverlaySettings;
 use openlogi_core::hid::backlight::max_backlight_level;
 use openlogi_ipc::BacklightObservation;
 use openlogi_ui::color;
 use tracing::debug;
 
 use crate::fluent;
+#[cfg(all(target_os = "windows", not(test)))]
+use crate::platform::NoticePlacement;
+#[cfg(any(not(target_os = "windows"), test))]
 use crate::platform::{self, IndicatorBackend};
+
+const WIDTH: f32 = 280.0;
+const HEIGHT: f32 = 88.0;
 
 pub(crate) struct BacklightView {
     pub(crate) observation: BacklightObservation,
+    hud: HudOverlaySettings,
 }
 
 impl BacklightView {
-    pub(crate) fn new(observation: BacklightObservation) -> Self {
-        Self { observation }
+    pub(crate) fn new(observation: BacklightObservation, hud: HudOverlaySettings) -> Self {
+        Self { observation, hud }
     }
 }
 
 impl Render for BacklightView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let max_level = max_backlight_level(self.observation.levels);
+        let opacity = self.hud.opacity_percent;
+        let accent = Hsla {
+            a: fluent::content_alpha(opacity),
+            ..color::accent()
+        };
         // The settings app's own "Backlight" label, already translated in
         // every catalog; the level and its maximum are plain numbers.
         let level = format!(
@@ -39,13 +54,13 @@ impl Render for BacklightView {
             .items_center()
             .justify_center()
             .gap_2()
-            .w(px(280.0))
-            .h(px(88.0))
+            .w(px(WIDTH))
+            .h(px(HEIGHT))
             .rounded(px(fluent::OVERLAY_RADIUS))
-            .bg(fluent::SURFACE_DARK)
+            .bg(fluent::surface_dark(opacity))
             .border_1()
-            .border_color(fluent::BORDER_DARK)
-            .text_color(fluent::TEXT_PRIMARY_DARK)
+            .border_color(fluent::border_dark(opacity))
+            .text_color(fluent::text_primary_dark(opacity))
             .child(
                 div()
                     .text_sm()
@@ -57,7 +72,7 @@ impl Render for BacklightView {
                     .w(px(220.0))
                     .h(px(fluent::PROGRESS_TRACK_HEIGHT))
                     .rounded(px(fluent::PROGRESS_TRACK_RADIUS))
-                    .bg(fluent::PROGRESS_TRACK_DARK)
+                    .bg(fluent::progress_track_dark(opacity))
                     .child(
                         div()
                             .h_full()
@@ -69,7 +84,7 @@ impl Render for BacklightView {
                             .rounded(px(fluent::PROGRESS_TRACK_RADIUS))
                             // The brand accent, as the settings app and the
                             // lock-key glyph paint it.
-                            .bg(color::accent()),
+                            .bg(accent),
                     ),
             )
     }
@@ -83,8 +98,9 @@ fn relative_level(level: u8, max_level: u8) -> f32 {
     }
 }
 
+#[cfg(any(not(target_os = "windows"), test))]
 pub(crate) fn window_options(cx: &mut App) -> WindowOptions {
-    let bounds = Bounds::centered(None, Size::new(px(280.0), px(88.0)), cx);
+    let bounds = Bounds::centered(None, Size::new(px(WIDTH), px(HEIGHT)), cx);
     WindowOptions {
         titlebar: None,
         focus: false,
@@ -107,6 +123,7 @@ pub(crate) fn window_title() -> String {
 
 /// Open the backlight indicator with the captured backend's preferred surface,
 /// falling back to its ordinary window if the preferred surface cannot open.
+#[cfg(any(not(target_os = "windows"), test))]
 pub(crate) fn open_window<H>(
     options: WindowOptions,
     backend: IndicatorBackend,
@@ -123,14 +140,37 @@ pub(crate) fn open_window<H>(
 /// Show `observation`, update the open indicator in place, or close it when
 /// `observation.visible` is `false`.
 pub(crate) fn present(cx: &mut App, observation: &BacklightObservation) {
+    let hud = crate::hud_config::current();
     let title = window_title();
     for handle in cx.windows() {
         if let Some(view) = handle.downcast::<BacklightView>() {
+            let mut hud_changed = false;
             let _ = view.update(cx, |view, window, cx| {
                 window.set_window_title(&title);
                 view.observation = observation.clone();
+                if view.hud != hud {
+                    view.hud = hud;
+                    hud_changed = true;
+                }
                 cx.notify();
             });
+            #[cfg(all(target_os = "windows", not(test)))]
+            if hud_changed
+                && observation.visible
+                && let Ok(placement) = NoticePlacement::capture_hud(
+                    cx,
+                    Size::new(px(WIDTH), px(HEIGHT)),
+                    Some("openlogi-backlight-osd"),
+                    hud,
+                    0.0,
+                )
+            {
+                let _ = view.update(cx, |_, window, cx| {
+                    let _ = placement.show(window).map(|()| window.bounds_changed(cx));
+                });
+            }
+            #[cfg(not(all(target_os = "windows", not(test))))]
+            let _ = hud_changed;
         }
     }
     if !observation.visible {
@@ -146,15 +186,62 @@ pub(crate) fn present(cx: &mut App, observation: &BacklightObservation) {
         .iter()
         .all(|handle| handle.downcast::<BacklightView>().is_none())
     {
-        let options = window_options(cx);
-        let opened = open_window(options, IndicatorBackend::current(), |options| {
-            cx.open_window(options, |window, cx| {
-                window.set_window_title(&title);
-                cx.new(|_| BacklightView::new(observation.clone()))
-            })
-        });
-        debug!(success = opened.is_some(), "backlight window opened");
+        open_backlight_indicator(cx, &title, observation, hud);
     }
+}
+
+#[cfg(all(target_os = "windows", not(test)))]
+fn open_backlight_indicator(
+    cx: &mut App,
+    title: &str,
+    observation: &BacklightObservation,
+    hud: HudOverlaySettings,
+) {
+    let Ok(placement) = NoticePlacement::capture_hud(
+        cx,
+        Size::new(px(WIDTH), px(HEIGHT)),
+        Some("openlogi-backlight-osd"),
+        hud,
+        0.0,
+    ) else {
+        return;
+    };
+    let Some(options) = placement.openings().into_iter().next() else {
+        return;
+    };
+    let Ok(handle) = cx.open_window(options, |window, cx| {
+        window.set_window_title(title);
+        cx.new(|_| BacklightView::new(observation.clone(), hud))
+    }) else {
+        debug!(success = false, "backlight window opened");
+        return;
+    };
+    let placed = handle
+        .update(cx, |_, window, cx| {
+            placement.show(window).map(|()| window.bounds_changed(cx))
+        })
+        .and_then(std::convert::identity);
+    if placed.is_err() {
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+    }
+    debug!(success = placed.is_ok(), "backlight window opened");
+}
+
+#[cfg(any(not(target_os = "windows"), test))]
+fn open_backlight_indicator(
+    cx: &mut App,
+    title: &str,
+    observation: &BacklightObservation,
+    hud: HudOverlaySettings,
+) {
+    let options = window_options(cx);
+    let opened = open_window(options, IndicatorBackend::current(), |options| {
+        cx.open_window(options, |window, cx| {
+            window.set_window_title(title);
+            cx.new(|_| BacklightView::new(observation.clone(), hud))
+        })
+    });
+    debug!(success = opened.is_some(), "backlight window opened");
 }
 
 #[cfg(test)]

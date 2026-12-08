@@ -5,6 +5,24 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-08
+
+Added full customization for floating status popups (Caps Lock, Num Lock, Scroll Lock, keyboard backlight, and low-battery alerts), added an option to always launch FluentLogi with Administrator privileges on startup, localized the Settings search bar, and fixed the blank Settings view after switching languages.
+
+### Added
+
+- **Configurable floating status popups (`Settings -> General -> Floating status popups`)**: Choose any of seven screen anchor positions (`Top left`, `Top center`, `Top right`, `Center`, `Bottom left`, `Bottom center`, `Bottom right`) via a visual screen picker that automatically stays clear of the Windows taskbar, select either the monitor under the mouse cursor or the primary monitor, tune popup opacity (`30%-100%`), edge distance (`16-120 px`), and indicator display duration (`0.8-5.0 s`), trigger a live on-screen preview with **Show preview**, and reset to defaults in one click.
+- **Always start FluentLogi as Administrator (`Settings -> General -> Administrator privileges`)**: Added a startup elevation toggle so FluentLogi automatically requests Windows Administrator privileges (UAC) on launch when enabled. If UAC is declined, FluentLogi falls back safely to standard-user mode so Settings remain accessible.
+
+### Changed
+
+- **Unified Floating status popups section**: Grouped the existing lock-key and low-battery notification switches together with the new popup layout and appearance controls under `Settings -> General`, updating descriptions across all 24 editable `locales\*.toml` catalogs.
+- **Localized Settings shell and search box**: Replaced the third-party Settings container with an in-app Fluent 2 Settings shell whose search placeholder (`Search...` / `Suchen...`) and empty-search message load directly from `locales\*.toml` and update live on language switch or **Reload**.
+
+### Fixed
+
+- **Blank Settings page after changing UI language or reloading translations**: Fixed an issue where switching the interface language or clicking **Reload** left the Settings pane blank until Settings were reopened. Active pages now repaint immediately in the new language, and stale search terms from the previous language clear automatically when they no longer match any entries.
+
 ## [0.1.5] - 2026-12-08
 
 Completed the German UI translation pass across all Windows settings and navigation pages, replaced leftover technical scroll jargon with clear everyday labels, and fixed the "Restart as Administrator" handoff so elevation completes reliably without hanging.

@@ -164,7 +164,7 @@ impl StateEvents {
         self.0.contains(event)
     }
 
-    /// These events followed by `next`'s, each distinct event once — so a
+    /// These events followed by `next`'s, each distinct event once - so a
     /// change built from several mutators announces itself the way a single
     /// one would.
     pub(crate) fn and(mut self, next: impl Into<Self>) -> Self {
@@ -201,11 +201,12 @@ fn relocalize_windows(cx: &mut Context<AppState>) {
     cx.refresh_windows();
     // Deferred: the Device menu reads the state entity, whose lease is still
     // held here (events are emitted inside `AppState::update`), and a
-    // re-entrant read panics. The native window titles ride along — they are
+    // re-entrant read panics. The native window titles ride along - they are
     // stamped at open and don't re-render with the refresh.
     cx.defer(|cx| {
         crate::app::menu::rebuild(cx);
         crate::windows::retitle_open(cx);
+        cx.refresh_windows();
     });
 }
 
@@ -235,7 +236,7 @@ impl AppState {
         Self::update(cx, |state, cx| mutate(state).emit(cx));
     }
 
-    /// Repaint `cx`'s view — a panel of the active device — whenever that
+    /// Repaint `cx`'s view - a panel of the active device - whenever that
     /// device or what is known about it changes, and on every event `topic`
     /// picks that is app-wide or about that device. An event about another
     /// device never repaints the panel, whatever `topic` says.

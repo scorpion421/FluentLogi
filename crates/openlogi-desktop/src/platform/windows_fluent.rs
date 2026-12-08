@@ -541,6 +541,10 @@ pub fn is_logi_options_plus_running() -> bool {
 /// single-instance lock and replaces any unprivileged background agent.
 pub const ELEVATED_RESTART_ARG: &str = "--elevated-restart";
 
+/// CLI flag opting out of automatic startup UAC elevation even when
+/// `always_run_as_admin = true` is saved in `config.toml`.
+pub const NO_AUTO_ELEVATE_ARG: &str = "--no-auto-elevate";
+
 /// Windows Task Scheduler task name used when the user opts into starting
 /// `fluentlogi-agent.exe` with highest privileges at login.
 pub const ELEVATED_TASK_NAME: &str = "FluentLogiElevatedAgent";
@@ -685,12 +689,84 @@ pub fn request_relaunch_as_administrator(parent_hwnd: isize) {
     }
 }
 
+/// Format forwarded command-line arguments for an automatic startup elevation
+/// relaunch, prefixing [`ELEVATED_RESTART_ARG`] and quoting arguments that
+/// contain spaces or quotes.
+#[must_use]
+pub fn format_forwarded_elevated_args<I, S>(args: I) -> String
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut parts = vec![ELEVATED_RESTART_ARG.to_owned()];
+    for arg in args {
+        let value = arg.as_ref();
+        if value.is_empty() || value == ELEVATED_RESTART_ARG || value == NO_AUTO_ELEVATE_ARG {
+            continue;
+        }
+        if value.chars().any(char::is_whitespace) || value.contains('"') {
+            let escaped = value.replace('"', "\\\"");
+            parts.push(format!("\"{escaped}\""));
+        } else {
+            parts.push(value.to_owned());
+        }
+    }
+    parts.join(" ")
+}
+
+/// Request Administrator privileges right at startup when
+/// `app_settings.always_run_as_admin` is enabled.
+///
+/// Returns `true` only after Windows accepts the UAC prompt and launches the
+/// elevated child process (so the caller should exit immediately). Returns
+/// `false` if already elevated, suppressed via [`NO_AUTO_ELEVATE_ARG`], or if
+/// the user declined UAC (letting the current process fall back cleanly to
+/// standard-user mode).
+#[cfg(target_os = "windows")]
+#[must_use]
+pub fn try_auto_elevate_on_startup() -> bool {
+    if is_process_elevated() {
+        return false;
+    }
+    let forwarded: Vec<String> = std::env::args().skip(1).collect();
+    if forwarded
+        .iter()
+        .any(|arg| arg == ELEVATED_RESTART_ARG || arg == NO_AUTO_ELEVATE_ARG)
+    {
+        return false;
+    }
+    let params = format_forwarded_elevated_args(&forwarded);
+    match run_elevated_shell_execute_with_params(0, &params) {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::info!(%error, "startup auto-elevation was declined; continuing as standard user");
+            false
+        }
+    }
+}
+
+/// Non-Windows stub: Windows UAC elevation applies only on Windows.
+#[cfg(not(target_os = "windows"))]
+#[must_use]
+pub fn try_auto_elevate_on_startup() -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
+fn run_elevated_shell_execute(parent_hwnd: isize) -> Result<(), String> {
+    let params_text = elevated_restart_parameters();
+    run_elevated_shell_execute_with_params(parent_hwnd, &params_text)
+}
+
 #[cfg(target_os = "windows")]
 #[expect(
     unsafe_code,
     reason = "ShellExecuteExW with the documented 'runas' verb and parent HWND for UAC elevation"
 )]
-fn run_elevated_shell_execute(parent_hwnd: isize) -> Result<(), String> {
+fn run_elevated_shell_execute_with_params(
+    parent_hwnd: isize,
+    params_text: &str,
+) -> Result<(), String> {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -701,8 +777,7 @@ fn run_elevated_shell_execute(parent_hwnd: isize) -> Result<(), String> {
         .map(|parent| wide_null(&parent.to_string_lossy()));
     let verb = wide_null("runas");
     let file = wide_null(&exe.to_string_lossy());
-    let params_text = elevated_restart_parameters();
-    let params = wide_null(&params_text);
+    let params = wide_null(params_text);
     let Ok(cb_size) = u32::try_from(std::mem::size_of::<SHELLEXECUTEINFOW>()) else {
         return Err("invalid SHELLEXECUTEINFOW size".to_owned());
     };
@@ -1590,6 +1665,10 @@ mod tests {
         assert_eq!(
             elevated_restart_parameters(),
             "--elevated-restart fluentlogi://open-settings"
+        );
+        assert_eq!(
+            format_forwarded_elevated_args(["fluentlogi://open-settings", "with space"]),
+            "--elevated-restart fluentlogi://open-settings \"with space\""
         );
     }
 

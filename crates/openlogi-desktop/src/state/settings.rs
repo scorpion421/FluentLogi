@@ -519,4 +519,46 @@ impl AppState {
         openlogi_core::locale::activate(self.config.app_settings.language.as_deref());
         StateEvents::from(StateEvent::LanguageChanged).and(StateEvent::SettingsChanged)
     }
+
+    /// Persist whether FluentLogi automatically requests Windows Administrator
+    /// privileges (UAC) on startup.
+    pub fn commit_always_run_as_admin(&mut self, enabled: bool) -> StateEvents {
+        if self.config.app_settings.always_run_as_admin == enabled {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.always_run_as_admin = enabled);
+        self.persist_config("always run as administrator");
+        StateEvent::SettingsChanged.into()
+    }
+
+    /// Persist floating status popup placement, display target, opacity, edge
+    /// margin, and duration, and notify the agent so transient indicator timers
+    /// pick up the updated duration immediately.
+    pub fn commit_hud_overlay(
+        &mut self,
+        hud: openlogi_core::config::HudOverlaySettings,
+    ) -> StateEvents {
+        let hud = hud.resolved();
+        if self.config.app_settings.hud_overlay == hud {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.hud_overlay = hud);
+        self.persist_and_reload("floating status popup settings");
+        StateEvent::SettingsChanged.into()
+    }
+
+    /// Trigger a live floating popup preview on screen using the current UI
+    /// locale and configured display duration.
+    pub fn preview_hud_overlay(&self) {
+        let duration_ms = self.config.app_settings.hud_overlay.resolved().duration_ms;
+        let _ = self.ipc_commands.send(
+            crate::services::ipc::PreviewHudOverlay {
+                language: self.config.app_settings.language.clone(),
+                duration_ms,
+            }
+            .into(),
+        );
+    }
 }

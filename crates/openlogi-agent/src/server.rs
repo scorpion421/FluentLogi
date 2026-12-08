@@ -601,6 +601,17 @@ impl Agent for AgentServer {
     ) -> Result<(), ActionRingCommandError> {
         self.action_ring.unhover(session_id)
     }
+
+    async fn preview_hud_overlay(self, _: Context, language: Option<String>, duration_ms: u16) {
+        let clamped = duration_ms.clamp(
+            openlogi_core::config::HudOverlaySettings::MIN_DURATION_MS,
+            openlogi_core::config::HudOverlaySettings::MAX_DURATION_MS,
+        );
+        self.observable.lock_keys().preview(
+            language,
+            std::time::Duration::from_millis(u64::from(clamped)),
+        );
+    }
 }
 
 /// Run the action a ring session closed on, whether a click on the overlay

@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tracing::{debug, warn};
 
 /// The window-system choice captured before opening a transient indicator.
+#[cfg(any(not(target_os = "windows"), test))]
 #[derive(Clone, Copy)]
 pub(crate) enum IndicatorBackend {
     #[cfg(target_os = "linux")]
@@ -25,6 +26,7 @@ pub(crate) enum IndicatorBackend {
     Plain,
 }
 
+#[cfg(any(not(target_os = "windows"), test))]
 impl IndicatorBackend {
     /// Prefer layer-shell only on Wayland and until the compositor refuses it.
     pub(crate) fn current() -> Self {
@@ -189,7 +191,7 @@ impl Drop for ClickAwayMonitor {
 /// applications, for as long as the returned monitor is held.
 ///
 /// Global `NSEvent` monitors never see events routed to this process's own
-/// windows and cannot consume the events they observe — together exactly the
+/// windows and cannot consume the events they observe - together exactly the
 /// ring's click-away contract: clicks on the ring keep hitting the GPUI
 /// handlers they always did, while a click anywhere else can dismiss the ring
 /// without being swallowed. Must be called on the main thread (returns `None`
@@ -276,8 +278,8 @@ pub fn display_containing(_x: f64, _y: f64) -> Option<CursorDisplay> {
     None
 }
 
-/// The part of `display` that windows may use — without the menu bar and the
-/// Dock — in the display's own top-left-origin points.
+/// The part of `display` that windows may use - without the menu bar and the
+/// Dock - in the display's own top-left-origin points.
 ///
 /// AppKit reports this per `NSScreen`, in its own bottom-left-origin global
 /// space; [`placement::usable_in_display`] finds the screen that is `display`

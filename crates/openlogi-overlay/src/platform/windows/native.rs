@@ -23,11 +23,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_POPUP, WS_THICKFRAME,
 };
 
+use openlogi_core::config::{HudDisplayTarget, HudOverlaySettings};
+
 use super::{NoticePlacement, RingPlacement};
 
 impl RingPlacement {
     pub(crate) fn capture(_cx: &mut App, edge: Pixels) -> Result<Self> {
-        let sample = sample_monitor()?;
+        let sample = sample_monitor_for(HudDisplayTarget::ActiveCursor)?;
         Ok(Self {
             display_id: sample.display_id,
             cursor: sample.cursor,
@@ -45,14 +47,25 @@ impl RingPlacement {
 }
 
 impl NoticePlacement {
-    pub(crate) fn capture(_cx: &mut App, size: Size<Pixels>) -> Result<Self> {
-        let sample = sample_monitor()?;
+    pub(crate) fn capture_hud(
+        _cx: &mut App,
+        size: Size<Pixels>,
+        app_id: Option<&str>,
+        hud: HudOverlaySettings,
+        inset_logical: f32,
+    ) -> Result<Self> {
+        let hud = hud.resolved();
+        let sample = sample_monitor_for(hud.display)?;
+        let margin_logical = (f32::from(hud.margin_px) - inset_logical).max(0.0);
         Ok(Self {
             display_id: sample.display_id,
             display: sample.display,
             work: sample.work,
             dpi: sample.dpi,
             size,
+            position: hud.position,
+            margin_logical,
+            app_id: app_id.map(str::to_owned),
         })
     }
 
@@ -63,7 +76,7 @@ impl NoticePlacement {
     }
 }
 
-/// One reading of the cursor and the monitor under it.
+/// One reading of the cursor and the selected monitor.
 struct MonitorSample {
     display_id: DisplayId,
     /// The cursor, or the monitor's centre when it could not be read.
@@ -79,18 +92,26 @@ struct MonitorSample {
     unsafe_code,
     reason = "read-only Win32 cursor and monitor queries with checked outputs"
 )]
-fn sample_monitor() -> Result<MonitorSample> {
+fn sample_monitor_for(target: HudDisplayTarget) -> Result<MonitorSample> {
     let mut cursor = POINT::default();
     // SAFETY: cursor is writable for the duration of the call. This GPUI
     // process is PerMonitorV2-aware, so GetCursorPos returns physical pixels.
     let has_cursor = unsafe { GetCursorPos(&raw mut cursor) } != 0;
-    let monitor = if has_cursor {
-        // SAFETY: POINT is passed by value. Use this same sample for both
-        // selection and positioning, never a second cursor read.
-        unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) }
-    } else {
-        // SAFETY: a null HWND plus DEFAULTTOPRIMARY selects the primary.
-        unsafe { MonitorFromWindow(std::ptr::null_mut(), MONITOR_DEFAULTTOPRIMARY) }
+    let monitor = match target {
+        HudDisplayTarget::Primary => {
+            // SAFETY: a null HWND plus DEFAULTTOPRIMARY selects the primary monitor.
+            unsafe { MonitorFromWindow(std::ptr::null_mut(), MONITOR_DEFAULTTOPRIMARY) }
+        }
+        HudDisplayTarget::ActiveCursor => {
+            if has_cursor {
+                // SAFETY: POINT is passed by value. Use this same sample for both
+                // selection and positioning, never a second cursor read.
+                unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) }
+            } else {
+                // SAFETY: a null HWND plus DEFAULTTOPRIMARY selects the primary.
+                unsafe { MonitorFromWindow(std::ptr::null_mut(), MONITOR_DEFAULTTOPRIMARY) }
+            }
+        }
     };
     let mut info = MONITORINFO {
         cbSize: u32::try_from(std::mem::size_of::<MONITORINFO>())?,
@@ -199,8 +220,8 @@ fn place(
 ///
 /// GPUI creates `WindowKind::PopUp` with a zero window style, which is
 /// `WS_OVERLAPPED`, and `CreateWindowExW` gives every overlapped window a
-/// caption. Windows 11 then draws that frame — an opaque backdrop, a border
-/// and rounded corners — around the transparent client area. The window
+/// caption. Windows 11 then draws that frame - an opaque backdrop, a border
+/// and rounded corners - around the transparent client area. The window
 /// becomes a borderless `WS_POPUP` instead; the caller's next `SetWindowPos`
 /// must pass `SWP_FRAMECHANGED` to apply it. The DWM attributes keep Windows 11
 /// from rounding or outlining it.

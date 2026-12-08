@@ -45,15 +45,32 @@ impl LockKeyIndicator {
         if !settings.lock_key_notifications || !change.key.is_indicated_here() {
             return false;
         }
-        self.show(change, settings.language.clone());
+        self.show(
+            change,
+            settings.language.clone(),
+            settings.hud_overlay.indicator_duration(),
+        );
         true
     }
 
-    /// Show `change` for [`DISPLAY_LIFETIME`], replacing the change on show.
+    /// Show a live preview of the floating lock-key indicator for `duration`,
+    /// regardless of whether lock-key notifications are currently toggled off.
+    pub fn preview(&self, language: Option<String>, duration: Duration) {
+        self.show(
+            LockKeyChange {
+                key: openlogi_core::device::LockKey::CapsLock,
+                engaged: true,
+            },
+            language,
+            duration,
+        );
+    }
+
+    /// Show `change` for `duration`, replacing the change on show.
     ///
     /// `language` is the configured UI locale, or `None` to follow the
     /// overlay host's.
-    fn show(&self, change: LockKeyChange, language: Option<String>) {
+    fn show(&self, change: LockKeyChange, language: Option<String>, duration: Duration) {
         let mut generation = 0;
         self.published.send_modify(|observation| {
             observation.generation = observation.generation.wrapping_add(1);
@@ -63,7 +80,7 @@ impl LockKeyIndicator {
         });
         let published = self.published.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(DISPLAY_LIFETIME).await;
+            tokio::time::sleep(duration).await;
             // Compared under the cell's lock: a newer change moved the
             // generation, and its own task ends it.
             published.send_if_modified(|observation| {

@@ -34,8 +34,50 @@ pub(crate) const TEXT_SECONDARY_DARK: Hsla = neutral(207.0 / 255.0, 1.0);
 /// Primary text (`#1A1A1A`) on light Fluent surfaces.
 pub(crate) const TEXT_PRIMARY_LIGHT: Hsla = neutral(26.0 / 255.0, 1.0);
 
-/// Subtle translucent progress track fill on dark Fluent surfaces.
-pub(crate) const PROGRESS_TRACK_DARK: Hsla = neutral(1.0, 0.16);
+fn opacity_factor(opacity_percent: u8) -> f32 {
+    f32::from(opacity_percent.clamp(
+        openlogi_core::config::HudOverlaySettings::MIN_OPACITY_PERCENT,
+        openlogi_core::config::HudOverlaySettings::MAX_OPACITY_PERCENT,
+    )) / 100.0
+}
+
+/// Text and glyph alpha multiplier paired with [`surface_dark`] so low-opacity
+/// HUD overlays soften harmoniously while staying legible.
+#[must_use]
+pub(crate) fn content_alpha(opacity_percent: u8) -> f32 {
+    (0.55 + 0.45 * opacity_factor(opacity_percent)).clamp(0.65, 1.0)
+}
+
+/// Fluent 2 Dark Charcoal surface (`#2C2C2C`) scaled to `opacity_percent`.
+#[must_use]
+pub(crate) fn surface_dark(opacity_percent: u8) -> Hsla {
+    neutral(44.0 / 255.0, opacity_factor(opacity_percent))
+}
+
+/// Hairline border scaled smoothly with `opacity_percent`.
+#[must_use]
+pub(crate) fn border_dark(opacity_percent: u8) -> Hsla {
+    let a = opacity_factor(opacity_percent);
+    neutral(1.0, 0.08 * (0.4 + 0.6 * a))
+}
+
+/// Primary dark-surface text (`#FFFFFF`) softened gently at lower opacities.
+#[must_use]
+pub(crate) fn text_primary_dark(opacity_percent: u8) -> Hsla {
+    neutral(1.0, content_alpha(opacity_percent))
+}
+
+/// Secondary dark-surface text (`#CFCFCF`) softened gently at lower opacities.
+#[must_use]
+pub(crate) fn text_secondary_dark(opacity_percent: u8) -> Hsla {
+    neutral(207.0 / 255.0, content_alpha(opacity_percent))
+}
+
+/// Subtle translucent progress track fill scaled with `opacity_percent`.
+#[must_use]
+pub(crate) fn progress_track_dark(opacity_percent: u8) -> Hsla {
+    neutral(1.0, 0.16 * opacity_factor(opacity_percent))
+}
 
 /// Windows 11 system UI font family for overlay surfaces.
 #[cfg_attr(
@@ -102,6 +144,16 @@ mod tests {
         assert_eq!(BODY_WEIGHT, FontWeight::NORMAL);
         assert_ne!(TITLE_WEIGHT, FontWeight::BOLD);
         assert_ne!(BODY_WEIGHT, FontWeight::BOLD);
+    }
+
+    #[test]
+    fn opacity_scaled_overlay_tokens_clamp_and_track_alpha() {
+        assert!((surface_dark(95).a - 0.95).abs() < 1e-6);
+        assert!((surface_dark(100).a - 1.0).abs() < 1e-6);
+        assert!((surface_dark(10).a - 0.30).abs() < 1e-6);
+        assert!(text_primary_dark(30).a >= 0.65);
+        assert!(text_primary_dark(100).a >= 0.99);
+        assert!(border_dark(30).a < border_dark(100).a);
     }
 
     #[test]

@@ -1866,6 +1866,12 @@ impl Orchestrator {
         }
     }
 
+    /// Configured display lifetime for transient floating status indicators.
+    #[must_use]
+    pub const fn hud_indicator_duration(&self) -> std::time::Duration {
+        self.config.app_settings.hud_overlay.indicator_duration()
+    }
+
     /// Post a low-battery notice for each online device whose battery has just
     /// come to need attention, as [`LowBatteryWatch::take_reading`] decides
     /// under the user's settings. An offline device's reading is only its last

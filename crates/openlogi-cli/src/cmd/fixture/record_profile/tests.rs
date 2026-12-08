@@ -548,6 +548,14 @@ impl Agent for TestAgent {
     ) -> Result<DisableKeysState, WriteError> {
         unreachable!("profile capture must never write Disable Keys")
     }
+
+    async fn preview_hud_overlay(
+        self,
+        _: TarpcContext,
+        _language: Option<String>,
+        _duration_ms: u16,
+    ) {
+    }
 }
 
 /// The client end of an in-process agent, past the handshake `connect_as`

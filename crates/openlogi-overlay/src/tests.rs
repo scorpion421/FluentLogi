@@ -183,6 +183,7 @@ fn open_all_four_and_read_titles(
             vec![crate::notice::notice_window_options()],
             &shelf,
             notice_cards,
+            openlogi_core::config::HudOverlaySettings::default(),
         )
         .expect("notice window should open")
     });

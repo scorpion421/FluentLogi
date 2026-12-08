@@ -11,8 +11,8 @@
 //! OPENLOGI_DEV_AGENT=0 cargo run -p openlogi-desktop   # in a second terminal
 //! ```
 //!
-//! It defaults to the `openlogi-dev` profile — the one the dev app bundle
-//! already uses — so it meets the dev GUI on the dev socket and the installed
+//! It defaults to the `openlogi-dev` profile - the one the dev app bundle
+//! already uses - so it meets the dev GUI on the dev socket and the installed
 //! production app is left alone. `OPENLOGI_PROFILE=prod` serves the production
 //! socket instead, where the shared `agent.lock` keeps the mock and a real
 //! agent from running at the same time in either direction.
@@ -25,7 +25,7 @@
 //!
 //! - A Bolt receiver with an online mouse (DPI + SmartShift + battery that
 //!   drains ~1%/minute), an offline mouse, and a lighting-capable keyboard,
-//!   plus one directly-attached mouse — covering every panel and both route
+//!   plus one directly-attached mouse - covering every panel and both route
 //!   kinds without hardware.
 //! - A standalone Litra light whose power / brightness / temperature writes
 //!   persist, and a `camera_active` flag that flips every 30s so the
@@ -154,14 +154,14 @@ fn main() -> ExitCode {
 
     // Impersonate the agent role fully: holding `agent.lock` makes every real
     // agent spawned meanwhile (GUI auto-spawn, launchd KeepAlive) exit as a
-    // duplicate — its takeover handshake sees us answer the current
+    // duplicate - its takeover handshake sees us answer the current
     // PROTOCOL_VERSION and stands down.
     let _guard = match single_instance::acquire(Role::Agent) {
         Ok(guard) => guard,
         Err(InstanceError::AlreadyRunning { path }) => {
             warn!(
                 path = %path.display(),
-                "an openlogi-agent is already running — quit it first (pkill -x openlogi-agent)"
+                "an openlogi-agent is already running - quit it first (pkill -x openlogi-agent)"
             );
             return ExitCode::FAILURE;
         }
@@ -238,7 +238,7 @@ fn load_fixture_profile(path: &Path) -> Result<DeviceProfile, String> {
 /// A bare `cargo run` binary has no `-dev` bundle to be recognized by, so
 /// without this the mock would resolve the *production* socket, lock and config
 /// while the dev GUI (which does run from a `-dev` bundle) waits on the dev
-/// socket — the two would never meet, and the mock would sit on the installed
+/// socket - the two would never meet, and the mock would sit on the installed
 /// app's paths instead.
 fn default_to_dev_profile() {
     if std::env::var_os(openlogi_core::env::PROFILE).is_some() {
@@ -259,7 +259,7 @@ fn default_to_dev_profile() {
     }
 }
 
-/// Accept loop — the mock's copy of `server::run` (kept verbatim rather than
+/// Accept loop - the mock's copy of `server::run` (kept verbatim rather than
 /// making the production loop generic over its service impl for a dev tool).
 async fn serve(server: MockAgent) -> std::io::Result<()> {
     serve_on(transport::bind()?, server).await
@@ -379,7 +379,7 @@ impl DisableKeysScenario {
 struct PairingSession {
     /// Identifies this session to the tasks it spawned. Their sleeps outlive a
     /// cancel, so every one of them must prove it is still the live session
-    /// before touching state — otherwise a session started right after a cancel
+    /// before touching state - otherwise a session started right after a cancel
     /// inherits the previous one's discovery or gets consumed by it.
     id: u64,
     updates: UnboundedSender<PairingUpdate>,
@@ -538,7 +538,7 @@ impl State {
             .and_then(|updates| updates.try_recv().ok())
     }
 
-    /// Whether a host camera is "in use" right now — flipped on a timer so the
+    /// Whether a host camera is "in use" right now - flipped on a timer so the
     /// camera-linked light rendering has a changing input to follow.
     fn camera_active(&self) -> bool {
         self.clock.elapsed().as_secs() / CAMERA_TOGGLE_PERIOD.as_secs() % 2 == 1
@@ -549,7 +549,7 @@ impl State {
     /// Cycles [`SCRIPTED_APPS`] on a timer the way `camera_active` flips, so a
     /// client can watch its per-app rendering follow an app switch with no
     /// hardware and no real window server. `recent` is the cycle unrolled
-    /// backwards from the current position — the same newest-first,
+    /// backwards from the current position - the same newest-first,
     /// deduplicated shape the real agent publishes.
     fn foreground(&self) -> ForegroundApps {
         let app = |(id, name): (&str, &str)| ForegroundApp {
@@ -1048,7 +1048,7 @@ impl Agent for MockAgent {
     }
 
     async fn observe_action_ring(self, _: Context, _since: Generation) -> RingObservation {
-        // The mock scripts no rings, so it only ever has "none" to report —
+        // The mock scripts no rings, so it only ever has "none" to report -
         // held for the window so an overlay polling it doesn't spin.
         tokio::time::sleep(OBSERVE_HOLD).await;
         RingObservation {
@@ -1503,7 +1503,7 @@ impl Agent for MockAgent {
 
     async fn cancel_pairing(self, _: Context) -> Result<(), PairingCommandError> {
         // Cancelling with nothing active is `Ok` in the real agent, so it is
-        // `Ok` here — the GUI must not see a different contract from the mock.
+        // `Ok` here - the GUI must not see a different contract from the mock.
         let mut state = self.state.lock().await;
         state.cancel_pairing();
         Ok(())
@@ -1513,7 +1513,7 @@ impl Agent for MockAgent {
         // Polled rather than awaiting the receiver directly: the lock is then
         // never held across an await, so a `start_pairing` arriving mid-hold
         // isn't stuck behind this poll. A drained-but-open channel and a
-        // finished session look the same here — both simply wait out the hold,
+        // finished session look the same here - both simply wait out the hold,
         // which is what keeps the GUI's poll loop from spinning.
         let started = Instant::now();
         while started.elapsed() < PAIRING_HOLD {
@@ -1603,6 +1603,8 @@ impl Agent for MockAgent {
     ) -> Result<(), ActionRingCommandError> {
         Err(ActionRingCommandError::SessionNotFound)
     }
+
+    async fn preview_hud_overlay(self, _: Context, _language: Option<String>, _duration_ms: u16) {}
 }
 
 #[cfg(test)]

@@ -82,13 +82,9 @@ fn main() -> Result<()> {
         .skip(1)
         .any(|arg| arg == platform::windows_fluent::ELEVATED_RESTART_ARG);
 
-    let Some(_guard) = acquire_gui_instance(elevated_restart)? else {
+    let Some(mut gui_guard) = acquire_gui_instance(elevated_restart)? else {
         return Ok(());
     };
-
-    if elevated_restart {
-        platform::windows_fluent::stop_running_agent_processes();
-    }
 
     let (initial_config, config_persistence) = match ConfigFile::load_or_default() {
         Ok((config, file)) => (config, ConfigPersistence::UserFile(file)),
@@ -100,6 +96,29 @@ fn main() -> Result<()> {
             )
         }
     };
+
+    if !elevated_restart
+        && initial_config.app_settings.always_run_as_admin
+        && !platform::windows_fluent::is_process_elevated()
+    {
+        // Drop the single-instance lock before prompting UAC so the elevated
+        // child acquires `Role::Gui` immediately without waiting on this process.
+        drop(gui_guard);
+        if platform::windows_fluent::try_auto_elevate_on_startup() {
+            return Ok(());
+        }
+        // User declined UAC at startup: re-acquire the lock and fall back to
+        // standard-user mode so Settings stays accessible.
+        let Some(reacquired) = acquire_gui_instance(false)? else {
+            return Ok(());
+        };
+        gui_guard = reacquired;
+    }
+    let _instance_guard = gui_guard;
+
+    if elevated_restart {
+        platform::windows_fluent::stop_running_agent_processes();
+    }
 
     // Resolve the UI locale before any menu or window is built so the first
     // frame already renders in the right language.

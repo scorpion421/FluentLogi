@@ -1,6 +1,6 @@
 //! What the GUI asks of the agent: one type per request.
 //!
-//! A request knows two things about itself — how to make its RPC over a live
+//! A request knows two things about itself - how to make its RPC over a live
 //! client, and how to deliver the outcome to whoever asked, including the
 //! outcome "no agent could be reached". Both live in one `impl`, so the
 //! unreachable answer cannot drift from the reachable one, and adding a
@@ -57,7 +57,7 @@ pub(super) trait Request: Send + 'static {
         client: &AgentClient,
     ) -> impl Future<Output = Result<Self::Answer, RpcError>> + Send;
 
-    /// Hand the outcome to whoever asked — the agent's answer, or that no
+    /// Hand the outcome to whoever asked - the agent's answer, or that no
     /// agent could be reached. Consumes the request, so a reply channel it
     /// carries can be used.
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender);
@@ -81,7 +81,7 @@ pub(super) async fn run<R: Request>(
             Ok(())
         }
         Err(error) => {
-            debug!(%error, "request lost in transit — reconnecting");
+            debug!(%error, "request lost in transit - reconnecting");
             request.deliver(Err(Unavailable), updates);
             Err(LinkLost)
         }
@@ -96,7 +96,7 @@ fn or_unavailable<T>(outcome: Result<Result<T, WriteError>, Unavailable>) -> Res
 }
 
 /// A fire-and-forget "apply now": a device-side refusal is logged, not
-/// surfaced. An unreachable agent is not even that — the next snapshot shows
+/// surfaced. An unreachable agent is not even that - the next snapshot shows
 /// the device as it is.
 fn log_rejection(what: &str, outcome: Result<Result<(), WriteError>, Unavailable>) {
     if let Ok(Err(error)) = outcome {
@@ -851,7 +851,7 @@ fn report_saved_reload(
 
 /// Ask the agent to fire the macOS Accessibility prompt. The agent owns the
 /// CGEventTap, so the system dialog must name (and authorize) the *agent*
-/// binary, not the GUI — prompting locally would grant the wrong process. An
+/// binary, not the GUI - prompting locally would grant the wrong process. An
 /// unreachable agent cannot prompt, and the snapshot shows the permission
 /// state either way.
 pub struct RequestAccessibilityPrompt;
@@ -885,7 +885,7 @@ impl Request for RetryConnection {
     fn deliver(self, _: Result<Self::Answer, Unavailable>, _: &UpdateSender) {}
 }
 
-/// An accepted pairing command needs no reply — its progress shows up in the
+/// An accepted pairing command needs no reply - its progress shows up in the
 /// observed state. A *rejected* one never becomes a session, and neither does
 /// one the agent never received, so the refusal is reported here or the
 /// window would wait for something that will never come.
@@ -1105,6 +1105,24 @@ impl Request for PollEventMonitor {
     }
 }
 
+/// Trigger a live preview of the floating status popup in `fluentlogi-overlay`.
+pub struct PreviewHudOverlay {
+    pub language: Option<String>,
+    pub duration_ms: u16,
+}
+
+impl Request for PreviewHudOverlay {
+    type Answer = ();
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .preview_hud_overlay(context::current(), self.language.clone(), self.duration_ms)
+            .await
+    }
+
+    fn deliver(self, _outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {}
+}
+
 /// The message from the GPUI thread to the client thread: one variant per
 /// request type, so the state tests can see exactly what was sent. Every
 /// request converts into it with `From`, and running it dispatches to the
@@ -1178,6 +1196,7 @@ commands! {
     ConfirmFlowPairing,
     CancelFlowPairing,
     StopFlowPairing,
+    PreviewHudOverlay,
     #[cfg(all(target_os = "macos", debug_assertions))]
     PollEventMonitor,
 }

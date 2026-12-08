@@ -90,6 +90,26 @@ impl NoticePlacement {
         Ok(Self { attempts })
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "matches the fallible Windows capture_hud signature"
+    )]
+    pub(crate) fn capture_hud(
+        cx: &mut gpui::App,
+        size: Size<Pixels>,
+        app_id: Option<&str>,
+        _hud: openlogi_core::config::HudOverlaySettings,
+        _inset_logical: f32,
+    ) -> anyhow::Result<Self> {
+        let mut placement = Self::capture(cx, size)?;
+        if let Some(app_id) = app_id {
+            for options in &mut placement.attempts {
+                options.app_id = Some(app_id.to_owned());
+            }
+        }
+        Ok(placement)
+    }
+
     /// Window options to try in order; the first that opens is the notice.
     pub(crate) fn openings(&mut self) -> Vec<WindowOptions> {
         std::mem::take(&mut self.attempts)

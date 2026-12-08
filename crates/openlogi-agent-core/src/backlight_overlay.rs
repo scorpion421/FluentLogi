@@ -36,8 +36,13 @@ impl Default for BacklightOverlayManager {
 }
 
 impl BacklightOverlayManager {
-    /// Show the latest event and hide it after the transient display lifetime.
+    /// Show the latest event and hide it after the default display lifetime.
     pub fn show(&self, current_level: u8, levels: u8, visible: bool) {
+        self.show_for(current_level, levels, visible, DISPLAY_LIFETIME);
+    }
+
+    /// Show the latest event and hide it after `duration`.
+    pub fn show_for(&self, current_level: u8, levels: u8, visible: bool, duration: Duration) {
         let generation = {
             let mut state = self.state();
             state.generation = state.generation.wrapping_add(1);
@@ -52,7 +57,7 @@ impl BacklightOverlayManager {
         let published = self.published.clone();
         let state = Arc::clone(&self.state);
         tokio::spawn(async move {
-            tokio::time::sleep(DISPLAY_LIFETIME).await;
+            tokio::time::sleep(duration).await;
             let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
             if state.generation == generation {
                 state.generation = state.generation.wrapping_add(1);

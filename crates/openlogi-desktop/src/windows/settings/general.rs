@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "windows")]
 use super::ElevatedAutostartState;
+use super::hud_popups::{HudPopupSliders, hud_popups_group};
 use super::{
     App, AppState, Entity, FluentBuilder, IconName, InteractiveElement, ParentElement,
     SettingField, SettingGroup, SettingItem, SettingPage, SettingsView, SharedString, Slider,
@@ -35,6 +36,7 @@ pub(super) struct SensitivitySliders {
 pub(super) fn general_page(
     #[cfg_attr(not(target_os = "windows"), allow(unused_variables))] view: Entity<SettingsView>,
     sliders: SensitivitySliders,
+    hud_sliders: HudPopupSliders,
     smooth_policy: Entity<SmoothPolicyEditor>,
     momentum: Entity<MomentumPanel>,
     registration_status: ServiceStatus,
@@ -104,9 +106,11 @@ pub(super) fn general_page(
         }),
     );
 
-    let group = group
-        .item(low_battery_notifications_item())
-        .item(lock_key_notifications_item());
+    let hud_group = hud_popups_group(
+        lock_key_notifications_item(),
+        low_battery_notifications_item(),
+        hud_sliders,
+    );
 
     // Momentum scrolling's app-wide default. A mouse can set its own on its
     // Pointer tab; the card counts those.
@@ -117,7 +121,8 @@ pub(super) fn general_page(
     let page = SettingPage::new(tr!("app.general"))
         .icon(IconName::Settings)
         .resettable(false)
-        .group(group);
+        .group(group)
+        .group(hud_group);
     #[cfg(target_os = "windows")]
     let page = page.group(windows_privileges_group(view, elevated_autostart));
     page.group(momentum_group)
@@ -155,6 +160,17 @@ fn windows_privileges_group(
         .description(tr!("app.admin_status_standard_description"))
     };
 
+    let always_admin_item = SettingItem::new(
+        tr!("app.always_run_as_admin"),
+        SettingField::switch(
+            |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().always_run_as_admin),
+            |enabled, cx| {
+                AppState::apply(cx, |state| state.commit_always_run_as_admin(enabled));
+            },
+        ),
+    )
+    .description(tr!("app.always_run_as_admin_description"));
+
     let autostart_item = SettingItem::new(
         tr!("app.start_agent_as_admin"),
         SettingField::render(move |_, _, _| {
@@ -174,6 +190,7 @@ fn windows_privileges_group(
         .title(tr!("app.admin_privileges_title"))
         .description(tr!("app.admin_privileges_description"))
         .item(status_item)
+        .item(always_admin_item)
         .item(autostart_item)
 }
 

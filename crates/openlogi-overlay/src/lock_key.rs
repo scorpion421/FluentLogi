@@ -7,10 +7,12 @@
 //! when the agent reports nothing showing.
 
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Context, Hsla, IntoElement, ParentElement,
-    Render, Size, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, div, px, svg,
+    AnyWindowHandle, App, AppContext as _, Context, Hsla, IntoElement, ParentElement, Render, Size,
+    Styled, Window, WindowHandle, div, px, svg,
 };
+#[cfg(any(not(target_os = "windows"), test))]
+use gpui::{Bounds, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions};
+use openlogi_core::config::HudOverlaySettings;
 use openlogi_core::device::LockKey;
 use openlogi_ipc::LockKeyChange;
 use openlogi_ui::action_icons::LOCK_KEY_ICON;
@@ -18,6 +20,8 @@ use openlogi_ui::color::{self, neutral};
 use tracing::warn;
 
 use crate::fluent;
+#[cfg(all(target_os = "windows", not(test)))]
+use crate::platform::NoticePlacement;
 
 /// Wide enough for the longest translated title on one line.
 const WIDTH: f32 = 360.0;
@@ -48,10 +52,16 @@ fn glyph_colour(engaged: bool) -> Hsla {
 /// The indicator window's view: the latest change the agent is showing.
 pub(crate) struct LockKeyView {
     change: LockKeyChange,
+    hud: HudOverlaySettings,
 }
 
 impl Render for LockKeyView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let opacity = self.hud.opacity_percent;
+        let glyph = Hsla {
+            a: fluent::content_alpha(opacity),
+            ..glyph_colour(self.change.engaged)
+        };
         fluent::apply_overlay_font(div())
             .flex()
             .flex_row()
@@ -62,16 +72,16 @@ impl Render for LockKeyView {
             .h(px(HEIGHT))
             .px(px(20.0))
             .rounded(px(fluent::OVERLAY_RADIUS))
-            .bg(fluent::SURFACE_DARK)
+            .bg(fluent::surface_dark(opacity))
             .border_1()
-            .border_color(fluent::BORDER_DARK)
-            .text_color(fluent::TEXT_PRIMARY_DARK)
+            .border_color(fluent::border_dark(opacity))
+            .text_color(fluent::text_primary_dark(opacity))
             .child(
                 svg()
                     .path(LOCK_KEY_ICON)
                     .size(px(24.0))
                     .flex_none()
-                    .text_color(glyph_colour(self.change.engaged)),
+                    .text_color(glyph),
             )
             .child(
                 div()
@@ -105,26 +115,103 @@ pub(crate) fn present(cx: &mut App, shown: Option<LockKeyChange>) {
         }
         return;
     };
+    let hud = crate::hud_config::current();
     let title = window_title();
     if open.is_empty() {
-        let options = window_options(cx);
-        if let Err(error) = cx.open_window(options, |window, cx| {
-            window.set_window_title(&title);
-            cx.new(|_| LockKeyView { change })
-        }) {
-            warn!(%error, "could not open the lock-key indicator window");
-        }
+        open_indicator_window(cx, &title, change, hud);
         return;
     }
     for view in open {
+        let mut hud_changed = false;
         let _ = view.update(cx, |view, window, cx| {
             window.set_window_title(&title);
             view.change = change;
+            if view.hud != hud {
+                view.hud = hud;
+                hud_changed = true;
+            }
             cx.notify();
         });
+        #[cfg(all(target_os = "windows", not(test)))]
+        if hud_changed {
+            reposition_windows_indicator(cx, view, hud);
+        }
+        #[cfg(not(all(target_os = "windows", not(test))))]
+        let _ = hud_changed;
     }
 }
 
+#[cfg(all(target_os = "windows", not(test)))]
+fn open_indicator_window(cx: &mut App, title: &str, change: LockKeyChange, hud: HudOverlaySettings) {
+    let placement = match NoticePlacement::capture_hud(
+        cx,
+        Size::new(px(WIDTH), px(HEIGHT)),
+        Some("openlogi-lock-key-osd"),
+        hud,
+        0.0,
+    ) {
+        Ok(placement) => placement,
+        Err(error) => {
+            warn!(%error, "could not locate the lock-key indicator display");
+            return;
+        }
+    };
+    let Some(options) = placement.openings().into_iter().next() else {
+        return;
+    };
+    let handle = match cx.open_window(options, |window, cx| {
+        window.set_window_title(title);
+        cx.new(|_| LockKeyView { change, hud })
+    }) {
+        Ok(handle) => handle,
+        Err(error) => {
+            warn!(%error, "could not open the lock-key indicator window");
+            return;
+        }
+    };
+    let placed = handle
+        .update(cx, |_, window, cx| {
+            placement.show(window).map(|()| window.bounds_changed(cx))
+        })
+        .and_then(std::convert::identity);
+    if let Err(error) = placed {
+        warn!(%error, "could not position the lock-key indicator window");
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+    }
+}
+
+#[cfg(all(target_os = "windows", not(test)))]
+fn reposition_windows_indicator(
+    cx: &mut App,
+    handle: WindowHandle<LockKeyView>,
+    hud: HudOverlaySettings,
+) {
+    let Ok(placement) = NoticePlacement::capture_hud(
+        cx,
+        Size::new(px(WIDTH), px(HEIGHT)),
+        Some("openlogi-lock-key-osd"),
+        hud,
+        0.0,
+    ) else {
+        return;
+    };
+    let _ = handle.update(cx, |_, window, cx| {
+        let _ = placement.show(window).map(|()| window.bounds_changed(cx));
+    });
+}
+
+#[cfg(any(not(target_os = "windows"), test))]
+fn open_indicator_window(cx: &mut App, title: &str, change: LockKeyChange, hud: HudOverlaySettings) {
+    let options = window_options(cx);
+    if let Err(error) = cx.open_window(options, |window, cx| {
+        window.set_window_title(title);
+        cx.new(|_| LockKeyView { change, hud })
+    }) {
+        warn!(%error, "could not open the lock-key indicator window");
+    }
+}
+
+#[cfg(any(not(target_os = "windows"), test))]
 fn window_options(cx: &mut App) -> WindowOptions {
     let bounds = Bounds::centered(None, Size::new(px(WIDTH), px(HEIGHT)), cx);
     WindowOptions {

@@ -1,7 +1,7 @@
 # FluentLogi
 
-![Version](https://img.shields.io/badge/version-0.1.5-0078D4?style=flat)
-![Tests](https://img.shields.io/badge/tests-4%2C800%20passing-107C10?style=flat)
+![Version](https://img.shields.io/badge/version-0.2.0-0078D4?style=flat)
+![Tests](https://img.shields.io/badge/tests-4%2C803%20passing-107C10?style=flat)
 ![Stack](https://img.shields.io/badge/stack-Rust%201.99%20%2B%20GPUI%20%2B%20Fluent%202-B7410E?style=flat)
 ![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-5C2D91?style=flat)
 
@@ -19,7 +19,7 @@ FluentLogi is a lightweight, local-first Windows 11 companion for Logitech HID++
 
 | Capability | Summary |
 | --- | --- |
-| Windows 11 Fluent 2 design | Native `DWM` Mica backdrop, system accent synchronization, WinUI `NavigationView` shell, `InfoBar` status banners, and Fluent 2 Actions Ring and status overlays. |
+| Windows 11 Fluent 2 design | Native `DWM` Mica backdrop, system accent synchronization, WinUI `NavigationView` shell, `InfoBar` status banners, and customizable Fluent 2 floating status popups (7 screen positions, monitor target, opacity, edge margin, duration, and live preview). |
 | Selective smooth scrolling | Four-tier per-application gate (`disabled_apps` -> built-in browsers -> `enabled_apps` -> unmatched fallback) pairing hardware `HID++ 0x2121` diversion with a discrete `120` `WHEEL_DELTA` notch accumulator. |
 | Windows tray quick controls | Native system tray icon and menu exposing device battery state, DPI presets, SmartShift mode, smooth-scroll mode toggles, and window launch without opening the main window. |
 | CLI automation | Scriptable `fluentlogi` CLI with JSON envelopes for device diagnostics, DPI, SmartShift, backlight, and `api scroll-policy` inspection, updates, and rule evaluation. |
@@ -35,8 +35,8 @@ FluentLogi is a lightweight, local-first Windows 11 companion for Logitech HID++
 
 Release packages are staged under `dist/` with matching checksums in `dist/SHA256SUMS.txt`:
 
-- **Windows installer (`.msi`)**: Run `dist/FluentLogi-0.1.5-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). Settings and data live in `%APPDATA%\FluentLogi`, editable translation catalogs live in `locales\`, and `bin\fluentlogi.exe` is added to your user `PATH`.
-- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-0.1.5-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker keeps `config.toml`, `locales\`, `data\`, and `state\` completely self-contained inside the executable directory, and `bin/fluentlogi.exe` provides the CLI.
+- **Windows installer (`.msi`)**: Run `dist/FluentLogi-0.2.0-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). Settings and data live in `%APPDATA%\FluentLogi`, editable translation catalogs live in `locales\`, and `bin\fluentlogi.exe` is added to your user `PATH`.
+- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-0.2.0-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker keeps `config.toml`, `locales\`, `data\`, and `state\` completely self-contained inside the executable directory, and `bin/fluentlogi.exe` provides the CLI.
 
 ### Building from source
 
@@ -56,7 +56,7 @@ cargo test --workspace
 cargo build --release -p openlogi -p openlogi-desktop -p openlogi-agent -p openlogi-overlay
 
 # Package portable ZIP, MSI installer, and SHA256SUMS.txt into dist/
-pwsh -File scripts/package-windows.ps1 -Version 0.1.5
+pwsh -File scripts/package-windows.ps1 -Version 0.2.0
 ```
 
 ## Usage and commands
@@ -69,7 +69,8 @@ Launch `FluentLogi.exe` to open the Fluent 2 `NavigationView` window. On first s
 2. Choose a smooth-scrolling mode (`Off` or `Selective`):
    - **Off**: Standard discrete wheel steps everywhere.
    - **Selective**: High-resolution smooth scrolling for built-in browsers and matched whitelist applications across every connected mouse; all other apps receive crisp `+/-120` `WHEEL_DELTA` detents, and elevated Administrator windows automatically fall back to native hardware scrolling when FluentLogi runs as a standard user.
-3. Toggle **Keep default web browsers enabled** (`firefox.exe`, `chrome.exe`, `msedge.exe`, `iexplore.exe`), drag the **Target window picker** crosshair onto any window to pin its process, and manage custom executable patterns or wildcards (such as `custom*.exe`) in **Enabled applications** and **Excluded applications**. To smooth-scroll inside elevated Administrator apps, use **Settings -> General -> Administrator privileges**.
+3. Toggle **Keep default web browsers enabled** (`firefox.exe`, `chrome.exe`, `msedge.exe`, `iexplore.exe`), drag the **Target window picker** crosshair onto any window to pin its process, and manage custom executable patterns or wildcards (such as `custom*.exe`) in **Enabled applications** and **Excluded applications**. To smooth-scroll inside elevated Administrator apps, use **Settings -> General -> Administrator privileges** to restart elevated or enable **Always start FluentLogi as Administrator**.
+4. Configure lock-key, keyboard-backlight, and low-battery overlays under **Settings -> General -> Floating status popups** with a 7-position screen grid, active or primary display targeting, opacity (`30%-100%`), edge distance (`16-120 px`), display duration (`0.8-5.0 s`), and a live **Show preview** button.
 
 ### Windows tray quick controls
 
@@ -106,7 +107,7 @@ Evaluation order follows four deterministic tiers:
 
 ### Configuration (schema v12)
 
-Settings are stored in plain TOML at `%USERPROFILE%\.config\fluentlogi\config.toml` (or `$XDG_CONFIG_HOME/fluentlogi/config.toml`). Existing schema v11 files migrate automatically on load.
+Settings are stored in plain TOML at `%APPDATA%\FluentLogi\config.toml` for installed Windows copies (or next to `FluentLogi.exe` for portable copies). Existing schema v11 files migrate automatically on load.
 
 ```toml
 schema_version = 12
@@ -155,7 +156,7 @@ Logitech Mouse (HID++ 0x2121 HiResWheel diverted reports)
 
 ```text
 FluentLogi/
-|-- Cargo.toml                  Workspace manifest and unified SemVer 0.1.0
+|-- Cargo.toml                  Workspace manifest and unified SemVer 0.2.0
 |-- crates/
 |   |-- openlogi/               `fluentlogi.exe` CLI binary entrypoint
 |   |-- openlogi-cli/           CLI subcommands, diagnostics, and `api scroll-policy`
@@ -170,7 +171,7 @@ FluentLogi/
 |   |-- openlogi-agent/         `fluentlogi-agent.exe` background daemon and Windows system tray
 |   |-- openlogi-desktop/       `FluentLogi.exe` GPUI desktop shell and Win32 DWM Mica integration
 |   |-- openlogi-overlay/       `fluentlogi-overlay.exe` Fluent 2 Actions Ring and OSD overlays
-|   |-- openlogi-ui/            Shared UI primitives and 23-language localization catalogs
+|   |-- openlogi-ui/            Shared UI primitives and 24-language localization catalogs
 |   `-- openlogi-camera/        Logitech UVC webcam preview and hardware controls
 |-- design/                     Original FluentLogi Fluent 2 vector and ICO/PNG icon assets
 |-- packaging/windows/          WiX v6 `FluentLogi.wxs` MSI authoring and portable marker JSON

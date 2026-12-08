@@ -40,7 +40,7 @@ async fn the_first_observation_answers_at_once_with_nothing_shown() {
 #[tokio::test(start_paused = true)]
 async fn a_change_shows_until_its_time_is_up_and_ends_in_its_language() {
     let indicator = LockKeyIndicator::default();
-    indicator.show(CAPS_ON, Some("de".into()));
+    indicator.show(CAPS_ON, Some("de".into()), DISPLAY_LIFETIME);
     settle().await;
 
     let shown = indicator.observe(1).await;
@@ -72,11 +72,11 @@ async fn a_change_shows_until_its_time_is_up_and_ends_in_its_language() {
 #[tokio::test(start_paused = true)]
 async fn a_newer_change_replaces_the_shown_one_and_gets_its_own_time() {
     let indicator = LockKeyIndicator::default();
-    indicator.show(CAPS_ON, None);
+    indicator.show(CAPS_ON, None, DISPLAY_LIFETIME);
     settle().await;
     tokio::time::advance(Duration::from_secs(1)).await;
 
-    indicator.show(CAPS_OFF, None);
+    indicator.show(CAPS_OFF, None, DISPLAY_LIFETIME);
     settle().await;
     let latest = indicator.observe(2).await;
     assert_eq!(latest.shown, Some(CAPS_OFF));
@@ -104,7 +104,7 @@ async fn a_held_observe_is_answered_by_a_change_not_the_hold() {
     settle().await;
     tokio::time::advance(Duration::from_secs(2)).await;
 
-    indicator.show(CAPS_ON, None);
+    indicator.show(CAPS_ON, None, DISPLAY_LIFETIME);
     let answer = waiting.await.expect("the observe task finished");
 
     assert_eq!(answer.shown, Some(CAPS_ON));
