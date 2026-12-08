@@ -5,6 +5,24 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.3] - 2026-12-08
+
+Moved installed Windows configuration and data to native `%APPDATA%\FluentLogi`, made portable distributions fully self-contained with editable `locales\*.toml` files in both packages, replaced the passive active-target readout with a drag-and-drop crosshair window picker, and fixed the untranslated `receivers.title` navigation label.
+
+### Added
+
+- **Drag-and-drop crosshair window picker**: Replaced the passive `Active target` card in the selective smooth-scrolling editor with a native Windows crosshair picker. Hold and drag the crosshair onto any desktop window (including elevated Administrator apps) to inspect its live executable name and pin it for one-click **Allow** or **Exclude** without focus switches overwriting it.
+- **Open, runtime-editable language files (`locales\*.toml`)**: Shipped all 24 `.toml` translation catalogs directly in `locales\` for both the Windows MSI installer and the portable `.zip` archive, added live runtime loading for edited and custom `.toml` locale files across the desktop app and Windows tray, and added **Open folder** and **Reload** actions under `Settings -> Appearance -> Language`.
+- **Self-contained portable storage**: When running from a portable copy (`fluentlogi-installation.json` with `"source": "windows-portable"`), FluentLogi now stores `config.toml`, `locales\`, `data\`, and `state\` exclusively inside the executable directory with zero writes to the host user's profile.
+
+### Changed
+
+- **Native Windows data directory (`%APPDATA%\FluentLogi`)**: Installed Windows copies now store `config.toml`, `data\`, `state\`, and optional user `locales\` overrides under `%APPDATA%\FluentLogi` with clean native backslashes instead of Linux-style `%USERPROFILE%\.config/fluentlogi`. Existing pre-0.1.3 configurations in `%USERPROFILE%\.config\fluentlogi\config.toml` are automatically imported once without modifying the old file.
+
+### Fixed
+
+- **Untranslated `receivers.title` navigation item**: Fixed the left navigation rail entry displaying the raw key `receivers.title` instead of the localized `receivers.receivers` label (`Receivers` / `Empfaenger`).
+
 ## [0.1.2] - 2026-12-08
 
 Removed the global HiDPI smooth-scrolling mode in favor of a cleaner two-state (`Off` / `Selective`) whitelist model, added automatic Windows UIPI elevation protection so elevated Administrator windows never lose scrolling, and introduced optional elevated operation in Settings.

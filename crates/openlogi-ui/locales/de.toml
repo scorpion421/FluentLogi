@@ -431,6 +431,12 @@ smooth_disabled_apps_description = "Anwendungen mit festen 120-Delta-Rasterschri
 smooth_pick_app = "Installierte Apps"
 smooth_pattern_placeholder = "Programmname, Pfad oder Platzhalter (z. B. code.exe, *studio*)"
 smooth_no_apps_configured = "Keine Anwendungsregeln konfiguriert."
+smooth_target_picker = "Target window picker"
+smooth_crosshair_tooltip = "Hold and drag onto any application window"
+smooth_crosshair_hint = "Drag the crosshair onto any application window and release to select its process."
+smooth_crosshair_dragging = "Dragging - release over the target window (Esc to cancel)..."
+smooth_target_elevated_note = "Runs as Administrator - restart FluentLogi as Administrator for smooth scrolling."
+smooth_target_clear = "Clear"
 
 [actions]
 bind_control = "%{name} zuweisen"
@@ -717,6 +723,10 @@ trademark_notice = "Keine Verbindung zu Logitech. \"Logitech\", \"MX Master\" un
 [appearance]
 language = "Sprache"
 choose_the_interface_language = "Wähle die Sprache der Benutzeroberfläche."
+language_files = "Language files"
+language_files_description = "Edit any shipped .toml language file or add a custom locale file in the locales folder, then click Reload to apply changes live."
+open_locales_folder = "Open folder"
+reload_translations = "Reload"
 follow_system = "System folgen"
 appearance = "Darstellung"
 appearance_mode = "Darstellungsmodus"

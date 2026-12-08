@@ -4,16 +4,18 @@
 //! ([`SmoothPolicyScope::SelectedDevice`]) and `Settings -> General`
 //! ([`SmoothPolicyScope::General`]).
 
+use std::time::Duration;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px,
+    App, AppContext as _, Context, CursorStyle, Entity, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, Window, div, px,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
     Disableable as _, Icon, IconName, Selectable as _,
-    button::{Button, ButtonGroup},
+    button::{Button, ButtonGroup, ButtonVariants as _},
     h_flex,
     input::{InputEvent, InputState},
     tooltip::Tooltip,
@@ -26,6 +28,9 @@ use openlogi_core::config::{MouseProfileTarget, SmoothWheelMode, SmoothWheelPoli
 
 use crate::features::profiles::{
     AppCatalogPicker, ProfileIconCache, app_pattern_picker_popover, profile_name,
+};
+use crate::platform::windows_fluent::{
+    self, CrosshairEvent, PickedWindowTarget, crosshair_picker_supported,
 };
 use crate::state::{AppState, StateEvent};
 use crate::ui::components::{
@@ -74,6 +79,16 @@ enum PatternKind {
     Disabled,
 }
 
+/// Active drag state for the Windows crosshair window picker.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum CrosshairState {
+    #[default]
+    Idle,
+    Picking {
+        hovered: Option<PickedWindowTarget>,
+    },
+}
+
 /// Interactive Fluent 2 `SettingsCard`-styled editor for a [`SmoothWheelPolicy`].
 pub struct SmoothPolicyEditor {
     scope: SmoothPolicyScope,
@@ -82,6 +97,9 @@ pub struct SmoothPolicyEditor {
     enabled_catalog: Entity<AppCatalogPicker>,
     disabled_catalog: Entity<AppCatalogPicker>,
     icons: ProfileIconCache,
+    crosshair: CrosshairState,
+    picked_target: Option<PickedWindowTarget>,
+    picker_task: Option<Task<()>>,
     #[expect(dead_code, reason = "held to repaint when enabled picker state changes")]
     enabled_catalog_obs: Subscription,
     #[expect(dead_code, reason = "held to repaint when excluded picker state changes")]
@@ -155,10 +173,87 @@ impl SmoothPolicyEditor {
             enabled_catalog,
             disabled_catalog,
             icons,
+            crosshair: CrosshairState::Idle,
+            picked_target: None,
+            picker_task: None,
             enabled_catalog_obs,
             disabled_catalog_obs,
             state_obs,
         }
+    }
+
+    fn begin_crosshair_pick(&mut self, cx: &mut Context<Self>) {
+        if !crosshair_picker_supported() {
+            return;
+        }
+        self.crosshair = CrosshairState::Picking { hovered: None };
+        cx.notify();
+
+        let rx = windows_fluent::start_window_crosshair_pick();
+        self.picker_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let mut finished = false;
+                let mut latest_hover: Option<Option<PickedWindowTarget>> = None;
+                let mut final_pick: Option<Option<PickedWindowTarget>> = None;
+                let mut cancelled = false;
+
+                while let Ok(event) = rx.try_recv() {
+                    match event {
+                        CrosshairEvent::Hover(target) => latest_hover = Some(target),
+                        CrosshairEvent::Picked(target) => {
+                            final_pick = Some(target);
+                            finished = true;
+                        }
+                        CrosshairEvent::Cancelled => {
+                            cancelled = true;
+                            finished = true;
+                        }
+                    }
+                }
+
+                if let Some(target) = final_pick {
+                    let _ = this.update(cx, |editor, cx| {
+                        editor.crosshair = CrosshairState::Idle;
+                        if target.is_some() {
+                            editor.picked_target = target;
+                        }
+                        editor.picker_task = None;
+                        cx.notify();
+                    });
+                    break;
+                }
+                if cancelled {
+                    let _ = this.update(cx, |editor, cx| {
+                        editor.crosshair = CrosshairState::Idle;
+                        editor.picker_task = None;
+                        cx.notify();
+                    });
+                    break;
+                }
+                if let Some(hovered) = latest_hover {
+                    let still_alive = this
+                        .update(cx, |editor, cx| {
+                            editor.crosshair = CrosshairState::Picking { hovered };
+                            cx.notify();
+                        })
+                        .is_ok();
+                    if !still_alive {
+                        break;
+                    }
+                }
+                if finished {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(20))
+                    .await;
+            }
+        }));
+    }
+
+    fn clear_picked_target(&mut self, cx: &mut Context<Self>) {
+        self.picked_target = None;
+        cx.notify();
     }
 
     fn submit_input(
@@ -391,7 +486,19 @@ impl Render for SmoothPolicyEditor {
                 )),
         );
 
-        let live_target_card = live_target_indicator(scope, preview.as_ref(), pal);
+        let live_target_card = if crosshair_picker_supported() {
+            crosshair_target_picker_card(
+                scope,
+                &policy,
+                &self.crosshair,
+                self.picked_target.as_ref(),
+                pal,
+                cx,
+            )
+            .into_any_element()
+        } else {
+            live_target_indicator(scope, preview.as_ref(), pal).into_any_element()
+        };
 
         let enabled_card = pattern_list_card(
             scope,
@@ -442,6 +549,263 @@ fn settings_subcard(pal: Palette, body: impl IntoElement) -> gpui::Div {
         .bg(pal.panel)
         .p_3()
         .child(body)
+}
+
+/// Interactive drag-and-drop crosshair window picker (Windows).
+#[expect(
+    clippy::too_many_lines,
+    reason = "composes the crosshair handle, live/pinned process summary, and Allow/Exclude/Clear actions"
+)]
+fn crosshair_target_picker_card(
+    scope: SmoothPolicyScope,
+    policy: &SmoothWheelPolicy,
+    crosshair: &CrosshairState,
+    picked: Option<&PickedWindowTarget>,
+    pal: Palette,
+    cx: &mut Context<SmoothPolicyEditor>,
+) -> impl IntoElement + use<> {
+    let prefix = scope.id_prefix();
+    let is_picking = matches!(crosshair, CrosshairState::Picking { .. });
+    let active_target = match crosshair {
+        CrosshairState::Picking { hovered } => hovered.as_ref(),
+        CrosshairState::Idle => picked,
+    };
+
+    let evaluation = active_target.map(|target| policy.evaluate(Some(&target.executable_name)));
+    let header_badge = evaluation.as_ref().map(|eval| {
+        let is_smooth = eval.verdict == SmoothVerdict::SmoothHiDpi;
+        let text = if is_smooth {
+            tr!("pointer.smooth_verdict_hidpi")
+        } else {
+            tr!("pointer.smooth_verdict_standard")
+        };
+        (is_smooth, text)
+    });
+
+    let reticle_color = if is_picking {
+        pal.accent
+    } else {
+        pal.text_primary
+    };
+    let crosshair_handle = div()
+        .id(SharedString::from(format!("{prefix}-crosshair-handle")))
+        .debug_selector(move || format!("{prefix}-crosshair-handle"))
+        .size(px(40.))
+        .flex_none()
+        .relative()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(pal.control_radius)
+        .border_1()
+        .selected_border(is_picking, pal)
+        .selected_palette_fill(is_picking, pal)
+        .when(!is_picking, |el| el.bg(pal.control))
+        .cursor(CursorStyle::Crosshair)
+        .tooltip(|window, cx| {
+            Tooltip::new(tr!("pointer.smooth_crosshair_tooltip")).build(window, cx)
+        })
+        // Outer circle + 4 crisp crosshair arms drawn geometrically.
+        .child(
+            div()
+                .size(px(16.))
+                .rounded_full()
+                .border_2()
+                .border_color(reticle_color),
+        )
+        .child(div().absolute().w(px(2.)).h(px(6.)).top(px(6.)).bg(reticle_color))
+        .child(
+            div()
+                .absolute()
+                .w(px(2.))
+                .h(px(6.))
+                .bottom(px(6.))
+                .bg(reticle_color),
+        )
+        .child(div().absolute().h(px(2.)).w(px(6.)).left(px(6.)).bg(reticle_color))
+        .child(
+            div()
+                .absolute()
+                .h(px(2.))
+                .w(px(6.))
+                .right(px(6.))
+                .bg(reticle_color),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                this.begin_crosshair_pick(cx);
+            }),
+        );
+
+    let summary_body = if is_picking {
+        let mut col = v_flex().flex_1().min_w_0().gap_0p5().child(
+            div()
+                .text_body()
+                .text_color(pal.text_primary)
+                .child(tr!("pointer.smooth_crosshair_dragging")),
+        );
+        if let Some(target) = active_target {
+            col = col.child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_caption()
+                            .text_color(pal.text_primary)
+                            .child(target.window_title.clone()),
+                    )
+                    .child(
+                        div()
+                            .font_family(theme::mono_font_family())
+                            .text_caption()
+                            .text_color(pal.accent)
+                            .child(target.executable_name.clone()),
+                    ),
+            );
+        }
+        col
+    } else if let (Some(target), Some(eval)) = (active_target, evaluation.as_ref()) {
+        let mut col = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_0p5()
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_body()
+                            .text_color(pal.text_primary)
+                            .child(target.window_title.clone()),
+                    )
+                    .child(
+                        div()
+                            .font_family(theme::mono_font_family())
+                            .text_caption()
+                            .text_color(pal.text_muted)
+                            .child(target.executable_name.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .text_caption()
+                    .text_color(pal.text_muted)
+                    .child(reason_label(&eval.reason)),
+            );
+        if target.elevated_above_self {
+            col = col.child(
+                div()
+                    .text_caption()
+                    .text_color(pal.accent)
+                    .child(tr!("pointer.smooth_target_elevated_note")),
+            );
+        }
+        col
+    } else {
+        v_flex().flex_1().min_w_0().gap_0p5().child(
+            div()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("pointer.smooth_crosshair_hint")),
+        )
+    };
+
+    let header = h_flex()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .flex_wrap()
+        .child(
+            div()
+                .text_subheading()
+                .text_color(pal.text_primary)
+                .child(tr!("pointer.smooth_target_picker")),
+        )
+        .when_some(header_badge, |row, (is_smooth, verdict_text)| {
+            row.child(
+                h_flex()
+                    .px_2()
+                    .py_0p5()
+                    .rounded(pal.control_radius)
+                    .selected_border(is_smooth, pal)
+                    .selected_palette_fill(is_smooth, pal)
+                    .when(!is_smooth, |badge| badge.bg(pal.muted))
+                    .text_caption()
+                    .text_color(pal.text_primary)
+                    .child(verdict_text),
+            )
+        });
+
+    let actions = (!is_picking).then(|| {
+        picked.map(|target| {
+            let allow_name = target.executable_name.clone();
+            let exclude_name = target.executable_name.clone();
+            h_flex()
+                .w_full()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    control_button(SharedString::from(format!("{prefix}-live-allow")))
+                        .debug_selector(move || format!("{prefix}-live-allow"))
+                        .outline()
+                        .label(tr!("pointer.smooth_allow"))
+                        .on_click(move |_, _, cx| {
+                            commit_add_pattern(scope, PatternKind::Enabled, &allow_name, cx);
+                        }),
+                )
+                .child(
+                    control_button(SharedString::from(format!("{prefix}-live-exclude")))
+                        .debug_selector(move || format!("{prefix}-live-exclude"))
+                        .outline()
+                        .label(tr!("pointer.smooth_exclude"))
+                        .on_click(move |_, _, cx| {
+                            commit_add_pattern(scope, PatternKind::Disabled, &exclude_name, cx);
+                        }),
+                )
+                .child(
+                    control_button(SharedString::from(format!("{prefix}-live-clear")))
+                        .debug_selector(move || format!("{prefix}-live-clear"))
+                        .ghost()
+                        .label(tr!("pointer.smooth_target_clear"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.clear_picked_target(cx);
+                        })),
+                )
+        })
+    });
+
+    settings_subcard(
+        pal,
+        v_flex()
+            .debug_selector(move || format!("{prefix}-live-target"))
+            .w_full()
+            .min_w_0()
+            .gap_2p5()
+            .child(header)
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap_3()
+                    .child(crosshair_handle)
+                    .child(summary_body),
+            )
+            .when_some(actions.flatten(), gpui::ParentElement::child),
+    )
 }
 
 fn live_target_indicator(

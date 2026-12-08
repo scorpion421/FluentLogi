@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Version = "0.1.2",
+    [string]$Version = "0.1.3",
     [ValidateSet("x64", "arm64")]
     [string]$Arch = "x64",
     [switch]$SkipBuild,
@@ -44,12 +44,15 @@ if (Test-Path -LiteralPath $stageDir) {
 }
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $stageDir "bin") | Out-Null
+$stageLocalesDir = Join-Path $stageDir "locales"
+New-Item -ItemType Directory -Force -Path $stageLocalesDir | Out-Null
 
 Copy-Item -LiteralPath $desktopExe -Destination (Join-Path $stageDir "FluentLogi.exe")
 Copy-Item -LiteralPath $agentExe -Destination (Join-Path $stageDir "fluentlogi-agent.exe")
 Copy-Item -LiteralPath $overlayExe -Destination (Join-Path $stageDir "fluentlogi-overlay.exe")
 Copy-Item -LiteralPath $cliExe -Destination (Join-Path $stageDir "bin\fluentlogi.exe")
 Copy-Item -LiteralPath (Join-Path $repoRoot "packaging\windows\fluentlogi-installation.json") -Destination (Join-Path $stageDir "fluentlogi-installation.json")
+Copy-Item -Path (Join-Path $repoRoot "crates\openlogi-ui\locales\*.toml") -Destination $stageLocalesDir -Force
 
 foreach ($doc in @("README.md", "CHANGELOG.md", "LICENSE-MIT", "LICENSE-APACHE")) {
     Copy-Item -LiteralPath (Join-Path $repoRoot $doc) -Destination (Join-Path $stageDir $doc)
@@ -92,6 +95,7 @@ if (-not $SkipMsi) {
         -d "AgentExeFile=$(Join-Path $stageDir 'fluentlogi-agent.exe')" `
         -d "OverlayExeFile=$(Join-Path $stageDir 'fluentlogi-overlay.exe')" `
         -d "CliExeFile=$(Join-Path $stageDir 'bin\fluentlogi.exe')" `
+        -d "LocalesDir=$stageLocalesDir" `
         -o $msiPath
 
     if ($LASTEXITCODE -ne 0) {

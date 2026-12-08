@@ -1,21 +1,26 @@
-//! Locale negotiation: which shipped catalog a BCP-47 code resolves to.
+//! Locale negotiation and runtime external TOML catalog overrides.
 //!
-//! Shared by every process that renders localized text — the settings app
+//! Shared by every process that renders localized text - the settings app
 //! picks the locale from its stored [`AppSettings`](crate::config::AppSettings),
 //! the agent from the same setting for its menu-bar tray, and the overlay
 //! helper from the code the agent hands it per invocation. Keeping one
 //! implementation is what stops the processes from disagreeing about, say,
 //! whether `zh-Hant-HK` is Hong Kong or Taiwan.
 //!
-//! The catalogs themselves stay in `crates/openlogi-ui/locales/` (each binary
-//! expands its own `rust_i18n::i18n!` over that directory by relative path);
-//! this module is only the negotiation over their codes, so it can live in the
-//! platform-free core where the GUI-less agent can reach it.
+//! Compiled-in fallback catalogs live in `crates/openlogi-ui/locales/`. At
+//! runtime, editable `*.toml` catalogs from [`crate::paths::locale_search_dirs`]
+//! are loaded on top so users can edit any shipped translation or add a new
+//! `<code >.toml` file directly on disk (inside `<portable_root>/locales/` for
+//! portable distributions or `<install_root>/locales/` and
+//! `<config_dir>/locales/` for installed copies).
 //!
 //! Setting the locale is global: `rust_i18n` stores it in a process-wide atomic
 //! that gpui-component reads too, so in the settings app
 //! [`crate::locale::activate`] re-localizes the framework's own widget strings
 //! alongside ours.
+
+use std::collections::HashMap;
+use std::sync::{LazyLock, RwLock};
 
 use fluent_langneg::{LanguageIdentifier, NegotiationStrategy, negotiate_languages};
 
@@ -135,15 +140,221 @@ fn supported_langids() -> Vec<LanguageIdentifier> {
         .collect()
 }
 
+/// Runtime-loaded overrides from user-editable `locales/*.toml` files.
+#[derive(Debug, Default)]
+struct ExternalCatalog {
+    active_code: String,
+    active: HashMap<String, String>,
+    fallback_en: HashMap<String, String>,
+}
+
+static EXTERNAL_CATALOG: LazyLock<RwLock<ExternalCatalog>> =
+    LazyLock::new(|| RwLock::new(ExternalCatalog::default()));
+
+/// Parse a flat or sectioned TOML locale catalog (`[section]\nkey = "value"`)
+/// into dotted `"section.key" -> "value"` entries.
+#[must_use]
+pub fn parse_locale_toml(content: &str) -> HashMap<String, String> {
+    let Ok(table) = content.parse::<toml::Table>() else {
+        return HashMap::new();
+    };
+    let mut entries = HashMap::new();
+    flatten_toml_table("", &table, &mut entries);
+    entries
+}
+
+fn flatten_toml_table(prefix: &str, table: &toml::Table, out: &mut HashMap<String, String>) {
+    for (key, value) in table {
+        let dotted = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        match value {
+            toml::Value::String(text) => {
+                out.insert(dotted, text.clone());
+            }
+            toml::Value::Table(nested) => flatten_toml_table(&dotted, nested, out),
+            _ => {}
+        }
+    }
+}
+
+/// Apply `%{name}` placeholder substitutions to a localized template string.
+#[must_use]
+pub fn interpolate(template: &str, vars: &[(&str, &str)]) -> String {
+    if vars.is_empty() || !template.contains("%{") {
+        return template.to_owned();
+    }
+    let mut result = template.to_owned();
+    for (name, value) in vars {
+        let placeholder = format!("%{{{name}}}");
+        if result.contains(&placeholder) {
+            result = result.replace(&placeholder, value);
+        }
+    }
+    result
+}
+
+/// Look up `key` in the currently loaded external `locales/*.toml` override
+/// catalog, applying `vars` placeholder substitutions. Returns `None` when the
+/// external catalog has no override for `key`, letting callers fall back to the
+/// compiled-in `rust_i18n` catalog.
+#[must_use]
+pub fn lookup(key: &str, vars: &[(&str, &str)]) -> Option<String> {
+    let guard = EXTERNAL_CATALOG.read().ok()?;
+    let template = guard.active.get(key).or_else(|| {
+        (guard.active_code == "en")
+            .then(|| guard.fallback_en.get(key))
+            .flatten()
+    })?;
+    Some(interpolate(template, vars))
+}
+
+#[cfg(feature = "fs")]
+fn load_merged_catalog_from_dirs(code: &str, dirs: &[std::path::PathBuf]) -> HashMap<String, String> {
+    let mut merged = HashMap::new();
+    // Iterate lowest-priority to highest-priority so higher-priority directories
+    // (such as user overrides in `<config_dir>/locales`) win per key.
+    for dir in dirs.iter().rev() {
+        let path = dir.join(format!("{code}.toml"));
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        match content.parse::<toml::Table>() {
+            Ok(table) => flatten_toml_table("", &table, &mut merged),
+            Err(error) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    %error,
+                    "ignoring invalid external locale catalog"
+                );
+            }
+        }
+    }
+    merged
+}
+
+#[cfg(feature = "fs")]
+fn discover_custom_locales_in_dirs(dirs: &[std::path::PathBuf]) -> Vec<(String, String)> {
+    let mut custom: Vec<(String, String)> = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+            {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let code = stem.trim();
+            if code.is_empty()
+                || SUPPORTED.iter().any(|(builtin, _)| *builtin == code)
+                || custom.iter().any(|(existing, _)| existing == code)
+            {
+                continue;
+            }
+            let display_name = std::fs::read_to_string(&path)
+                .ok()
+                .map(|content| parse_locale_toml(&content))
+                .and_then(|map| map.get("_meta.name").cloned())
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| code.to_owned());
+            custom.push((code.to_owned(), display_name));
+        }
+    }
+    custom.sort_by(|a, b| a.0.cmp(&b.0));
+    custom
+}
+
+/// Every locale available in the Settings language picker: the 24 shipped
+/// languages followed by any user-added `*.toml` catalogs discovered in
+/// [`crate::paths::locale_search_dirs`].
+#[must_use]
+pub fn available_locales() -> Vec<(String, String)> {
+    let mut list: Vec<(String, String)> = SUPPORTED
+        .iter()
+        .map(|(code, name)| ((*code).to_owned(), (*name).to_owned()))
+        .collect();
+    #[cfg(feature = "fs")]
+    {
+        let dirs = crate::paths::locale_search_dirs();
+        list.extend(discover_custom_locales_in_dirs(&dirs));
+    }
+    list
+}
+
+fn resolve_code(setting: Option<&str>) -> String {
+    if let Some(requested) = setting {
+        let trimmed = requested.trim();
+        if let Some(builtin) = match_supported(trimmed) {
+            return builtin.to_owned();
+        }
+        #[cfg(feature = "fs")]
+        {
+            let dirs = crate::paths::locale_search_dirs();
+            if dirs
+                .iter()
+                .any(|dir| dir.join(format!("{trimmed}.toml")).is_file())
+            {
+                return trimmed.to_owned();
+            }
+        }
+    }
+    resolve(None).to_owned()
+}
+
 /// Switch the process-global locale to the resolution of `language`
-/// (`None` = follow system). The single resolve→`set_locale` surface for every
-/// caller — app startup, the live Settings switch, and each overlay
-/// invocation — so the resolution policy can't drift between them.
+/// (`None` = follow system) and load any external `locales/*.toml` overrides
+/// from disk.
 ///
 /// The caller is responsible for refreshing any open window afterwards; views
 /// already rendered do not re-read the locale on their own.
 pub fn activate(language: Option<&str>) {
-    rust_i18n::set_locale(resolve(language));
+    let resolved = resolve_code(language);
+    let builtin_code = match_supported(&resolved).unwrap_or("en");
+    rust_i18n::set_locale(builtin_code);
+    load_external_for(&resolved);
+}
+
+/// Reload external `locales/*.toml` files from disk for the active locale so
+/// live edits to translation files take effect without restarting.
+pub fn reload_external_catalogs() {
+    let code = EXTERNAL_CATALOG
+        .read()
+        .ok()
+        .map(|guard| guard.active_code.clone())
+        .filter(|code| !code.is_empty())
+        .unwrap_or_else(|| rust_i18n::locale().to_string());
+    load_external_for(&code);
+}
+
+fn load_external_for(code: &str) {
+    #[cfg(feature = "fs")]
+    let (active, fallback_en) = {
+        let dirs = crate::paths::locale_search_dirs();
+        let active = load_merged_catalog_from_dirs(code, &dirs);
+        let fallback_en = if code == "en" {
+            HashMap::new()
+        } else {
+            load_merged_catalog_from_dirs("en", &dirs)
+        };
+        (active, fallback_en)
+    };
+    #[cfg(not(feature = "fs"))]
+    let (active, fallback_en) = (HashMap::new(), HashMap::new());
+
+    if let Ok(mut guard) = EXTERNAL_CATALOG.write() {
+        code.clone_into(&mut guard.active_code);
+        guard.active = active;
+        guard.fallback_en = fallback_en;
+    }
 }
 
 #[cfg(test)]
@@ -197,6 +408,75 @@ mod tests {
             SUPPORTED
                 .iter()
                 .any(|(c, _)| *c == resolve(Some("klingon")))
+        );
+    }
+
+    #[test]
+    fn parse_locale_toml_flattens_sections_and_interpolates_placeholders() {
+        let parsed = parse_locale_toml(
+            r#"
+[_meta]
+name = "Deutsch (Benutzer)"
+
+[receivers]
+receivers = "Empfaenger Custom"
+
+[device]
+device_count_plural = "%{count} Geraete (%{kind})"
+"#,
+        );
+        assert_eq!(
+            parsed.get("_meta.name").map(String::as_str),
+            Some("Deutsch (Benutzer)")
+        );
+        assert_eq!(
+            parsed.get("receivers.receivers").map(String::as_str),
+            Some("Empfaenger Custom")
+        );
+        let rendered = interpolate(
+            parsed.get("device.device_count_plural").unwrap(),
+            &[("count", "3"), ("kind", "Bolt")],
+        );
+        assert_eq!(rendered, "3 Geraete (Bolt)");
+    }
+
+    #[cfg(feature = "fs")]
+    #[test]
+    fn external_locale_dirs_merge_priority_and_discover_custom_catalogs() {
+        let high = tempfile::tempdir().expect("high dir");
+        let low = tempfile::tempdir().expect("low dir");
+
+        std::fs::write(
+            low.path().join("de.toml"),
+            "[receivers]\nreceivers = \"Shipped\"\nother = \"FromShipped\"\n",
+        )
+        .expect("write low de");
+        std::fs::write(
+            high.path().join("de.toml"),
+            "[receivers]\nreceivers = \"UserOverride\"\n",
+        )
+        .expect("write high de");
+        std::fs::write(
+            high.path().join("de-AT.toml"),
+            "[_meta]\nname = \"Deutsch (AT)\"\n[app]\nsettings = \"Einstellungen\"\n",
+        )
+        .expect("write custom locale");
+
+        let dirs = vec![high.path().to_path_buf(), low.path().to_path_buf()];
+        let merged = load_merged_catalog_from_dirs("de", &dirs);
+        assert_eq!(
+            merged.get("receivers.receivers").map(String::as_str),
+            Some("UserOverride")
+        );
+        assert_eq!(
+            merged.get("receivers.other").map(String::as_str),
+            Some("FromShipped")
+        );
+
+        let custom = discover_custom_locales_in_dirs(&dirs);
+        assert_eq!(
+            custom,
+            vec![("de-AT".to_owned(), "Deutsch (AT)".to_owned())]
         );
     }
 }

@@ -40,8 +40,33 @@ use openlogi_core::hid::{
     SmartShiftStatus, WriteError,
 };
 use openlogi_ipc::AgentSnapshot;
-use rust_i18n::t;
 use tracing::{debug, info, warn};
+
+/// Localize a tray string, honoring user-editable external `locales/*.toml`
+/// overrides before falling back to the compiled-in `rust_i18n` catalog.
+macro_rules! t {
+    ($key:expr) => {{
+        if let Some(text) = ::openlogi_core::locale::lookup($key, &[]) {
+            ::std::borrow::Cow::Owned(text)
+        } else {
+            ::rust_i18n::t!($key)
+        }
+    }};
+    ($key:expr, $($name:ident => $value:expr),+ $(,)?) => {{
+        let pairs: &[(&str, String)] = &[
+            $((stringify!($name), ($value).to_string())),+
+        ];
+        let refs: Vec<(&str, &str)> = pairs
+            .iter()
+            .map(|(k, v)| (*k, v.as_str()))
+            .collect();
+        if let Some(text) = ::openlogi_core::locale::lookup($key, &refs) {
+            ::std::borrow::Cow::Owned(text)
+        } else {
+            ::rust_i18n::t!($key, $($name => $value),+)
+        }
+    }};
+}
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::HBRUSH;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;

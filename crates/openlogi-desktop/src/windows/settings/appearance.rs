@@ -1,5 +1,6 @@
 //! Appearance settings page: mode, theme grid, radius, scale, language.
 
+use super::assets::action_button;
 use super::language::{LanguageOption, language_select_field};
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::ElementId;
@@ -80,19 +81,59 @@ pub(super) fn appearance_page(
             .description(tr!("appearance.scale_text_and_interface_spacing")),
         );
 
-    let language_group = SettingGroup::new().title(tr!("appearance.language")).item(
-        SettingItem::new(
-            tr!("appearance.interface_language"),
-            SettingField::render(move |_, _, _| language_select_field(language_select.clone())),
+    let language_group = SettingGroup::new()
+        .title(tr!("appearance.language"))
+        .item(
+            SettingItem::new(
+                tr!("appearance.interface_language"),
+                SettingField::render(move |_, _, _| language_select_field(language_select.clone())),
+            )
+            .description(tr!("appearance.choose_the_interface_language")),
         )
-        .description(tr!("appearance.choose_the_interface_language")),
-    );
+        .item(
+            SettingItem::new(
+                tr!("appearance.language_files"),
+                SettingField::render(|_, _, cx| language_files_actions(cx)),
+            )
+            .description(tr!("appearance.language_files_description")),
+        );
 
     SettingPage::new(tr!("appearance.appearance"))
         .icon(IconName::Palette)
         .resettable(false)
         .group(language_group)
         .group(theme_group)
+}
+
+/// Quick actions to open the user-editable `locales/` folder and reload edited
+/// `.toml` translation catalogs live.
+fn language_files_actions(cx: &App) -> gpui::Div {
+    let pal = theme::palette(cx);
+    h_flex()
+        .items_center()
+        .gap_2()
+        .child(action_button(
+            "open-locales-folder",
+            tr!("appearance.open_locales_folder"),
+            pal,
+            |_| {
+                if let Ok(dir) = openlogi_core::paths::locales_dir() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    if let Err(error) = opener::open(&dir) {
+                        tracing::warn!(%error, path = %dir.display(), "could not open locales folder");
+                    }
+                }
+            },
+        ))
+        .child(action_button(
+            "reload-locales",
+            tr!("appearance.reload_translations"),
+            pal,
+            |cx| {
+                openlogi_core::locale::reload_external_catalogs();
+                cx.refresh_windows();
+            },
+        ))
 }
 
 /// The stored light/dark preference (defaults to following the OS).

@@ -99,7 +99,7 @@ pub(super) fn navigation_rail(
                 .child(nav_item(
                     "nav-receivers",
                     Icon::empty().path("action-icons/usb.svg"),
-                    tr!("receivers.title"),
+                    tr!("receivers.receivers"),
                     receivers_active,
                     None,
                     pal,

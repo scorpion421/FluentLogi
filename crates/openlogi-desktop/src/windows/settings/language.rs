@@ -9,19 +9,19 @@ use super::{
 
 #[derive(Clone)]
 pub(super) struct LanguageOption {
-    label: &'static str,
-    value: &'static str,
+    label: String,
+    value: String,
     localize_label: bool,
 }
 
 impl SelectItem for LanguageOption {
-    type Value = &'static str;
+    type Value = String;
 
     fn title(&self) -> SharedString {
         if self.localize_label {
-            SharedString::from(rust_i18n::t!("appearance.follow_system").into_owned())
+            tr!("appearance.follow_system")
         } else {
-            SharedString::from(self.label)
+            SharedString::from(self.label.clone())
         }
     }
 
@@ -32,13 +32,13 @@ impl SelectItem for LanguageOption {
 
 pub(super) fn language_options() -> Vec<LanguageOption> {
     let mut options = vec![LanguageOption {
-        label: "Follow system",
-        value: "",
+        label: "Follow system".to_owned(),
+        value: String::new(),
         localize_label: true,
     }];
     options.extend(
-        openlogi_core::locale::SUPPORTED
-            .iter()
+        openlogi_core::locale::available_locales()
+            .into_iter()
             .map(|(code, name)| LanguageOption {
                 label: name,
                 value: code,

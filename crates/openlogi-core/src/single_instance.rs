@@ -98,7 +98,12 @@ impl Role {
 /// can't be opened, another instance already holds the lock, or the lock
 /// syscall itself fails.
 pub fn acquire(role: Role) -> Result<InstanceGuard, InstanceError> {
-    let path = paths::config_dir()?.join(role.lock_file());
+    let lock_dir = if paths::is_portable() {
+        paths::state_dir()?
+    } else {
+        paths::config_dir()?
+    };
+    let path = lock_dir.join(role.lock_file());
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|source| InstanceError::Open {
             path: path.clone(),

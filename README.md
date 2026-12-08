@@ -1,7 +1,7 @@
 # FluentLogi
 
-![Version](https://img.shields.io/badge/version-0.1.2-0078D4?style=flat)
-![Tests](https://img.shields.io/badge/tests-4%2C791%20passing-107C10?style=flat)
+![Version](https://img.shields.io/badge/version-0.1.3-0078D4?style=flat)
+![Tests](https://img.shields.io/badge/tests-4%2C797%20passing-107C10?style=flat)
 ![Stack](https://img.shields.io/badge/stack-Rust%201.99%20%2B%20GPUI%20%2B%20Fluent%202-B7410E?style=flat)
 ![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-5C2D91?style=flat)
 
@@ -23,7 +23,7 @@ FluentLogi is a lightweight, local-first Windows 11 companion for Logitech HID++
 | Selective smooth scrolling | Four-tier per-application gate (`disabled_apps` -> built-in browsers -> `enabled_apps` -> unmatched fallback) pairing hardware `HID++ 0x2121` diversion with a discrete `120` `WHEEL_DELTA` notch accumulator. |
 | Windows tray quick controls | Native system tray icon and menu exposing device battery state, DPI presets, SmartShift mode, smooth-scroll mode toggles, and window launch without opening the main window. |
 | CLI automation | Scriptable `fluentlogi` CLI with JSON envelopes for device diagnostics, DPI, SmartShift, backlight, and `api scroll-policy` inspection, updates, and rule evaluation. |
-| Local-first privacy | Zero cloud accounts, zero telemetry, isolated `~/.config/fluentlogi/config.toml` configuration (with one-time non-destructive legacy import), and plain-text TOML storage. |
+| Local-first privacy | Zero cloud accounts, zero telemetry, native Windows `%APPDATA%\FluentLogi\config.toml` storage (self-contained in the executable directory for portable copies), open editable `locales\*.toml` catalogs, and plain-text TOML config. |
 | Full Logitech peripheral coverage | Supports Logi Bolt, Unifying, Lightspeed, Bluetooth, and wired USB devices, per-app button and gesture remapping, Actions Ring, Easy-Switch, Flow, and UVC webcams. |
 
 ## Installation and quickstart
@@ -35,8 +35,8 @@ FluentLogi is a lightweight, local-first Windows 11 companion for Logitech HID++
 
 Release packages are staged under `dist/` with matching checksums in `dist/SHA256SUMS.txt`:
 
-- **Windows installer (`.msi`)**: Run `dist/FluentLogi-0.1.2-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). The installer creates a Start Menu shortcut and adds `bin\fluentlogi.exe` to your user `PATH`.
-- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-0.1.2-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker identifies the portable installation, and `bin/fluentlogi.exe` provides the CLI.
+- **Windows installer (`.msi`)**: Run `dist/FluentLogi-0.1.3-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). Settings and data live in `%APPDATA%\FluentLogi`, editable translation catalogs live in `locales\`, and `bin\fluentlogi.exe` is added to your user `PATH`.
+- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-0.1.3-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker keeps `config.toml`, `locales\`, `data\`, and `state\` completely self-contained inside the executable directory, and `bin/fluentlogi.exe` provides the CLI.
 
 ### Building from source
 
@@ -56,7 +56,7 @@ cargo test --workspace
 cargo build --release -p openlogi -p openlogi-desktop -p openlogi-agent -p openlogi-overlay
 
 # Package portable ZIP, MSI installer, and SHA256SUMS.txt into dist/
-pwsh -File scripts/package-windows.ps1 -Version 0.1.2
+pwsh -File scripts/package-windows.ps1 -Version 0.1.3
 ```
 
 ## Usage and commands

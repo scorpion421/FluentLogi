@@ -22,7 +22,7 @@
 //! Local packaged macOS builds stamped with dev-channel identifiers use the
 //! same layout under a `fluentlogi-dev` app directory.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use etcetera::{BaseStrategy, base_strategy::Xdg};
@@ -32,11 +32,16 @@ use thiserror::Error;
 const APP_DIR: &str = "fluentlogi";
 /// Local macOS dev builds use a separate profile so development agents
 /// cannot take over the installed app's socket, lock, config, or asset cache.
+#[cfg(not(target_os = "windows"))]
 const DEV_APP_DIR: &str = "fluentlogi-dev";
 /// Legacy OpenLogi subdirectory checked once for non-destructive config import.
 const LEGACY_APP_DIR: &str = "openlogi";
 /// The user's configuration file, under [`config_dir`].
 pub const CONFIG_FILE: &str = "config.toml";
+/// Marker file placed beside `FluentLogi.exe` in portable distributions.
+pub const PORTABLE_MARKER_FILE: &str = "fluentlogi-installation.json";
+/// Subdirectory holding user-editable `*.toml` translation catalogs.
+pub const LOCALES_DIR_NAME: &str = "locales";
 
 /// Which of the two side-by-side installs a process belongs to.
 ///
@@ -109,6 +114,7 @@ impl Profile {
     }
 
     /// The per-profile directory name under each XDG base.
+    #[cfg(not(target_os = "windows"))]
     const fn app_dir(self) -> &'static str {
         match self {
             Self::Production => APP_DIR,
@@ -130,6 +136,7 @@ fn xdg() -> Result<Xdg, PathsError> {
     Xdg::new().map_err(|_| PathsError::HomeNotFound)
 }
 
+#[cfg(not(target_os = "windows"))]
 fn app_dir() -> &'static str {
     Profile::current().app_dir()
 }
@@ -138,6 +145,73 @@ fn app_dir() -> &'static str {
 #[must_use]
 pub fn is_dev_profile() -> bool {
     Profile::current() == Profile::Dev
+}
+
+/// Root directory of a portable distribution when `fluentlogi-installation.json`
+/// declaring `"source": "windows-portable"` sits next to the executable (or in
+/// its parent directory for `bin/fluentlogi.exe`). Memoized for the process
+/// lifetime.
+#[must_use]
+pub fn portable_root() -> Option<&'static Path> {
+    static PORTABLE_ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
+    PORTABLE_ROOT
+        .get_or_init(|| {
+            let exe = std::env::current_exe().ok()?;
+            detect_portable_root_from_exe(&exe)
+        })
+        .as_deref()
+}
+
+/// Whether this process is running from a self-contained portable directory.
+#[must_use]
+pub fn is_portable() -> bool {
+    portable_root().is_some()
+}
+
+fn detect_portable_root_from_exe(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    if dir_has_portable_marker(dir) {
+        return Some(dir.to_path_buf());
+    }
+    // `bin/fluentlogi.exe` sits one level below the portable root directory.
+    if dir
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("bin"))
+        && let Some(parent) = dir.parent()
+        && dir_has_portable_marker(parent)
+    {
+        return Some(parent.to_path_buf());
+    }
+    None
+}
+
+fn dir_has_portable_marker(dir: &Path) -> bool {
+    let marker_path = dir.join(PORTABLE_MARKER_FILE);
+    std::fs::read(&marker_path).is_ok_and(|bytes| is_portable_marker_json(&bytes))
+}
+
+/// Minimal zero-dependency check for `{"source": "windows-portable"}`.
+fn is_portable_marker_json(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+    compact.contains("\"source\":\"windows-portable\"")
+}
+
+/// Candidate executable-adjacent installation root (`<exe_dir>` or its parent
+/// when running from `<root>/bin/fluentlogi.exe`).
+fn executable_install_root() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    if dir
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("bin"))
+        && let Some(parent) = dir.parent()
+    {
+        return Some(parent.to_path_buf());
+    }
+    Some(dir.to_path_buf())
 }
 
 #[cfg(target_os = "macos")]
@@ -197,17 +271,54 @@ pub fn xdg_data_home() -> Result<PathBuf, PathsError> {
     Ok(xdg()?.data_dir())
 }
 
+/// Native Windows application directory name under `%APPDATA%`.
+#[cfg(target_os = "windows")]
+const WINDOWS_APP_DIR: &str = "FluentLogi";
+/// Native Windows dev-profile directory name under `%APPDATA%`.
+#[cfg(target_os = "windows")]
+const WINDOWS_DEV_APP_DIR: &str = "FluentLogi-Dev";
+
+/// Resolve `%APPDATA%\FluentLogi` (or `FluentLogi-Dev`) on Windows using native
+/// path separators, never Linux-style `~/.config/fluentlogi`.
+#[cfg(target_os = "windows")]
+fn windows_appdata_root(profile: Profile) -> Result<PathBuf, PathsError> {
+    let dir_name = match profile {
+        Profile::Production => WINDOWS_APP_DIR,
+        Profile::Dev => WINDOWS_DEV_APP_DIR,
+    };
+    if let Some(appdata) = std::env::var_os("APPDATA").filter(|value| !value.is_empty()) {
+        return Ok(PathBuf::from(appdata).join(dir_name));
+    }
+    Ok(home_dir()?
+        .join("AppData")
+        .join("Roaming")
+        .join(dir_name))
+}
+
 /// Directory holding the user's `config.toml`.
 ///
-/// `$XDG_CONFIG_HOME/openlogi`, default `~/.config/openlogi`.
-/// Local macOS dev builds use `openlogi-dev` instead.
+/// - Portable mode: the portable executable directory itself (`<portable_root>\config.toml`).
+/// - Windows (installed): `%APPDATA%\FluentLogi`.
+/// - Unix: `$XDG_CONFIG_HOME/fluentlogi`, defaulting to `~/.config/fluentlogi`.
 pub fn config_dir() -> Result<PathBuf, PathsError> {
     config_dir_for(Profile::current())
 }
 
 /// [`config_dir`] for a named profile, for tooling outside that profile.
 pub fn config_dir_for(profile: Profile) -> Result<PathBuf, PathsError> {
-    Ok(xdg_config_home()?.join(profile.app_dir()))
+    if profile == Profile::Production
+        && let Some(root) = portable_root()
+    {
+        return Ok(root.to_path_buf());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows_appdata_root(profile)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(xdg_config_home()?.join(profile.app_dir()))
+    }
 }
 
 /// Full path to the user config file.
@@ -215,11 +326,26 @@ pub fn config_path() -> Result<PathBuf, PathsError> {
     Ok(config_dir()?.join(CONFIG_FILE))
 }
 
-/// Sibling legacy OpenLogi config path for one-time non-destructive import
-/// on the production profile (`None` on dev builds).
+/// Sibling legacy config path for one-time non-destructive import on the
+/// production profile (`None` on dev builds or portable copies).
+///
+/// On Windows, checks the pre-0.1.3 `%USERPROFILE%\.config\fluentlogi\config.toml`
+/// location first before falling back to legacy OpenLogi.
 pub(crate) fn legacy_config_path() -> Result<Option<PathBuf>, PathsError> {
+    if is_portable() {
+        return Ok(None);
+    }
     match Profile::current() {
-        Profile::Production => Ok(Some(xdg_config_home()?.join(LEGACY_APP_DIR).join(CONFIG_FILE))),
+        Profile::Production => {
+            #[cfg(target_os = "windows")]
+            {
+                let old_fluentlogi = xdg_config_home()?.join(APP_DIR).join(CONFIG_FILE);
+                if old_fluentlogi.is_file() {
+                    return Ok(Some(old_fluentlogi));
+                }
+            }
+            Ok(Some(xdg_config_home()?.join(LEGACY_APP_DIR).join(CONFIG_FILE)))
+        }
         Profile::Dev => Ok(None),
     }
 }
@@ -227,22 +353,48 @@ pub(crate) fn legacy_config_path() -> Result<Option<PathBuf>, PathsError> {
 /// Directory for downloaded application data; the device-render asset cache
 /// lives under `data_dir()/assets`.
 ///
-/// `$XDG_DATA_HOME/openlogi`, default `~/.local/share/openlogi`.
-/// Local macOS dev builds use `openlogi-dev` instead.
+/// - Portable mode: `<portable_root>\data`.
+/// - Windows (installed): `%APPDATA%\FluentLogi\data`.
+/// - Unix: `$XDG_DATA_HOME/fluentlogi`, default `~/.local/share/fluentlogi`.
 pub fn data_dir() -> Result<PathBuf, PathsError> {
-    Ok(xdg()?.data_dir().join(app_dir()))
+    if Profile::current() == Profile::Production
+        && let Some(root) = portable_root()
+    {
+        return Ok(root.join("data"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Ok(windows_appdata_root(Profile::current())?.join("data"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(xdg()?.data_dir().join(app_dir()))
+    }
 }
 
 /// Directory for logs and other rebuildable process state - the agent's
 /// rotated log files live here.
 ///
-/// `$XDG_STATE_HOME/openlogi`, default `~/.local/state/openlogi`.
-/// Local macOS dev builds use `openlogi-dev` instead.
+/// - Portable mode: `<portable_root>\state`.
+/// - Windows (installed): `%APPDATA%\FluentLogi\state`.
+/// - Unix: `$XDG_STATE_HOME/fluentlogi`, default `~/.local/state/fluentlogi`.
 pub fn state_dir() -> Result<PathBuf, PathsError> {
-    let xdg = xdg()?;
-    Ok(xdg
-        .state_dir()
-        .map_or_else(|| xdg.data_dir().join(app_dir()), |dir| dir.join(app_dir())))
+    if Profile::current() == Profile::Production
+        && let Some(root) = portable_root()
+    {
+        return Ok(root.join("state"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Ok(windows_appdata_root(Profile::current())?.join("state"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let xdg = xdg()?;
+        Ok(xdg
+            .state_dir()
+            .map_or_else(|| xdg.data_dir().join(app_dir()), |dir| dir.join(app_dir())))
+    }
 }
 
 /// Directory for runtime sockets - the background agent's IPC endpoint.
@@ -252,11 +404,70 @@ pub fn runtime_dir() -> Result<PathBuf, PathsError> {
 
 /// [`runtime_dir`] for a named profile, for tooling outside that profile.
 pub fn runtime_dir_for(profile: Profile) -> Result<PathBuf, PathsError> {
-    let xdg = xdg()?;
-    Ok(xdg.runtime_dir().map_or_else(
-        || xdg.config_dir().join(profile.app_dir()),
-        |dir| dir.join(profile.app_dir()),
-    ))
+    if profile == Profile::Production
+        && let Some(root) = portable_root()
+    {
+        return Ok(root.join("state"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Ok(windows_appdata_root(profile)?.join("state"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let xdg = xdg()?;
+        Ok(xdg.runtime_dir().map_or_else(
+            || xdg.config_dir().join(profile.app_dir()),
+            |dir| dir.join(profile.app_dir()),
+        ))
+    }
+}
+
+/// Ordered list of directories searched for user-editable `*.toml` locale files
+/// (highest priority first).
+///
+/// - Portable mode: strictly `<portable_root>/locales`.
+/// - Installed / standard mode: `<config_dir>/locales` (user overrides that
+///   survive upgrades) followed by `<install_root>/locales` (shipped editable
+///   files installed beside the executable).
+#[must_use]
+pub fn locale_search_dirs() -> Vec<PathBuf> {
+    if Profile::current() == Profile::Production
+        && let Some(root) = portable_root()
+    {
+        return vec![root.join(LOCALES_DIR_NAME)];
+    }
+    let mut dirs = Vec::new();
+    if let Ok(cfg) = config_dir() {
+        dirs.push(cfg.join(LOCALES_DIR_NAME));
+    }
+    if let Some(install_root) = executable_install_root() {
+        let candidate = install_root.join(LOCALES_DIR_NAME);
+        if !dirs.contains(&candidate) {
+            dirs.push(candidate);
+        }
+    }
+    dirs
+}
+
+/// Primary directory shown when the user clicks "Open locales folder".
+///
+/// - Portable mode: `<portable_root>/locales`.
+/// - Installed mode: `<install_root>/locales` when shipped beside the
+///   executable, else `<config_dir>/locales`.
+pub fn locales_dir() -> Result<PathBuf, PathsError> {
+    if Profile::current() == Profile::Production
+        && let Some(root) = portable_root()
+    {
+        return Ok(root.join(LOCALES_DIR_NAME));
+    }
+    if let Some(install_root) = executable_install_root() {
+        let shipped = install_root.join(LOCALES_DIR_NAME);
+        if shipped.is_dir() {
+            return Ok(shipped);
+        }
+    }
+    Ok(config_dir()?.join(LOCALES_DIR_NAME))
 }
 
 /// Path to the background agent's Unix-domain IPC socket: the GUI connects here
@@ -307,6 +518,70 @@ mod tests {
             agent_socket_path_for(Profile::Production)
                 .expect("production socket")
                 .ends_with("fluentlogi/agent.sock")
+        );
+    }
+}
+
+#[cfg(test)]
+mod portable_tests {
+    use super::*;
+
+    #[test]
+    fn portable_marker_detects_root_for_gui_agent_and_bin_cli() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        std::fs::write(
+            root.join(PORTABLE_MARKER_FILE),
+            "{\n  \"source\": \"windows-portable\"\n}\n",
+        )
+        .expect("write marker");
+        std::fs::create_dir_all(root.join("bin")).expect("mkdir bin");
+
+        assert_eq!(
+            detect_portable_root_from_exe(&root.join("FluentLogi.exe")),
+            Some(root.to_path_buf())
+        );
+        assert_eq!(
+            detect_portable_root_from_exe(&root.join("fluentlogi-agent.exe")),
+            Some(root.to_path_buf())
+        );
+        assert_eq!(
+            detect_portable_root_from_exe(&root.join("bin").join("fluentlogi.exe")),
+            Some(root.to_path_buf())
+        );
+    }
+
+    #[test]
+    fn non_portable_or_missing_marker_returns_none() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(
+            detect_portable_root_from_exe(&dir.path().join("FluentLogi.exe")),
+            None
+        );
+
+        std::fs::write(
+            dir.path().join(PORTABLE_MARKER_FILE),
+            r#"{"source":"windows-msi"}"#,
+        )
+        .expect("write non-portable marker");
+        assert_eq!(
+            detect_portable_root_from_exe(&dir.path().join("FluentLogi.exe")),
+            None
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn installed_windows_config_dir_lives_under_appdata_without_mixed_slashes() {
+        let dir = config_dir().expect("config dir");
+        let rendered = dir.to_string_lossy();
+        assert!(
+            !rendered.contains('/'),
+            "Windows config path must not contain forward slashes: {rendered}"
+        );
+        assert!(
+            rendered.ends_with(r"\FluentLogi"),
+            "Windows config dir should end with \\FluentLogi: {rendered}"
         );
     }
 }

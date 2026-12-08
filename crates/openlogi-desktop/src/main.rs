@@ -17,13 +17,20 @@
 extern crate gpui_kit as gpui;
 
 /// Translate into a [`gpui::SharedString`]; declared here for crate-wide scope.
+///
+/// Checks user-editable external `locales/*.toml` catalogs first via
+/// [`openlogi_core::locale::lookup`], falling back transparently to the
+/// compiled-in `rust_i18n` catalog.
 macro_rules! tr {
-    ($($args:tt)*) => {
-        // Catalog entries stay static; interpolated results are owned.
-        match ::rust_i18n::t!($($args)*) {
-            ::std::borrow::Cow::Borrowed(s) => ::gpui::SharedString::new_static(s),
-            ::std::borrow::Cow::Owned(s) => ::gpui::SharedString::from(s),
-        }
+    ($key:expr) => {
+        crate::services::i18n::resolve_text($key, &[], || ::rust_i18n::t!($key))
+    };
+    ($key:expr, $($name:ident => $value:expr),+ $(,)?) => {
+        crate::services::i18n::resolve_text(
+            $key,
+            &[$((stringify!($name), &($value).to_string())),+],
+            || ::rust_i18n::t!($key, $($name => $value),+),
+        )
     };
 }
 

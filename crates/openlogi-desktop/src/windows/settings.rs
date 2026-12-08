@@ -531,7 +531,7 @@ impl SettingsView {
             .language_select
             .read(cx)
             .selected_value()
-            .copied()
+            .map(String::as_str)
             .filter(|code| !code.is_empty())
             .map(ToOwned::to_owned);
 

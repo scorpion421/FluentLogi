@@ -5,7 +5,7 @@
 //! **`en.toml` is the English source of truth**. Stable semantic keys are
 //! shared by every locale, so English copy can change without changing message
 //! identity. New messages must land in **every** `locales/*.toml` in the same
-//! change — `openlogi-ui`'s parity test enforces a key-for-key match. Crowdin
+//! change - `openlogi-ui`'s parity test enforces a key-for-key match. Crowdin
 //! improves non-English values over time and the workflow downloads only real
 //! translations (`skip_untranslated_strings`). Call sites use
 //! `tr!` (declared in `main.rs`) / `rust_i18n::t!` with product-domain keys such as
@@ -35,9 +35,26 @@ use openlogi_core::locale::activate;
 pub(crate) static LOCALE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Apply the configured language to the process-global locale at startup.
-/// Safe to call before any window opens — the locale is a plain atomic.
+/// Safe to call before any window opens - the locale is a plain atomic.
 pub fn apply(settings: &AppSettings) {
     activate(settings.language.as_deref());
+}
+
+/// Resolve `key` against external `locales/*.toml` overrides, falling back to
+/// `fallback` from `rust_i18n::t!`.
+#[inline]
+pub(crate) fn resolve_text<'a>(
+    key: &str,
+    vars: &[(&str, &str)],
+    fallback: impl FnOnce() -> std::borrow::Cow<'a, str>,
+) -> gpui::SharedString {
+    if let Some(text) = openlogi_core::locale::lookup(key, vars) {
+        return gpui::SharedString::from(text);
+    }
+    match fallback() {
+        std::borrow::Cow::Borrowed(text) => gpui::SharedString::from(text.to_owned()),
+        std::borrow::Cow::Owned(text) => gpui::SharedString::from(text),
+    }
 }
 
 #[cfg(test)]

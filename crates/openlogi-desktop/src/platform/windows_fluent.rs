@@ -946,6 +946,462 @@ fn wide_null(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Application window identified by dragging the crosshair target picker onto
+/// any desktop window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PickedWindowTarget {
+    /// Full executable path (or normalized name when unavailable).
+    pub executable_path: String,
+    /// Lowercase executable filename (e.g. `antigravity.exe`).
+    pub executable_name: String,
+    /// Top-level window title, falling back to [`Self::executable_name`].
+    pub window_title: String,
+    /// True when the target process runs at a higher Windows integrity level
+    /// than this FluentLogi process.
+    pub elevated_above_self: bool,
+}
+
+/// Live events streamed from [`start_window_crosshair_pick`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CrosshairEvent {
+    /// Cursor is currently hovering over `Option<PickedWindowTarget>`.
+    Hover(Option<PickedWindowTarget>),
+    /// Left mouse button was released over the final target.
+    Picked(Option<PickedWindowTarget>),
+    /// User cancelled picking with Escape.
+    Cancelled,
+}
+
+/// Whether the native drag-and-drop crosshair window picker is supported on
+/// this platform.
+#[must_use]
+pub const fn crosshair_picker_supported() -> bool {
+    cfg!(target_os = "windows")
+}
+
+/// Extract a canonical lowercase executable basename from a full Windows path.
+#[must_use]
+pub fn extract_executable_name(path: &str) -> String {
+    let trimmed = path.trim().trim_matches('"');
+    let base = trimmed
+        .rsplit_once(['\\', '/'])
+        .map_or(trimmed, |(_, name)| name);
+    base.to_ascii_lowercase()
+}
+
+/// Begin an interactive Windows drag-and-drop crosshair pick session on a
+/// background thread while the user holds the left mouse button.
+///
+/// Displays a tiny topmost click-through (`WS_EX_TRANSPARENT`) crosshair
+/// indicator centered on the cursor and streams live hovered process info
+/// until the left button is released or `Escape` is pressed.
+#[cfg(target_os = "windows")]
+#[must_use]
+pub fn start_window_crosshair_pick() -> std::sync::mpsc::Receiver<CrosshairEvent> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("fluentlogi-crosshair".to_owned())
+        .spawn(move || run_windows_crosshair_loop(&tx));
+    rx
+}
+
+/// Non-Windows stub: immediately reports cancellation.
+#[cfg(not(target_os = "windows"))]
+#[must_use]
+pub fn start_window_crosshair_pick() -> std::sync::mpsc::Receiver<CrosshairEvent> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = tx.send(CrosshairEvent::Cancelled);
+    rx
+}
+
+#[cfg(target_os = "windows")]
+#[expect(
+    unsafe_code,
+    reason = "Win32 layered click-through crosshair overlay and read-only WindowFromPoint/process queries"
+)]
+fn run_windows_crosshair_loop(tx: &std::sync::mpsc::Sender<CrosshairEvent>) {
+    use std::time::Duration;
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DestroyWindow, DispatchMessageW, GetCursorPos, HWND_TOPMOST, MSG, PM_REMOVE, PeekMessageW,
+        SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, TranslateMessage,
+    };
+
+    const OVERLAY_SIZE: i32 = 40;
+    const HALF_SIZE: i32 = OVERLAY_SIZE / 2;
+
+    let overlay = create_crosshair_overlay_window(OVERLAY_SIZE);
+    let mut last_target: Option<PickedWindowTarget> = None;
+
+    loop {
+        if !overlay.is_null() {
+            // SAFETY: zero-initialized MSG struct for draining overlay paint messages.
+            let mut msg: MSG = unsafe { std::mem::zeroed() };
+            // SAFETY: overlay is a valid HWND owned by this thread.
+            while unsafe { PeekMessageW(&raw mut msg, overlay, 0, 0, PM_REMOVE) } != 0 {
+                // SAFETY: standard Win32 message dispatch for the overlay window.
+                unsafe {
+                    TranslateMessage(&raw const msg);
+                    DispatchMessageW(&raw const msg);
+                }
+            }
+        }
+
+        // SAFETY: GetAsyncKeyState is a pure Win32 key-state query.
+        let esc_down = (unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE)) }.cast_unsigned() & 0x8000)
+            != 0;
+        if esc_down {
+            if !overlay.is_null() {
+                // SAFETY: overlay belongs to this thread.
+                unsafe { DestroyWindow(overlay) };
+            }
+            let _ = tx.send(CrosshairEvent::Cancelled);
+            return;
+        }
+
+        let mut pt = POINT { x: 0, y: 0 };
+        // SAFETY: pt is a live writable out-pointer.
+        if unsafe { GetCursorPos(&raw mut pt) } != 0 {
+            if !overlay.is_null() {
+                // SAFETY: repositions our click-through topmost overlay centered on the cursor.
+                unsafe {
+                    SetWindowPos(
+                        overlay,
+                        HWND_TOPMOST,
+                        pt.x - HALF_SIZE,
+                        pt.y - HALF_SIZE,
+                        OVERLAY_SIZE,
+                        OVERLAY_SIZE,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                }
+            }
+            let current = inspect_window_at_point(pt);
+            if current != last_target {
+                last_target.clone_from(&current);
+                if tx.send(CrosshairEvent::Hover(current)).is_err() {
+                    if !overlay.is_null() {
+                        // SAFETY: overlay belongs to this thread.
+                        unsafe { DestroyWindow(overlay) };
+                    }
+                    return;
+                }
+            }
+        }
+
+        // SAFETY: GetAsyncKeyState queries the physical left mouse button state.
+        let lmb_down = (unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) }.cast_unsigned() & 0x8000)
+            != 0;
+        if !lmb_down {
+            if !overlay.is_null() {
+                // SAFETY: overlay belongs to this thread.
+                unsafe { DestroyWindow(overlay) };
+            }
+            let _ = tx.send(CrosshairEvent::Picked(last_target));
+            return;
+        }
+
+        std::thread::sleep(Duration::from_millis(16));
+    }
+}
+
+#[cfg(target_os = "windows")]
+const CROSSHAIR_CHROMAKEY: u32 = 0x00FF_00FF;
+
+#[cfg(target_os = "windows")]
+#[expect(
+    unsafe_code,
+    reason = "registers and creates a 40x40 click-through topmost layered Win32 crosshair window"
+)]
+fn create_crosshair_overlay_window(size: i32) -> windows_sys::Win32::Foundation::HWND {
+    use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, HBRUSH};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, LWA_COLORKEY, RegisterClassW, SetLayeredWindowAttributes, WNDCLASSW,
+        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        WS_POPUP,
+    };
+
+    static CLASS_REGISTERED: OnceLock<()> = OnceLock::new();
+    let class_name = wide_null("FluentLogiCrosshairOverlay");
+
+    // SAFETY: GetModuleHandleW(null) returns this executable's HINSTANCE.
+    let hinstance = unsafe { GetModuleHandleW(std::ptr::null()) };
+    CLASS_REGISTERED.get_or_init(|| {
+        // SAFETY: solid brush for magenta chromakey background.
+        let bg_brush: HBRUSH = unsafe { CreateSolidBrush(CROSSHAIR_CHROMAKEY) };
+        let wc = WNDCLASSW {
+            style: 0,
+            lpfnWndProc: Some(crosshair_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinstance,
+            hIcon: std::ptr::null_mut(),
+            hCursor: std::ptr::null_mut(),
+            hbrBackground: bg_brush,
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: class_name.as_ptr(),
+        };
+        // SAFETY: wc is fully initialized and class_name is NUL-terminated.
+        unsafe {
+            let _ = RegisterClassW(&raw const wc);
+        }
+    });
+
+    // SAFETY: creates a tiny popup overlay with WS_EX_TRANSPARENT so
+    // WindowFromPoint passes straight through to the real target window.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_LAYERED
+                | WS_EX_TRANSPARENT
+                | WS_EX_TOPMOST
+                | WS_EX_TOOLWINDOW
+                | WS_EX_NOACTIVATE,
+            class_name.as_ptr(),
+            std::ptr::null(),
+            WS_POPUP,
+            -200,
+            -200,
+            size,
+            size,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            hinstance,
+            std::ptr::null(),
+        )
+    };
+    if !hwnd.is_null() {
+        // SAFETY: configures magenta chromakey transparency on our newly created layered HWND.
+        unsafe {
+            let _ = SetLayeredWindowAttributes(hwnd, CROSSHAIR_CHROMAKEY, 255, LWA_COLORKEY);
+        }
+    }
+    hwnd
+}
+
+#[cfg(target_os = "windows")]
+#[expect(
+    unsafe_code,
+    reason = "Win32 WndProc painting a crisp GDI crosshair on the chromakey overlay"
+)]
+unsafe extern "system" fn crosshair_wnd_proc(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows_sys::Win32::Foundation::WPARAM,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::Graphics::Gdi::{
+        BeginPaint, CreatePen, DeleteObject, Ellipse, EndPaint, GetStockObject, LineTo, MoveToEx,
+        NULL_BRUSH, PAINTSTRUCT, PS_SOLID, SelectObject,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DefWindowProcW, WM_PAINT};
+
+    if msg == WM_PAINT {
+        // SAFETY: zero-initialized PAINTSTRUCT populated by BeginPaint.
+        let mut ps: PAINTSTRUCT = unsafe { std::mem::zeroed() };
+        // SAFETY: standard BeginPaint/EndPaint pair for WM_PAINT.
+        let hdc = unsafe { BeginPaint(hwnd, &raw mut ps) };
+        if !hdc.is_null() {
+            // Draw outer dark contrast ring + bright Fluent cyan crosshair so
+            // it remains crisp on both light and dark windows.
+            // SAFETY: GDI objects created and deleted within this paint cycle.
+            unsafe {
+                let null_brush = GetStockObject(NULL_BRUSH);
+                let old_brush = SelectObject(hdc, null_brush);
+
+                let dark_pen = CreatePen(PS_SOLID, 4, 0x0018_1818);
+                let accent_pen = CreatePen(PS_SOLID, 2, 0x00FF_B000); // RGB(0, 176, 255)
+
+                let draw_reticle = |pen| {
+                    let old_pen = SelectObject(hdc, pen);
+                    let _ = Ellipse(hdc, 8, 8, 32, 32);
+                    // Four crosshair arms leaving the center pixel open.
+                    let _ = MoveToEx(hdc, 20, 2, std::ptr::null_mut());
+                    let _ = LineTo(hdc, 20, 14);
+                    let _ = MoveToEx(hdc, 20, 26, std::ptr::null_mut());
+                    let _ = LineTo(hdc, 20, 38);
+                    let _ = MoveToEx(hdc, 2, 20, std::ptr::null_mut());
+                    let _ = LineTo(hdc, 14, 20);
+                    let _ = MoveToEx(hdc, 26, 20, std::ptr::null_mut());
+                    let _ = LineTo(hdc, 38, 20);
+                    let _ = SelectObject(hdc, old_pen);
+                };
+
+                draw_reticle(dark_pen);
+                draw_reticle(accent_pen);
+
+                let _ = SelectObject(hdc, old_brush);
+                let _ = DeleteObject(dark_pen);
+                let _ = DeleteObject(accent_pen);
+                let _ = EndPaint(hwnd, &raw const ps);
+            }
+        }
+        return 0;
+    }
+
+    // SAFETY: forwarding unhandled messages to DefWindowProcW.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+#[cfg(target_os = "windows")]
+#[expect(
+    unsafe_code,
+    reason = "OpenProcessToken and GetTokenInformation(TokenIntegrityLevel) read-only query"
+)]
+fn query_process_integrity_rid(
+    proc_handle: windows_sys::Win32::Foundation::HANDLE,
+) -> Result<u32, u32> {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
+    use windows_sys::Win32::Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
+        TOKEN_QUERY, TokenIntegrityLevel,
+    };
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
+
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: proc_handle is valid; token is a writable out-pointer.
+    if unsafe { OpenProcessToken(proc_handle, TOKEN_QUERY, &raw mut token) } == 0 {
+        // SAFETY: GetLastError has no preconditions.
+        return Err(unsafe { GetLastError() });
+    }
+    let mut needed: u32 = 0;
+    // SAFETY: probing required buffer size.
+    unsafe {
+        let _ = GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            std::ptr::null_mut(),
+            0,
+            &raw mut needed,
+        );
+    }
+    if needed == 0 {
+        // SAFETY: token is valid.
+        unsafe { CloseHandle(token) };
+        return Err(0);
+    }
+    let mut buf = vec![0u64; usize::try_from(needed).unwrap_or(0).div_ceil(8)];
+    let buf_bytes = u32::try_from(buf.len().saturating_mul(8)).unwrap_or(u32::MAX);
+    // SAFETY: 8-byte aligned buffer sized for TOKEN_MANDATORY_LABEL.
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            buf.as_mut_ptr().cast(),
+            buf_bytes,
+            &raw mut needed,
+        )
+    };
+    // SAFETY: token is valid.
+    unsafe { CloseHandle(token) };
+    if ok == 0 {
+        // SAFETY: GetLastError has no preconditions.
+        return Err(unsafe { GetLastError() });
+    }
+    // SAFETY: GetTokenInformation succeeded for TokenIntegrityLevel.
+    unsafe {
+        let label = &*buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
+        let sid = label.Label.Sid;
+        if sid.is_null() {
+            return Err(0);
+        }
+        let count = *GetSidSubAuthorityCount(sid);
+        if count == 0 {
+            return Err(0);
+        }
+        Ok(*GetSidSubAuthority(sid, u32::from(count - 1)))
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[expect(
+    unsafe_code,
+    reason = "read-only Win32 WindowFromPoint, GetAncestor, GetWindowTextW, and QueryFullProcessImageNameW"
+)]
+fn inspect_window_at_point(
+    pt: windows_sys::Win32::Foundation::POINT,
+) -> Option<PickedWindowTarget> {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GA_ROOT, GetAncestor, GetWindowTextW, GetWindowThreadProcessId, WindowFromPoint,
+    };
+
+    // SAFETY: point is passed by value in screen coordinates.
+    let child = unsafe { WindowFromPoint(pt) };
+    if child.is_null() {
+        return None;
+    }
+    // SAFETY: child is a valid HWND returned by WindowFromPoint.
+    let root = unsafe { GetAncestor(child, GA_ROOT) };
+    let hwnd = if root.is_null() { child } else { root };
+
+    let mut pid: u32 = 0;
+    // SAFETY: hwnd is a valid HWND; pid is a live writable out-pointer.
+    let _ = unsafe { GetWindowThreadProcessId(hwnd, &raw mut pid) };
+    if pid == 0 || pid == std::process::id() {
+        return None;
+    }
+
+    // SAFETY: PROCESS_QUERY_LIMITED_INFORMATION works across Medium -> High
+    // integrity boundaries so elevated apps like IDEs can still be picked.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return None;
+    }
+
+    let mut path_buf = [0u16; 1024];
+    let mut path_len = u32::try_from(path_buf.len()).unwrap_or(1024);
+    // SAFETY: process is valid; path_buf has capacity `path_len`.
+    let got_path = unsafe {
+        QueryFullProcessImageNameW(process, 0, path_buf.as_mut_ptr(), &raw mut path_len)
+    } != 0;
+
+    // SAFETY: GetCurrentProcess returns a pseudo-handle.
+    let self_rid = query_process_integrity_rid(unsafe { GetCurrentProcess() }).unwrap_or(0x2000);
+    let elevated_above_self = match query_process_integrity_rid(process) {
+        Ok(target_rid) => target_rid > self_rid,
+        Err(err) => err == ERROR_ACCESS_DENIED,
+    };
+
+    // SAFETY: process was opened by OpenProcess above.
+    unsafe { CloseHandle(process) };
+
+    if !got_path || path_len == 0 {
+        return None;
+    }
+    let len = usize::try_from(path_len).unwrap_or(0).min(path_buf.len());
+    let executable_path = String::from_utf16_lossy(&path_buf[..len]);
+    let executable_name = extract_executable_name(&executable_path);
+    if executable_name.is_empty() {
+        return None;
+    }
+
+    let mut title_buf = [0u16; 256];
+    // SAFETY: title_buf is writable and hwnd is a live top-level window handle.
+    let title_len = unsafe { GetWindowTextW(hwnd, title_buf.as_mut_ptr(), 256) };
+    let title = usize::try_from(title_len)
+        .ok()
+        .filter(|&n| n > 0)
+        .map(|n| String::from_utf16_lossy(&title_buf[..n.min(title_buf.len())]))
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| executable_name.clone());
+
+    Some(PickedWindowTarget {
+        executable_path,
+        executable_name,
+        window_title: title,
+        elevated_above_self,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -993,6 +1449,15 @@ mod tests {
 
         let _ = schtasks_args_for_elevated_autostart(true, None).unwrap_err();
         let _ = is_process_elevated();
+    }
+
+    #[test]
+    fn extract_executable_name_normalizes_windows_paths() {
+        assert_eq!(
+            extract_executable_name(r"C:\Program Files\Antigravity\Antigravity.exe"),
+            "antigravity.exe"
+        );
+        assert_eq!(extract_executable_name("  \"Code.EXE\"  "), "code.exe");
     }
 
     #[test]

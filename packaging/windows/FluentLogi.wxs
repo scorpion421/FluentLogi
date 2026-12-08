@@ -14,6 +14,7 @@
       AgentExeFile   path to the signed fluentlogi-agent exe to package
       OverlayExeFile path to the signed fluentlogi-overlay exe to package
       CliExeFile     path to the signed fluentlogi (CLI) exe to package
+      LocalesDir     directory containing editable *.toml language catalogs
       IconFile       optional override for the app .ico (Add/Remove Programs
                      entry); defaults to the committed design/icon/fluentlogi.ico
                      below, so the release workflow needs no extra define
@@ -117,6 +118,7 @@
                `bin` subdirectory keeps the documented command name intact, and
                it is `bin` (not INSTALLFOLDER) that goes on PATH. -->
           <Directory Id="BINFOLDER" Name="bin" />
+          <Directory Id="LOCALESFOLDER" Name="locales" />
         </Directory>
       </Directory>
     </StandardDirectory>
@@ -202,10 +204,16 @@
       </Component>
     </StandardDirectory>
 
+    <ComponentGroup Id="Locales" Directory="LOCALESFOLDER">
+      <!-- Editable TOML translation catalogs installed per-user alongside FluentLogi.exe. -->
+      <Files Include="$(var.LocalesDir)\*.toml" />
+    </ComponentGroup>
+
     <Feature Id="Main">
-      <!-- App pulls in the GUI, agent, and overlay; Cli adds bin\fluentlogi.exe. -->
+      <!-- App pulls in the GUI, agent, and overlay; Cli adds bin\fluentlogi.exe; Locales ships editable catalogs. -->
       <ComponentGroupRef Id="App" />
       <ComponentGroupRef Id="Cli" />
+      <ComponentGroupRef Id="Locales" />
       <ComponentRef Id="StartMenuShortcut" />
     </Feature>
 
