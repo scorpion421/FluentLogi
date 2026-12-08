@@ -336,7 +336,7 @@ impl AppState {
             .or_else(|| self.foreground().recent.first())
     }
 
-    /// Set the active device's smooth-wheel mode (`Off`, `Selective`, `Always`),
+    /// Set the active device's smooth-wheel mode (`Off` or `Selective`),
     /// seeding default applications when entering `Selective` with empty lists.
     pub fn commit_current_smooth_wheel_mode(&mut self, mode: SmoothWheelMode) -> StateEvents {
         self.smooth_wheel_momentum_prompt = None;
@@ -403,7 +403,7 @@ impl AppState {
         })
     }
 
-    /// Set the app-wide OS-hook smooth-scrolling mode (`Off`, `Selective`, `Always`),
+    /// Set the app-wide OS-hook smooth-scrolling mode (`Off` or `Selective`),
     /// seeding default applications when entering `Selective` with empty lists.
     pub fn commit_smooth_scroll_mode(&mut self, mode: SmoothWheelMode) -> StateEvents {
         self.edit_app_smooth_scroll_policy("smooth scroll mode", |policy| {

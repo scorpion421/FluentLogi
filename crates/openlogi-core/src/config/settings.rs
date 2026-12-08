@@ -147,14 +147,16 @@ pub enum SmoothWheelMode {
     Off,
     /// Smooth wheel input only in built-in browsers and `enabled_apps` unless
     /// excluded by `disabled_apps`.
+    ///
+    /// Legacy configs containing `mode = "always"` automatically migrate to
+    /// `Selective` on load.
+    #[serde(alias = "always")]
     Selective,
-    /// Smooth wheel input in every application unless excluded by `disabled_apps`.
-    Always,
 }
 
 impl SmoothWheelMode {
     /// Every supported smooth-wheel mode, in UI selection order.
-    pub const ALL: [Self; 3] = [Self::Off, Self::Selective, Self::Always];
+    pub const ALL: [Self; 2] = [Self::Off, Self::Selective];
 }
 
 /// Per-application smooth-scrolling policy for a device's diverted main wheel
@@ -162,7 +164,7 @@ impl SmoothWheelMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SmoothWheelPolicy {
-    /// Operating mode for smooth scrolling (`off`, `selective`, or `always`).
+    /// Operating mode for smooth scrolling (`off` or `selective`).
     #[serde(default)]
     pub mode: SmoothWheelMode,
     /// Whether built-in browsers (`firefox.exe`, `chrome.exe`, `msedge.exe`,
@@ -174,7 +176,7 @@ pub struct SmoothWheelPolicy {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub enabled_apps: Vec<String>,
     /// User-editable application patterns forced to discrete 120-delta notches,
-    /// overriding built-in browsers, `enabled_apps`, and `always` mode.
+    /// overriding built-in browsers and `enabled_apps`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_apps: Vec<String>,
 }
@@ -598,17 +600,14 @@ impl AppSettings {
     }
 
     /// Effective app-wide smooth-scrolling policy, resolving legacy
-    /// `smooth_scroll = true` to [`SmoothWheelMode::Always`] when
-    /// [`Self::smooth_scroll_policy`] is `None`.
+    /// `smooth_scroll = true` to [`SmoothWheelPolicy::selective_with_defaults`]
+    /// when [`Self::smooth_scroll_policy`] is `None`.
     #[must_use]
     pub fn effective_smooth_scroll_policy(&self) -> SmoothWheelPolicy {
         if let Some(policy) = &self.smooth_scroll_policy {
             policy.clone()
         } else if self.smooth_scroll {
-            SmoothWheelPolicy {
-                mode: SmoothWheelMode::Always,
-                ..SmoothWheelPolicy::default()
-            }
+            SmoothWheelPolicy::selective_with_defaults()
         } else {
             SmoothWheelPolicy::default()
         }

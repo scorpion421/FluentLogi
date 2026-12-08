@@ -4,15 +4,30 @@
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread::{self, Thread};
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HANDLE, HWND, POINT,
+};
+use windows_sys::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
+    TOKEN_QUERY, TokenIntegrityLevel,
+};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GetAncestor, GetClassNameW, GetCursorPos, GetDesktopWindow, GetForegroundWindow,
     GetShellWindow, GetWindowThreadProcessId, WindowFromPoint,
 };
+
+/// Standard Medium integrity RID (`SECURITY_MANDATORY_MEDIUM_RID`).
+const INTEGRITY_MEDIUM_RID: u32 = 0x2000;
+
+/// Cached integrity level RID of the running agent process.
+static SELF_INTEGRITY_RID: OnceLock<u32> = OnceLock::new();
 
 use super::hook::application_for_process;
 use crate::{PointerContext, PointerTarget};
@@ -83,8 +98,8 @@ impl Drop for MotionTracking {
 
 impl PointerContext {
     /// **Windows only.** Park the calling thread until the window under the
-    /// pointer may have changed — the input hook saw the pointer move or a
-    /// button change, or the foreground window changed — or until `timeout`
+    /// pointer may have changed - the input hook saw the pointer move or a
+    /// button change, or the foreground window changed - or until `timeout`
     /// elapses. Returns whether activity ended the wait; activity since the
     /// previous wait returns at once.
     ///
@@ -113,8 +128,8 @@ impl PointerContext {
     }
 
     /// **Windows only.** Whether this session can read the cursor at all. It
-    /// cannot while another desktop takes the input — the lock screen, a UAC
-    /// prompt, a disconnected remote session — and every
+    /// cannot while another desktop takes the input - the lock screen, a UAC
+    /// prompt, a disconnected remote session - and every
     /// [`pointer_context`](crate::pointer_context) lookup then reports
     /// [`PointerTarget::Unavailable`], for as long as the user is away.
     #[must_use]
@@ -222,21 +237,139 @@ pub(crate) fn pointer_context() -> Option<PointerContext> {
     Some(context)
 }
 
+/// RAII wrapper ensuring Win32 `HANDLE`s acquired for token/process queries are
+/// always closed on exit.
+struct OwnedHandle(HANDLE);
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: self.0 is a valid handle owned exclusively by this guard.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+/// Pure comparison deciding whether a target process's integrity RID exceeds
+/// our own process's integrity RID (causing UIPI to block `SendInput`).
+const fn integrity_exceeds_self(target_rid: u32, self_rid: u32) -> bool {
+    target_rid > self_rid
+}
+
+/// Read the mandatory integrity level RID from `process`'s primary token, or
+/// return the Win32 error code on failure.
+fn process_integrity_rid(process: HANDLE) -> Result<u32, u32> {
+    let mut raw_token: HANDLE = std::ptr::null_mut();
+    // SAFETY: process is a valid handle; raw_token is a live writable out-pointer.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut raw_token) } == 0 {
+        // SAFETY: GetLastError has no preconditions.
+        return Err(unsafe { GetLastError() });
+    }
+    let token = OwnedHandle(raw_token);
+
+    let mut needed: u32 = 0;
+    // SAFETY: probing required buffer size with a null buffer is documented Win32 usage.
+    unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenIntegrityLevel,
+            std::ptr::null_mut(),
+            0,
+            &raw mut needed,
+        );
+    }
+    if needed == 0 {
+        // SAFETY: GetLastError has no preconditions.
+        return Err(unsafe { GetLastError() });
+    }
+
+    // Allocate 8-byte aligned backing storage large enough for TOKEN_MANDATORY_LABEL + SID.
+    let word_count = usize::try_from(needed).unwrap_or(0).div_ceil(8);
+    let mut buffer = vec![0u64; word_count];
+    let buffer_bytes = u32::try_from(buffer.len().saturating_mul(8)).unwrap_or(u32::MAX);
+    // SAFETY: buffer is 8-byte aligned and at least `needed` bytes long.
+    if unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenIntegrityLevel,
+            buffer.as_mut_ptr().cast(),
+            buffer_bytes,
+            &raw mut needed,
+        )
+    } == 0
+    {
+        // SAFETY: GetLastError has no preconditions.
+        return Err(unsafe { GetLastError() });
+    }
+
+    // SAFETY: GetTokenInformation succeeded for TokenIntegrityLevel, populating
+    // a TOKEN_MANDATORY_LABEL with a valid SID pointer inside `buffer`.
+    unsafe {
+        let label = &*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
+        let sid = label.Label.Sid;
+        if sid.is_null() {
+            return Err(0);
+        }
+        let count = *GetSidSubAuthorityCount(sid);
+        if count == 0 {
+            return Err(0);
+        }
+        Ok(*GetSidSubAuthority(sid, u32::from(count - 1)))
+    }
+}
+
+/// Cached mandatory integrity RID of the current process (defaults to Medium).
+fn self_integrity_rid() -> u32 {
+    *SELF_INTEGRITY_RID.get_or_init(|| {
+        // SAFETY: GetCurrentProcess returns a pseudo-handle that does not need closing.
+        let current = unsafe { GetCurrentProcess() };
+        process_integrity_rid(current).unwrap_or(INTEGRITY_MEDIUM_RID)
+    })
+}
+
+/// Return `true` when `pid` runs at a higher integrity level than this process
+/// (or refuses token inspection with `ERROR_ACCESS_DENIED`, which Windows returns
+/// when a Medium-integrity process queries a High/System-integrity process).
+fn is_process_elevated_above_self(pid: u32) -> bool {
+    let self_rid = self_integrity_rid();
+    // SAFETY: PROCESS_QUERY_LIMITED_INFORMATION is a read-only access mask.
+    let raw_process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if raw_process.is_null() {
+        // SAFETY: GetLastError has no preconditions.
+        return unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
+    }
+    let process = OwnedHandle(raw_process);
+    match process_integrity_rid(process.0) {
+        Ok(target_rid) => integrity_exceeds_self(target_rid, self_rid),
+        Err(err) => err == ERROR_ACCESS_DENIED,
+    }
+}
+
 /// Classify a root window the cache has not seen under this owner.
 fn resolve(window: HWND, process_id: Option<i32>) -> Option<PointerContext> {
     if is_desktop(window) {
         return Some(PointerContext {
             app: None,
             target: PointerTarget::Desktop,
+            elevated_above_self: false,
         });
     }
     let process_id = process_id?;
+    let pid_u32 = process_id.cast_unsigned();
+    let elevated_above_self = is_process_elevated_above_self(pid_u32);
+    let app = application_for_process(pid_u32);
+    if app.is_none() && !elevated_above_self {
+        return None;
+    }
     Some(PointerContext {
-        app: Some(application_for_process(process_id.cast_unsigned())?),
+        app,
         target: PointerTarget::Window {
             process_id,
             window_id: window as usize as u64,
         },
+        elevated_above_self,
     })
 }
 
@@ -311,5 +444,20 @@ mod tests {
             started.elapsed() < Duration::from_millis(500),
             "an external unpark must return control instead of waiting for the deadline"
         );
+    }
+
+    #[test]
+    fn integrity_level_comparison_flags_only_strictly_higher_levels() {
+        assert!(!integrity_exceeds_self(0x1000, 0x2000));
+        assert!(!integrity_exceeds_self(0x2000, 0x2000));
+        assert!(integrity_exceeds_self(0x3000, 0x2000));
+        assert!(integrity_exceeds_self(0x4000, 0x3000));
+        assert!(!integrity_exceeds_self(0x3000, 0x3000));
+    }
+
+    #[test]
+    fn current_process_is_never_elevated_above_itself() {
+        assert!(self_integrity_rid() >= 0x1000);
+        assert!(!is_process_elevated_above_self(std::process::id()));
     }
 }

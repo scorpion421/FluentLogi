@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 #[cfg(feature = "fs")]
-use super::settings::{GestureOwner, SmoothWheelMode, SmoothWheelPolicy};
+use super::settings::{GestureOwner, SmoothWheelPolicy};
 use super::{Config, identity};
 #[cfg(feature = "fs")]
 use crate::binding::{
@@ -274,17 +274,14 @@ impl Config {
     }
 
     /// Upgrade persisted pre-v12 `device.smooth_wheel = true` flags into an
-    /// explicit `SmoothWheelPolicy` with `mode = "always"` and clear the legacy
-    /// boolean field.
+    /// explicit selective [`SmoothWheelPolicy`] and clear the legacy boolean
+    /// field.
     #[cfg(feature = "fs")]
     pub(super) fn migrate_smooth_wheel_policies(&mut self) {
         for device in self.devices.values_mut() {
             if device.smooth_wheel {
                 if device.smooth_wheel_policy.is_none() {
-                    device.smooth_wheel_policy = Some(SmoothWheelPolicy {
-                        mode: SmoothWheelMode::Always,
-                        ..SmoothWheelPolicy::default()
-                    });
+                    device.smooth_wheel_policy = Some(SmoothWheelPolicy::selective_with_defaults());
                 }
                 device.smooth_wheel = false;
             }

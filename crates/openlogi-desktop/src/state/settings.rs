@@ -309,7 +309,7 @@ impl AppState {
     #[cfg(test)]
     pub fn commit_smooth_scroll(&mut self, enabled: bool) -> StateEvents {
         let target_mode = if enabled {
-            openlogi_core::config::SmoothWheelMode::Always
+            openlogi_core::config::SmoothWheelMode::Selective
         } else {
             openlogi_core::config::SmoothWheelMode::Off
         };

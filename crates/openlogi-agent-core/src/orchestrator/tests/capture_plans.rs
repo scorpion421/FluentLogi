@@ -88,6 +88,7 @@ fn a_device_wake_does_not_rearm_other_routes_but_system_resume_does() {
 #[test]
 fn config_reload_publishes_scroll_preferences_without_restarting_the_hook() {
     let mut orch = orchestrator(Config::default());
+    orch.set_current_app(Some(ForegroundApp::unnamed("chrome.exe".into())));
     let preferences = Arc::clone(&orch.shared.scroll_preferences);
     assert!(!preferences.smooth_scroll_enabled());
     assert_eq!(
@@ -269,11 +270,13 @@ fn pointer_profiles_switch_to_desktop_without_changing_keyboard_focus() {
     assert!(orch.set_pointer_context(PointerContext {
         app: Some(ForegroundApp::unnamed("browser".into())),
         target: window,
+        elevated_above_self: false,
     }));
     assert_eq!(published_back_binding(&orch), Some(Action::BrowserBack));
     assert!(orch.set_pointer_context(PointerContext {
         app: None,
-        target: PointerTarget::Desktop
+        target: PointerTarget::Desktop,
+        elevated_above_self: false,
     }));
     assert_eq!(published_back_binding(&orch), Some(Action::PreviousDesktop));
     {
@@ -348,6 +351,7 @@ fn pointer_selection_names_the_buttons_bound_unlike_the_focused_app() {
     orch.set_pointer_context(PointerContext {
         app: None,
         target: PointerTarget::Desktop,
+        elevated_above_self: false,
     });
     // Neither the desktop nor Finder has a profile.
     assert_eq!(unlike_focus(&orch), BTreeSet::new());
@@ -362,6 +366,7 @@ fn pointer_selection_names_the_buttons_bound_unlike_the_focused_app() {
             process_id: 41,
             window_id: 7,
         },
+        elevated_above_self: false,
     });
     assert_eq!(unlike_focus(&orch), BTreeSet::from([ButtonId::Back]));
     // Focus moves into the hovered app.
@@ -400,6 +405,7 @@ fn unidentified_pointer_context_uses_the_focused_profile_never_the_desktop() {
     assert!(orch.set_pointer_context(PointerContext {
         app: None,
         target: PointerTarget::Desktop,
+        elevated_above_self: false,
     }));
     assert_eq!(published_back_binding(&orch), Some(Action::PreviousDesktop));
 
@@ -411,6 +417,7 @@ fn unidentified_pointer_context_uses_the_focused_profile_never_the_desktop() {
         orch.set_pointer_context(PointerContext {
             app: None,
             target: PointerTarget::Unavailable,
+            elevated_above_self: false,
         }),
         "presses resolved against the desktop's profile must end"
     );
@@ -425,6 +432,7 @@ fn unidentified_pointer_context_uses_the_focused_profile_never_the_desktop() {
     assert!(orch.set_pointer_context(PointerContext {
         app: None,
         target: PointerTarget::Desktop,
+        elevated_above_self: false,
     }));
     assert_eq!(published_back_binding(&orch), Some(Action::PreviousDesktop));
     assert_eq!(
@@ -436,6 +444,7 @@ fn unidentified_pointer_context_uses_the_focused_profile_never_the_desktop() {
     orch.set_pointer_context(PointerContext {
         app: None,
         target: PointerTarget::Unsupported,
+        elevated_above_self: false,
     });
     assert_eq!(published_back_binding(&orch), Some(Action::BrowserBack));
     assert_eq!(published_pointer_target(&orch), None);
@@ -465,6 +474,7 @@ fn unidentified_pointer_context_without_a_focused_app_uses_the_global_bindings()
     orch.set_pointer_context(PointerContext {
         app: None,
         target: PointerTarget::Unavailable,
+        elevated_above_self: false,
     });
     assert_eq!(published_back_binding(&orch), Some(Action::PreviousDesktop));
     assert_eq!(
@@ -994,6 +1004,7 @@ fn pointer_context_evaluates_selective_smooth_scrolling_without_rearming_capture
             process_id: 100,
             window_id: id,
         },
+        elevated_above_self: false,
     };
     let current_verdict_and_target = |orch: &Orchestrator| {
         let published = orch.shared.capture_plans.borrow();
@@ -1070,6 +1081,7 @@ fn focused_profile_target_and_sensitivity_govern_smooth_scroll_publication() {
     orch.set_pointer_context(PointerContext {
         app: None,
         target: PointerTarget::Desktop,
+        elevated_above_self: false,
     });
     assert_eq!(
         orch.shared.capture_plans.borrow().plans()[0]
@@ -1102,4 +1114,96 @@ fn focused_profile_target_and_sensitivity_govern_smooth_scroll_publication() {
             .load(Ordering::Relaxed),
         "non-default vertical scroll sensitivity requires hook interception"
     );
+}
+
+#[test]
+fn elevated_pointer_target_releases_wheel_diversion_and_hook_interception() {
+    use std::sync::atomic::Ordering;
+
+    use openlogi_core::config::SmoothWheelPolicy;
+    use openlogi_hook::{PointerContext, PointerTarget};
+
+    let mut policy = SmoothWheelPolicy::selective_with_defaults();
+    policy.enabled_apps.push("antigravity.exe".to_owned());
+
+    let mut config = Config::default();
+    config.app_settings.smooth_scroll_policy = Some(policy.clone());
+    config.set_smooth_wheel_policy("a", Some(policy));
+
+    let mut mouse = dev("a", 1, true);
+    mouse.capabilities = Some(Capabilities {
+        hires_wheel: true,
+        ..Capabilities::default()
+    });
+    let mut orch = orchestrator(config);
+    orch.devices = vec![mouse];
+    orch.set_os_mouse_hook_available(true);
+    orch.rebuild();
+
+    // Standard-integrity whitelisted window: 0x2121 wheel stays diverted.
+    orch.set_pointer_context(PointerContext {
+        app: Some(ForegroundApp::unnamed("chrome.exe".into())),
+        target: PointerTarget::Window {
+            process_id: 100,
+            window_id: 1,
+        },
+        elevated_above_self: false,
+    });
+    assert!(
+        orch.shared.capture_plans.borrow().plans()[0]
+            .target
+            .spec
+            .divert_main_wheel
+            .is_some()
+    );
+    assert!(orch.shared.scroll_preferences.smooth_scroll_enabled());
+    assert!(
+        !orch
+            .published_scroll_hook_passthrough
+            .load(Ordering::Relaxed)
+    );
+
+    // Hovering an elevated window (even when whitelisted) must release 0x2121
+    // diversion and force OS-hook passthrough so Windows UIPI cannot swallow
+    // scrolling.
+    orch.set_pointer_context(PointerContext {
+        app: Some(ForegroundApp::unnamed("antigravity.exe".into())),
+        target: PointerTarget::Window {
+            process_id: 200,
+            window_id: 2,
+        },
+        elevated_above_self: true,
+    });
+    assert!(
+        orch.shared.capture_plans.borrow().plans()[0]
+            .target
+            .spec
+            .divert_main_wheel
+            .is_none(),
+        "elevated target must release 0x2121 wheel diversion for native kernel scrolling"
+    );
+    assert!(!orch.shared.scroll_preferences.smooth_scroll_enabled());
+    assert!(
+        orch.published_scroll_hook_passthrough
+            .load(Ordering::Relaxed),
+        "elevated target must force OS-hook passthrough"
+    );
+
+    // Returning to a standard-integrity window re-arms 0x2121 wheel diversion.
+    orch.set_pointer_context(PointerContext {
+        app: Some(ForegroundApp::unnamed("chrome.exe".into())),
+        target: PointerTarget::Window {
+            process_id: 100,
+            window_id: 1,
+        },
+        elevated_above_self: false,
+    });
+    assert!(
+        orch.shared.capture_plans.borrow().plans()[0]
+            .target
+            .spec
+            .divert_main_wheel
+            .is_some()
+    );
+    assert!(orch.shared.scroll_preferences.smooth_scroll_enabled());
 }

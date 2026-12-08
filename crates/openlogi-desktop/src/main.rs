@@ -71,23 +71,17 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let _guard =
-        match openlogi_core::single_instance::acquire(openlogi_core::single_instance::Role::Gui) {
-            Ok(g) => g,
-            Err(openlogi_core::single_instance::InstanceError::AlreadyRunning { path }) => {
-                for arg in std::env::args().skip(1) {
-                    if let Some(cmd) = DeeplinkCommand::parse_url(&arg) {
-                        windows::main_window::write_pending_deeplink(&cmd);
-                    }
-                }
-                info!(
-                    path = %path.display(),
-                    "another FluentLogi instance is already running - exiting"
-                );
-                return Ok(());
-            }
-            Err(e) => return Err(anyhow::Error::from(e).context("single-instance check")),
-        };
+    let elevated_restart = std::env::args()
+        .skip(1)
+        .any(|arg| arg == platform::windows_fluent::ELEVATED_RESTART_ARG);
+
+    let Some(_guard) = acquire_gui_instance(elevated_restart)? else {
+        return Ok(());
+    };
+
+    if elevated_restart {
+        platform::windows_fluent::stop_running_agent_processes();
+    }
 
     let (initial_config, config_persistence) = match ConfigFile::load_or_default() {
         Ok((config, file)) => (config, ConfigPersistence::UserFile(file)),
@@ -195,6 +189,35 @@ fn main() -> Result<()> {
     });
 
     Ok(())
+}
+
+fn acquire_gui_instance(
+    elevated_restart: bool,
+) -> Result<Option<openlogi_core::single_instance::InstanceGuard>> {
+    let max_attempts = if elevated_restart { 40 } else { 1 };
+    for attempt in 0..max_attempts {
+        match openlogi_core::single_instance::acquire(openlogi_core::single_instance::Role::Gui) {
+            Ok(guard) => return Ok(Some(guard)),
+            Err(openlogi_core::single_instance::InstanceError::AlreadyRunning { path }) => {
+                if attempt + 1 < max_attempts {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    continue;
+                }
+                for arg in std::env::args().skip(1) {
+                    if let Some(cmd) = DeeplinkCommand::parse_url(&arg) {
+                        windows::main_window::write_pending_deeplink(&cmd);
+                    }
+                }
+                info!(
+                    path = %path.display(),
+                    "another FluentLogi instance is already running - exiting"
+                );
+                return Ok(None);
+            }
+            Err(e) => return Err(anyhow::Error::from(e).context("single-instance check")),
+        }
+    }
+    Ok(None)
 }
 
 fn init_tracing() {

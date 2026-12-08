@@ -53,6 +53,7 @@ fn context_on_connection(conn: &RustConnection, root: Window) -> Option<PointerC
         return Some(PointerContext {
             app: None,
             target: PointerTarget::Desktop,
+            elevated_above_self: false,
         });
     }
 
@@ -73,11 +74,13 @@ fn context_on_connection(conn: &RustConnection, root: Window) -> Option<PointerC
                     return Some(PointerContext {
                         app: None,
                         target: PointerTarget::Desktop,
+                        elevated_above_self: false,
                     });
                 }
                 return Some(PointerContext {
                     app: Some(ForegroundApp::unnamed(window_app_id(conn, client)?)),
                     target: target(conn, client)?,
+                    elevated_above_self: false,
                 });
             }
             let tree = conn.query_tree(ancestor).ok()?.reply().ok()?;
@@ -126,7 +129,8 @@ mod tests {
             context_on_connection(&conn, root).unwrap(),
             PointerContext {
                 app: None,
-                target: PointerTarget::Desktop
+                target: PointerTarget::Desktop,
+                elevated_above_self: false,
             }
         );
         assert_eq!(context_on_connection(&conn, x11rb::NONE), None);
@@ -192,6 +196,7 @@ mod tests {
             PointerContext {
                 app: Some(ForegroundApp::unnamed("ProfileClass".into())),
                 target: expected,
+                elevated_above_self: false,
             }
         );
 
@@ -211,7 +216,8 @@ mod tests {
             context_on_connection(&conn, root).unwrap(),
             PointerContext {
                 app: None,
-                target: PointerTarget::Desktop
+                target: PointerTarget::Desktop,
+                elevated_above_self: false,
             }
         );
 

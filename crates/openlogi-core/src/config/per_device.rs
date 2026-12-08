@@ -740,8 +740,8 @@ impl Config {
     }
 
     /// Whether `device_key`'s main wheel is diverted under an active smooth
-    /// wheel policy (`Selective` or `Always`). Unconfigured devices keep a
-    /// native wheel (`false`).
+    /// wheel policy (`Selective`). Unconfigured devices keep a native wheel
+    /// (`false`).
     #[must_use]
     pub fn smooth_wheel(&self, device_key: &str) -> bool {
         self.smooth_wheel_policy(device_key).mode != SmoothWheelMode::Off
@@ -757,7 +757,10 @@ impl Config {
         } else if let Some(policy) = &mut device.smooth_wheel_policy
             && policy.mode == SmoothWheelMode::Off
         {
-            policy.mode = SmoothWheelMode::Always;
+            if policy.enabled_apps.is_empty() && policy.disabled_apps.is_empty() {
+                policy.enabled_apps = SmoothWheelPolicy::selective_with_defaults().enabled_apps;
+            }
+            policy.mode = SmoothWheelMode::Selective;
         }
     }
 

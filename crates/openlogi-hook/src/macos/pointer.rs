@@ -119,7 +119,11 @@ pub(crate) fn pointer_context() -> Option<PointerContext> {
         PointerTarget::Window { .. } => Some(owner?),
         _ => None,
     };
-    Some(PointerContext { app, target })
+    Some(PointerContext {
+        app,
+        target,
+        elevated_above_self: false,
+    })
 }
 
 // No public API joins AXUIElement and CGWindowID. This long-lived private SPI

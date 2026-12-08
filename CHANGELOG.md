@@ -5,6 +5,23 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-08
+
+Removed the global HiDPI smooth-scrolling mode in favor of a cleaner two-state (`Off` / `Selective`) whitelist model, added automatic Windows UIPI elevation protection so elevated Administrator windows never lose scrolling, and introduced optional elevated operation in Settings.
+
+### Added
+
+- **Automatic Windows UIPI elevation protection**: Detects when the hovered window belongs to a higher-integrity process (such as an Administrator IDE or terminal while FluentLogi runs as a standard user) and automatically releases HID++ `0x2121` wheel diversion and OS-hook interception for that window so native hardware kernel scrolling continues working without interruption.
+- **Administrator privileges controls in Settings -> General**: Added a Windows privileges card showing whether FluentLogi runs as a standard user or Administrator, a one-click **Restart as Administrator** action that cleanly hands off the GUI lock and replaces any unprivileged background agent, and an optional **Start agent as Administrator at login** toggle managing a Windows Task Scheduler `ONLOGON` `/RL HIGHEST` task (`FluentLogiElevatedAgent`) without racing the standard `HKCU\Run` entry.
+
+### Changed
+
+- **Two-state smooth-scrolling model (`Off` and `Selective`)**: Removed global HiDPI (`Always`) mode across configuration, the desktop policy editor, the Windows tray menu, and the `fluentlogi api scroll-policy` CLI. Existing `config.toml` files containing `mode = "always"` or legacy `smooth_scroll = true` / `smooth_wheel = true` flags automatically migrate to `Selective` mode on load.
+
+### Fixed
+
+- **Zero scrolling in elevated whitelisted apps**: Fixed an issue where manually adding an elevated Administrator application (such as `antigravity.exe`) to the smooth-scrolling whitelist while FluentLogi ran as a standard user caused all wheel input inside that window to stop because Windows UIPI dropped synthetic `SendInput` wheel events.
+
 ## [0.1.1] - 2026-12-07
 
 Replaced the inherited macOS-oriented Windows scroll easing with a faithful Windows port of Logitech Options+ smooth scrolling, synced to the display refresh rate, and added live receiver-conflict detection.

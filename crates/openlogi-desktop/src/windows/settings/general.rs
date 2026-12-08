@@ -1,16 +1,22 @@
 //! General settings page.
 
+#[cfg(target_os = "windows")]
+use super::ElevatedAutostartState;
 use super::{
     App, AppState, Entity, FluentBuilder, IconName, InteractiveElement, ParentElement,
-    SettingField, SettingGroup, SettingItem, SettingPage, SharedString, Slider, SliderState,
-    Styled, ThumbwheelSensitivity, VerticalScrollSensitivity, theme,
+    SettingField, SettingGroup, SettingItem, SettingPage, SettingsView, SharedString, Slider,
+    SliderState, Styled, ThumbwheelSensitivity, VerticalScrollSensitivity, theme,
 };
+#[cfg(target_os = "windows")]
+use crate::ui::components::Toggle;
 use crate::ui::commit_slider::SliderUnit;
 use crate::ui::slider_row::SliderRow;
 use crate::ui::theme::FocusRingStyle as _;
 use crate::ui::theme::PressableStyle as _;
 use crate::ui::theme::Typography as _;
 use gpui_kit::base::Button as BaseButton;
+#[cfg(target_os = "windows")]
+use gpui_kit::component::{Disableable as _, Selectable as _};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use openlogi_core::config::MouseProfileTarget;
@@ -27,10 +33,12 @@ pub(super) struct SensitivitySliders {
 }
 
 pub(super) fn general_page(
+    #[cfg_attr(not(target_os = "windows"), allow(unused_variables))] view: Entity<SettingsView>,
     sliders: SensitivitySliders,
     smooth_policy: Entity<SmoothPolicyEditor>,
     momentum: Entity<MomentumPanel>,
     registration_status: ServiceStatus,
+    #[cfg(target_os = "windows")] elevated_autostart: ElevatedAutostartState,
 ) -> SettingPage {
     let SensitivitySliders {
         vertical_scroll,
@@ -106,11 +114,97 @@ pub(super) fn general_page(
         .title(tr!("pointer.momentum_title"))
         .description(tr!("pointer.momentum_general_description"))
         .item(SettingItem::render(move |_, _, _| momentum.clone()));
-    SettingPage::new(tr!("app.general"))
+    let page = SettingPage::new(tr!("app.general"))
         .icon(IconName::Settings)
         .resettable(false)
-        .group(group)
-        .group(momentum_group)
+        .group(group);
+    #[cfg(target_os = "windows")]
+    let page = page.group(windows_privileges_group(view, elevated_autostart));
+    page.group(momentum_group)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_privileges_group(
+    view: Entity<SettingsView>,
+    elevated_autostart: ElevatedAutostartState,
+) -> SettingGroup {
+    let elevated = crate::platform::windows_fluent::is_process_elevated();
+    let status_item = if elevated {
+        SettingItem::new(
+            tr!("app.admin_status_elevated"),
+            SettingField::render(|_, _, cx| {
+                let pal = theme::palette(cx);
+                super::div()
+                    .px_2()
+                    .py_0p5()
+                    .rounded(pal.control_radius)
+                    .border_1()
+                    .border_color(pal.border)
+                    .bg(pal.muted)
+                    .text_caption()
+                    .text_color(pal.text_primary)
+                    .child(tr!("app.admin_badge_active"))
+            }),
+        )
+        .description(tr!("app.admin_status_elevated_description"))
+    } else {
+        SettingItem::new(
+            tr!("app.admin_status_standard"),
+            SettingField::render(|_, _, cx| restart_as_admin_button(cx)),
+        )
+        .description(tr!("app.admin_status_standard_description"))
+    };
+
+    let autostart_item = SettingItem::new(
+        tr!("app.start_agent_as_admin"),
+        SettingField::render(move |_, _, _| {
+            let view = view.clone();
+            Toggle::new("windows-elevated-autostart")
+                .selected(elevated_autostart.is_enabled())
+                .disabled(elevated_autostart.is_busy())
+                .on_change(move |enabled, _, cx| {
+                    let enabled = *enabled;
+                    view.update(cx, |this, cx| this.toggle_elevated_autostart(enabled, cx));
+                })
+        }),
+    )
+    .description(tr!("app.start_agent_as_admin_description"));
+
+    SettingGroup::new()
+        .title(tr!("app.admin_privileges_title"))
+        .description(tr!("app.admin_privileges_description"))
+        .item(status_item)
+        .item(autostart_item)
+}
+
+#[cfg(target_os = "windows")]
+fn restart_as_admin_button(cx: &App) -> BaseButton {
+    let pal = theme::palette(cx);
+    BaseButton::new("restart-as-administrator")
+        .debug_selector(|| "restart-as-administrator".into())
+        .accessibility_label(tr!("app.restart_as_admin"))
+        .px_2()
+        .py_1()
+        .rounded(pal.control_radius)
+        .border_1()
+        .border_color(pal.border)
+        .text_caption()
+        .cursor_pointer()
+        .bg(pal.control)
+        .pressable_fill(false, pal)
+        .focus_visible(move |s| s.focus_ring(pal))
+        .child(tr!("app.restart_as_admin"))
+        .on_click(|_, _, cx| {
+            match crate::platform::windows_fluent::relaunch_as_administrator() {
+                Ok(()) => {
+                    crate::services::ipc::mark_suite_quitting();
+                    cx.quit();
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "elevated restart did not launch");
+                }
+            }
+        })
 }
 
 fn mouse_profile_target_item() -> SettingItem {

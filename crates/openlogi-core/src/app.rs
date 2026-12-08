@@ -171,8 +171,6 @@ pub enum SmoothVerdict {
 pub enum SmoothReason {
     /// Policy mode is [`SmoothWheelMode::Off`].
     ModeOff,
-    /// Policy mode is [`SmoothWheelMode::Always`] and no exclusion matched.
-    ModeAlways,
     /// Selective mode evaluated with no identified target application.
     NoTargetApp,
     /// Matched a pattern in [`SmoothWheelPolicy::disabled_apps`].
@@ -348,20 +346,6 @@ impl SmoothWheelPolicy {
     pub fn allows_smooth(&self, app_id: Option<&str>) -> SmoothVerdict {
         match self.mode {
             SmoothWheelMode::Off => SmoothVerdict::Standard120,
-            SmoothWheelMode::Always => {
-                let Some(candidates) = extract_app_candidates(app_id) else {
-                    return SmoothVerdict::SmoothHiDpi;
-                };
-                if self
-                    .disabled_apps
-                    .iter()
-                    .any(|pattern| pattern_matches_app(candidates, pattern))
-                {
-                    SmoothVerdict::Standard120
-                } else {
-                    SmoothVerdict::SmoothHiDpi
-                }
-            }
             SmoothWheelMode::Selective => {
                 let Some(candidates) = extract_app_candidates(app_id) else {
                     return SmoothVerdict::Standard120;
@@ -401,29 +385,6 @@ impl SmoothWheelPolicy {
                 verdict: SmoothVerdict::Standard120,
                 reason: SmoothReason::ModeOff,
             },
-            SmoothWheelMode::Always => {
-                let Some(candidates) = extract_app_candidates(app_id) else {
-                    return SmoothEvaluation {
-                        verdict: SmoothVerdict::SmoothHiDpi,
-                        reason: SmoothReason::ModeAlways,
-                    };
-                };
-                if let Some(matched) = self
-                    .disabled_apps
-                    .iter()
-                    .find(|pattern| pattern_matches_app(candidates, pattern))
-                {
-                    SmoothEvaluation {
-                        verdict: SmoothVerdict::Standard120,
-                        reason: SmoothReason::MatchedDisabled(normalize_app_pattern(matched)),
-                    }
-                } else {
-                    SmoothEvaluation {
-                        verdict: SmoothVerdict::SmoothHiDpi,
-                        reason: SmoothReason::ModeAlways,
-                    }
-                }
-            }
             SmoothWheelMode::Selective => {
                 let Some(candidates) = extract_app_candidates(app_id) else {
                     return SmoothEvaluation {
@@ -855,7 +816,7 @@ mod tests {
     }
 
     #[test]
-    fn smooth_wheel_policy_handles_off_always_and_builtin_browser_toggle() {
+    fn smooth_wheel_policy_handles_off_selective_and_builtin_browser_toggle() {
         let mut policy = SmoothWheelPolicy::selective_with_defaults();
         policy.disabled_apps.push("chrome.exe".to_string());
 
@@ -885,20 +846,20 @@ mod tests {
             SmoothVerdict::Standard120
         );
 
-        policy.mode = SmoothWheelMode::Always;
+        policy.mode = SmoothWheelMode::Selective;
         assert_eq!(
             policy.evaluate(None),
             SmoothEvaluation {
-                verdict: SmoothVerdict::SmoothHiDpi,
-                reason: SmoothReason::ModeAlways,
+                verdict: SmoothVerdict::Standard120,
+                reason: SmoothReason::NoTargetApp,
             }
         );
-        assert_eq!(policy.allows_smooth(None), SmoothVerdict::SmoothHiDpi);
+        assert_eq!(policy.allows_smooth(None), SmoothVerdict::Standard120);
         assert_eq!(
             policy.evaluate(Some("explorer.exe")),
             SmoothEvaluation {
-                verdict: SmoothVerdict::SmoothHiDpi,
-                reason: SmoothReason::ModeAlways,
+                verdict: SmoothVerdict::Standard120,
+                reason: SmoothReason::UnmatchedFallback,
             }
         );
         assert_eq!(

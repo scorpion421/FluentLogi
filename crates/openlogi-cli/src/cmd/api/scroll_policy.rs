@@ -37,7 +37,7 @@ pub struct ScrollPolicyArgs {
 pub enum ScrollPolicyCommand {
     /// Read the effective smooth-scrolling policy.
     Get,
-    /// Set the smooth-scrolling mode (`off`, `selective`, or `always`).
+    /// Set the smooth-scrolling mode (`off` or `selective`).
     SetMode {
         /// Desired smooth-scrolling mode.
         #[arg(value_enum)]
@@ -75,8 +75,6 @@ pub enum ScrollPolicyModeArg {
     Off,
     /// Smooth built-in browsers and `enabled_apps` unless excluded by `disabled_apps`.
     Selective,
-    /// Smooth all applications unless excluded by `disabled_apps`.
-    Always,
 }
 
 impl From<ScrollPolicyModeArg> for SmoothWheelMode {
@@ -84,7 +82,6 @@ impl From<ScrollPolicyModeArg> for SmoothWheelMode {
         match mode {
             ScrollPolicyModeArg::Off => Self::Off,
             ScrollPolicyModeArg::Selective => Self::Selective,
-            ScrollPolicyModeArg::Always => Self::Always,
         }
     }
 }
@@ -406,7 +403,6 @@ const fn mode_str(mode: SmoothWheelMode) -> &'static str {
     match mode {
         SmoothWheelMode::Off => "off",
         SmoothWheelMode::Selective => "selective",
-        SmoothWheelMode::Always => "always",
     }
 }
 
@@ -420,7 +416,6 @@ const fn verdict_str(verdict: SmoothVerdict) -> &'static str {
 fn reason_json(reason: &SmoothReason) -> Value {
     match reason {
         SmoothReason::ModeOff => json!({ "tier": "mode_off", "rule": Value::Null }),
-        SmoothReason::ModeAlways => json!({ "tier": "mode_always", "rule": Value::Null }),
         SmoothReason::NoTargetApp => json!({ "tier": "no_target_app", "rule": Value::Null }),
         SmoothReason::MatchedDisabled(rule) => json!({ "tier": "disabled_apps", "rule": rule }),
         SmoothReason::MatchedBuiltinBrowser(rule) => {

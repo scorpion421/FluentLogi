@@ -56,7 +56,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     LR_DEFAULTCOLOR, LoadIconW, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG,
     PostMessageW, RegisterClassW, RegisterWindowMessageW, SW_RESTORE, SetForegroundWindow,
     ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
-    WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
+    WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+    WS_OVERLAPPED,
 };
 
 use crate::server::AgentServer;
@@ -653,12 +654,6 @@ fn mutate_policy_for_toggle(
 ) {
     match kind {
         SmoothToggleKind::Exclude => {
-            if policy.mode == SmoothWheelMode::Always {
-                if policy.enabled_apps.is_empty() && policy.disabled_apps.is_empty() {
-                    policy.enabled_apps = SmoothWheelPolicy::selective_with_defaults().enabled_apps;
-                }
-                policy.mode = SmoothWheelMode::Selective;
-            }
             policy
                 .enabled_apps
                 .retain(|existing| normalize_app_pattern(existing) != pattern);
@@ -768,6 +763,10 @@ unsafe extern "system" fn wnd_proc(
                 WM_RBUTTONUP | WM_CONTEXTMENU => unsafe { show_menu(hwnd) },
                 _ => {}
             }
+            0
+        }
+        WM_CLOSE => {
+            quit_agent_only(hwnd);
             0
         }
         m if m != 0 && m == TASKBAR_CREATED.load(Ordering::Relaxed) => {
@@ -1264,13 +1263,19 @@ fn quit(hwnd: HWND) {
             }
         }
     }
+    quit_agent_only(hwnd);
+}
+
+/// Remove the tray icon, evict the overlay, and request a graceful agent
+/// shutdown without terminating any running GUI instance.
+fn quit_agent_only(hwnd: HWND) {
     let nid = notify_data(hwnd);
     // SAFETY: removing the icon this thread added; `nid` outlives the call.
     unsafe {
         Shell_NotifyIconW(NIM_DELETE, &raw const nid);
     }
     crate::overlay::evict_on_quit();
-    info!("tray Quit - requesting graceful agent shutdown");
+    info!("requesting graceful agent shutdown");
     let requests = SHUTDOWN_TX.with_borrow(Clone::clone);
     shutdown::request_tray_quit(requests.as_ref(), 0);
 }

@@ -508,6 +508,7 @@ impl Running {
                 self.apply_pointer_context(openlogi_hook::PointerContext {
                     app: None,
                     target: openlogi_hook::PointerTarget::Unavailable,
+                    elevated_above_self: false,
                 })
                 .await;
             }

@@ -1,6 +1,6 @@
 //! Agent IPC client.
 //!
-//! The agent owns all device I/O, so the GUI never opens a device — it connects
+//! The agent owns all device I/O, so the GUI never opens a device - it connects
 //! to the agent's local socket and (a) keeps one
 //! [`Agent::observe`](openlogi_ipc::Agent::observe) request open
 //! for the agent's state, and (b) forwards "apply now" / "read" device commands.
@@ -9,7 +9,7 @@
 //!
 //! There is no poll cadence to tune. `observe` carries a generation, and the
 //! agent answers the moment its state differs from the one this client last saw,
-//! so the GUI is told *when* to look instead of asking on a timer — and because
+//! so the GUI is told *when* to look instead of asking on a timer - and because
 //! every answer is the complete state, a reconnect needs no resynchronisation:
 //! ask again with generation 0 and the next answer is the whole truth.
 //!
@@ -17,7 +17,7 @@
 //! generation ledger and the observe call in flight; while down it owns the
 //! outage clock and what the window has been told about it. What is left to
 //! time is failure. `launch::spawn_agent` brings the agent up when the socket stays
-//! down — gated by [`reflex::SpawnReflex`], which fires immediately for an
+//! down - gated by [`reflex::SpawnReflex`], which fires immediately for an
 //! agent that was never reachable but gives a lost connection
 //! [`reflex::SPAWN_AFTER_LOSS`] first (the deliberate quits and the supervised
 //! restarts announce themselves within that window) and never fires at a live
@@ -31,8 +31,8 @@
 //!
 //! Device commands are transient: one that finds no connection is answered as
 //! unavailable by the request itself ([`request::Request::deliver`]) and the
-//! next snapshot repairs the panel. A config reload is not — `config.toml` has already changed on disk and the
-//! agent must re-read it — but neither is it urgent while no agent is running:
+//! next snapshot repairs the panel. A config reload is not - `config.toml` has already changed on disk and the
+//! agent must re-read it - but neither is it urgent while no agent is running:
 //! an agent that starts reads the file anyway. So a reload ([`ReloadConfig`],
 //! [`LoadConfig`]) is held as state rather than dispatched: the loop delivers
 //! it over the next live
@@ -61,7 +61,7 @@ mod link;
 mod reflex;
 mod request;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) use launch::agent_binary_path;
 pub use launch::mark_suite_quitting;
 use launch::spawn_agent;
@@ -109,8 +109,8 @@ const RECONNECT_DELAY: Duration = Duration::from_millis(250);
 pub enum GuiUpdate {
     /// The agent's state, as of a generation this client had not seen.
     Snapshot(Box<AgentSnapshot>),
-    /// An established connection dropped. The agent may only be restarting —
-    /// an update's self-exec, a supervised respawn — so the window keeps its
+    /// An established connection dropped. The agent may only be restarting -
+    /// an update's self-exec, a supervised respawn - so the window keeps its
     /// last snapshot but stops presenting it as live. Sent once per lost
     /// connection; a snapshot or [`Self::Unreachable`] supersedes it.
     Reconnecting,
@@ -118,7 +118,7 @@ pub enum GuiUpdate {
     /// genuinely unreachable (not just starting up). Never sent while a newer
     /// agent is the reason; a snapshot or [`Self::OutdatedGui`] supersedes it.
     Unreachable,
-    /// The agent answered the handshake with a *newer* protocol — the app was
+    /// The agent answered the handshake with a *newer* protocol - the app was
     /// updated on disk while this GUI kept running, and only a relaunch
     /// helps. Sent when an attempt finds one and not repeated until
     /// [`Self::Unreachable`] has superseded it.
@@ -310,13 +310,13 @@ pub fn spawn() -> Handle {
         runtime.block_on(observe_loop(&mut System, &update_tx, &mut cmd_rx));
     });
     if let Err(error) = started {
-        warn!(%error, "could not start the IPC client thread — agent state unavailable");
+        warn!(%error, "could not start the IPC client thread - agent state unavailable");
     }
 
     Handle { updates, commands }
 }
 
-/// Where the agent is reached and how it is brought up — the loop's only two
+/// Where the agent is reached and how it is brought up - the loop's only two
 /// effects on the world, behind one seam so the tests can script them.
 trait Effects {
     /// Connect to the agent and complete the handshake as the GUI.
@@ -343,7 +343,7 @@ impl Effects for System {
 /// One `observe` request is kept in flight whenever there is a connection,
 /// carrying the last generation this client saw; the agent answers when its
 /// state differs from that, or after its hold window with the same state as a
-/// heartbeat. Commands share the connection — tarpc multiplexes requests, and
+/// heartbeat. Commands share the connection - tarpc multiplexes requests, and
 /// the observe call stays in flight across command handling, so a device write
 /// never cancels it.
 async fn observe_loop(
@@ -370,7 +370,7 @@ async fn observe_loop(
             // The connection dropped (agent self-exec on update, or a crash).
             // Reconnecting re-reads the whole state, so nothing is lost.
             Woken::Observed(Err(error)) => {
-                debug!(%error, "observe failed — reconnecting");
+                debug!(%error, "observe failed - reconnecting");
                 link.lose(Instant::now());
             }
             Woken::Command(None) => break, // GUI dropped the sender → shut down
@@ -379,7 +379,7 @@ async fn observe_loop(
             Woken::Command(Some(Command::ReloadConfig(reload))) => owed.save(reload),
             Woken::Command(Some(Command::LoadConfig(_))) => owed.load = true,
             // The user asked to try again. A live link has nothing to retry;
-            // a down one starts over as if cold — nobody else is coming — so
+            // a down one starts over as if cold - nobody else is coming - so
             // the reflex fires this turn if the connect fails, and the window
             // is owed a fresh verdict on a fresh outage clock.
             Woken::Command(Some(Command::RetryConnection(_))) => {
@@ -418,7 +418,7 @@ async fn observe_loop(
     }
 }
 
-/// The reloads the agent has not answered yet — requested with no
+/// The reloads the agent has not answered yet - requested with no
 /// connection, or lost with one. Each re-reads the file, so one owed reload
 /// stands for any number of requests and is delivered again over the next
 /// live connection.
@@ -709,7 +709,7 @@ mod tests {
     async fn a_reload_requested_before_the_agent_is_up_waits_for_it() {
         // The relaunch after a self-update outruns its agent, and the state
         // constructor asks for a reload right away. That reload has to wait
-        // for the agent — not be reported as a failure that the agent's
+        // for the agent - not be reported as a failure that the agent's
         // arrival could never clear.
         let (agent, reloads) = scripted_agent(OnReload::Accept);
         let mut effects = ScriptedEffects::answering([down(), down(), Ok(agent)]);
@@ -1241,7 +1241,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_command_brings_the_link_up_and_carries_the_agents_answer() {
         // A command does not wait for the reconnect tick: it connects on the
-        // spot, and the agent's own verdict — not a local one — is what the
+        // spot, and the agent's own verdict - not a local one - is what the
         // caller hears.
         let (agent, _) = scripted_agent(OnReload::Accept);
         let mut effects = ScriptedEffects::answering([Ok(agent)]);

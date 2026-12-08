@@ -677,8 +677,8 @@ fn migrating_leaves_a_direct_key_with_no_physical_identity_untouched() {
 }
 
 #[test]
-fn migrating_v11_upgrades_device_smooth_wheel_true_to_always_policy() {
-    use crate::config::{SmoothWheelMode, SmoothWheelPolicy};
+fn migrating_v11_upgrades_device_smooth_wheel_true_to_selective_policy() {
+    use crate::config::SmoothWheelPolicy;
 
     let v11 = "\
 schema_version = 11
@@ -699,10 +699,7 @@ dpi = 1600
     assert!(!cfg.devices["unit:11111111"].smooth_wheel);
     assert_eq!(
         cfg.devices["unit:11111111"].smooth_wheel_policy,
-        Some(SmoothWheelPolicy {
-            mode: SmoothWheelMode::Always,
-            ..SmoothWheelPolicy::default()
-        })
+        Some(SmoothWheelPolicy::selective_with_defaults())
     );
     assert!(cfg.smooth_wheel("unit:11111111"));
     assert_eq!(cfg.devices["unit:22222222"].smooth_wheel_policy, None);
@@ -710,6 +707,6 @@ dpi = 1600
 
     let saved = toml::to_string_pretty(&cfg).expect("serialize migrated config");
     assert!(saved.contains("[devices.\"unit:11111111\".smooth_wheel_policy]"), "{saved}");
-    assert!(saved.contains("mode = \"always\""), "{saved}");
+    assert!(saved.contains("mode = \"selective\""), "{saved}");
     assert!(!saved.contains("smooth_wheel = true"), "{saved}");
 }

@@ -91,7 +91,7 @@ fn parser_supports_all_scroll_policy_subcommands_and_device_positions() {
             "api",
             "scroll-policy",
             "set-mode",
-            "always",
+            "off",
             "--device",
             "unit:12345678",
         ],
@@ -120,8 +120,10 @@ fn parser_supports_all_scroll_policy_subcommands_and_device_positions() {
         crate::Cli::try_parse_from(&argv).unwrap_or_else(|error| panic!("{argv:?}: {error}"));
     }
 
-    crate::Cli::try_parse_from(["fluentlogi", "api", "scroll-policy", "set-mode", "invalid"])
-        .expect_err("unknown scroll-policy mode must fail to parse");
+    for rejected in ["always", "invalid"] {
+        crate::Cli::try_parse_from(["fluentlogi", "api", "scroll-policy", "set-mode", rejected])
+            .expect_err("removed or unknown scroll-policy mode must fail to parse");
+    }
 }
 
 #[tokio::test]
@@ -483,15 +485,21 @@ async fn eval_reports_four_tier_precedence_and_wildcards_for_global_and_device_s
                 &path,
                 device,
                 ScrollPolicyCommand::SetMode {
-                    mode: ScrollPolicyModeArg::Always,
-                    include_builtin_browsers: None,
+                    mode: ScrollPolicyModeArg::Selective,
+                    include_builtin_browsers: Some(false),
                 },
             )
             .await["ok"],
             true
         );
         for (target, verdict, tier, rule) in [
-            ("game.exe", "smooth_hi_dpi", "mode_always", None),
+            ("firefox.exe", "standard120", "unmatched_fallback", None),
+            (
+                "custom-reader.exe",
+                "smooth_hi_dpi",
+                "enabled_apps",
+                Some("custom*.exe"),
+            ),
             ("chrome.exe", "standard120", "disabled_apps", Some("chrome.exe")),
         ] {
             assert_eval(

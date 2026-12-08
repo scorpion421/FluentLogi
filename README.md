@@ -1,7 +1,7 @@
 # FluentLogi
 
-![Version](https://img.shields.io/badge/version-0.1.1-0078D4?style=flat)
-![Tests](https://img.shields.io/badge/tests-4%2C787%20passing-107C10?style=flat)
+![Version](https://img.shields.io/badge/version-0.1.2-0078D4?style=flat)
+![Tests](https://img.shields.io/badge/tests-4%2C791%20passing-107C10?style=flat)
 ![Stack](https://img.shields.io/badge/stack-Rust%201.99%20%2B%20GPUI%20%2B%20Fluent%202-B7410E?style=flat)
 ![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-5C2D91?style=flat)
 
@@ -35,8 +35,8 @@ FluentLogi is a lightweight, local-first Windows 11 companion for Logitech HID++
 
 Release packages are staged under `dist/` with matching checksums in `dist/SHA256SUMS.txt`:
 
-- **Windows installer (`.msi`)**: Run `dist/FluentLogi-0.1.0-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). The installer creates a Start Menu shortcut and adds `bin\fluentlogi.exe` to your user `PATH`.
-- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-0.1.0-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker identifies the portable installation, and `bin/fluentlogi.exe` provides the CLI.
+- **Windows installer (`.msi`)**: Run `dist/FluentLogi-0.1.2-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). The installer creates a Start Menu shortcut and adds `bin\fluentlogi.exe` to your user `PATH`.
+- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-0.1.2-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker identifies the portable installation, and `bin/fluentlogi.exe` provides the CLI.
 
 ### Building from source
 
@@ -56,7 +56,7 @@ cargo test --workspace
 cargo build --release -p openlogi -p openlogi-desktop -p openlogi-agent -p openlogi-overlay
 
 # Package portable ZIP, MSI installer, and SHA256SUMS.txt into dist/
-pwsh -File scripts/package-windows.ps1 -Version 0.1.0
+pwsh -File scripts/package-windows.ps1 -Version 0.1.2
 ```
 
 ## Usage and commands
@@ -68,9 +68,8 @@ Launch `FluentLogi.exe` to open the Fluent 2 `NavigationView` window. On first s
 1. Select your mouse in the left navigation pane and open **Pointer and scrolling**.
 2. Choose a smooth-wheel mode:
    - **Off**: Standard discrete wheel steps everywhere.
-   - **Selective**: High-resolution smooth scrolling only for matched applications; all other apps receive crisp `+/-120` `WHEEL_DELTA` detents.
-   - **Always**: Smooth scrolling everywhere except applications listed in **Excluded apps**.
-3. Toggle **Include built-in browsers** (`firefox.exe`, `chrome.exe`, `msedge.exe`, `iexplore.exe`) and manage custom executable patterns or wildcards (such as `custom*.exe`) in **Enabled apps** and **Excluded apps**.
+   - **Selective**: High-resolution smooth scrolling only for built-in browsers and matched whitelist applications; all other apps receive crisp `+/-120` `WHEEL_DELTA` detents, and elevated Administrator windows automatically fall back to native hardware scrolling when FluentLogi runs as a standard user.
+3. Toggle **Include built-in browsers** (`firefox.exe`, `chrome.exe`, `msedge.exe`, `iexplore.exe`) and manage custom executable patterns or wildcards (such as `custom*.exe`) in **Enabled apps** and **Excluded apps**. To smooth-scroll inside elevated Administrator apps, open **Settings -> General -> Administrator privileges** and choose **Restart as Administrator** or enable **Start agent as Administrator at login**.
 
 ### Windows tray quick controls
 

@@ -939,6 +939,7 @@ impl Orchestrator {
             pointer_context: openlogi_hook::PointerContext {
                 app: None,
                 target: openlogi_hook::PointerTarget::Unavailable,
+                elevated_above_self: false,
             },
             inventory: InventoryState::Pending,
             forced_reapply: ForcedReapply::default(),
@@ -1324,28 +1325,32 @@ impl Orchestrator {
     /// context and publish both the scroll worker preferences and the OS hook's
     /// lock-free wheel pass-through flag.
     fn publish_scroll_policy(&self) {
-        let smooth_active = self
-            .config
-            .app_settings
-            .effective_smooth_scroll_policy()
-            .allows_smooth(self.mouse_context().0)
-            == SmoothVerdict::SmoothHiDpi;
+        let elevated = self.pointer_context.elevated_above_self;
+        let smooth_active = !elevated
+            && self
+                .config
+                .app_settings
+                .effective_smooth_scroll_policy()
+                .allows_smooth(self.mouse_context().0)
+                == SmoothVerdict::SmoothHiDpi;
         let sensitivity = self.config.app_settings.vertical_scroll_sensitivity;
         self.shared
             .scroll_preferences
             .publish(smooth_active, sensitivity);
         #[cfg(not(test))]
         {
-            let passthrough = !smooth_active
-                && !openlogi_hook::scroll_inversion()
-                && sensitivity == VerticalScrollSensitivity::DEFAULT;
+            let passthrough = elevated
+                || (!smooth_active
+                    && !openlogi_hook::scroll_inversion()
+                    && sensitivity == VerticalScrollSensitivity::DEFAULT);
             openlogi_hook::set_scroll_hook_passthrough(passthrough);
         }
         #[cfg(test)]
         {
-            let passthrough = !smooth_active
-                && !self.published_scroll_inversion.load(Ordering::Relaxed)
-                && sensitivity == VerticalScrollSensitivity::DEFAULT;
+            let passthrough = elevated
+                || (!smooth_active
+                    && !self.published_scroll_inversion.load(Ordering::Relaxed)
+                    && sensitivity == VerticalScrollSensitivity::DEFAULT);
             self.published_scroll_hook_passthrough
                 .store(passthrough, Ordering::Relaxed);
         }
@@ -1610,8 +1615,11 @@ impl Orchestrator {
             plan.dispatch.pointer =
                 self.pointer_selection(Some(&dev.config_key), app, pointer_target);
             plan.dispatch.invert_wheel = wheel_inverted(&self.config, dev);
-            plan.target.spec.divert_main_wheel =
-                main_wheel_divert(&self.config, dev, self.os_mouse_hook_available);
+            plan.target.spec.divert_main_wheel = if self.pointer_context.elevated_above_self {
+                None
+            } else {
+                main_wheel_divert(&self.config, dev, self.os_mouse_hook_available)
+            };
             let mut plan = plan.with_onboard(&self.config, layout);
             if let Some(keyboard) = keyboards
                 .iter()
@@ -2386,8 +2394,14 @@ impl Orchestrator {
             return false;
         }
         let previous = self.mouse_context().1;
+        let elevated_changed =
+            self.pointer_context.elevated_above_self != context.elevated_above_self;
         self.pointer_context = context;
         if self.config.app_settings.mouse_profile_target == MouseProfileTarget::Focused {
+            if elevated_changed {
+                self.publish_scroll_policy();
+                self.publish_capture_plans();
+            }
             return false;
         }
         self.publish_hook_maps(self.hook_maps_for(self.current_device()));

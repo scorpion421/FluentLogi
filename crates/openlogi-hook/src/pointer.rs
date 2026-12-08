@@ -35,6 +35,10 @@ pub struct PointerContext {
     pub app: Option<ForegroundApp>,
     /// Native target. Missing application metadata never becomes `Desktop`.
     pub target: PointerTarget,
+    /// True on Windows when the hovered window runs at a higher integrity
+    /// level than this process, meaning Windows UIPI will drop synthetic
+    /// `SendInput` wheel events delivered to it.
+    pub elevated_above_self: bool,
 }
 
 /// Query the window currently under the pointer, without activating anything.
@@ -50,6 +54,7 @@ pub fn pointer_context() -> PointerContext {
         return PointerContext {
             app: None,
             target: PointerTarget::Unsupported,
+            elevated_above_self: false,
         };
     }
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -59,6 +64,7 @@ pub fn pointer_context() -> PointerContext {
     PointerContext {
         app: None,
         target: PointerTarget::Unavailable,
+        elevated_above_self: false,
     }
 }
 

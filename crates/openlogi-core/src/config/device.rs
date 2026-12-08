@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use super::button_map::{deserialize_button_map, deserialize_button_maps_by_app};
 use super::settings::{
     CameraControls, CameraStreamMode, GKeyOwner, GamingKeyMode, GestureOwner, LightSettings,
-    Lighting, MomentumScrolling, OnboardMemory, ScrollResolution, SmartShift, SmoothWheelMode,
-    SmoothWheelPolicy, ThumbwheelSensitivity, deserialize_gesture_owner,
+    Lighting, MomentumScrolling, OnboardMemory, ScrollResolution, SmartShift, SmoothWheelPolicy,
+    ThumbwheelSensitivity, deserialize_gesture_owner,
 };
 use crate::binding::{
     Action, ActionRingConfig, Binding, ButtonId, GKeyProfile, GestureDirection, KeypadPage,
@@ -466,17 +466,14 @@ impl DeviceConfig {
     }
 
     /// Effective smooth-wheel policy for this device, resolving legacy
-    /// `smooth_wheel = true` to [`SmoothWheelMode::Always`] when
-    /// [`Self::smooth_wheel_policy`] is `None`.
+    /// `smooth_wheel = true` to [`SmoothWheelPolicy::selective_with_defaults`]
+    /// when [`Self::smooth_wheel_policy`] is `None`.
     #[must_use]
     pub fn effective_smooth_wheel_policy(&self) -> SmoothWheelPolicy {
         if let Some(policy) = &self.smooth_wheel_policy {
             policy.clone()
         } else if self.smooth_wheel {
-            SmoothWheelPolicy {
-                mode: SmoothWheelMode::Always,
-                ..SmoothWheelPolicy::default()
-            }
+            SmoothWheelPolicy::selective_with_defaults()
         } else {
             SmoothWheelPolicy::default()
         }

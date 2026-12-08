@@ -130,6 +130,38 @@ pub(super) enum ThemeFilter {
     Dark,
 }
 
+/// State of the optional Windows Task Scheduler elevated login task.
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ElevatedAutostartState {
+    Disabled,
+    Enabled,
+    Updating { target: bool },
+}
+
+#[cfg(target_os = "windows")]
+impl ElevatedAutostartState {
+    pub(super) const fn is_enabled(self) -> bool {
+        match self {
+            Self::Enabled => true,
+            Self::Disabled => false,
+            Self::Updating { target } => target,
+        }
+    }
+
+    pub(super) const fn is_busy(self) -> bool {
+        matches!(self, Self::Updating { .. })
+    }
+
+    fn from_bool(enabled: bool) -> Self {
+        if enabled {
+            Self::Enabled
+        } else {
+            Self::Disabled
+        }
+    }
+}
+
 /// Settings root view, rendered inline inside `AppView` (or standalone in tests).
 pub struct SettingsView {
     focus_handle: FocusHandle,
@@ -180,6 +212,11 @@ pub struct SettingsView {
     /// General page's "switched off in System Settings" notice while keeping
     /// the render path on this intentional cache.
     registration_status: crate::platform::registration::ServiceStatus,
+    /// Snapshot of whether the Windows elevated `ONLOGON` scheduled task is
+    /// registered; updated on open, window activation, and toggle completion so
+    /// per-frame renders never shell out to `schtasks.exe`.
+    #[cfg(target_os = "windows")]
+    elevated_autostart: ElevatedAutostartState,
     /// The Permissions page's "Grant access…" run, which installs the udev
     /// rules through pkexec.
     #[cfg(target_os = "linux")]
@@ -331,6 +368,10 @@ impl SettingsView {
             copied_gen: 0,
             asset_cache_desc: assets::cache_size_description(),
             registration_status: crate::platform::registration::status(),
+            #[cfg(target_os = "windows")]
+            elevated_autostart: ElevatedAutostartState::from_bool(
+                crate::platform::windows_fluent::is_elevated_autostart_enabled(),
+            ),
             #[cfg(target_os = "linux")]
             input_access_grant: permissions::InputAccessGrant::default(),
             #[cfg(all(target_os = "macos", debug_assertions))]
@@ -339,11 +380,52 @@ impl SettingsView {
     }
 
     fn refresh_registration_status(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
         let status = crate::platform::registration::status();
         if self.registration_status != status {
             self.registration_status = status;
+            changed = true;
+        }
+        #[cfg(target_os = "windows")]
+        if !self.elevated_autostart.is_busy() {
+            let task_state = ElevatedAutostartState::from_bool(
+                crate::platform::windows_fluent::is_elevated_autostart_enabled(),
+            );
+            if self.elevated_autostart != task_state {
+                self.elevated_autostart = task_state;
+                changed = true;
+            }
+        }
+        if changed {
             cx.notify();
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(super) fn toggle_elevated_autostart(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.elevated_autostart.is_busy() {
+            return;
+        }
+        self.elevated_autostart = ElevatedAutostartState::Updating { target: enabled };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let outcome = crate::platform::windows_fluent::set_elevated_autostart(enabled);
+                    let actual = crate::platform::windows_fluent::is_elevated_autostart_enabled();
+                    (outcome, actual)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.elevated_autostart = ElevatedAutostartState::from_bool(result.1);
+                if let Err(error) = result.0 {
+                    tracing::warn!(%error, enabled, "elevated autostart task update failed");
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn observe_state(window: &mut Window, cx: &mut Context<Self>) -> Subscription {
@@ -584,6 +666,7 @@ impl Render for SettingsView {
                 group_ix: None,
             })
             .page(general::general_page(
+                view.clone(),
                 general::SensitivitySliders {
                     vertical_scroll: self.vertical_scroll_sensitivity.slider().clone(),
                     thumbwheel: self.thumbwheel_sensitivity.slider().clone(),
@@ -591,6 +674,8 @@ impl Render for SettingsView {
                 self.smooth_policy_panel.clone(),
                 self.momentum_panel.clone(),
                 self.registration_status,
+                #[cfg(target_os = "windows")]
+                self.elevated_autostart,
             ))
             .page(updates::updates_page(self.updater.clone()));
         // Registered only where grants exist to manage - see the `mod

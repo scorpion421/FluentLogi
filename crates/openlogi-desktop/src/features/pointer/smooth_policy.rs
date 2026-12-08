@@ -255,7 +255,6 @@ fn read_snapshot(
 fn reason_label(reason: &SmoothReason) -> SharedString {
     match reason {
         SmoothReason::ModeOff => tr!("pointer.smooth_reason_mode_off"),
-        SmoothReason::ModeAlways => tr!("pointer.smooth_reason_mode_always"),
         SmoothReason::NoTargetApp => tr!("pointer.smooth_reason_no_target"),
         SmoothReason::MatchedDisabled(pattern) => {
             tr!("pointer.smooth_reason_disabled", pattern => pattern.clone())
@@ -304,14 +303,6 @@ impl Render for SmoothPolicyEditor {
                     .label(tr!("pointer.smooth_mode_selective"))
                     .selected(policy.mode == SmoothWheelMode::Selective)
                     .selected_segment(available && policy.mode == SmoothWheelMode::Selective, cx),
-            )
-            .child(
-                Button::new((prefix, 2usize))
-                    .debug_selector(move || format!("{prefix}-mode-always"))
-                    .flex_1()
-                    .label(tr!("pointer.smooth_mode_always"))
-                    .selected(policy.mode == SmoothWheelMode::Always)
-                    .selected_segment(available && policy.mode == SmoothWheelMode::Always, cx),
             )
             .on_click(move |indices, window, cx| {
                 let Some(&mode) = indices

@@ -52,6 +52,7 @@ pub fn spawn() -> watch::Receiver<PointerContext> {
         } else {
             PointerTarget::Unsupported
         },
+        elevated_above_self: false,
     });
     if !supported {
         return rx;
@@ -195,6 +196,7 @@ mod tests {
         let (tx, rx) = watch::channel(PointerContext {
             app: None,
             target: PointerTarget::Unavailable,
+            elevated_above_self: false,
         });
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let worker = thread::spawn(move || {

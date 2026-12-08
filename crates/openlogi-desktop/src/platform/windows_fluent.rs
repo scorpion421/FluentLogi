@@ -536,11 +536,414 @@ pub fn is_logi_options_plus_running() -> bool {
     found
 }
 
+/// CLI flag passed to the elevated child process during an in-app
+/// "Restart as Administrator" handoff so it waits for the previous GUI's
+/// single-instance lock and replaces any unprivileged background agent.
+pub const ELEVATED_RESTART_ARG: &str = "--elevated-restart";
+
+/// Windows Task Scheduler task name used when the user opts into starting
+/// `fluentlogi-agent.exe` with highest privileges at login.
+pub const ELEVATED_TASK_NAME: &str = "FluentLogiElevatedAgent";
+
 /// Non-Windows stub: Logi Options+ Windows conflict detection runs on Windows only.
 #[cfg(not(target_os = "windows"))]
 #[must_use]
 pub fn is_logi_options_plus_running() -> bool {
     false
+}
+
+/// Whether the current desktop process is running with an elevated Windows
+/// Administrator token (`TokenElevation`). Always `false` off Windows.
+#[cfg(target_os = "windows")]
+#[expect(
+    unsafe_code,
+    reason = "OpenProcessToken and GetTokenInformation(TokenElevation) on the current process"
+)]
+#[must_use]
+pub fn is_process_elevated() -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: GetCurrentProcess returns a valid pseudo-handle; token is a writable out-pointer.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) } == 0 {
+        return false;
+    }
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut returned: u32 = 0;
+    let Ok(size) = u32::try_from(std::mem::size_of::<TOKEN_ELEVATION>()) else {
+        // SAFETY: token was opened by OpenProcessToken.
+        unsafe { CloseHandle(token) };
+        return false;
+    };
+    // SAFETY: token is a valid handle and elevation is a properly sized out-buffer.
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            std::ptr::from_mut(&mut elevation).cast(),
+            size,
+            &raw mut returned,
+        )
+    };
+    // SAFETY: token was opened by OpenProcessToken.
+    unsafe { CloseHandle(token) };
+    ok != 0 && elevation.TokenIsElevated != 0
+}
+
+/// Non-Windows stub: Windows elevation applies only on Windows.
+#[cfg(not(target_os = "windows"))]
+#[must_use]
+pub fn is_process_elevated() -> bool {
+    false
+}
+
+/// Launch an elevated copy of the current FluentLogi executable via Win32
+/// `ShellExecuteW("runas")`, passing [`ELEVATED_RESTART_ARG`].
+///
+/// Returns `Ok(())` only after Windows accepts the UAC prompt and starts the
+/// elevated child process. If the user cancels UAC, returns `Err(...)` and
+/// leaves the current session untouched.
+#[cfg(target_os = "windows")]
+#[expect(
+    unsafe_code,
+    reason = "ShellExecuteW with the documented 'runas' verb for UAC elevation"
+)]
+pub fn relaunch_as_administrator() -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let verb = wide_null("runas");
+    let file = wide_null(&exe.to_string_lossy());
+    let params = wide_null(ELEVATED_RESTART_ARG);
+
+    // SAFETY: all wide buffers are NUL-terminated and outlive the synchronous ShellExecuteW call.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            params.as_ptr(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (result as isize) > 32 {
+        Ok(())
+    } else {
+        Err("UAC elevation was cancelled or failed".to_owned())
+    }
+}
+
+/// Non-Windows stub: elevated relaunch is Windows-only.
+#[cfg(not(target_os = "windows"))]
+pub fn relaunch_as_administrator() -> Result<(), String> {
+    Err("elevated restart is only supported on Windows".to_owned())
+}
+
+/// Gracefully stop any running `fluentlogi-agent.exe` processes so an elevated
+/// GUI launch spawns a fresh elevated agent instead of attaching to an older
+/// standard-user instance.
+#[cfg(target_os = "windows")]
+#[expect(
+    unsafe_code,
+    reason = "FindWindowW/PostMessageW(WM_CLOSE) and CreateToolhelp32Snapshot process teardown"
+)]
+pub fn stop_running_agent_processes() {
+    use std::time::Duration;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOSE};
+
+    // Ask the existing tray window to perform a clean shutdown (removes tray
+    // icon and releases HID++ wheel diversions cleanly).
+    let class_name = wide_null("FluentLogiAgentTray");
+    // SAFETY: class_name is NUL-terminated UTF-16.
+    let tray_hwnd = unsafe { FindWindowW(class_name.as_ptr(), std::ptr::null()) };
+    if !tray_hwnd.is_null() {
+        // SAFETY: PostMessageW safely queues WM_CLOSE to the existing tray window.
+        unsafe {
+            let _ = PostMessageW(tray_hwnd, WM_CLOSE, 0, 0);
+        }
+    }
+
+    for _ in 0..30 {
+        if running_agent_pids().is_empty() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // Fallback for headless agents (tray disabled) or older builds without the
+    // WM_CLOSE handler: terminate remaining agent processes and wait briefly.
+    for pid in running_agent_pids() {
+        // SAFETY: opening a sibling agent process with terminate + wait rights.
+        let handle = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) };
+        if !handle.is_null() {
+            // SAFETY: handle is a valid process handle owned locally.
+            unsafe {
+                let _ = TerminateProcess(handle, 0);
+                let _ = WaitForSingleObject(handle, 1_000);
+                CloseHandle(handle);
+            }
+        }
+    }
+}
+
+/// Non-Windows no-op.
+#[cfg(not(target_os = "windows"))]
+pub fn stop_running_agent_processes() {}
+
+#[cfg(target_os = "windows")]
+#[expect(
+    unsafe_code,
+    reason = "CreateToolhelp32Snapshot / Process32FirstW / Process32NextW read-only enumeration"
+)]
+fn running_agent_pids() -> Vec<u32> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let target_exe = format!("{}.exe", openlogi_core::brand::Helper::Agent.executable());
+    // SAFETY: read-only process snapshot closed before return.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
+        return Vec::new();
+    }
+    let Ok(entry_size) = u32::try_from(std::mem::size_of::<PROCESSENTRY32W>()) else {
+        // SAFETY: snapshot is valid.
+        unsafe { CloseHandle(snapshot) };
+        return Vec::new();
+    };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: entry_size,
+        cntUsage: 0,
+        th32ProcessID: 0,
+        th32DefaultHeapID: 0,
+        th32ModuleID: 0,
+        cntThreads: 0,
+        th32ParentProcessID: 0,
+        pcPriClassBase: 0,
+        dwFlags: 0,
+        szExeFile: [0; 260],
+    };
+
+    let mut pids = Vec::new();
+    // SAFETY: snapshot and sized entry are valid.
+    if unsafe { Process32FirstW(snapshot, &raw mut entry) } != 0 {
+        loop {
+            let len = entry
+                .szExeFile
+                .iter()
+                .position(|&ch| ch == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+            if name.eq_ignore_ascii_case(&target_exe) {
+                pids.push(entry.th32ProcessID);
+            }
+            // SAFETY: snapshot and entry remain valid.
+            if unsafe { Process32NextW(snapshot, &raw mut entry) } == 0 {
+                break;
+            }
+        }
+    }
+    // SAFETY: snapshot is valid.
+    unsafe { CloseHandle(snapshot) };
+    pids
+}
+
+/// Build the `schtasks.exe` argument vector for creating or deleting the
+/// elevated login task for `fluentlogi-agent.exe`.
+pub fn schtasks_args_for_elevated_autostart(
+    enabled: bool,
+    agent_exe: Option<&std::path::Path>,
+) -> Result<Vec<String>, String> {
+    if enabled {
+        let exe = agent_exe.ok_or_else(|| "could not locate fluentlogi-agent.exe".to_owned())?;
+        let task_run = format!("\"{}\"", exe.to_string_lossy());
+        Ok(vec![
+            "/Create".to_owned(),
+            "/F".to_owned(),
+            "/TN".to_owned(),
+            ELEVATED_TASK_NAME.to_owned(),
+            "/SC".to_owned(),
+            "ONLOGON".to_owned(),
+            "/RL".to_owned(),
+            "HIGHEST".to_owned(),
+            "/TR".to_owned(),
+            task_run,
+        ])
+    } else {
+        Ok(vec![
+            "/Delete".to_owned(),
+            "/F".to_owned(),
+            "/TN".to_owned(),
+            ELEVATED_TASK_NAME.to_owned(),
+        ])
+    }
+}
+
+/// Format the `schtasks.exe` parameter string for `ShellExecuteExW("runas")`.
+pub fn format_schtasks_parameters(
+    enabled: bool,
+    agent_exe: Option<&std::path::Path>,
+) -> Result<String, String> {
+    if enabled {
+        let exe = agent_exe.ok_or_else(|| "could not locate fluentlogi-agent.exe".to_owned())?;
+        let escaped = exe.to_string_lossy().replace('"', "\\\"");
+        Ok(format!(
+            "/Create /F /TN {ELEVATED_TASK_NAME} /SC ONLOGON /RL HIGHEST /TR \"\\\"{escaped}\\\"\""
+        ))
+    } else {
+        Ok(format!("/Delete /F /TN {ELEVATED_TASK_NAME}"))
+    }
+}
+
+/// Whether the Windows Task Scheduler `ONLOGON` `/RL HIGHEST` task for
+/// `fluentlogi-agent.exe` is currently registered. Always `false` off Windows.
+#[cfg(target_os = "windows")]
+#[must_use]
+pub fn is_elevated_autostart_enabled() -> bool {
+    use std::os::windows::process::CommandExt as _;
+    use std::process::{Command, Stdio};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    Command::new("schtasks.exe")
+        .args(["/Query", "/TN", ELEVATED_TASK_NAME])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Non-Windows stub: elevated login task is Windows-only.
+#[cfg(not(target_os = "windows"))]
+#[must_use]
+pub fn is_elevated_autostart_enabled() -> bool {
+    false
+}
+
+/// Create or remove the Windows Task Scheduler `ONLOGON` `/RL HIGHEST` task
+/// for `fluentlogi-agent.exe`.
+///
+/// Runs `schtasks.exe` directly when already elevated, or prompts once via
+/// `ShellExecuteExW("runas")` when running as a standard user. On enabling,
+/// removes any standard `HKCU\...\Run\FluentLogiAgent` value so the standard
+/// Run key cannot race the elevated scheduled task at login.
+#[cfg(target_os = "windows")]
+#[expect(
+    unsafe_code,
+    reason = "ShellExecuteExW('runas') and WaitForSingleObject/GetExitCodeProcess for schtasks.exe"
+)]
+pub fn set_elevated_autostart(enabled: bool) -> Result<(), String> {
+    use std::os::windows::process::CommandExt as _;
+    use std::process::{Command, Stdio};
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    use windows_sys::Win32::UI::Shell::{
+        SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let agent_exe = if enabled {
+        crate::services::ipc::agent_binary_path()
+    } else {
+        None
+    };
+
+    if is_process_elevated() {
+        let args = schtasks_args_for_elevated_autostart(enabled, agent_exe.as_deref())?;
+        let output = Command::new("schtasks.exe")
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            return Err(if stderr.is_empty() {
+                format!("schtasks.exe exited with {}", output.status)
+            } else {
+                stderr
+            });
+        }
+    } else {
+        let params_text = format_schtasks_parameters(enabled, agent_exe.as_deref())?;
+        let verb = wide_null("runas");
+        let file = wide_null("schtasks.exe");
+        let params = wide_null(&params_text);
+        let Ok(cb_size) = u32::try_from(std::mem::size_of::<SHELLEXECUTEINFOW>()) else {
+            return Err("invalid SHELLEXECUTEINFOW size".to_owned());
+        };
+        // SAFETY: zero-initialized SHELLEXECUTEINFOW with cbSize set and live UTF-16 pointers.
+        let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+        info.cbSize = cb_size;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.lpParameters = params.as_ptr();
+        info.nShow = SW_HIDE;
+
+        // SAFETY: all referenced wide buffers outlive the ShellExecuteExW call.
+        if unsafe { ShellExecuteExW(&raw mut info) } == 0 {
+            return Err("UAC elevation was cancelled or failed".to_owned());
+        }
+        if !info.hProcess.is_null() {
+            let mut exit_code: u32 = 1;
+            // SAFETY: info.hProcess is a valid handle owned because of SEE_MASK_NOCLOSEPROCESS.
+            unsafe {
+                let _ = WaitForSingleObject(info.hProcess, 15_000);
+                let _ = GetExitCodeProcess(info.hProcess, &raw mut exit_code);
+                CloseHandle(info.hProcess);
+            }
+            if exit_code != 0 {
+                return Err(format!("schtasks.exe exited with code {exit_code}"));
+            }
+        }
+    }
+
+    if enabled {
+        remove_standard_run_key();
+    }
+    Ok(())
+}
+
+/// Non-Windows stub.
+#[cfg(not(target_os = "windows"))]
+pub fn set_elevated_autostart(_enabled: bool) -> Result<(), String> {
+    Err("elevated login task is only supported on Windows".to_owned())
+}
+
+#[cfg(target_os = "windows")]
+fn remove_standard_run_key() {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
+
+    if let Ok(run) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(
+        r"Software\Microsoft\Windows\CurrentVersion\Run",
+        KEY_SET_VALUE,
+    ) {
+        let _ = run.delete_value("FluentLogiAgent");
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn wide_null(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 #[cfg(test)]
@@ -553,6 +956,43 @@ mod tests {
         assert!(is_conflicting_logi_process("LogiOptionsPlus_Agent.EXE"));
         assert!(!is_conflicting_logi_process("fluentlogi-agent.exe"));
         assert!(!is_conflicting_logi_process("explorer.exe"));
+    }
+
+    #[test]
+    fn elevated_autostart_schtasks_arguments_quote_paths_and_delete_cleanly() {
+        let path = std::path::Path::new(r"C:\Program Files\FluentLogi\fluentlogi-agent.exe");
+        let create = schtasks_args_for_elevated_autostart(true, Some(path)).expect("create args");
+        assert_eq!(
+            create,
+            vec![
+                "/Create",
+                "/F",
+                "/TN",
+                ELEVATED_TASK_NAME,
+                "/SC",
+                "ONLOGON",
+                "/RL",
+                "HIGHEST",
+                "/TR",
+                r#""C:\Program Files\FluentLogi\fluentlogi-agent.exe""#,
+            ]
+        );
+        let create_params =
+            format_schtasks_parameters(true, Some(path)).expect("create parameter string");
+        assert!(create_params.contains("/RL HIGHEST"), "{create_params}");
+        assert!(
+            create_params.contains(r#"\"C:\Program Files\FluentLogi\fluentlogi-agent.exe\""#),
+            "{create_params}"
+        );
+
+        let delete = schtasks_args_for_elevated_autostart(false, None).expect("delete args");
+        assert_eq!(delete, vec!["/Delete", "/F", "/TN", ELEVATED_TASK_NAME]);
+        let delete_params =
+            format_schtasks_parameters(false, None).expect("delete parameter string");
+        assert_eq!(delete_params, format!("/Delete /F /TN {ELEVATED_TASK_NAME}"));
+
+        let _ = schtasks_args_for_elevated_autostart(true, None).unwrap_err();
+        let _ = is_process_elevated();
     }
 
     #[test]
