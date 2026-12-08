@@ -25,6 +25,7 @@ pub mod pointer_speed;
 pub mod receiver_access;
 pub mod runtime;
 pub mod smooth_scroll_overlay;
+pub mod status_toast;
 #[cfg(test)]
 mod test_support;
 pub mod watchers;

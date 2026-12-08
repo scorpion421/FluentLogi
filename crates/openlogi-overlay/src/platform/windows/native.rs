@@ -17,15 +17,16 @@ use windows_sys::Win32::Graphics::Gdi::{
     MonitorFromPoint, MonitorFromWindow,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetWindowLongW, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongW, SetWindowPos, WS_CAPTION, WS_EX_NOACTIVATE,
-    WS_POPUP, WS_THICKFRAME,
+    GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetWindowLongW, GetWindowRect, HWND_TOPMOST,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow,
+    SetWindowLongW, SetWindowPos, WS_CAPTION, WS_EX_NOACTIVATE, WS_POPUP, WS_THICKFRAME,
 };
 
 use openlogi_core::config::{HudDisplayTarget, HudOverlaySettings};
 
-use super::{NoticePlacement, RingPlacement};
+use super::{NoticePlacement, RingPlacement, TrayPlacement};
 
 impl RingPlacement {
     pub(crate) fn capture(_cx: &mut App, edge: Pixels) -> Result<Self> {
@@ -74,6 +75,160 @@ impl NoticePlacement {
             self.bounds(dpi)
         })
     }
+}
+
+impl TrayPlacement {
+    #[expect(
+        unsafe_code,
+        reason = "read-only Win32 monitor and DPI queries for the tray anchor point"
+    )]
+    pub(crate) fn capture(
+        _cx: &mut App,
+        anchor_x: i32,
+        anchor_y: i32,
+        size: Size<Pixels>,
+    ) -> Result<Self> {
+        let anchor_pt = POINT {
+            x: anchor_x,
+            y: anchor_y,
+        };
+        // SAFETY: POINT is passed by value to MonitorFromPoint.
+        let monitor = unsafe { MonitorFromPoint(anchor_pt, MONITOR_DEFAULTTONEAREST) };
+        let mut info = MONITORINFO {
+            cbSize: u32::try_from(std::mem::size_of::<MONITORINFO>())?,
+            ..MONITORINFO::default()
+        };
+        // SAFETY: `monitor` comes from MonitorFromPoint and `info` has valid cbSize.
+        if unsafe { GetMonitorInfoW(monitor, &raw mut info) } == 0 {
+            return Err(std::io::Error::last_os_error()).context("query tray monitor bounds");
+        }
+        let (mut dpi, mut dpi_y) = (0, 0);
+        // SAFETY: `monitor` is valid and both DPI outputs are writable.
+        let hr =
+            unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi, &raw mut dpi_y) };
+        ensure!(
+            hr >= 0 && dpi != 0,
+            "could not read tray monitor DPI (HRESULT {hr:#x})"
+        );
+        Ok(Self {
+            display_id: DisplayId::from(monitor as usize as u64),
+            anchor: point(DevicePixels(anchor_x), DevicePixels(anchor_y)),
+            display: device_bounds(info.rcMonitor),
+            work: device_bounds(info.rcWork),
+            dpi,
+            size,
+        })
+    }
+
+    /// Strip the OS frame (keeping normal activation so keyboard focus and
+    /// blur-dismissal work), place the flyout topmost near its anchor, and
+    /// foreground it.
+    #[expect(
+        unsafe_code,
+        reason = "position and foreground the borrowed GPUI HWND on its owning UI thread"
+    )]
+    pub(crate) fn show(&self, window: &mut Window) -> Result<()> {
+        let hwnd = win32_hwnd(window)?;
+        if let Err(error) = make_frameless(hwnd) {
+            warn!(%error, "could not remove tray flyout window frame");
+        }
+        let anchor = Bounds::new(
+            self.display.center(),
+            size(DevicePixels(1), DevicePixels(1)),
+        );
+        set_bounds(
+            hwnd,
+            anchor,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
+        )?;
+        // SAFETY: `hwnd` belongs to the still-borrowed GPUI window.
+        let dpi = unsafe { GetDpiForWindow(hwnd) };
+        let resolved_dpi = if dpi != 0 { dpi } else { self.dpi };
+        let bounds = self.bounds(resolved_dpi);
+        // SAFETY: `hwnd` is live on the owning UI thread; HWND_TOPMOST keeps
+        // the flyout above the Windows taskbar.
+        if unsafe {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                bounds.origin.x.0,
+                bounds.origin.y.0,
+                bounds.size.width.0,
+                bounds.size.height.0,
+                SWP_SHOWWINDOW,
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error()).context("position tray flyout window");
+        }
+        // SAFETY: `hwnd` is live; Agent called AllowSetForegroundWindow(ASFW_ANY).
+        unsafe {
+            SetForegroundWindow(hwnd);
+        }
+        Ok(())
+    }
+
+    /// Resize and re-clamp the live flyout window after drilling into or out
+    /// of a submenu whose content height differs.
+    #[expect(
+        unsafe_code,
+        reason = "reposition borrowed GPUI HWND on its owning UI thread"
+    )]
+    pub(crate) fn reposition_height(
+        &mut self,
+        window: &mut Window,
+        new_height_logical: f32,
+    ) -> Result<()> {
+        self.size.height = gpui::px(new_height_logical);
+        let hwnd = win32_hwnd(window)?;
+        // SAFETY: `hwnd` belongs to the still-borrowed GPUI window.
+        let dpi = unsafe { GetDpiForWindow(hwnd) };
+        let resolved_dpi = if dpi != 0 { dpi } else { self.dpi };
+        let bounds = self.bounds(resolved_dpi);
+        set_bounds(hwnd, bounds, SWP_NOACTIVATE | SWP_NOZORDER)
+    }
+
+    /// Return `true` when either primary or secondary mouse button is pressed
+    /// while the cursor sits outside `window`'s screen rectangle.
+    #[expect(
+        unsafe_code,
+        reason = "read-only Win32 key-state, cursor, and window-rect checks"
+    )]
+    pub(crate) fn is_outside_click_pressed(window: &Window) -> bool {
+        // SAFETY: side-effect-free key-state query for the left mouse button.
+        let left_down = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) } < 0;
+        // SAFETY: side-effect-free key-state query for the right mouse button.
+        let right_down = unsafe { GetAsyncKeyState(i32::from(VK_RBUTTON)) } < 0;
+        if !left_down && !right_down {
+            return false;
+        }
+        let Ok(hwnd) = win32_hwnd(window) else {
+            return false;
+        };
+        let mut cursor = POINT::default();
+        let mut rect = RECT::default();
+        // SAFETY: `cursor` is writable for the duration of the call.
+        let got_cursor = unsafe { GetCursorPos(&raw mut cursor) } != 0;
+        // SAFETY: `hwnd` is a live window handle and `rect` is writable for the call.
+        let got_rect = unsafe { GetWindowRect(hwnd, &raw mut rect) } != 0;
+        if !got_cursor || !got_rect {
+            return false;
+        }
+        cursor.x < rect.left
+            || cursor.x >= rect.right
+            || cursor.y < rect.top
+            || cursor.y >= rect.bottom
+    }
+}
+
+fn win32_hwnd(window: &Window) -> Result<HWND> {
+    let RawWindowHandle::Win32(handle) = raw_window_handle::HasWindowHandle::window_handle(window)
+        .map_err(|error| anyhow::anyhow!("get overlay HWND: {error}"))?
+        .as_raw()
+    else {
+        anyhow::bail!("overlay window has no Win32 handle");
+    };
+    Ok(handle.hwnd.get() as HWND)
 }
 
 /// One reading of the cursor and the selected monitor.

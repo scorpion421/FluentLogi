@@ -1,46 +1,64 @@
-//! The agent's Windows notification-area (system tray) icon and live Win32 menu.
+//! The agent's Windows notification-area (system tray) icon and personalized
+//! Fluent 2 tray flyout.
 //!
 //! Mirrors the macOS menu-bar item: the always-on agent hosts the tray icon on
 //! a dedicated Win32 message-pump thread, while the GPUI settings shell runs on
-//! demand. Right-clicking builds a live Win32 `HMENU` from the armed
+//! demand. Right-clicking builds a live [`TrayFlyoutNode`] tree from the armed
 //! [`Backend`]'s in-memory [`AgentSnapshot`], [`Config`], and cached HID++
-//! [`DeviceMemory`]:
-//! - Connected device submenus showing device name, battery %, and connection
-//!   kind, with live submenus to switch DPI presets (`set_dpi`) and Wheel mode
-//!   (`Ratchet`, `Free-spin`, `SmartShift` via `set_smartshift`).
-//! - Foreground-app smooth-scroll quick action (`Exclude <app> from smooth
-//!   scroll` / `Allow <app> for smooth scroll`) updating `config.toml` via
-//!   [`ConfigEdit`] and reloading the agent asynchronously.
-//! - `Show FluentLogi`, `Settings`, and `Quit FluentLogi`.
+//! [`DeviceMemory`], and hands it to the overlay helper over IPC (falling back
+//! to a classic Win32 `HMENU` if the overlay helper is briefly unavailable).
 
 #![expect(
     unsafe_code,
-    reason = "raw win32: Shell_NotifyIconW + HMENU popup menu + hidden window message pump"
+    reason = "raw win32: Shell_NotifyIconW + HMENU fallback + hidden window message pump"
 )]
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use openlogi_agent_core::observable::ObservableState;
 use openlogi_agent_core::orchestrator::{ConfigReload, SettingError, SharedHandles};
-use openlogi_core::app::{SmoothVerdict, normalize_app_pattern};
+use openlogi_agent_core::runtime::{ActionDispatcher, ActionRequest};
+use openlogi_core::binding::Action;
 use openlogi_core::brand::{self, DeeplinkCommand};
 use openlogi_core::config::{
-    Config, ConfigEdit, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift, SmoothWheelMode,
-    SmoothWheelPolicy, canonical_device_key,
+    Appearance, Config, ConfigEdit, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift, SmoothWheelMode,
+    TrayLeftClickAction, TrayMenuItemKind,
 };
 use openlogi_core::device::DeviceKind;
-use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
 use openlogi_core::diagnostics::ConnectionKind;
 use openlogi_core::hid::{
-    DIRECT_DEVICE_INDEX, DeviceRoute, Dpi, SmartShiftAutoDisengage, SmartShiftMode,
-    SmartShiftStatus, WriteError,
+    DeviceRoute, Dpi, SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus, WriteError,
 };
-use openlogi_ipc::AgentSnapshot;
+use openlogi_ipc::{AgentSnapshot, TrayFlyoutIcon, TrayFlyoutInvocation, TrayFlyoutNode};
 use tracing::{debug, info, warn};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::HBRUSH;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Shell::{
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, AppendMenuW, CW_USEDEFAULT, CreateIconFromResourceEx,
+    CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW, EnumWindows,
+    GetCursorPos, GetMessageW, GetWindowThreadProcessId, HICON, HMENU, IDI_APPLICATION, IsIconic,
+    IsWindowVisible, LR_DEFAULTCOLOR, LoadIconW, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
+    MF_STRING, MSG, PostMessageW, RegisterClassW, RegisterWindowMessageW, SW_RESTORE,
+    SetForegroundWindow, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+    TranslateMessage, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
+    WNDCLASSW, WS_OVERLAPPED,
+};
+
+use crate::server::AgentServer;
+use crate::shutdown::{self, ShutdownRequestSender};
+use crate::tray_model::{
+    Change, DeviceMemory, DeviceRow, DeviceState, Failure, Link, Read, Reading, Reads,
+    RoutedDevice, TrayMenu, battery_text,
+};
 
 /// Localize a tray string, honoring user-editable external `locales/*.toml`
 /// overrides before falling back to the compiled-in `rust_i18n` catalog.
@@ -67,42 +85,30 @@ macro_rules! t {
         }
     }};
 }
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::HBRUSH;
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
-    Shell_NotifyIconW,
-};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CW_USEDEFAULT, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW,
-    DefWindowProcW, DestroyMenu, DispatchMessageW, EnumWindows, GetCursorPos, GetMessageW,
-    GetWindowThreadProcessId, HICON, HMENU, IDI_APPLICATION, IsIconic, IsWindowVisible,
-    LR_DEFAULTCOLOR, LoadIconW, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG,
-    PostMessageW, RegisterClassW, RegisterWindowMessageW, SW_RESTORE, SetForegroundWindow,
-    ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
-    WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
-    WS_OVERLAPPED,
-};
-
-use crate::server::AgentServer;
-use crate::shutdown::{self, ShutdownRequestSender};
-use crate::tray_model::{
-    Change, DeviceMemory, DeviceRow, DeviceState, Failure, Link, Read, Reading, Reads,
-    RoutedDevice, TrayMenu, battery_text,
-};
 
 /// Tray callback message the icon posts to the hidden window.
 const WM_TRAY: u32 = WM_APP + 1;
+/// Live tray icon visibility toggle posted from `set_visible`.
+const WM_SET_VISIBLE: u32 = WM_APP + 2;
+/// Full suite quit posted from an overlay flyout activation back to the tray thread.
+const WM_QUIT_SUITE: u32 = WM_APP + 3;
 /// Base menu command id assigned to clickable leaf entries in `TrackPopupMenu`.
 const ID_FIRST_ACTION: usize = 100;
 /// Fallback DPI preset stops offered when the user has not saved custom stops.
 const DEFAULT_DPI_PRESETS: [u16; 5] = [800, 1200, 1600, 2400, 3200];
 /// Cross-process file where warm tray deeplinks are staged before focusing GUI.
 const PENDING_DEEPLINK_FILE: &str = "pending-deeplink.url";
+/// Win32 `ASFW_ANY` constant permitting any helper process to take foreground.
+const ASFW_ANY: u32 = 0xFFFF_FFFF;
 
 /// The `TaskbarCreated` broadcast id, resolved once the window exists.
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+/// Handle of the hidden tray message window (`0` before creation or after exit).
+static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
+/// Whether the notification-area icon should currently be shown.
+static TRAY_VISIBLE: AtomicBool = AtomicBool::new(false);
+/// Monotonic session counter for Fluent 2 tray flyout invocations.
+static NEXT_FLYOUT_SESSION: AtomicU64 = AtomicU64::new(1);
 
 /// Armed runtime handles shared from `lifecycle::Wanted::arm`.
 #[derive(Clone)]
@@ -110,11 +116,16 @@ pub(crate) struct Backend {
     pub(crate) observable: Arc<ObservableState>,
     pub(crate) runtime: tokio::runtime::Handle,
     pub(crate) server: AgentServer,
+    pub(crate) trigger_tx: tokio::sync::mpsc::UnboundedSender<ActionRequest>,
+    pub(crate) dispatcher: ActionDispatcher,
 }
+
+type FlyoutSession = (u64, Vec<TrayAction>);
 
 static BACKEND: OnceLock<Backend> = OnceLock::new();
 static CONFIG: OnceLock<Mutex<Arc<Config>>> = OnceLock::new();
 static MEMORY: OnceLock<Mutex<HashMap<RoutedDevice, DeviceMemory>>> = OnceLock::new();
+static FLYOUT_SESSION: OnceLock<Mutex<Option<FlyoutSession>>> = OnceLock::new();
 
 thread_local! {
     /// Where the win32 tray callback hands process termination to the async
@@ -128,6 +139,10 @@ fn config_store() -> &'static Mutex<Arc<Config>> {
 
 fn memory_store() -> &'static Mutex<HashMap<RoutedDevice, DeviceMemory>> {
     MEMORY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn flyout_session_store() -> &'static Mutex<Option<(u64, Vec<TrayAction>)>> {
+    FLYOUT_SESSION.get_or_init(|| Mutex::new(None))
 }
 
 fn current_config() -> Arc<Config> {
@@ -151,8 +166,8 @@ pub(crate) fn set_config(config: Arc<Config>) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = config;
 }
 
-/// Connect the armed [`Backend`] so right-clicks build live device and
-/// smooth-scrolling controls against the running agent.
+/// Connect the armed [`Backend`] so tray clicks build live device and quick
+/// action menus against the running agent.
 pub(crate) fn set_backend(backend: Backend) {
     let _ = BACKEND.set(backend);
     if let Some(backend) = BACKEND.get() {
@@ -163,34 +178,28 @@ pub(crate) fn set_backend(backend: Backend) {
     }
 }
 
-/// Host the tray icon on its own thread. No-op when disabled by preference.
-pub fn spawn(show_in_tray: bool, shutdown_tx: ShutdownRequestSender) {
-    if !show_in_tray {
-        info!("tray icon disabled by preference - agent stays invisible");
-        return;
+/// Toggle notification-area icon visibility live without restarting the agent.
+pub(crate) fn set_visible(visible: bool) {
+    TRAY_VISIBLE.store(visible, Ordering::Release);
+    let raw = TRAY_HWND.load(Ordering::Acquire);
+    if raw != 0 {
+        // SAFETY: `raw` is the live hidden tray HWND created on the tray thread.
+        unsafe {
+            PostMessageW(raw as HWND, WM_SET_VISIBLE, usize::from(visible), 0);
+        }
     }
+}
+
+/// Host the hidden tray message window on its own thread. Always spawns so
+/// live visibility changes take effect immediately without an agent restart.
+pub fn spawn(show_in_tray: bool, shutdown_tx: ShutdownRequestSender) {
+    TRAY_VISIBLE.store(show_in_tray, Ordering::Release);
     if let Err(e) = std::thread::Builder::new()
         .name("fluentlogi-tray".into())
-        .spawn(move || run_tray_loop(shutdown_tx))
+        .spawn(move || run_tray_loop(show_in_tray, shutdown_tx))
     {
         warn!(error = %e, "could not spawn the tray thread");
     }
-}
-
-/// Direction of a 1-click foreground-app smooth-scrolling toggle from the tray.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SmoothToggleKind {
-    Allow,
-    Exclude,
-}
-
-/// Parameters captured when building the foreground-app smooth-scroll quick item.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ForegroundSmoothToggle {
-    pub(crate) app_id: String,
-    pub(crate) app_label: String,
-    pub(crate) mouse_keys: Vec<String>,
-    pub(crate) kind: SmoothToggleKind,
 }
 
 /// One action triggered by clicking a Windows system tray menu leaf item.
@@ -198,27 +207,15 @@ pub(crate) struct ForegroundSmoothToggle {
 pub(crate) enum TrayAction {
     OpenGui(DeeplinkCommand),
     DeviceChange(RoutedDevice, Change),
-    ToggleForegroundSmooth(ForegroundSmoothToggle),
+    ToggleSmoothScroll,
+    ToggleMomentumScroll,
+    DispatchAction(Action),
+    ReloadConfig,
+    RunCustomCommand(String),
     Quit,
 }
 
-/// Platform-free node of the Windows system tray popup menu tree.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum WinMenuNode {
-    Item {
-        title: String,
-        checked: bool,
-        enabled: bool,
-        action: Option<TrayAction>,
-    },
-    Submenu {
-        title: String,
-        items: Vec<Self>,
-    },
-    Separator,
-}
-
-/// Wheel mode choices surfaced in a connected mouse's `Wheel mode` submenu.
+/// Wheel mode choices surfaced in a connected mouse's wheel section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TrayWheelChoice {
     Ratchet,
@@ -276,150 +273,434 @@ impl TrayWheelChoice {
     }
 }
 
-/// Build the pure Windows tray menu tree from the current snapshot, config, and
-/// cached device readings.
+fn push_action(actions: &mut Vec<TrayAction>, action: TrayAction) -> u32 {
+    let id = u32::try_from(actions.len()).unwrap_or(u32::MAX);
+    actions.push(action);
+    id
+}
+
+fn leaf_item(
+    title: String,
+    icon: Option<TrayFlyoutIcon>,
+    action: TrayAction,
+    actions: &mut Vec<TrayAction>,
+) -> TrayFlyoutNode {
+    TrayFlyoutNode::Item {
+        title,
+        subtitle: None,
+        badge: None,
+        icon,
+        checked: false,
+        enabled: true,
+        destructive: false,
+        action_id: Some(push_action(actions, action)),
+    }
+}
+
+fn info_item(title: String) -> TrayFlyoutNode {
+    TrayFlyoutNode::Item {
+        title,
+        subtitle: None,
+        badge: None,
+        icon: None,
+        checked: false,
+        enabled: false,
+        destructive: false,
+        action_id: None,
+    }
+}
+
+/// Build the personalized Fluent 2 tray flyout node tree and its indexed
+/// executable action table from the current snapshot, config, and cached
+/// device readings.
 #[must_use]
-pub(crate) fn build_win_tray_menu(
+pub(crate) fn build_flyout_menu(
     snapshot: Option<&AgentSnapshot>,
     config: &Config,
     memory: &HashMap<RoutedDevice, DeviceMemory>,
-) -> Vec<WinMenuNode> {
+) -> (Vec<TrayFlyoutNode>, Vec<TrayAction>) {
     let mut nodes = Vec::new();
+    let mut actions = Vec::new();
+    let model = snapshot.map(|snap| TrayMenu::new(snap, config));
 
-    if let Some(snapshot) = snapshot {
-        let model = TrayMenu::new(snapshot, config);
-        let connected: Vec<&DeviceRow> = model
-            .devices
-            .iter()
-            .filter(|row| !matches!(row.state, DeviceState::Offline(_)))
-            .collect();
-
-        if !connected.is_empty() {
-            for row in connected {
-                let mem = row
-                    .routed()
-                    .and_then(|routed| memory.get(&routed))
-                    .copied()
-                    .unwrap_or_default();
-                nodes.push(build_connected_device_submenu(row, &mem));
-            }
-            nodes.push(WinMenuNode::Separator);
+    for entry in &config.app_settings.tray_menu.items {
+        if !entry.enabled {
+            continue;
         }
-
-        if let Some(toggle) = plan_foreground_smooth_toggle(snapshot, config) {
-            let title = match toggle.kind {
-                SmoothToggleKind::Exclude => {
-                    t!("tray.exclude_app_smooth_scroll", app => toggle.app_label.as_str())
-                        .into_owned()
-                }
-                SmoothToggleKind::Allow => {
-                    t!("tray.allow_app_smooth_scroll", app => toggle.app_label.as_str())
-                        .into_owned()
-                }
-            };
-            nodes.push(WinMenuNode::Item {
-                title,
-                checked: false,
-                enabled: true,
-                action: Some(TrayAction::ToggleForegroundSmooth(toggle)),
-            });
-            nodes.push(WinMenuNode::Separator);
-        }
+        append_configured_item(
+            &entry.item,
+            snapshot,
+            model.as_ref(),
+            config,
+            memory,
+            &mut nodes,
+            &mut actions,
+        );
     }
 
-    nodes.push(WinMenuNode::Item {
-        title: t!("tray.show_fluentlogi").into_owned(),
-        checked: false,
-        enabled: true,
-        action: Some(TrayAction::OpenGui(DeeplinkCommand::Show)),
-    });
-    nodes.push(WinMenuNode::Item {
-        title: t!("app.settings").into_owned(),
-        checked: false,
-        enabled: true,
-        action: Some(TrayAction::OpenGui(DeeplinkCommand::OpenSettings)),
-    });
-    nodes.push(WinMenuNode::Separator);
-    nodes.push(WinMenuNode::Item {
-        title: t!("app.quit_openlogi").into_owned(),
-        checked: false,
-        enabled: true,
-        action: Some(TrayAction::Quit),
-    });
-
-    nodes
+    normalize_separators(&mut nodes);
+    (nodes, actions)
 }
 
-fn build_connected_device_submenu(row: &DeviceRow, mem: &DeviceMemory) -> WinMenuNode {
-    let connection = format_connection(row.link);
-    let title = match &row.state {
-        DeviceState::Battery(battery) => {
-            format!(
-                "{} ({}, {})",
-                row.name,
-                ascii_battery_text(battery),
-                connection
-            )
+fn append_configured_item(
+    item: &TrayMenuItemKind,
+    snapshot: Option<&AgentSnapshot>,
+    model: Option<&TrayMenu>,
+    config: &Config,
+    memory: &HashMap<RoutedDevice, DeviceMemory>,
+    nodes: &mut Vec<TrayFlyoutNode>,
+    actions: &mut Vec<TrayAction>,
+) {
+    match item {
+        TrayMenuItemKind::ConnectedDevices => {
+            if let Some(model) = model {
+                for row in model
+                    .devices
+                    .iter()
+                    .filter(|row| !matches!(row.state, DeviceState::Offline(_)))
+                {
+                    nodes.push(build_device_submenu(row, memory, actions));
+                }
+            }
         }
-        DeviceState::Light(_) | DeviceState::Online | DeviceState::Offline(_) => {
-            format!("{} ({})", row.name, connection)
+        TrayMenuItemKind::AllDevices => {
+            if let Some(model) = model {
+                for row in &model.devices {
+                    nodes.push(build_device_submenu(row, memory, actions));
+                }
+            }
         }
+        TrayMenuItemKind::ToggleSmoothScrolling => {
+            let is_on = config.app_settings.effective_smooth_scroll_policy().mode
+                == SmoothWheelMode::Selective;
+            nodes.push(toggle_item(
+                t!("tray.item_toggle_smooth_scroll").into_owned(),
+                TrayFlyoutIcon::SmoothScroll,
+                is_on,
+                TrayAction::ToggleSmoothScroll,
+                actions,
+            ));
+        }
+        TrayMenuItemKind::ToggleMomentumScrolling => {
+            let is_on = config.app_settings.momentum_scrolling.enabled;
+            nodes.push(toggle_item(
+                t!("tray.item_toggle_momentum").into_owned(),
+                TrayFlyoutIcon::Momentum,
+                is_on,
+                TrayAction::ToggleMomentumScroll,
+                actions,
+            ));
+        }
+        TrayMenuItemKind::ActiveProfile => {
+            nodes.push(build_active_profile_item(snapshot, model, actions));
+        }
+        TrayMenuItemKind::FlowStatus => {
+            let flow_on = snapshot.is_some_and(|snap| snap.flow.enabled);
+            nodes.push(toggle_item(
+                t!("tray.item_flow_status").into_owned(),
+                TrayFlyoutIcon::Flow,
+                flow_on,
+                TrayAction::OpenGui(DeeplinkCommand::OpenFlow),
+                actions,
+            ));
+        }
+        other => append_navigation_or_custom_item(other, nodes, actions),
+    }
+}
+
+fn append_navigation_or_custom_item(
+    item: &TrayMenuItemKind,
+    nodes: &mut Vec<TrayFlyoutNode>,
+    actions: &mut Vec<TrayAction>,
+) {
+    let entry = match item {
+        TrayMenuItemKind::CycleDpi => Some((
+            t!("tray.item_cycle_dpi").into_owned(),
+            TrayFlyoutIcon::Dpi,
+            TrayAction::DispatchAction(Action::CycleDpiPresets),
+        )),
+        TrayMenuItemKind::ToggleSmartShift => Some((
+            t!("tray.item_toggle_smartshift").into_owned(),
+            TrayFlyoutIcon::WheelMode,
+            TrayAction::DispatchAction(Action::ToggleSmartShift),
+        )),
+        TrayMenuItemKind::AddDevice => Some((
+            t!("tray.item_add_device").into_owned(),
+            TrayFlyoutIcon::AddDevice,
+            TrayAction::OpenGui(DeeplinkCommand::AddDevice),
+        )),
+        TrayMenuItemKind::ShowApp => Some((
+            t!("tray.item_show_app").into_owned(),
+            TrayFlyoutIcon::AppWindow,
+            TrayAction::OpenGui(DeeplinkCommand::Show),
+        )),
+        TrayMenuItemKind::OpenSettings => Some((
+            t!("tray.item_open_settings").into_owned(),
+            TrayFlyoutIcon::Settings,
+            TrayAction::OpenGui(DeeplinkCommand::OpenSettings),
+        )),
+        TrayMenuItemKind::OpenPopupsSettings => Some((
+            t!("tray.item_open_popups").into_owned(),
+            TrayFlyoutIcon::Popups,
+            TrayAction::OpenGui(DeeplinkCommand::OpenPopupsSettings),
+        )),
+        TrayMenuItemKind::CustomizeTrayMenu => Some((
+            t!("tray.item_customize_menu").into_owned(),
+            TrayFlyoutIcon::TrayMenu,
+            TrayAction::OpenGui(DeeplinkCommand::OpenTraySettings),
+        )),
+        TrayMenuItemKind::CheckForUpdates => Some((
+            t!("tray.item_check_updates").into_owned(),
+            TrayFlyoutIcon::Refresh,
+            TrayAction::OpenGui(DeeplinkCommand::CheckForUpdates),
+        )),
+        TrayMenuItemKind::ReloadConfig => Some((
+            t!("tray.item_reload_config").into_owned(),
+            TrayFlyoutIcon::Refresh,
+            TrayAction::ReloadConfig,
+        )),
+        _ => None,
+    };
+    if let Some((title, icon, action)) = entry {
+        nodes.push(leaf_item(title, Some(icon), action, actions));
+    } else {
+        append_custom_or_structural_item(item, nodes, actions);
+    }
+}
+
+fn append_custom_or_structural_item(
+    item: &TrayMenuItemKind,
+    nodes: &mut Vec<TrayFlyoutNode>,
+    actions: &mut Vec<TrayAction>,
+) {
+    match item {
+        TrayMenuItemKind::CustomCommand { label, target } => {
+            if !target.trim().is_empty() {
+                let title = if label.trim().is_empty() {
+                    target.clone()
+                } else {
+                    label.clone()
+                };
+                nodes.push(leaf_item(
+                    title,
+                    Some(TrayFlyoutIcon::Terminal),
+                    TrayAction::RunCustomCommand(target.clone()),
+                    actions,
+                ));
+            }
+        }
+        TrayMenuItemKind::CustomShortcut { label, chord } => {
+            let chord_text = chord.rendered_label();
+            let title = if label.trim().is_empty() {
+                chord_text.clone()
+            } else {
+                label.clone()
+            };
+            nodes.push(TrayFlyoutNode::Item {
+                title,
+                subtitle: None,
+                badge: Some(chord_text),
+                icon: Some(TrayFlyoutIcon::Shortcut),
+                checked: false,
+                enabled: true,
+                destructive: false,
+                action_id: Some(push_action(
+                    actions,
+                    TrayAction::DispatchAction(Action::CustomShortcut(chord.clone())),
+                )),
+            });
+        }
+        TrayMenuItemKind::SectionLabel { text } => {
+            if !text.trim().is_empty() {
+                nodes.push(TrayFlyoutNode::SectionHeader {
+                    title: text.clone(),
+                });
+            }
+        }
+        TrayMenuItemKind::Separator => nodes.push(TrayFlyoutNode::Separator),
+        TrayMenuItemKind::Quit => nodes.push(TrayFlyoutNode::Item {
+            title: t!("tray.item_quit").into_owned(),
+            subtitle: None,
+            badge: None,
+            icon: Some(TrayFlyoutIcon::Quit),
+            checked: false,
+            enabled: true,
+            destructive: true,
+            action_id: Some(push_action(actions, TrayAction::Quit)),
+        }),
+        TrayMenuItemKind::ConnectedDevices
+        | TrayMenuItemKind::AllDevices
+        | TrayMenuItemKind::ToggleSmoothScrolling
+        | TrayMenuItemKind::ToggleMomentumScrolling
+        | TrayMenuItemKind::CycleDpi
+        | TrayMenuItemKind::ToggleSmartShift
+        | TrayMenuItemKind::ActiveProfile
+        | TrayMenuItemKind::FlowStatus
+        | TrayMenuItemKind::AddDevice
+        | TrayMenuItemKind::ShowApp
+        | TrayMenuItemKind::OpenSettings
+        | TrayMenuItemKind::OpenPopupsSettings
+        | TrayMenuItemKind::CustomizeTrayMenu
+        | TrayMenuItemKind::CheckForUpdates
+        | TrayMenuItemKind::ReloadConfig => {}
+    }
+}
+
+fn toggle_item(
+    title: String,
+    icon: TrayFlyoutIcon,
+    active: bool,
+    action: TrayAction,
+    actions: &mut Vec<TrayAction>,
+) -> TrayFlyoutNode {
+    let badge = if active {
+        t!("tray.state_on")
+    } else {
+        t!("tray.state_off")
+    };
+    TrayFlyoutNode::Item {
+        title,
+        subtitle: None,
+        badge: Some(badge.into_owned()),
+        icon: Some(icon),
+        checked: active,
+        enabled: true,
+        destructive: false,
+        action_id: Some(push_action(actions, action)),
+    }
+}
+
+fn build_active_profile_item(
+    snapshot: Option<&AgentSnapshot>,
+    model: Option<&TrayMenu>,
+    actions: &mut Vec<TrayAction>,
+) -> TrayFlyoutNode {
+    let resolved = model
+        .and_then(|m| m.app.as_ref())
+        .map(|app| (app.current.name.clone(), app.current.profile.clone()))
+        .or_else(|| {
+            let fg = snapshot?.foreground.current.as_ref()?;
+            if brand::is_openlogi_foreground_id(&fg.id) {
+                return None;
+            }
+            let name = if fg.display_name.trim().is_empty() {
+                fg.id.clone()
+            } else {
+                fg.display_name.clone()
+            };
+            Some((name, DeeplinkCommand::OpenAppProfile(fg.id.clone())))
+        });
+
+    let (subtitle, deeplink) = resolved.map_or((None, DeeplinkCommand::Show), |(name, cmd)| {
+        (Some(name), cmd)
+    });
+
+    TrayFlyoutNode::Item {
+        title: t!("tray.item_active_profile").into_owned(),
+        subtitle,
+        badge: None,
+        icon: Some(TrayFlyoutIcon::Profile),
+        checked: false,
+        enabled: true,
+        destructive: false,
+        action_id: Some(push_action(actions, TrayAction::OpenGui(deeplink))),
+    }
+}
+
+const fn device_flyout_icon(kind: DeviceKind) -> TrayFlyoutIcon {
+    match kind {
+        DeviceKind::Mouse | DeviceKind::Trackball => TrayFlyoutIcon::DeviceMouse,
+        _ if kind.is_keyboard_family() => TrayFlyoutIcon::DeviceKeyboard,
+        _ => TrayFlyoutIcon::DeviceGeneric,
+    }
+}
+
+fn build_device_submenu(
+    row: &DeviceRow,
+    memory: &HashMap<RoutedDevice, DeviceMemory>,
+    actions: &mut Vec<TrayAction>,
+) -> TrayFlyoutNode {
+    let mem = row
+        .routed()
+        .and_then(|routed| memory.get(&routed))
+        .copied()
+        .unwrap_or_default();
+    let link_short = format_connection_kind(row.link.kind);
+    let badge = match &row.state {
+        DeviceState::Battery(battery) => Some(format!(
+            "{} \u{00b7} {link_short}",
+            ascii_battery_text(battery)
+        )),
+        DeviceState::Offline(_) => Some(t!("device.offline").into_owned()),
+        DeviceState::Light(_) | DeviceState::Online => Some(link_short),
     };
 
     let mut items = Vec::new();
     if let Some(failure) = mem.failure {
-        items.push(WinMenuNode::Item {
-            title: failure.text(),
-            checked: false,
-            enabled: false,
-            action: None,
-        });
+        items.push(info_item(failure.text()));
     }
-    if let DeviceState::Battery(battery) = &row.state {
-        items.push(WinMenuNode::Item {
-            title: t!("tray.battery", level => ascii_battery_text(battery)).into_owned(),
-            checked: false,
-            enabled: false,
-            action: None,
-        });
+    match &row.state {
+        DeviceState::Battery(battery) => {
+            items.push(info_item(
+                t!("tray.battery", level => ascii_battery_text(battery)).into_owned(),
+            ));
+        }
+        DeviceState::Offline(battery) => {
+            items.push(info_item(t!("device.offline").into_owned()));
+            if let Some(battery) = battery {
+                items.push(info_item(
+                    t!("tray.last_known_battery", level => ascii_battery_text(battery))
+                        .into_owned(),
+                ));
+            }
+        }
+        DeviceState::Light(_) | DeviceState::Online => {}
     }
-    items.push(WinMenuNode::Item {
-        title: connection,
-        checked: false,
-        enabled: false,
-        action: None,
-    });
+    items.push(info_item(format_connection(row.link)));
 
-    if let Some(routed) = row.routed() {
-        let mut control_menus = Vec::new();
+    let is_online = !matches!(row.state, DeviceState::Offline(_));
+    if is_online && let Some(routed) = row.routed() {
         if let Some(dpi_ctrl) = &row.controls.dpi {
-            control_menus.push(build_dpi_submenu(dpi_ctrl, &routed, mem));
+            items.push(TrayFlyoutNode::Separator);
+            items.push(TrayFlyoutNode::SectionHeader {
+                title: t!("tray.dpi_submenu").into_owned(),
+            });
+            append_dpi_items(dpi_ctrl, &routed, &mem, &mut items, actions);
         }
         if row.controls.wheel && mem.reading.wheel != Read::Unsupported {
-            control_menus.push(build_wheel_submenu(row.controls.saved_wheel, &routed, mem));
-        }
-        if !control_menus.is_empty() {
-            items.push(WinMenuNode::Separator);
-            items.extend(control_menus);
+            items.push(TrayFlyoutNode::Separator);
+            items.push(TrayFlyoutNode::SectionHeader {
+                title: t!("tray.wheel_mode_submenu").into_owned(),
+            });
+            append_wheel_items(row.controls.saved_wheel, &routed, &mem, &mut items, actions);
         }
     }
 
-    items.push(WinMenuNode::Separator);
-    items.push(WinMenuNode::Item {
-        title: t!("tray.open_device_settings").into_owned(),
-        checked: false,
-        enabled: true,
-        action: Some(TrayAction::OpenGui(row.settings.clone())),
-    });
+    items.push(TrayFlyoutNode::Separator);
+    items.push(leaf_item(
+        t!("tray.open_device_settings").into_owned(),
+        Some(TrayFlyoutIcon::Settings),
+        TrayAction::OpenGui(row.settings.clone()),
+        actions,
+    ));
+    normalize_separators(&mut items);
 
-    WinMenuNode::Submenu { title, items }
+    TrayFlyoutNode::Submenu {
+        title: row.name.clone(),
+        subtitle: None,
+        badge,
+        icon: Some(device_flyout_icon(row.kind)),
+        items,
+    }
 }
 
-fn build_dpi_submenu(
+fn append_dpi_items(
     dpi_ctrl: &crate::tray_model::DpiControl,
     routed: &RoutedDevice,
     mem: &DeviceMemory,
-) -> WinMenuNode {
+    items: &mut Vec<TrayFlyoutNode>,
+    actions: &mut Vec<TrayAction>,
+) {
     let current = match mem.reading.dpi {
         Read::Value(dpi) => Some(dpi),
         Read::Unread | Read::Unsupported | Read::Failed => dpi_ctrl.saved,
@@ -435,29 +716,30 @@ fn build_dpi_submenu(
         let pos = presets.partition_point(|&step| step < active);
         presets.insert(pos, active);
     }
-    let dpi_items = presets
-        .into_iter()
-        .map(|preset| WinMenuNode::Item {
+    for preset in presets {
+        items.push(TrayFlyoutNode::Item {
             title: t!("tray.dpi_value", dpi => preset).into_owned(),
+            subtitle: None,
+            badge: None,
+            icon: None,
             checked: current == Some(preset),
             enabled: true,
-            action: Some(TrayAction::DeviceChange(
-                routed.clone(),
-                Change::Dpi(preset),
+            destructive: false,
+            action_id: Some(push_action(
+                actions,
+                TrayAction::DeviceChange(routed.clone(), Change::Dpi(preset)),
             )),
-        })
-        .collect();
-    WinMenuNode::Submenu {
-        title: t!("tray.dpi_submenu").into_owned(),
-        items: dpi_items,
+        });
     }
 }
 
-fn build_wheel_submenu(
+fn append_wheel_items(
     saved_wheel: Option<SmartShiftStatus>,
     routed: &RoutedDevice,
     mem: &DeviceMemory,
-) -> WinMenuNode {
+    items: &mut Vec<TrayFlyoutNode>,
+    actions: &mut Vec<TrayAction>,
+) {
     let known_wheel = match mem.reading.wheel {
         Read::Value(status) => Some(status),
         Read::Unread | Read::Unsupported | Read::Failed => saved_wheel,
@@ -468,22 +750,38 @@ fn build_wheel_submenu(
         tunable_torque: None,
     });
     let active_choice = known_wheel.map(TrayWheelChoice::of);
-    let wheel_items = TrayWheelChoice::ALL
-        .into_iter()
-        .map(|choice| WinMenuNode::Item {
+    for choice in TrayWheelChoice::ALL {
+        items.push(TrayFlyoutNode::Item {
             title: choice.title(),
+            subtitle: None,
+            badge: None,
+            icon: None,
             checked: active_choice == Some(choice),
             enabled: true,
-            action: Some(TrayAction::DeviceChange(
-                routed.clone(),
-                Change::Wheel(choice.apply_to(base)),
+            destructive: false,
+            action_id: Some(push_action(
+                actions,
+                TrayAction::DeviceChange(routed.clone(), Change::Wheel(choice.apply_to(base))),
             )),
-        })
-        .collect();
-    WinMenuNode::Submenu {
-        title: t!("tray.wheel_mode_submenu").into_owned(),
-        items: wheel_items,
+        });
     }
+}
+
+/// Remove leading, trailing, and consecutive duplicate separators in place.
+fn normalize_separators(nodes: &mut Vec<TrayFlyoutNode>) {
+    let mut cleaned = Vec::with_capacity(nodes.len());
+    for node in nodes.drain(..) {
+        if matches!(node, TrayFlyoutNode::Separator)
+            && (cleaned.is_empty() || matches!(cleaned.last(), Some(TrayFlyoutNode::Separator)))
+        {
+            continue;
+        }
+        cleaned.push(node);
+    }
+    while matches!(cleaned.last(), Some(TrayFlyoutNode::Separator)) {
+        cleaned.pop();
+    }
+    *nodes = cleaned;
 }
 
 fn ascii_battery_text(battery: &openlogi_core::device::BatteryInfo) -> String {
@@ -495,8 +793,8 @@ fn ascii_battery_text(battery: &openlogi_core::device::BatteryInfo) -> String {
     }
 }
 
-fn format_connection(link: Link) -> String {
-    let kind = match link.kind {
+fn format_connection_kind(kind: ConnectionKind) -> String {
+    match kind {
         ConnectionKind::BoltReceiver => t!("device.bolt_receiver"),
         ConnectionKind::UnifyingReceiver => t!("device.unifying_receiver"),
         ConnectionKind::NanoReceiver => t!("device.nano_receiver"),
@@ -504,219 +802,41 @@ fn format_connection(link: Link) -> String {
         ConnectionKind::BluetoothDirect => t!("device.bluetooth"),
         ConnectionKind::Wired => t!("device.usb"),
         ConnectionKind::Unknown => t!("device.direct_connection"),
-    };
+    }
+    .into_owned()
+}
+
+fn format_connection(link: Link) -> String {
+    let kind = format_connection_kind(link.kind);
     match link.slot {
         Some(slot) => {
             let slot_text = t!("device.receiver_slot_number", number => slot);
             format!("{kind} - {slot_text}")
         }
-        None => kind.into_owned(),
+        None => kind,
     }
 }
 
-/// Resolve connected persistent mouse config keys in `snapshot` / `config`.
-fn connected_mouse_keys(snapshot: &AgentSnapshot, config: &Config) -> Vec<String> {
-    let mut keys = Vec::new();
-    for inventory in &snapshot.inventory {
-        for device in &inventory.paired {
-            if !device.online || !matches!(device.kind, DeviceKind::Mouse | DeviceKind::Trackball) {
-                continue;
-            }
-            let route = DeviceRoute::for_slot(inventory, device.slot);
-            let model = device.model_info.as_ref();
-            let serial = model.and_then(|m| m.serial_number.as_deref());
-            let unit_id = model.map_or([0; 4], |m| m.unit_id);
-            let stable = DeviceStableId::from_parts(route.as_ref(), device.slot, serial, unit_id);
-            let identity = DeviceIdentity::from_parts(serial, unit_id);
-            if let Some(key) = config
-                .resolve_device_key(&stable, Some(&identity))
-                .or_else(|| canonical_device_key(&stable, Some(&identity)))
-            {
-                let key_str = key.into_string();
-                if !keys.contains(&key_str) {
-                    keys.push(key_str);
-                }
-            }
-        }
-    }
-    for device in &snapshot.standalone {
-        if !device.online || !matches!(device.kind, DeviceKind::Mouse | DeviceKind::Trackball) {
-            continue;
-        }
-        let route = device.route();
-        let serial = device.serial_number.as_deref();
-        let stable =
-            DeviceStableId::from_parts(Some(&route), DIRECT_DEVICE_INDEX, serial, device.unit_id);
-        let identity = DeviceIdentity::from_parts(serial, device.unit_id);
-        if let Some(key) = config
-            .resolve_device_key(&stable, Some(&identity))
-            .or_else(|| canonical_device_key(&stable, Some(&identity)))
-        {
-            let key_str = key.into_string();
-            if !keys.contains(&key_str) {
-                keys.push(key_str);
-            }
-        }
-    }
-    if keys.is_empty()
-        && let Some(selected) = config.selected_device.as_ref()
-        && config.devices.contains_key(selected)
-    {
-        keys.push(selected.clone());
-    }
-    keys
-}
-
-/// Plan the foreground-app smooth-scroll quick action when a non-FluentLogi
-/// foreground app is known.
-pub(crate) fn plan_foreground_smooth_toggle(
-    snapshot: &AgentSnapshot,
-    config: &Config,
-) -> Option<ForegroundSmoothToggle> {
-    let app = snapshot.foreground.current.as_ref()?;
-    if brand::is_openlogi_foreground_id(&app.id) {
-        return None;
-    }
-    let pattern = normalize_app_pattern(&app.id);
-    if pattern.is_empty() {
-        return None;
-    }
-    let app_label = if app.display_name.trim().is_empty() {
-        pattern
-    } else {
-        app.display_name.clone()
-    };
-    let mouse_keys = connected_mouse_keys(snapshot, config);
-
-    // Evaluate against the unified global policy when configured; fall back to
-    // a legacy per-device policy only if no global policy exists yet.
-    let policy = if config.app_settings.smooth_scroll_policy.is_some()
-        || config.app_settings.smooth_scroll
-    {
-        config.app_settings.effective_smooth_scroll_policy()
-    } else if let Some(mouse_policy) = mouse_keys
-        .iter()
-        .find(|key| config.smooth_wheel(key))
-        .map(|key| config.smooth_wheel_policy(key))
-    {
-        mouse_policy
-    } else {
-        config.app_settings.effective_smooth_scroll_policy()
-    };
-
-    let verdict = policy.evaluate(Some(&app.id)).verdict;
-
-    let kind = match verdict {
-        SmoothVerdict::SmoothHiDpi => SmoothToggleKind::Exclude,
-        SmoothVerdict::Standard120 => SmoothToggleKind::Allow,
-    };
-
-    Some(ForegroundSmoothToggle {
-        app_id: app.id.clone(),
-        app_label,
-        mouse_keys,
-        kind,
-    })
-}
-
-/// Apply a planned [`ForegroundSmoothToggle`] onto `config` in place, returning
-/// `true` when any setting changed.
-pub(crate) fn apply_foreground_smooth_toggle_to_config(
-    config: &mut Config,
-    toggle: &ForegroundSmoothToggle,
-) -> bool {
-    let pattern = normalize_app_pattern(&toggle.app_id);
-    if pattern.is_empty() {
-        return false;
-    }
-
-    let mut changed = false;
-
-    let app_current = if config.app_settings.smooth_scroll_policy.is_some()
-        || config.app_settings.smooth_scroll
-    {
-        config
-            .app_settings
-            .effective_smooth_scroll_policy()
-            .normalized()
-    } else {
-        toggle
-            .mouse_keys
-            .iter()
-            .find(|key| config.smooth_wheel(key))
-            .map_or_else(
-                || {
-                    config
-                        .app_settings
-                        .effective_smooth_scroll_policy()
-                        .normalized()
-                },
-                |key| config.smooth_wheel_policy(key).normalized(),
-            )
-    };
-
-    let mut updated = app_current.clone();
-    mutate_policy_for_toggle(&mut updated, &pattern, toggle.kind);
-    let normalized = updated.normalized();
-    if normalized != app_current
-        || config.app_settings.smooth_scroll_policy.as_ref() != Some(&normalized)
-    {
-        config.app_settings.smooth_scroll = normalized.mode != SmoothWheelMode::Off;
-        config.app_settings.smooth_scroll_policy = (!normalized.is_default()).then_some(normalized);
-        changed = true;
-    }
-
-    // Keep enabled mice on `smooth_wheel = true` without stale diverging
-    // per-device whitelists.
-    for key in &toggle.mouse_keys {
-        if config.smooth_wheel(key)
-            && let Some(device) = config.devices.get_mut(key)
-            && device.smooth_wheel_policy.is_some()
-        {
-            device.smooth_wheel = true;
-            device.smooth_wheel_policy = None;
-            changed = true;
-        }
-    }
-
-    changed
-}
-
-fn mutate_policy_for_toggle(policy: &mut SmoothWheelPolicy, pattern: &str, kind: SmoothToggleKind) {
-    match kind {
-        SmoothToggleKind::Exclude => {
-            policy
-                .enabled_apps
-                .retain(|existing| normalize_app_pattern(existing) != pattern);
-            if !policy
-                .disabled_apps
-                .iter()
-                .any(|existing| normalize_app_pattern(existing) == pattern)
-            {
-                policy.disabled_apps.push(pattern.to_owned());
-            }
-        }
-        SmoothToggleKind::Allow => {
-            if policy.mode == SmoothWheelMode::Off {
-                policy.mode = SmoothWheelMode::Selective;
-            }
-            policy
-                .disabled_apps
-                .retain(|existing| normalize_app_pattern(existing) != pattern);
-            if !policy
-                .enabled_apps
-                .iter()
-                .any(|existing| normalize_app_pattern(existing) == pattern)
-            {
-                policy.enabled_apps.push(pattern.to_owned());
-            }
-        }
+fn resolve_dark_mode(appearance: Appearance) -> bool {
+    match appearance {
+        Appearance::Dark => true,
+        Appearance::Light => false,
+        Appearance::System => !apps_use_light_theme(),
     }
 }
 
-/// Create the hidden window, install the icon, and pump messages for the
-/// agent's lifetime.
-fn run_tray_loop(shutdown_tx: ShutdownRequestSender) {
+fn apps_use_light_theme() -> bool {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        .and_then(|k| k.get_value::<u32, _>("AppsUseLightTheme"))
+        .is_ok_and(|v| v == 1)
+}
+
+/// Create the hidden window, optionally install the icon, and pump messages for
+/// the agent's lifetime.
+fn run_tray_loop(show_in_tray: bool, shutdown_tx: ShutdownRequestSender) {
     SHUTDOWN_TX.with_borrow_mut(|slot| *slot = Some(shutdown_tx));
     let class_name = wide("FluentLogiAgentTray");
     // SAFETY: plain win32 registration/creation calls with pointers that
@@ -757,14 +877,19 @@ fn run_tray_loop(shutdown_tx: ShutdownRequestSender) {
             warn!("tray window creation failed - no tray icon");
             return;
         }
+        TRAY_HWND.store(hwnd as isize, Ordering::Release);
         TASKBAR_CREATED.store(
             RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
             Ordering::Relaxed,
         );
-        if add_tray_icon(hwnd) {
-            info!("tray icon installed");
+        if show_in_tray && TRAY_VISIBLE.load(Ordering::Acquire) {
+            if add_tray_icon(hwnd) {
+                info!("tray icon installed");
+            } else {
+                warn!("Shell_NotifyIconW(NIM_ADD) failed - no tray icon");
+            }
         } else {
-            warn!("Shell_NotifyIconW(NIM_ADD) failed - no tray icon");
+            info!("tray icon hidden by preference - message window ready for live toggle");
         }
 
         let mut msg: MSG = std::mem::zeroed();
@@ -772,6 +897,7 @@ fn run_tray_loop(shutdown_tx: ShutdownRequestSender) {
             TranslateMessage(&raw const msg);
             DispatchMessageW(&raw const msg);
         }
+        TRAY_HWND.store(0, Ordering::Release);
     }
 }
 
@@ -789,11 +915,31 @@ unsafe extern "system" fn wnd_proc(
     match msg {
         WM_TRAY => {
             match lparam as u32 {
-                WM_LBUTTONUP => open_gui_command(&DeeplinkCommand::Show),
+                // SAFETY: win32 dispatches this callback on the tray thread.
+                WM_LBUTTONUP => unsafe { handle_left_click(hwnd) },
                 // SAFETY: win32 dispatches this callback on the tray thread.
                 WM_RBUTTONUP | WM_CONTEXTMENU => unsafe { show_menu(hwnd) },
                 _ => {}
             }
+            0
+        }
+        WM_SET_VISIBLE => {
+            if TRAY_VISIBLE.load(Ordering::Acquire) {
+                let mut shell = Shell { hwnd };
+                match shell.readd() {
+                    Readd::StillPresent => debug!("tray icon already visible"),
+                    Readd::Restored => info!("tray icon shown live"),
+                    Readd::Lost => warn!("Shell_NotifyIconW(NIM_ADD) failed on live show"),
+                }
+            } else {
+                // SAFETY: `hwnd` is live on the owning tray thread.
+                unsafe { remove_tray_icon(hwnd) };
+                info!("tray icon hidden live");
+            }
+            0
+        }
+        WM_QUIT_SUITE => {
+            quit(hwnd);
             0
         }
         WM_CLOSE => {
@@ -801,18 +947,34 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         m if m != 0 && m == TASKBAR_CREATED.load(Ordering::Relaxed) => {
-            let mut shell = Shell { hwnd };
-            match shell.readd() {
-                Readd::StillPresent => debug!("TaskbarCreated, tray icon still present"),
-                Readd::Restored => info!("tray icon re-added after TaskbarCreated"),
-                Readd::Lost => {
-                    warn!("Shell_NotifyIconW(NIM_ADD) failed after TaskbarCreated - no tray icon");
+            if TRAY_VISIBLE.load(Ordering::Acquire) {
+                let mut shell = Shell { hwnd };
+                match shell.readd() {
+                    Readd::StillPresent => debug!("TaskbarCreated, tray icon still present"),
+                    Readd::Restored => info!("tray icon re-added after TaskbarCreated"),
+                    Readd::Lost => {
+                        warn!(
+                            "Shell_NotifyIconW(NIM_ADD) failed after TaskbarCreated - no tray icon"
+                        );
+                    }
                 }
             }
             0
         }
         // SAFETY: forwarding unhandled message unchanged to default window procedure.
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+unsafe fn handle_left_click(hwnd: HWND) {
+    match current_config().app_settings.tray_menu.left_click {
+        TrayLeftClickAction::ShowApp => open_gui_command(&DeeplinkCommand::Show),
+        // SAFETY: called on the owning tray thread with live `hwnd`.
+        TrayLeftClickAction::OpenTrayMenu => unsafe { show_menu(hwnd) },
+        TrayLeftClickAction::ToggleSmoothScrolling => {
+            execute_tray_action_headless(TrayAction::ToggleSmoothScroll);
+        }
+        TrayLeftClickAction::OpenSettings => open_gui_command(&DeeplinkCommand::OpenSettings),
     }
 }
 
@@ -888,6 +1050,14 @@ unsafe fn modify_tray_icon(hwnd: HWND) -> bool {
     unsafe { Shell_NotifyIconW(NIM_MODIFY, &raw const nid) != 0 }
 }
 
+unsafe fn remove_tray_icon(hwnd: HWND) {
+    let nid = notify_data(hwnd);
+    // SAFETY: `nid` is initialized and outlives the call.
+    unsafe {
+        Shell_NotifyIconW(NIM_DELETE, &raw const nid);
+    }
+}
+
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the PNG is embedded at build time and is a few kilobytes"
@@ -926,12 +1096,71 @@ fn taskbar_is_light() -> bool {
         .is_ok_and(|v| v == 1)
 }
 
-/// Show the live Win32 popup menu at the cursor and execute the chosen command.
-#[expect(
-    clippy::cast_sign_loss,
-    reason = "TrackPopupMenu returns 0 or the positive command id assigned"
-)]
+/// Show the Fluent 2 tray flyout at the cursor (toggling closed if already
+/// open), falling back to a classic Win32 `HMENU` if the overlay helper is
+/// temporarily unavailable.
 unsafe fn show_menu(hwnd: HWND) {
+    // SAFETY: called on the tray thread with live `hwnd`.
+    unsafe {
+        open_flyout_or_fallback(Some(hwnd), true);
+    }
+}
+
+/// Open a live preview of the configured Fluent 2 tray flyout at the cursor,
+/// triggered from Settings -> Tray menu.
+pub(crate) fn preview_flyout() {
+    // SAFETY: `hwnd` is `None`, so only read-only `GetCursorPos` and
+    // `AllowSetForegroundWindow` run before dispatching over IPC.
+    unsafe {
+        open_flyout_or_fallback(None, false);
+    }
+}
+
+/// Execute an action chosen from an open Fluent 2 tray flyout session.
+pub(crate) fn activate_flyout_action(session_id: u64, action_id: u32) {
+    let action = {
+        let mut guard = flyout_session_store()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match guard.as_ref() {
+            Some((active_id, actions)) if *active_id == session_id => {
+                let chosen = usize::try_from(action_id)
+                    .ok()
+                    .and_then(|idx| actions.get(idx))
+                    .cloned();
+                *guard = None;
+                chosen
+            }
+            _ => None,
+        }
+    };
+    if let Some(backend) = BACKEND.get() {
+        backend.observable.tray_flyout().dismiss(Some(session_id));
+    }
+    if let Some(action) = action {
+        execute_tray_action_headless(action);
+    }
+}
+
+/// Dismiss an open Fluent 2 tray flyout session without executing any action.
+pub(crate) fn dismiss_flyout(session_id: u64) {
+    {
+        let mut guard = flyout_session_store()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard
+            .as_ref()
+            .is_some_and(|(active_id, _)| *active_id == session_id)
+        {
+            *guard = None;
+        }
+    }
+    if let Some(backend) = BACKEND.get() {
+        backend.observable.tray_flyout().dismiss(Some(session_id));
+    }
+}
+
+unsafe fn open_flyout_or_fallback(hwnd: Option<HWND>, toggle_if_open: bool) {
     let snapshot = BACKEND.get().map(|backend| backend.observable.snapshot());
     let config = current_config();
     if let (Some(backend), Some(snap)) = (BACKEND.get(), snapshot.as_ref()) {
@@ -939,8 +1168,58 @@ unsafe fn show_menu(hwnd: HWND) {
         refresh_devices(backend, &model.devices);
     }
     let memory = memory_snapshot();
-    let tree = build_win_tray_menu(snapshot.as_ref(), &config, &memory);
+    let (nodes, actions) = build_flyout_menu(snapshot.as_ref(), &config, &memory);
 
+    let mut pt = POINT { x: 0, y: 0 };
+    // SAFETY: `pt` is writable for the duration of `GetCursorPos`.
+    unsafe {
+        GetCursorPos(&raw mut pt);
+        AllowSetForegroundWindow(ASFW_ANY);
+    }
+
+    if let Some(backend) = BACKEND.get()
+        && backend.observable.tray_flyout().has_observer()
+    {
+        if toggle_if_open && backend.observable.tray_flyout().is_open() {
+            backend.observable.tray_flyout().dismiss(None);
+            *flyout_session_store()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            return;
+        }
+        let session_id = NEXT_FLYOUT_SESSION.fetch_add(1, Ordering::Relaxed);
+        *flyout_session_store()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((session_id, actions));
+        backend.observable.tray_flyout().show(TrayFlyoutInvocation {
+            session_id,
+            anchor_x: pt.x,
+            anchor_y: pt.y,
+            dark_mode: resolve_dark_mode(config.app_settings.appearance),
+            nodes,
+            language: config.app_settings.language.clone(),
+        });
+        return;
+    }
+
+    if let Some(hwnd) = hwnd {
+        // SAFETY: fallback classic popup menu on the owning tray thread.
+        unsafe {
+            show_fallback_hmenu(hwnd, pt, &nodes, &actions);
+        }
+    }
+}
+
+#[expect(
+    clippy::cast_sign_loss,
+    reason = "TrackPopupMenu returns 0 or the positive command id assigned"
+)]
+unsafe fn show_fallback_hmenu(
+    hwnd: HWND,
+    pt: POINT,
+    nodes: &[TrayFlyoutNode],
+    actions: &[TrayAction],
+) {
     // SAFETY: `CreatePopupMenu` and `DestroyMenu` bracket the menu lifetime;
     // attached submenus are recursively destroyed by `DestroyMenu(menu)`.
     unsafe {
@@ -948,11 +1227,7 @@ unsafe fn show_menu(hwnd: HWND) {
         if menu.is_null() {
             return;
         }
-        let mut actions = Vec::new();
-        append_nodes_to_hmenu(menu, &tree, &mut actions);
-
-        let mut pt = POINT { x: 0, y: 0 };
-        GetCursorPos(&raw mut pt);
+        append_flyout_nodes_to_hmenu(menu, nodes);
         SetForegroundWindow(hwnd);
         let cmd = TrackPopupMenu(
             menu,
@@ -970,45 +1245,64 @@ unsafe fn show_menu(hwnd: HWND) {
         if cmd_id >= ID_FIRST_ACTION
             && let Some(action) = actions.get(cmd_id - ID_FIRST_ACTION)
         {
-            execute_tray_action(hwnd, action.clone());
+            execute_tray_action_on_thread(hwnd, action.clone());
         }
     }
 }
 
-unsafe fn append_nodes_to_hmenu(menu: HMENU, nodes: &[WinMenuNode], actions: &mut Vec<TrayAction>) {
+unsafe fn append_flyout_nodes_to_hmenu(menu: HMENU, nodes: &[TrayFlyoutNode]) {
     for node in nodes {
         match node {
-            WinMenuNode::Separator => {
+            TrayFlyoutNode::Separator => {
                 // SAFETY: `menu` is a live `HMENU`.
                 unsafe {
                     AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
                 }
             }
-            WinMenuNode::Item {
+            TrayFlyoutNode::SectionHeader { title } => {
+                let label = wide(title);
+                // SAFETY: `menu` is live and `label` is NUL-terminated UTF-16.
+                unsafe {
+                    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, label.as_ptr());
+                }
+            }
+            TrayFlyoutNode::Item {
                 title,
+                badge,
                 checked,
                 enabled,
-                action,
+                action_id,
+                ..
             } => {
                 let mut flags = MF_STRING;
                 if *checked {
                     flags |= MF_CHECKED;
                 }
-                let id = if *enabled && let Some(act) = action {
-                    let id = ID_FIRST_ACTION + actions.len();
-                    actions.push(act.clone());
-                    id
+                let id = if *enabled
+                    && let Some(act_id) = action_id
+                    && let Ok(offset) = usize::try_from(*act_id)
+                {
+                    ID_FIRST_ACTION + offset
                 } else {
                     flags |= MF_GRAYED;
                     0
                 };
-                let label = wide(title);
+                let text = match badge {
+                    Some(badge) => format!("{title} ({badge})"),
+                    None => title.clone(),
+                };
+                let label = wide(&text);
                 // SAFETY: `menu` is live and `label` is NUL-terminated UTF-16.
                 unsafe {
                     AppendMenuW(menu, flags, id, label.as_ptr());
                 }
             }
-            WinMenuNode::Submenu { title, items } => {
+            TrayFlyoutNode::Submenu {
+                title,
+                badge,
+                items,
+                ..
+            } => {
                 // SAFETY: `CreatePopupMenu` creates a fresh submenu transferred to `menu`
                 // on `AppendMenuW(MF_POPUP)`, or destroyed immediately if `AppendMenuW` fails.
                 unsafe {
@@ -1016,8 +1310,12 @@ unsafe fn append_nodes_to_hmenu(menu: HMENU, nodes: &[WinMenuNode], actions: &mu
                     if submenu.is_null() {
                         continue;
                     }
-                    append_nodes_to_hmenu(submenu, items, actions);
-                    let label = wide(title);
+                    append_flyout_nodes_to_hmenu(submenu, items);
+                    let text = match badge {
+                        Some(badge) => format!("{title} ({badge})"),
+                        None => title.clone(),
+                    };
+                    let label = wide(&text);
                     if AppendMenuW(menu, MF_POPUP | MF_STRING, submenu as usize, label.as_ptr())
                         == 0
                     {
@@ -1029,12 +1327,124 @@ unsafe fn append_nodes_to_hmenu(menu: HMENU, nodes: &[WinMenuNode], actions: &mu
     }
 }
 
-fn execute_tray_action(hwnd: HWND, action: TrayAction) {
+fn execute_tray_action_on_thread(hwnd: HWND, action: TrayAction) {
+    if matches!(action, TrayAction::Quit) {
+        quit(hwnd);
+    } else {
+        execute_tray_action_headless(action);
+    }
+}
+
+fn execute_tray_action_headless(action: TrayAction) {
     match action {
         TrayAction::OpenGui(command) => open_gui_command(&command),
         TrayAction::DeviceChange(device, change) => dispatch_device_change(device, change),
-        TrayAction::ToggleForegroundSmooth(toggle) => dispatch_foreground_smooth_toggle(toggle),
-        TrayAction::Quit => quit(hwnd),
+        TrayAction::ToggleSmoothScroll => {
+            if let Some(backend) = BACKEND.get() {
+                if backend
+                    .trigger_tx
+                    .send(ActionRequest::ToggleSmoothScroll)
+                    .is_err()
+                {
+                    warn!("tray smooth-scroll toggle ignored - lifecycle channel closed");
+                }
+            } else {
+                warn!("tray smooth-scroll toggle ignored - backend not armed yet");
+            }
+        }
+        TrayAction::ToggleMomentumScroll => dispatch_momentum_toggle(),
+        TrayAction::DispatchAction(act) => {
+            if let Some(backend) = BACKEND.get() {
+                backend.dispatcher.dispatch(&act, None);
+            } else {
+                warn!("tray action dispatch ignored - backend not armed yet");
+            }
+        }
+        TrayAction::ReloadConfig => dispatch_reload_config(),
+        TrayAction::RunCustomCommand(target) => dispatch_custom_command(target),
+        TrayAction::Quit => {
+            let raw = TRAY_HWND.load(Ordering::Acquire);
+            if raw != 0 {
+                // SAFETY: `raw` is the live hidden tray HWND owned by the tray thread.
+                unsafe {
+                    PostMessageW(raw as HWND, WM_QUIT_SUITE, 0, 0);
+                }
+            } else {
+                terminate_gui_processes();
+                crate::overlay::evict_on_quit();
+                shutdown::request_tray_quit(None, 0);
+            }
+        }
+    }
+}
+
+fn dispatch_momentum_toggle() {
+    let Some(backend) = BACKEND.get() else {
+        warn!("tray momentum toggle ignored - backend not armed yet");
+        return;
+    };
+    let server = backend.server.clone();
+    backend.runtime.spawn(async move {
+        let edit_result = tokio::task::spawn_blocking(move || -> Result<bool, String> {
+            let path = openlogi_core::paths::config_path().map_err(|e| e.to_string())?;
+            let mut edit = ConfigEdit::load(&path).map_err(|e| e.to_string())?;
+            let enabled = !edit.config().app_settings.momentum_scrolling.enabled;
+            edit.config_mut().app_settings.momentum_scrolling.enabled = enabled;
+            edit.commit().map_err(|e| e.to_string())?;
+            Ok(enabled)
+        })
+        .await;
+        match edit_result {
+            Ok(Ok(enabled)) => {
+                if let Err(error) = ConfigReload::reload_config_file(&server).await {
+                    warn!(
+                        error = %error.message,
+                        "tray momentum toggle saved, but reload failed"
+                    );
+                } else {
+                    info!(enabled, "tray toggled momentum scrolling");
+                }
+            }
+            Ok(Err(error)) => warn!(%error, "tray momentum toggle failed to save"),
+            Err(error) => warn!(%error, "tray momentum toggle task panicked"),
+        }
+    });
+}
+
+fn dispatch_reload_config() {
+    let Some(backend) = BACKEND.get() else {
+        warn!("tray reload config ignored - backend not armed yet");
+        return;
+    };
+    let server = backend.server.clone();
+    backend.runtime.spawn(async move {
+        if let Err(error) = ConfigReload::reload_config_file(&server).await {
+            warn!(error = %error.message, "tray config reload failed");
+        } else {
+            info!("tray reloaded config.toml");
+        }
+    });
+}
+
+fn dispatch_custom_command(target: String) {
+    let run = move || {
+        let trimmed = target.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if opener::open(trimmed).is_ok() {
+            info!(target = trimmed, "tray opened custom target");
+            return;
+        }
+        match std::process::Command::new(trimmed).spawn() {
+            Ok(_) => info!(target = trimmed, "tray launched custom command"),
+            Err(error) => warn!(target = trimmed, %error, "tray could not launch custom command"),
+        }
+    };
+    if let Some(backend) = BACKEND.get() {
+        backend.runtime.spawn_blocking(run);
+    } else {
+        run();
     }
 }
 
@@ -1142,42 +1552,6 @@ async fn apply_device_change(
     }
 }
 
-fn dispatch_foreground_smooth_toggle(toggle: ForegroundSmoothToggle) {
-    let Some(backend) = BACKEND.get() else {
-        warn!("tray smooth-scroll toggle ignored - backend not armed yet");
-        return;
-    };
-    let server = backend.server.clone();
-    backend.runtime.spawn(async move {
-        let edit_result = tokio::task::spawn_blocking(move || -> Result<bool, String> {
-            let path = openlogi_core::paths::config_path().map_err(|e| e.to_string())?;
-            let mut edit = ConfigEdit::load(&path).map_err(|e| e.to_string())?;
-            if !apply_foreground_smooth_toggle_to_config(edit.config_mut(), &toggle) {
-                return Ok(false);
-            }
-            edit.commit().map_err(|e| e.to_string())?;
-            Ok(true)
-        })
-        .await;
-
-        match edit_result {
-            Ok(Ok(true)) => {
-                if let Err(error) = ConfigReload::reload_config_file(&server).await {
-                    warn!(
-                        error = %error.message,
-                        "Windows tray smooth-scroll toggle saved, but reload failed"
-                    );
-                } else {
-                    info!("Windows tray updated foreground smooth-scroll policy");
-                }
-            }
-            Ok(Ok(false)) => debug!("Windows tray smooth-scroll toggle was a no-op"),
-            Ok(Err(error)) => warn!(%error, "Windows tray smooth-scroll toggle failed to save"),
-            Err(error) => warn!(%error, "Windows tray smooth-scroll blocking task panicked"),
-        }
-    });
-}
-
 /// Focus the running GUI (delivering any non-`Show` deeplink route), or launch
 /// the sibling GUI binary with the deeplink URL argument when no GUI is running.
 fn open_gui_command(command: &DeeplinkCommand) {
@@ -1248,7 +1622,7 @@ fn focus_window_of(pids: &[u32]) -> bool {
     };
     // SAFETY: `search` outlives `EnumWindows`.
     unsafe {
-        EnumWindows(Some(enum_proc), std::ptr::addr_of_mut!(search) as LPARAM);
+        EnumWindows(Some(enum_proc), (&raw mut search) as LPARAM);
     }
     search.focused
 }
@@ -1277,7 +1651,7 @@ fn spawn_gui(deeplink_url: Option<&str>) {
     }
 }
 
-fn quit(hwnd: HWND) {
+fn terminate_gui_processes() {
     use sysinfo::{Pid, ProcessesToUpdate, System};
     let mut system = System::new();
     system.refresh_processes(ProcessesToUpdate::All, true);
@@ -1290,16 +1664,19 @@ fn quit(hwnd: HWND) {
             }
         }
     }
+}
+
+fn quit(hwnd: HWND) {
+    terminate_gui_processes();
     quit_agent_only(hwnd);
 }
 
 /// Remove the tray icon, evict the overlay, and request a graceful agent
 /// shutdown without terminating any running GUI instance.
 fn quit_agent_only(hwnd: HWND) {
-    let nid = notify_data(hwnd);
-    // SAFETY: removing the icon this thread added; `nid` outlives the call.
+    // SAFETY: removing the icon this thread added.
     unsafe {
-        Shell_NotifyIconW(NIM_DELETE, &raw const nid);
+        remove_tray_icon(hwnd);
     }
     crate::overlay::evict_on_quit();
     info!("requesting graceful agent shutdown");
@@ -1316,11 +1693,12 @@ fn wide(s: &str) -> Vec<u16> {
 mod tests {
     use std::collections::HashMap;
 
-    use openlogi_core::app::{ForegroundApp, SmoothVerdict};
+    use openlogi_core::app::ForegroundApp;
+    use openlogi_core::binding::Action;
     use openlogi_core::brand::DeeplinkCommand;
     use openlogi_core::config::{
-        Config, ConfigEdit, ConfigRevision, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmoothWheelMode,
-        SmoothWheelPolicy,
+        Config, ConfigRevision, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmoothWheelPolicy,
+        TrayMenuEntry, TrayMenuItemKind,
     };
     use openlogi_core::device::{
         BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceInventory, DeviceKind,
@@ -1329,13 +1707,11 @@ mod tests {
     use openlogi_core::hid::{Dpi, SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus};
     use openlogi_ipc::{
         AgentSnapshot, AgentStatus, FlowStatus, ForegroundApps, InventoryHealth, SecureInput,
-        VirtualKeyboardStatus,
+        TrayFlyoutIcon, TrayFlyoutNode, VirtualKeyboardStatus,
     };
 
     use super::{
-        NotifyArea, Readd, SmoothToggleKind, TrayAction, WinMenuNode,
-        apply_foreground_smooth_toggle_to_config, build_win_tray_menu, is_gui_process_name,
-        plan_foreground_smooth_toggle,
+        NotifyArea, Readd, TrayAction, build_flyout_menu, is_gui_process_name, normalize_separators,
     };
     use crate::tray_model::{Change, DeviceMemory, Read, Reading};
 
@@ -1391,8 +1767,8 @@ mod tests {
                 hook_installed: true,
                 launch_at_login: true,
                 inventory: InventoryHealth::Ready,
-                protocol_version: 46,
-                agent_version: "0.9.0".to_owned(),
+                protocol_version: 49,
+                agent_version: "0.5.0".to_owned(),
                 input_monitoring_granted: true,
                 hid_open_failures: false,
                 secure_input: SecureInput::Off,
@@ -1450,7 +1826,7 @@ mod tests {
     }
 
     #[test]
-    fn connected_device_menu_builds_battery_connection_dpi_and_wheel_submenus() {
+    fn default_flyout_builds_connected_device_submenu_with_dpi_and_wheel_choices() {
         rust_i18n::set_locale("en");
         let snapshot = bolt_mouse_snapshot(true, None);
         let mut config = Config::default();
@@ -1476,159 +1852,155 @@ mod tests {
         };
         memory.insert(routed.clone(), dev_mem);
 
-        let nodes = build_win_tray_menu(Some(&snapshot), &config, &memory);
-        let WinMenuNode::Submenu { title, items } = &nodes[0] else {
+        let (nodes, actions) = build_flyout_menu(Some(&snapshot), &config, &memory);
+        let TrayFlyoutNode::Submenu {
+            title,
+            badge,
+            icon,
+            items,
+            ..
+        } = &nodes[0]
+        else {
             panic!("expected connected mouse submenu first, got {nodes:?}");
         };
-        assert!(title.contains("MX Master 3S"), "title={title}");
-        assert!(title.contains("85%"), "title={title}");
-        assert!(title.contains("Bolt receiver"), "title={title}");
+        assert_eq!(title, "MX Master 3S");
+        assert_eq!(*icon, Some(TrayFlyoutIcon::DeviceMouse));
+        let badge_text = badge.as_deref().expect("device badge");
+        assert!(badge_text.contains("85%"), "badge={badge_text}");
+        assert!(badge_text.contains("Bolt receiver"), "badge={badge_text}");
 
-        let dpi_menu = items.iter().find_map(|node| match node {
-            WinMenuNode::Submenu { title, items } if title == "DPI presets" => Some(items),
-            _ => None,
-        });
-        let dpi_items = dpi_menu.expect("DPI submenu present");
-        assert_eq!(dpi_items.len(), 3);
-        assert!(dpi_items.iter().any(|item| matches!(
+        assert!(items.iter().any(|item| matches!(
             item,
-            WinMenuNode::Item {
+            TrayFlyoutNode::Item {
                 checked: true,
-                action: Some(TrayAction::DeviceChange(dev, Change::Dpi(dpi))),
+                action_id: Some(id),
                 ..
-            } if *dev == routed && *dpi == Dpi::new(1600)
+            } if actions.get(*id as usize)
+                == Some(&TrayAction::DeviceChange(routed.clone(), Change::Dpi(Dpi::new(1600))))
         )));
 
-        let wheel_menu = items.iter().find_map(|node| match node {
-            WinMenuNode::Submenu { title, items } if title == "Wheel mode" => Some(items),
-            _ => None,
-        });
-        let wheel_items = wheel_menu.expect("Wheel mode submenu present");
-        assert!(wheel_items.iter().any(|item| matches!(
+        assert!(items.iter().any(|item| matches!(
             item,
-            WinMenuNode::Item {
-                title,
-                checked: false,
-                action: Some(TrayAction::DeviceChange(_, Change::Wheel(status))),
-                ..
-            } if title == "Ratchet"
-                && status.mode == SmartShiftMode::Ratchet
-                && status.auto_disengage == SmartShiftAutoDisengage::Permanent
-        )));
-        assert!(wheel_items.iter().any(|item| matches!(
-            item,
-            WinMenuNode::Item {
+            TrayFlyoutNode::Item {
                 title,
                 checked: true,
-                action: Some(TrayAction::DeviceChange(_, Change::Wheel(status))),
+                action_id: Some(id),
                 ..
-            } if title == "Free spin" && status.mode == SmartShiftMode::Free
-        )));
-
-        assert!(nodes.iter().any(|node| matches!(
-            node,
-            WinMenuNode::Item {
-                action: Some(TrayAction::OpenGui(DeeplinkCommand::Show)),
-                ..
-            }
-        )));
-        assert!(nodes.iter().any(|node| matches!(
-            node,
-            WinMenuNode::Item {
-                action: Some(TrayAction::OpenGui(DeeplinkCommand::OpenSettings)),
-                ..
-            }
-        )));
-        assert!(nodes.iter().any(|node| matches!(
-            node,
-            WinMenuNode::Item {
-                action: Some(TrayAction::Quit),
-                ..
-            }
+            } if title == "Free spin"
+                && matches!(
+                    actions.get(*id as usize),
+                    Some(TrayAction::DeviceChange(_, Change::Wheel(status)))
+                        if status.mode == SmartShiftMode::Free
+                )
         )));
     }
 
     #[test]
-    fn foreground_smooth_scroll_quick_toggle_skips_fluentlogi_and_roundtrips_config_edit() {
+    fn default_flyout_reflects_smooth_scroll_state_and_quit_action() {
         rust_i18n::set_locale("en");
-        let self_snapshot = bolt_mouse_snapshot(
-            true,
-            Some(ForegroundApp {
-                id: r"C:\Program Files\FluentLogi\FluentLogi.exe".to_owned(),
-                display_name: "FluentLogi".to_owned(),
-            }),
-        );
-        assert!(
-            plan_foreground_smooth_toggle(&self_snapshot, &Config::default()).is_none(),
-            "FluentLogi itself must never be offered as a smooth-scroll target"
-        );
+        let snapshot = bolt_mouse_snapshot(true, None);
+        let mut config = Config::default();
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("config.toml");
-
-        let mut initial = ConfigEdit::load(&path).expect("load empty");
-        initial.config_mut().set_smooth_wheel_policy(
-            "unit:4f4c4401",
-            Some(SmoothWheelPolicy::selective_with_defaults()),
-        );
-        initial.commit().expect("commit initial");
-
-        let vscode = ForegroundApp {
-            id: r"C:\Users\Claymore\AppData\Local\Programs\Microsoft VS Code\Code.exe".to_owned(),
-            display_name: "Visual Studio Code".to_owned(),
-        };
-        let snapshot = bolt_mouse_snapshot(true, Some(vscode.clone()));
-
-        // Code.exe is smoothed by default in selective_with_defaults -> tray offers Exclude.
-        let loaded = ConfigEdit::load(&path).expect("reload");
-        let exclude_toggle =
-            plan_foreground_smooth_toggle(&snapshot, loaded.config()).expect("exclude toggle");
-        assert_eq!(exclude_toggle.kind, SmoothToggleKind::Exclude);
-
-        let menu = build_win_tray_menu(Some(&snapshot), loaded.config(), &HashMap::new());
-        assert!(menu.iter().any(|node| matches!(
+        let (nodes, actions) = build_flyout_menu(Some(&snapshot), &config, &HashMap::new());
+        assert!(nodes.iter().any(|node| matches!(
             node,
-            WinMenuNode::Item { title, .. }
-                if title == "Exclude Visual Studio Code from smooth scroll"
+            TrayFlyoutNode::Item {
+                title,
+                badge: Some(badge),
+                checked: false,
+                action_id: Some(id),
+                ..
+            } if title == "Smooth scrolling"
+                && badge == "Off"
+                && actions.get(*id as usize) == Some(&TrayAction::ToggleSmoothScroll)
+        )));
+        assert!(nodes.iter().any(|node| matches!(
+            node,
+            TrayFlyoutNode::Item {
+                destructive: true,
+                action_id: Some(id),
+                ..
+            } if actions.get(*id as usize) == Some(&TrayAction::Quit)
         )));
 
-        let mut edit = ConfigEdit::load(&path).expect("load for exclude");
-        assert!(apply_foreground_smooth_toggle_to_config(
-            edit.config_mut(),
-            &exclude_toggle
+        config
+            .app_settings
+            .store_smooth_scroll_policy(SmoothWheelPolicy::selective_with_defaults());
+        let (nodes_on, actions_on) = build_flyout_menu(Some(&snapshot), &config, &HashMap::new());
+        assert!(nodes_on.iter().any(|node| matches!(
+            node,
+            TrayFlyoutNode::Item {
+                title,
+                badge: Some(badge),
+                checked: true,
+                action_id: Some(id),
+                ..
+            } if title == "Smooth scrolling"
+                && badge == "On"
+                && actions_on.get(*id as usize) == Some(&TrayAction::ToggleSmoothScroll)
+        )));
+    }
+
+    #[test]
+    fn custom_ordering_and_disabled_entries_are_respected() {
+        rust_i18n::set_locale("en");
+        let mut config = Config::default();
+        config.app_settings.tray_menu.items = vec![
+            TrayMenuEntry::new(TrayMenuItemKind::Separator),
+            TrayMenuEntry::new(TrayMenuItemKind::SectionLabel {
+                text: "Quick actions".to_owned(),
+            }),
+            TrayMenuEntry {
+                enabled: false,
+                item: TrayMenuItemKind::OpenSettings,
+            },
+            TrayMenuEntry::new(TrayMenuItemKind::CycleDpi),
+            TrayMenuEntry::new(TrayMenuItemKind::Separator),
+            TrayMenuEntry::new(TrayMenuItemKind::Separator),
+            TrayMenuEntry::new(TrayMenuItemKind::OpenPopupsSettings),
+            TrayMenuEntry::new(TrayMenuItemKind::Separator),
+        ];
+
+        let (nodes, actions) = build_flyout_menu(None, &config, &HashMap::new());
+        assert_eq!(nodes.len(), 4);
+        assert!(matches!(
+            &nodes[0],
+            TrayFlyoutNode::SectionHeader { title } if title == "Quick actions"
         ));
-        edit.commit().expect("commit exclude");
-
-        let after_exclude = ConfigEdit::load(&path).expect("reload after exclude");
-        assert_eq!(
-            after_exclude
-                .config()
-                .effective_device_smooth_policy("unit:4f4c4401")
-                .evaluate(Some(&vscode.id))
-                .verdict,
-            SmoothVerdict::Standard120
-        );
-
-        // Now Code.exe evaluates to Standard120 -> tray offers Allow.
-        let allow_toggle =
-            plan_foreground_smooth_toggle(&snapshot, after_exclude.config()).expect("allow toggle");
-        assert_eq!(allow_toggle.kind, SmoothToggleKind::Allow);
-
-        let mut edit2 = ConfigEdit::load(&path).expect("load for allow");
-        assert!(apply_foreground_smooth_toggle_to_config(
-            edit2.config_mut(),
-            &allow_toggle
+        assert!(matches!(
+            &nodes[1],
+            TrayFlyoutNode::Item { action_id: Some(id), .. }
+                if actions.get(*id as usize)
+                    == Some(&TrayAction::DispatchAction(Action::CycleDpiPresets))
         ));
-        edit2.commit().expect("commit allow");
+        assert!(matches!(&nodes[2], TrayFlyoutNode::Separator));
+        assert!(matches!(
+            &nodes[3],
+            TrayFlyoutNode::Item { action_id: Some(id), .. }
+                if actions.get(*id as usize)
+                    == Some(&TrayAction::OpenGui(DeeplinkCommand::OpenPopupsSettings))
+        ));
+    }
 
-        let after_allow = ConfigEdit::load(&path).expect("reload after allow");
-        let policy = after_allow
-            .config()
-            .effective_device_smooth_policy("unit:4f4c4401");
-        assert_eq!(policy.mode, SmoothWheelMode::Selective);
-        assert_eq!(
-            policy.evaluate(Some(&vscode.id)).verdict,
-            SmoothVerdict::SmoothHiDpi
-        );
+    #[test]
+    fn separator_normalization_strips_leading_trailing_and_adjacent() {
+        let mut nodes = vec![
+            TrayFlyoutNode::Separator,
+            TrayFlyoutNode::Separator,
+            TrayFlyoutNode::SectionHeader {
+                title: "A".to_owned(),
+            },
+            TrayFlyoutNode::Separator,
+            TrayFlyoutNode::Separator,
+            TrayFlyoutNode::SectionHeader {
+                title: "B".to_owned(),
+            },
+            TrayFlyoutNode::Separator,
+        ];
+        normalize_separators(&mut nodes);
+        assert_eq!(nodes.len(), 3);
+        assert!(matches!(&nodes[0], TrayFlyoutNode::SectionHeader { title } if title == "A"));
+        assert!(matches!(&nodes[1], TrayFlyoutNode::Separator));
+        assert!(matches!(&nodes[2], TrayFlyoutNode::SectionHeader { title } if title == "B"));
     }
 }

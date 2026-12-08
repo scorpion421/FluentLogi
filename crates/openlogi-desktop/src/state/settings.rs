@@ -5,11 +5,15 @@ use super::events::StateEvents;
 use super::{AppState, StateEvent};
 use crate::platform::app_icon::AppIconExt as _;
 use gpui_kit::component::ThemeMode;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use openlogi_core::config::TrayMenuConfig;
 use openlogi_core::config::{
-    AppIcon, AppSettings, Appearance, AssetSourcePreference, DeviceViewMode, MomentumScrolling,
-    MouseProfileTarget, ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity,
+    AppIcon, AppSettings, Appearance, AssetSourcePreference, CustomPopupRule, DeviceViewMode,
+    MomentumScrolling, MouseProfileTarget, PopupEventSettings, PopupSignalContext,
+    PopupStateFilter, PopupTriggerKind, ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity,
 };
 use openlogi_core::update_feed::UpdateChannel;
+use openlogi_ipc::{StatusToastAccent, StatusToastIcon, StatusToastPayload};
 
 impl AppState {
     /// App-wide settings backing the Settings window (launch-at-login,
@@ -560,5 +564,209 @@ impl AppState {
             }
             .into(),
         );
+    }
+
+    /// Persist built-in status popup event toggles and reload the agent so
+    /// status emitters honor the updated switches immediately.
+    pub fn commit_popup_events(&mut self, events: PopupEventSettings) -> StateEvents {
+        if self.config.app_settings.popup_events == events {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.popup_events = events);
+        self.persist_and_reload("popup event settings");
+        StateEvent::SettingsChanged.into()
+    }
+
+    /// Toggle Advanced Mode custom status popup rules and reload the agent.
+    pub fn commit_hud_advanced_mode(&mut self, enabled: bool) -> StateEvents {
+        if self.config.app_settings.hud_advanced_mode == enabled {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.hud_advanced_mode = enabled);
+        self.persist_and_reload("advanced popup mode setting");
+        StateEvent::SettingsChanged.into()
+    }
+
+    /// Persist the ordered list of Advanced Mode custom popup rules and reload
+    /// the agent.
+    pub fn commit_hud_custom_rules(&mut self, rules: Vec<CustomPopupRule>) -> StateEvents {
+        if self.config.app_settings.hud_custom_rules == rules {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.hud_custom_rules = rules);
+        self.persist_and_reload("custom popup rules");
+        StateEvent::SettingsChanged.into()
+    }
+
+    /// Trigger a live preview of one Advanced Mode custom popup rule using a
+    /// synthetic sample signal matching the rule's trigger and filter.
+    pub fn preview_custom_popup_rule(&self, rule: &CustomPopupRule) {
+        let default_duration_ms = self.config.app_settings.hud_overlay.resolved().duration_ms;
+        let signal = sample_signal_for_rule(rule);
+        let mut preview_rule = rule.clone();
+        preview_rule.enabled = true;
+        let (title, subtitle, accent, duration_ms, active) = preview_rule
+            .evaluate(&signal, default_duration_ms)
+            .map_or_else(
+                || {
+                    (
+                        signal.default_title.clone(),
+                        signal.subtitle.clone(),
+                        rule.accent,
+                        default_duration_ms,
+                        signal.active.unwrap_or(true),
+                    )
+                },
+                |formatted| {
+                    (
+                        formatted.title,
+                        formatted.subtitle,
+                        formatted.accent,
+                        formatted.duration_ms,
+                        formatted.active,
+                    )
+                },
+            );
+        let toast = StatusToastPayload {
+            icon: status_toast_icon_for_trigger(rule.trigger),
+            active,
+            title,
+            subtitle,
+            accent: StatusToastAccent::from(accent),
+        };
+        let _ = self.ipc_commands.send(
+            crate::services::ipc::PreviewCustomToast {
+                toast,
+                language: self.config.app_settings.language.clone(),
+                duration_ms,
+            }
+            .into(),
+        );
+    }
+
+    /// Persist the customized system tray menu layout and left-click action,
+    /// reloading the agent so the live tray updates immediately.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub fn commit_tray_menu(&mut self, menu: TrayMenuConfig) -> StateEvents {
+        if self.config.app_settings.tray_menu == menu {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.tray_menu = menu);
+        self.persist_and_reload("tray menu settings");
+        StateEvent::SettingsChanged.into()
+    }
+
+    /// Open a live preview of the configured Fluent 2 tray flyout at the cursor.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub fn preview_tray_flyout(&self) {
+        let _ = self
+            .ipc_commands
+            .send(crate::services::ipc::PreviewTrayFlyout.into());
+    }
+}
+
+const fn status_toast_icon_for_trigger(trigger: PopupTriggerKind) -> StatusToastIcon {
+    match trigger {
+        PopupTriggerKind::SmoothScrollChanged => StatusToastIcon::SmoothScroll,
+        PopupTriggerKind::LockKeyChanged => StatusToastIcon::LockKey,
+        PopupTriggerKind::BacklightChanged => StatusToastIcon::Backlight,
+        PopupTriggerKind::DpiChanged => StatusToastIcon::Dpi,
+        PopupTriggerKind::WheelModeChanged => StatusToastIcon::WheelMode,
+        PopupTriggerKind::BatteryStateChanged => StatusToastIcon::Battery,
+        PopupTriggerKind::DeviceConnectionChanged => StatusToastIcon::Device,
+        PopupTriggerKind::ActiveAppChanged => StatusToastIcon::Profile,
+        PopupTriggerKind::HostOrFlowChanged => StatusToastIcon::HostSwitch,
+        PopupTriggerKind::KeypadPageChanged => StatusToastIcon::Bell,
+    }
+}
+
+fn sample_signal_for_rule(rule: &CustomPopupRule) -> PopupSignalContext {
+    let active = !matches!(rule.state_filter, PopupStateFilter::Disabled);
+    let custom_target = rule
+        .target_filter
+        .as_deref()
+        .map(str::trim)
+        .filter(|filter| !filter.is_empty())
+        .map(ToOwned::to_owned);
+    let device = custom_target
+        .clone()
+        .unwrap_or_else(|| "MX Master 3S".to_owned());
+    let app = custom_target.unwrap_or_else(|| "firefox.exe".to_owned());
+    let (state_label, value, default_title) =
+        sample_trigger_copy(rule.trigger, active, &device, &app);
+    PopupSignalContext {
+        trigger: rule.trigger,
+        active: Some(active),
+        state_label,
+        device: Some(device),
+        app: Some(app),
+        value,
+        default_title,
+        subtitle: None,
+    }
+}
+
+fn sample_trigger_copy(
+    trigger: PopupTriggerKind,
+    active: bool,
+    device: &str,
+    app: &str,
+) -> (String, Option<String>, String) {
+    let on_off = if active { "On" } else { "Off" };
+    match trigger {
+        PopupTriggerKind::SmoothScrollChanged => (
+            on_off.to_owned(),
+            None,
+            format!("Smooth scrolling: {on_off}"),
+        ),
+        PopupTriggerKind::LockKeyChanged => {
+            (on_off.to_owned(), None, format!("Caps Lock {on_off}"))
+        }
+        PopupTriggerKind::BacklightChanged => (
+            on_off.to_owned(),
+            Some("60%".to_owned()),
+            "Backlight: 60%".to_owned(),
+        ),
+        PopupTriggerKind::DpiChanged => (
+            on_off.to_owned(),
+            Some("1600 DPI".to_owned()),
+            format!("{device}: 1600 DPI"),
+        ),
+        PopupTriggerKind::WheelModeChanged => {
+            let mode = if active { "Free spin" } else { "Ratchet" };
+            (
+                mode.to_owned(),
+                Some(mode.to_owned()),
+                format!("Wheel mode: {mode}"),
+            )
+        }
+        PopupTriggerKind::BatteryStateChanged => (
+            if active { "Charging" } else { "Low" }.to_owned(),
+            Some("15%".to_owned()),
+            format!("{device}: Low battery (15%)"),
+        ),
+        PopupTriggerKind::DeviceConnectionChanged => {
+            let state = if active { "Connected" } else { "Disconnected" };
+            (state.to_owned(), None, format!("{device}: {state}"))
+        }
+        PopupTriggerKind::ActiveAppChanged => (
+            if active { "Active" } else { "Default" }.to_owned(),
+            Some(app.to_owned()),
+            format!("Profile: {app}"),
+        ),
+        PopupTriggerKind::HostOrFlowChanged => (
+            "Host 2".to_owned(),
+            Some("Host 2".to_owned()),
+            format!("{device}: Host 2"),
+        ),
+        PopupTriggerKind::KeypadPageChanged => (
+            "Page 2/3".to_owned(),
+            Some("Page 2/3".to_owned()),
+            format!("{device}: Page 2 of 3"),
+        ),
     }
 }

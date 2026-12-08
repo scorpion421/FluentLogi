@@ -568,6 +568,44 @@ impl Agent for TestAgent {
             language: None,
         }
     }
+
+    async fn observe_status_toast(
+        self,
+        _: TarpcContext,
+        since: openlogi_ipc::Generation,
+    ) -> openlogi_ipc::StatusToastObservation {
+        openlogi_ipc::StatusToastObservation {
+            generation: since.max(1),
+            shown: None,
+            language: None,
+        }
+    }
+
+    async fn preview_custom_toast(
+        self,
+        _: TarpcContext,
+        _toast: openlogi_ipc::StatusToastPayload,
+        _language: Option<String>,
+        _duration_ms: u16,
+    ) {
+    }
+
+    async fn observe_tray_flyout(
+        self,
+        _: TarpcContext,
+        since: openlogi_ipc::Generation,
+    ) -> openlogi_ipc::TrayFlyoutObservation {
+        openlogi_ipc::TrayFlyoutObservation {
+            generation: since.max(1),
+            invocation: None,
+        }
+    }
+
+    async fn tray_flyout_activate(self, _: TarpcContext, _session_id: u64, _action_id: u32) {}
+
+    async fn tray_flyout_dismiss(self, _: TarpcContext, _session_id: u64) {}
+
+    async fn preview_tray_flyout(self, _: TarpcContext) {}
 }
 
 /// The client end of an in-process agent, past the handshake `connect_as`

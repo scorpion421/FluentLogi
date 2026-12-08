@@ -307,6 +307,10 @@ pub enum DeeplinkCommand {
     /// Open a camera's page on its device information, which leaves the
     /// camera off - by the camera's settings key (`camera:…`), never empty.
     OpenCamera(String),
+    /// Open the Settings window on the Status popups page.
+    OpenPopupsSettings,
+    /// Open the Settings window on the Tray menu page.
+    OpenTraySettings,
     /// Open a camera's live preview, which turns the camera on - by the
     /// camera's settings key (`camera:…`), never empty.
     PreviewCamera(String),
@@ -361,6 +365,8 @@ impl DeeplinkCommand {
             Self::OpenAppProfile(app) => ("open-app-profile", Some(app)),
             Self::OpenFlow => ("open-flow", None),
             Self::OpenCamera(camera) => ("open-camera", Some(camera)),
+            Self::OpenPopupsSettings => ("open-popups-settings", None),
+            Self::OpenTraySettings => ("open-tray-settings", None),
             Self::PreviewCamera(camera) => ("preview-camera", Some(camera)),
         }
     }
@@ -381,6 +387,8 @@ impl DeeplinkCommand {
             ("open-app-profile", Some(app)) => Self::OpenAppProfile(app),
             ("open-flow", _) => Self::OpenFlow,
             ("open-camera", Some(camera)) => Self::OpenCamera(camera),
+            ("open-popups-settings", _) => Self::OpenPopupsSettings,
+            ("open-tray-settings", _) => Self::OpenTraySettings,
             ("preview-camera", Some(camera)) => Self::PreviewCamera(camera),
             _ => return None,
         })
@@ -443,6 +451,8 @@ mod tests {
         let commands = [
             DeeplinkCommand::Show,
             DeeplinkCommand::OpenSettings,
+            DeeplinkCommand::OpenPopupsSettings,
+            DeeplinkCommand::OpenTraySettings,
             DeeplinkCommand::OpenAbout,
             DeeplinkCommand::CheckForUpdates,
             DeeplinkCommand::Quit,

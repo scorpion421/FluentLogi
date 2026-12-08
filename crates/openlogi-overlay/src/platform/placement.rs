@@ -126,6 +126,72 @@ impl NoticePlacement {
     }
 }
 
+/// Captured placement for the tray flyout popup on non-Windows targets.
+#[derive(Clone, Copy)]
+pub(crate) struct TrayPlacement {
+    size: Size<Pixels>,
+}
+
+impl TrayPlacement {
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "matches the fallible Windows TrayPlacement::capture signature"
+    )]
+    pub(crate) fn capture(
+        _cx: &mut gpui::App,
+        _anchor_x: i32,
+        _anchor_y: i32,
+        size: Size<Pixels>,
+    ) -> anyhow::Result<Self> {
+        Ok(Self { size })
+    }
+
+    pub(crate) fn window_options(&self) -> WindowOptions {
+        WindowOptions {
+            titlebar: None,
+            focus: true,
+            show: true,
+            kind: gpui::WindowKind::PopUp,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
+            app_id: Some(crate::tray_flyout::TRAY_APP_ID.to_owned()),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                Point::default(),
+                self.size,
+            ))),
+            ..WindowOptions::default()
+        }
+    }
+
+    #[expect(
+        clippy::unnecessary_wraps,
+        clippy::unused_self,
+        reason = "matches the fallible Windows TrayPlacement::show signature"
+    )]
+    pub(crate) fn show(&self, _window: &mut gpui::Window) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "matches the fallible Windows TrayPlacement::reposition_height signature"
+    )]
+    pub(crate) fn reposition_height(
+        &mut self,
+        _window: &mut gpui::Window,
+        new_height_logical: f32,
+    ) -> anyhow::Result<()> {
+        self.size.height = px(new_height_logical);
+        Ok(())
+    }
+
+    pub(crate) const fn is_outside_click_pressed(_window: &gpui::Window) -> bool {
+        false
+    }
+}
+
 /// The display under the cursor, in the space GPUI positions its windows in.
 struct CursorScreen {
     display_id: Option<DisplayId>,

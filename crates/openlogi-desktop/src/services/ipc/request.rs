@@ -24,7 +24,7 @@ use openlogi_core::hid::{
 };
 use openlogi_ipc::{
     AgentClient, ChosenLight, ConfigReloadError, FlowPairTarget, FlowPairingCommandError,
-    PairingCommandError, PairingFailure, SavedConfig, SavedConfigVerdict,
+    PairingCommandError, PairingFailure, SavedConfig, SavedConfigVerdict, StatusToastPayload,
 };
 use tarpc::client::RpcError;
 use tarpc::context;
@@ -1123,6 +1123,45 @@ impl Request for PreviewHudOverlay {
     fn deliver(self, _outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {}
 }
 
+/// Trigger a live preview of a custom status toast in `fluentlogi-overlay`.
+pub struct PreviewCustomToast {
+    pub toast: StatusToastPayload,
+    pub language: Option<String>,
+    pub duration_ms: u16,
+}
+
+impl Request for PreviewCustomToast {
+    type Answer = ();
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .preview_custom_toast(
+                context::current(),
+                self.toast.clone(),
+                self.language.clone(),
+                self.duration_ms,
+            )
+            .await
+    }
+
+    fn deliver(self, _outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {}
+}
+
+/// Trigger a live preview of the Fluent 2 tray flyout at the cursor.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub struct PreviewTrayFlyout;
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl Request for PreviewTrayFlyout {
+    type Answer = ();
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client.preview_tray_flyout(context::current()).await
+    }
+
+    fn deliver(self, _outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {}
+}
+
 /// The message from the GPUI thread to the client thread: one variant per
 /// request type, so the state tests can see exactly what was sent. Every
 /// request converts into it with `From`, and running it dispatches to the
@@ -1197,6 +1236,9 @@ commands! {
     CancelFlowPairing,
     StopFlowPairing,
     PreviewHudOverlay,
+    PreviewCustomToast,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    PreviewTrayFlyout,
     #[cfg(all(target_os = "macos", debug_assertions))]
     PollEventMonitor,
 }

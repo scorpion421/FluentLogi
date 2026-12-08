@@ -19,7 +19,8 @@ use openlogi_core::binding::ActionRingSlot;
 use openlogi_ipc::client::{self, ConnectError, Observer, Stamped};
 use openlogi_ipc::{
     ActionRingInvocation, AgentClient, BacklightObservation, ClientKind, LockKeyObservation,
-    NoticeObservation, RingObservation, SmoothScrollObservation,
+    NoticeObservation, RingObservation, SmoothScrollObservation, StatusToastObservation,
+    TrayFlyoutInvocation, TrayFlyoutObservation,
 };
 use succession::Standing;
 use tarpc::context;
@@ -42,11 +43,26 @@ pub(crate) enum OverlayCommand {
     Cancel {
         session_id: u64,
     },
+    /// The user selected a leaf action inside the Windows 11 Fluent 2 tray flyout.
+    TrayActivate {
+        session_id: u64,
+        action_id: u32,
+    },
+    /// The Windows 11 Fluent 2 tray flyout closed without activating an action.
+    TrayDismiss {
+        session_id: u64,
+    },
 }
 
 impl OverlayCommand {
     pub(crate) const fn is_terminal(self) -> bool {
-        matches!(self, Self::Activate { .. } | Self::Cancel { .. })
+        matches!(
+            self,
+            Self::Activate { .. }
+                | Self::Cancel { .. }
+                | Self::TrayActivate { .. }
+                | Self::TrayDismiss { .. }
+        )
     }
 }
 
@@ -66,6 +82,10 @@ pub(crate) struct Handle {
     pub(crate) lock_keys: mpsc::UnboundedReceiver<LockKeyObservation>,
     /// The transient smooth-scrolling toggle indicator.
     pub(crate) smooth_scrolls: mpsc::UnboundedReceiver<SmoothScrollObservation>,
+    /// Unified transient status toasts (built-in events and custom rules).
+    pub(crate) status_toasts: mpsc::UnboundedReceiver<StatusToastObservation>,
+    /// The Windows 11 Fluent 2 tray flyout popup (`None` closes it).
+    pub(crate) tray_flyouts: mpsc::UnboundedReceiver<Option<TrayFlyoutInvocation>>,
     /// Where the view reports hover, activation, and cancellation.
     pub(crate) commands: mpsc::UnboundedSender<OverlayCommand>,
 }
@@ -78,6 +98,8 @@ pub(crate) fn spawn() -> Handle {
     let (notice_tx, notices) = mpsc::unbounded_channel();
     let (lock_key_tx, lock_keys) = mpsc::unbounded_channel();
     let (smooth_scroll_tx, smooth_scrolls) = mpsc::unbounded_channel();
+    let (status_toast_tx, status_toasts) = mpsc::unbounded_channel();
+    let (tray_flyout_tx, tray_flyouts) = mpsc::unbounded_channel();
     let (commands, mut command_rx) = mpsc::unbounded_channel();
     let started = openlogi_core::worker::spawn("openlogi-overlay-ipc", move |runtime| {
         runtime.block_on(async {
@@ -97,6 +119,12 @@ pub(crate) fn spawn() -> Handle {
                 observe(connect, SMOOTH_SCROLL, |observed| smooth_scroll_tx
                     .send(observed)
                     .is_ok()),
+                observe(connect, STATUS_TOAST, |observed| status_toast_tx
+                    .send(observed)
+                    .is_ok()),
+                observe(connect, TRAY_FLYOUT, |observed| tray_flyout_tx
+                    .send(observed.invocation)
+                    .is_ok()),
                 send_commands(&mut command_rx)
             );
         });
@@ -110,6 +138,8 @@ pub(crate) fn spawn() -> Handle {
         notices,
         lock_keys,
         smooth_scrolls,
+        status_toasts,
+        tray_flyouts,
         commands,
     }
 }
@@ -163,6 +193,20 @@ const SMOOTH_SCROLL: Cell<SmoothScrollObservation> = Cell {
     lost: Some(no_smooth_scroll),
 };
 
+/// Unified transient status toasts, which the agent hides when their timer elapses.
+const STATUS_TOAST: Cell<StatusToastObservation> = Cell {
+    open: Observer::status_toast,
+    what: "status-toast",
+    lost: Some(no_status_toast),
+};
+
+/// Windows 11 Fluent 2 tray flyout popup, closed automatically if the agent disconnects.
+const TRAY_FLYOUT: Cell<TrayFlyoutObservation> = Cell {
+    open: Observer::tray_flyout,
+    what: "tray-flyout",
+    lost: Some(no_tray_flyout),
+};
+
 /// The observation that closes the indicator when the agent that was driving
 /// it is gone. The generation is meaningless to the window, which only reads
 /// `visible`.
@@ -200,6 +244,21 @@ const fn no_smooth_scroll() -> SmoothScrollObservation {
         generation: 0,
         shown: None,
         language: None,
+    }
+}
+
+const fn no_status_toast() -> StatusToastObservation {
+    StatusToastObservation {
+        generation: 0,
+        shown: None,
+        language: None,
+    }
+}
+
+const fn no_tray_flyout() -> TrayFlyoutObservation {
+    TrayFlyoutObservation {
+        generation: 0,
+        invocation: None,
     }
 }
 
@@ -366,6 +425,13 @@ fn coalesce_command(current: OverlayCommand, next: OverlayCommand) -> OverlayCom
             | OverlayCommand::Cancel {
                 session_id: closing,
             },
+        )
+        | (
+            OverlayCommand::TrayDismiss { session_id },
+            OverlayCommand::TrayActivate {
+                session_id: closing,
+                ..
+            },
         ) if session_id == closing => current,
         _ => next,
     }
@@ -393,6 +459,16 @@ async fn send_command(client: &AgentClient, command: OverlayCommand) -> bool {
             .is_ok(),
         OverlayCommand::Cancel { session_id } => {
             client.action_ring_cancel(ctx, session_id).await.is_ok()
+        }
+        OverlayCommand::TrayActivate {
+            session_id,
+            action_id,
+        } => client
+            .tray_flyout_activate(ctx, session_id, action_id)
+            .await
+            .is_ok(),
+        OverlayCommand::TrayDismiss { session_id } => {
+            client.tray_flyout_dismiss(ctx, session_id).await.is_ok()
         }
     }
 }

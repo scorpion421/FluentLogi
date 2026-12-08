@@ -118,7 +118,7 @@ impl AgentServer {
                 let launch_at_login = config.app_settings.launch_at_login;
                 #[cfg(target_os = "macos")]
                 let app_icon = config.app_settings.app_icon;
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
                 let show_in_menu_bar = config.app_settings.show_in_menu_bar;
                 let language = config.app_settings.language.clone();
                 // The menu reads the config on the main thread, from its own
@@ -150,6 +150,8 @@ impl AgentServer {
                 // item now rather than at the next agent launch.
                 #[cfg(target_os = "macos")]
                 crate::tray::set_visible(show_in_menu_bar, app_icon);
+                #[cfg(target_os = "windows")]
+                crate::tray_windows::set_visible(show_in_menu_bar);
                 // And the interface language: re-resolve the process locale.
                 // Both tray menus rebuild each time they open and pick it up
                 // alone.
@@ -622,6 +624,59 @@ impl Agent for AgentServer {
 
     async fn observe_smooth_scroll(self, _: Context, since: Generation) -> SmoothScrollObservation {
         self.observable.smooth_scroll().observe(since).await
+    }
+
+    async fn observe_status_toast(
+        self,
+        _: Context,
+        since: Generation,
+    ) -> openlogi_ipc::StatusToastObservation {
+        self.observable.status_toast().observe(since).await
+    }
+
+    async fn preview_custom_toast(
+        self,
+        _: Context,
+        toast: openlogi_ipc::StatusToastPayload,
+        language: Option<String>,
+        duration_ms: u16,
+    ) {
+        let clamped = duration_ms.clamp(
+            openlogi_core::config::HudOverlaySettings::MIN_DURATION_MS,
+            openlogi_core::config::HudOverlaySettings::MAX_DURATION_MS,
+        );
+        self.observable.status_toast().preview(
+            toast,
+            language,
+            std::time::Duration::from_millis(u64::from(clamped)),
+        );
+    }
+
+    async fn observe_tray_flyout(
+        self,
+        _: Context,
+        since: Generation,
+    ) -> openlogi_ipc::TrayFlyoutObservation {
+        self.observable.tray_flyout().observe(since).await
+    }
+
+    async fn tray_flyout_activate(self, _: Context, session_id: u64, action_id: u32) {
+        #[cfg(target_os = "windows")]
+        crate::tray_windows::activate_flyout_action(session_id, action_id);
+        #[cfg(not(target_os = "windows"))]
+        let _ = (session_id, action_id);
+    }
+
+    async fn tray_flyout_dismiss(self, _: Context, session_id: u64) {
+        #[cfg(target_os = "windows")]
+        crate::tray_windows::dismiss_flyout(session_id);
+        #[cfg(not(target_os = "windows"))]
+        self.observable.tray_flyout().dismiss(Some(session_id));
+    }
+
+    async fn preview_tray_flyout(self, _: Context) {
+        #[cfg(target_os = "windows")]
+        crate::tray_windows::preview_flyout();
     }
 }
 

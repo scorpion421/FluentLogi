@@ -70,14 +70,16 @@ use reflex::SpawnReflex;
 use request::LinkLost;
 #[cfg(all(target_os = "macos", debug_assertions))]
 pub use request::PollEventMonitor;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub use request::PreviewTrayFlyout;
 pub use request::{
     CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, LoadConfig, PairDevice,
-    PairFlowPeer, PreviewHudOverlay, ReadBacklight, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts,
-    ReadFnLock, ReadForceSensing, ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone,
-    ReadSmartShift, ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt,
-    RetryConnection, SetBacklight, SetDisableKeys, SetDpi, SetFnLock, SetForceSensing, SetLight,
-    SetLightManualPower, SetLighting, SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift,
-    StartFlowPairing, StartPairing, StopFlowPairing, UnpairDevice,
+    PairFlowPeer, PreviewCustomToast, PreviewHudOverlay, ReadBacklight, ReadDisableKeys, ReadDpi,
+    ReadEasySwitchHosts, ReadFnLock, ReadForceSensing, ReadOnboard, ReadPointerSpeed,
+    ReadReportRate, ReadSidetone, ReadSmartShift, ReloadConfig, RenameEasySwitchHost,
+    RequestAccessibilityPrompt, RetryConnection, SetBacklight, SetDisableKeys, SetDpi, SetFnLock,
+    SetForceSensing, SetLight, SetLightManualPower, SetLighting, SetPointerSpeed, SetReportRate,
+    SetSidetone, SetSmartShift, StartFlowPairing, StartPairing, StopFlowPairing, UnpairDevice,
 };
 
 /// Complete identity of one Disable Keys write/reload transaction.

@@ -65,6 +65,17 @@ impl Deeplinks {
                 windows::main_window::ensure(cx);
                 windows::settings::open(cx);
             }
+            Cmd::OpenPopupsSettings => {
+                windows::main_window::ensure(cx);
+                windows::settings::open_at(windows::settings::SettingsPage::Popups, cx);
+            }
+            Cmd::OpenTraySettings => {
+                windows::main_window::ensure(cx);
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                windows::settings::open_at(windows::settings::SettingsPage::TrayMenu, cx);
+                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                windows::settings::open(cx);
+            }
             Cmd::OpenAbout => {
                 windows::main_window::ensure(cx);
                 windows::settings::open_at(windows::settings::SettingsPage::About, cx);

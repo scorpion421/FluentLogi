@@ -1617,6 +1617,44 @@ impl Agent for MockAgent {
             language: None,
         }
     }
+
+    async fn observe_status_toast(
+        self,
+        _: Context,
+        since: Generation,
+    ) -> openlogi_ipc::StatusToastObservation {
+        openlogi_ipc::StatusToastObservation {
+            generation: since.max(1),
+            shown: None,
+            language: None,
+        }
+    }
+
+    async fn preview_custom_toast(
+        self,
+        _: Context,
+        _toast: openlogi_ipc::StatusToastPayload,
+        _language: Option<String>,
+        _duration_ms: u16,
+    ) {
+    }
+
+    async fn observe_tray_flyout(
+        self,
+        _: Context,
+        since: Generation,
+    ) -> openlogi_ipc::TrayFlyoutObservation {
+        openlogi_ipc::TrayFlyoutObservation {
+            generation: since.max(1),
+            invocation: None,
+        }
+    }
+
+    async fn tray_flyout_activate(self, _: Context, _session_id: u64, _action_id: u32) {}
+
+    async fn tray_flyout_dismiss(self, _: Context, _session_id: u64) {}
+
+    async fn preview_tray_flyout(self, _: Context) {}
 }
 
 #[cfg(test)]

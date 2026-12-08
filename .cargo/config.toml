@@ -27,8 +27,16 @@ runner = ".cargo/run-macos.sh"
 # Point it at .cargo/clippy.toml so the workspace config lives beside the other
 # cargo settings. `relative` resolves against the repo root, like `runner`
 # above. An exported CLIPPY_CONF_DIR still takes precedence.
+# Windows MSVC defaults to a 1 MiB main-thread stack (vs 8 MiB on macOS/Linux),
+# which is too small for unoptimized debug `rust_i18n` catalog init and deep
+# GPUI layout trees. Reserving 8 MiB of virtual stack matches Unix defaults at
+# zero physical RAM cost until touched.
+[target.'cfg(all(target_os = "windows", target_env = "msvc"))']
+rustflags = ["-C", "link-arg=/STACK:8388608"]
+
 [env]
 CLIPPY_CONF_DIR = { value = ".cargo", relative = true }
+RUST_MIN_STACK = "8388608"
 
 [alias]
 xtask = "run -p xtask --"

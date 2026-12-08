@@ -37,7 +37,7 @@ use openlogi_agent_core::watchers::foreground_app::ForegroundUpdate;
 use openlogi_agent_core::watchers::input_monitoring::InputMonitoring;
 use openlogi_agent_core::watchers::inventory::{InventoryEvent, InventoryRefresh};
 use openlogi_agent_core::watchers::light::LightEvent;
-use openlogi_core::config::{AppSettings, Config, ConfigEdit, SmoothWheelMode};
+use openlogi_core::config::{Config, ConfigEdit, SmoothWheelMode};
 use openlogi_hook::Hook;
 use tokio::sync::Mutex;
 use tracing::{debug, info, warn};
@@ -239,6 +239,8 @@ impl Wanted {
             observable: Arc::clone(&core.observable),
             runtime: tokio::runtime::Handle::current(),
             server: core.server.clone(),
+            trigger_tx: core.inputs.trigger_tx.clone(),
+            dispatcher: core.inputs.dispatcher.clone(),
         });
         #[cfg(target_os = "macos")]
         armed_session::record();
@@ -386,6 +388,27 @@ impl Armed {
                     ActionRequest::ToggleSmoothScroll => {
                         running.toggle_smooth_scroll().await;
                     }
+                    ActionRequest::DpiChanged { route, dpi } => {
+                        running
+                            .orchestrator
+                            .lock()
+                            .await
+                            .announce_dpi_changed(&route, dpi);
+                    }
+                    ActionRequest::PrecisionModeChanged { route, enabled } => {
+                        running
+                            .orchestrator
+                            .lock()
+                            .await
+                            .announce_precision_changed(&route, enabled);
+                    }
+                    ActionRequest::SmartShiftToggled { route } => {
+                        running
+                            .orchestrator
+                            .lock()
+                            .await
+                            .announce_wheel_mode(&route, None);
+                    }
                 },
                 Ok(()) = ring.changed() => {
                     running.apply_held_pointer().await;
@@ -413,8 +436,8 @@ impl Running {
             .lock()
             .await
             .online_hires_wheel_config_keys();
-        let edit_result = tokio::task::spawn_blocking(
-            move || -> Result<(SmoothWheelMode, AppSettings), String> {
+        let edit_result =
+            tokio::task::spawn_blocking(move || -> Result<SmoothWheelMode, String> {
                 let path = openlogi_core::paths::config_path().map_err(|e| e.to_string())?;
                 let mut edit = ConfigEdit::load(&path).map_err(|e| e.to_string())?;
                 let mode = edit.config_mut().toggle_smooth_scroll();
@@ -430,15 +453,13 @@ impl Running {
                         }
                     }
                 }
-                let settings = edit.config().app_settings.clone();
                 edit.commit().map_err(|e| e.to_string())?;
-                Ok((mode, settings))
-            },
-        )
-        .await;
+                Ok(mode)
+            })
+            .await;
 
         match edit_result {
-            Ok(Ok((mode, settings))) => {
+            Ok(Ok(mode)) => {
                 if let Err(error) = self.server.reload_from_disk().await {
                     warn!(
                         error = %error.message,
@@ -447,7 +468,10 @@ impl Running {
                 } else {
                     let enabled = mode == SmoothWheelMode::Selective;
                     info!(enabled, "toggled smooth scrolling via hotkey or action");
-                    self.observable.smooth_scroll().announce(enabled, &settings);
+                    self.orchestrator
+                        .lock()
+                        .await
+                        .announce_smooth_scroll(enabled);
                 }
             }
             Ok(Err(error)) => warn!(%error, "smooth-scrolling toggle failed to save"),
@@ -609,9 +633,15 @@ impl Running {
                 levels,
                 visible,
             } => {
-                let duration = self.orchestrator.lock().await.hud_indicator_duration();
-                self.backlight_overlay
-                    .show_for(current_level, levels, visible, duration);
+                let duration = self.orchestrator.lock().await.backlight_indicator_duration(
+                    current_level,
+                    levels,
+                    visible,
+                );
+                if let Some(duration) = duration {
+                    self.backlight_overlay
+                        .show_for(current_level, levels, visible, duration);
+                }
             }
             InventoryEvent::LockKeyChanged(change) => {
                 self.orchestrator.lock().await.announce_lock_key(change);

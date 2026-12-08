@@ -26,6 +26,8 @@ mod platform;
 mod ring;
 mod session;
 mod smooth_scroll;
+mod status_toast;
+mod tray_flyout;
 #[cfg(target_os = "macos")]
 mod warm_up;
 mod windowing;
@@ -64,6 +66,8 @@ fn main() -> Result<()> {
         mut notices,
         mut lock_keys,
         mut smooth_scrolls,
+        mut status_toasts,
+        mut tray_flyouts,
         commands,
     } = ipc::spawn();
 
@@ -136,6 +140,37 @@ fn main() -> Result<()> {
                     continue;
                 }
                 cx.update(|cx| smooth_scroll::present(cx, observed.shown));
+            }
+        })
+        .detach();
+        cx.spawn(async move |cx| {
+            while let Some(observed) = status_toasts.recv().await {
+                openlogi_core::locale::activate(observed.language.as_deref());
+                if observed.shown.is_some()
+                    && let Err(error) = cx.update(windowing::connect).await
+                {
+                    warn!(%error, "could not connect to the display for a status toast");
+                    continue;
+                }
+                cx.update(|cx| status_toast::present(cx, observed.shown));
+            }
+        })
+        .detach();
+        let tray_commands = commands.clone();
+        cx.spawn(async move |cx| {
+            while let Some(observed) = tray_flyouts.recv().await {
+                if let Some(invocation) = &observed {
+                    openlogi_core::locale::activate(invocation.language.as_deref());
+                    if let Err(error) = cx.update(windowing::connect).await {
+                        warn!(%error, "could not connect to the display for the tray flyout");
+                        let _ = tray_commands.send(OverlayCommand::TrayDismiss {
+                            session_id: invocation.session_id,
+                        });
+                        continue;
+                    }
+                }
+                let commands = tray_commands.clone();
+                cx.update(|cx| tray_flyout::present(cx, observed, commands));
             }
         })
         .detach();

@@ -21,7 +21,8 @@ use openlogi_core::binding::{
 use openlogi_core::bindings::{bindings_on_page, button_bindings_for, oshook_gestures_for};
 use openlogi_core::config::{
     AppSettings, Config, ConfigRevision, GKeyOwner, GamingKeyMode, LightSettings,
-    MouseProfileTarget, VerticalScrollSensitivity, canonical_device_key,
+    MouseProfileTarget, PopupSignalContext, PopupTriggerKind, VerticalScrollSensitivity,
+    canonical_device_key,
 };
 use openlogi_core::device::{
     BatteryInfo, Capabilities, ChangedOnLight, DeviceInventory, DeviceKind, LightCapabilities,
@@ -37,7 +38,7 @@ use openlogi_hid::{
 };
 #[cfg(test)]
 use openlogi_ipc::ChosenLight;
-use openlogi_ipc::{InventoryHealth, LockKeyChange, NoticeKind, SavedConfig};
+use openlogi_ipc::{InventoryHealth, LockKeyChange, NoticeKind, SavedConfig, StatusToastIcon};
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
@@ -1312,6 +1313,23 @@ impl Orchestrator {
         info!(key, page = %next, of = %last, "keypad page turned");
         self.keypad_pages.insert(key.to_owned(), next);
         self.publish_device_runtime();
+        let dev_name = self.display_name_for_key(key);
+        let signal = PopupSignalContext {
+            trigger: PopupTriggerKind::KeypadPageChanged,
+            active: Some(true),
+            state_label: format!("Page {next}/{last}"),
+            device: Some(dev_name.clone()),
+            app: None,
+            value: Some(format!("{next}/{last}")),
+            default_title: format!("{dev_name}: Page {next} of {last}"),
+            subtitle: None,
+        };
+        let _ = self.observable.status_toast().announce_signal(
+            &self.config.app_settings,
+            &signal,
+            StatusToastIcon::Device,
+            false,
+        );
     }
 
     /// Move the device that fired an Easy-Switch action to `slot`, as its own
@@ -1340,6 +1358,24 @@ impl Orchestrator {
             );
             return;
         };
+        let dev_name = self.display_name_for_key(key);
+        let slot_num = u16::from(slot) + 1;
+        let signal = PopupSignalContext {
+            trigger: PopupTriggerKind::HostOrFlowChanged,
+            active: Some(true),
+            state_label: format!("Host {slot_num}"),
+            device: Some(dev_name.clone()),
+            app: None,
+            value: Some(slot_num.to_string()),
+            default_title: format!("{dev_name}: Host {slot_num}"),
+            subtitle: None,
+        };
+        let _ = self.observable.status_toast().announce_signal(
+            &self.config.app_settings,
+            &signal,
+            StatusToastIcon::HostSwitch,
+            self.config.app_settings.popup_events.host_switch,
+        );
         if self.shared.linked_host_switch.request(&route, slot) {
             info!(key, slot, "Easy-Switch action → switching linked devices");
             return;
@@ -1831,6 +1867,9 @@ impl Orchestrator {
             self.reapply_volatile_settings(&devices[idx], &devices);
         }
         self.drive_disabled_keys_recovery(&devices, &targets, &disabled_keys_targets);
+        if !self.devices.is_empty() {
+            self.announce_device_connections(&devices);
+        }
         let changed = next_current != self.current
             || devices.len() != self.devices.len()
             || devices.iter().zip(&self.devices).any(|(a, b)| {
@@ -1899,6 +1938,32 @@ impl Orchestrator {
     /// Show a lock key a keyboard turned on or off, unless the user turned the
     /// indicator off or this platform gives the key no meaning.
     pub fn announce_lock_key(&self, change: LockKeyChange) {
+        let key_name = match change.key {
+            openlogi_core::device::LockKey::CapsLock => "Caps Lock",
+            openlogi_core::device::LockKey::NumLock => "Num Lock",
+            openlogi_core::device::LockKey::ScrollLock => "Scroll Lock",
+        };
+        let state_word = if change.engaged { "On" } else { "Off" };
+        let signal = PopupSignalContext {
+            trigger: PopupTriggerKind::LockKeyChanged,
+            active: Some(change.engaged),
+            state_label: state_word.into(),
+            device: None,
+            app: None,
+            value: Some(key_name.into()),
+            default_title: format!("{key_name}: {state_word}"),
+            subtitle: None,
+        };
+        if self.config.app_settings.hud_advanced_mode
+            && self.observable.status_toast().announce_signal(
+                &self.config.app_settings,
+                &signal,
+                StatusToastIcon::LockKey,
+                false,
+            )
+        {
+            return;
+        }
         if self
             .observable
             .lock_keys()
@@ -1906,6 +1971,223 @@ impl Orchestrator {
         {
             debug!(?change, "showing a lock key");
         }
+    }
+
+    /// Announce a smooth-scrolling toggle (On/Off), honoring both Advanced Mode
+    /// rules and the built-in `popup_events.smooth_scroll` toggle.
+    pub fn announce_smooth_scroll(&self, enabled: bool) {
+        let state_word = if enabled { "On" } else { "Off" };
+        let signal = PopupSignalContext {
+            trigger: PopupTriggerKind::SmoothScrollChanged,
+            active: Some(enabled),
+            state_label: state_word.into(),
+            device: None,
+            app: None,
+            value: Some(state_word.into()),
+            default_title: format!("Smooth scrolling: {state_word}"),
+            subtitle: None,
+        };
+        if self.config.app_settings.hud_advanced_mode
+            && self.observable.status_toast().announce_signal(
+                &self.config.app_settings,
+                &signal,
+                StatusToastIcon::SmoothScroll,
+                false,
+            )
+        {
+            return;
+        }
+        if self.config.app_settings.popup_events.smooth_scroll {
+            self.observable
+                .smooth_scroll()
+                .announce(enabled, &self.config.app_settings);
+        }
+    }
+
+    /// Decide whether a keyboard-backlight change should display the standard
+    /// backlight indicator, or handle it via a matching Advanced Mode rule.
+    #[must_use]
+    pub fn backlight_indicator_duration(
+        &self,
+        current_level: u8,
+        levels: u8,
+        visible: bool,
+    ) -> Option<std::time::Duration> {
+        let max_level = levels.saturating_sub(1);
+        let state_word = if visible && current_level > 0 {
+            "On"
+        } else {
+            "Off"
+        };
+        let signal = PopupSignalContext {
+            trigger: PopupTriggerKind::BacklightChanged,
+            active: Some(visible && current_level > 0),
+            state_label: state_word.into(),
+            device: None,
+            app: None,
+            value: Some(format!("{current_level}/{max_level}")),
+            default_title: format!("Backlight: {current_level}/{max_level}"),
+            subtitle: None,
+        };
+        if self.config.app_settings.hud_advanced_mode
+            && self.observable.status_toast().announce_signal(
+                &self.config.app_settings,
+                &signal,
+                StatusToastIcon::Backlight,
+                false,
+            )
+        {
+            return None;
+        }
+        self.config
+            .app_settings
+            .popup_events
+            .backlight
+            .then(|| self.hud_indicator_duration())
+    }
+
+    /// Announce a DPI preset change on `route`.
+    pub fn announce_dpi_changed(&self, route: &DeviceRoute, dpi: u16) {
+        let device = self.display_name_for_route(route);
+        let signal = PopupSignalContext {
+            trigger: PopupTriggerKind::DpiChanged,
+            active: Some(true),
+            state_label: format!("{dpi} DPI"),
+            device: Some(device.clone()),
+            app: None,
+            value: Some(format!("{dpi} DPI")),
+            default_title: format!("{device}: {dpi} DPI"),
+            subtitle: None,
+        };
+        let _ = self.observable.status_toast().announce_signal(
+            &self.config.app_settings,
+            &signal,
+            StatusToastIcon::Dpi,
+            self.config.app_settings.popup_events.dpi,
+        );
+    }
+
+    /// Announce a precision-mode toggle on `route`.
+    pub fn announce_precision_changed(&self, route: &DeviceRoute, enabled: bool) {
+        let device = self.display_name_for_route(route);
+        let state_word = if enabled { "On" } else { "Off" };
+        let signal = PopupSignalContext {
+            trigger: PopupTriggerKind::DpiChanged,
+            active: Some(enabled),
+            state_label: state_word.into(),
+            device: Some(device.clone()),
+            app: None,
+            value: Some(format!("Precision {state_word}")),
+            default_title: format!("Precision mode: {state_word}"),
+            subtitle: Some(device),
+        };
+        let _ = self.observable.status_toast().announce_signal(
+            &self.config.app_settings,
+            &signal,
+            StatusToastIcon::Dpi,
+            self.config.app_settings.popup_events.dpi,
+        );
+    }
+
+    /// Announce a SmartShift wheel mode toggle (`ratchet = Some(true)` -> Ratchet,
+    /// `Some(false)` -> Free spin, `None` -> toggled).
+    pub fn announce_wheel_mode(&self, route: &DeviceRoute, ratchet: Option<bool>) {
+        let device = self.display_name_for_route(route);
+        let (active, state_label, default_title) = match ratchet {
+            Some(true) => (
+                Some(true),
+                "Ratchet".to_string(),
+                "Wheel mode: Ratchet".to_string(),
+            ),
+            Some(false) => (
+                Some(false),
+                "Free spin".to_string(),
+                "Wheel mode: Free spin".to_string(),
+            ),
+            None => (
+                Some(true),
+                "Toggled".to_string(),
+                format!("{device}: Wheel mode switched"),
+            ),
+        };
+        let signal = PopupSignalContext {
+            trigger: PopupTriggerKind::WheelModeChanged,
+            active,
+            state_label: state_label.clone(),
+            device: Some(device.clone()),
+            app: None,
+            value: Some(state_label),
+            default_title,
+            subtitle: Some(device),
+        };
+        let _ = self.observable.status_toast().announce_signal(
+            &self.config.app_settings,
+            &signal,
+            StatusToastIcon::WheelMode,
+            self.config.app_settings.popup_events.smartshift,
+        );
+    }
+
+    fn announce_device_connections(&self, next: &[AgentDevice]) {
+        for dev in next {
+            let was_online = self
+                .devices
+                .iter()
+                .find(|prev| prev.config_key == dev.config_key)
+                .map(|prev| prev.online);
+            if was_online == Some(dev.online) {
+                continue;
+            }
+            let name = self.display_name_for_key(&dev.config_key);
+            let state_word = if dev.online {
+                "Connected"
+            } else {
+                "Disconnected"
+            };
+            let signal = PopupSignalContext {
+                trigger: PopupTriggerKind::DeviceConnectionChanged,
+                active: Some(dev.online),
+                state_label: state_word.into(),
+                device: Some(name.clone()),
+                app: None,
+                value: Some(state_word.into()),
+                default_title: format!("{name}: {state_word}"),
+                subtitle: None,
+            };
+            let _ = self.observable.status_toast().announce_signal(
+                &self.config.app_settings,
+                &signal,
+                StatusToastIcon::Device,
+                self.config.app_settings.popup_events.device_connection,
+            );
+        }
+    }
+
+    fn display_name_for_key(&self, key: &str) -> String {
+        if let Some(custom) = self.config.device_custom_name(key) {
+            return custom.to_string();
+        }
+        self.devices
+            .iter()
+            .find(|dev| dev.config_key == key)
+            .map_or_else(
+                || key.to_string(),
+                |dev| {
+                    dev.codename
+                        .as_deref()
+                        .map_or_else(|| dev.model_key.clone(), prettify_codename)
+                },
+            )
+    }
+
+    fn display_name_for_route(&self, route: &DeviceRoute) -> String {
+        self.devices
+            .iter()
+            .find(|dev| dev.route.as_ref() == Some(route))
+            .map_or_else(
+                || "Device".to_string(),
+                |dev| self.display_name_for_key(&dev.config_key),
+            )
     }
 
     /// Configured display lifetime for transient floating status indicators.
@@ -2431,7 +2713,38 @@ impl Orchestrator {
                     .any(|key| self.config.has_app_override(key, app))
             })
         };
-        overridden(previous.as_deref()) || overridden(self.current_app.as_deref())
+        let next_has_override = overridden(self.current_app.as_deref());
+        if let Some(app_id) = self.current_app.as_deref()
+            && !openlogi_core::brand::is_openlogi_foreground_id(app_id)
+        {
+            let label = self
+                .observable
+                .snapshot()
+                .foreground
+                .current
+                .map_or_else(|| app_id.to_string(), |fg| fg.display_name);
+            let signal = PopupSignalContext {
+                trigger: PopupTriggerKind::ActiveAppChanged,
+                active: Some(next_has_override),
+                state_label: if next_has_override {
+                    "Custom".into()
+                } else {
+                    "Default".into()
+                },
+                device: None,
+                app: Some(app_id.to_string()),
+                value: Some(label.clone()),
+                default_title: format!("Profile: {label}"),
+                subtitle: None,
+            };
+            let _ = self.observable.status_toast().announce_signal(
+                &self.config.app_settings,
+                &signal,
+                StatusToastIcon::Profile,
+                self.config.app_settings.popup_events.profile_switch && next_has_override,
+            );
+        }
+        overridden(previous.as_deref()) || next_has_override
     }
 
     /// Publish a pointer-window change separately from keyboard focus. The

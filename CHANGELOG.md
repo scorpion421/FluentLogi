@@ -7,18 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.5.0] - 2026-12-08
 
-Restored the classic Logitech "Toggle Smooth Scrolling" keybind with both a system-wide Windows keyboard shortcut and a bindable mouse, keyboard, and Actions Ring action, backed by an instant Fluent 2 floating status popup.
+Restored the classic Logitech "Toggle Smooth Scrolling" keybind, expanded floating status popups into a dedicated Settings page with per-event switches and an Advanced Mode custom rule builder, replaced the legacy Win32 tray context menu with a native Windows 11 Fluent 2 flyout, and added a full Tray menu customizer.
 
 ### Added
 
 - **Global "Toggle Smooth Scrolling" keyboard shortcut (`Settings -> General -> Smooth scrolling`)**: Record any system-wide Windows keyboard shortcut (such as `Ctrl+Alt+S` or `Ctrl+Shift+F9`) directly in Settings to switch smooth scrolling on or off from any application without losing your saved allow/exclude application lists. Ideal for browser-based web apps, remote-desktop tabs, and web games running inside an otherwise whitelisted browser.
 - **Bindable "Toggle Smooth Scrolling" action across all inputs**: Added **Toggle Smooth Scrolling** under the **Scroll** category for mouse buttons, gestures, long-press bindings, keyboard function keys, and Actions Ring slots.
-- **Transient floating status popup on smooth-scrolling toggle**: Toggling smooth scrolling via the global shortcut or a bound device action briefly displays a Fluent 2 status popup (**Smooth scrolling: On** / **Smooth scrolling: Off**) honoring your configured screen position, monitor target, opacity, margin, and duration.
+- **Dedicated Status popups Settings page (`Settings -> Status popups`)**: Moved floating status popups into their own top-level Settings page with nine clear event switches (Smooth scrolling, Lock keys, Keyboard backlight, DPI and precision mode, Wheel mode changes, Low battery alerts, Device connections, App profile switches, and Easy-Switch/Flow) alongside screen placement, opacity, margin, and duration controls.
+- **Advanced Mode custom popup trigger rules**: Enable **Advanced mode** inside **Settings -> Status popups** to trigger tailored popups on specific state changes, apps, or devices using `{state}`, `{device}`, `{value}`, and `{app}` placeholders, semantic accent tones, and a one-click live **Test** button.
+- **Native Windows 11 Fluent 2 system tray flyout**: Replaced the legacy Win32 `HMENU` popup with a theme-aware Light/Dark Fluent 2 tray flyout featuring `8 px` rounded geometry, `14 px` / `12 px` `Segoe UI Variable` typography, live status badges, in-card drill-down device submenus (battery, transport, DPI presets, SmartShift wheel mode, and device settings), keyboard navigation, and live tray-icon visibility toggling without restarting the agent.
+- **Full Tray menu customizer (`Settings -> Tray menu`)**: Configure the tray icon's left-click action (`Open FluentLogi`, `Open tray menu`, `Toggle smooth scrolling`, or `Open settings`) and personalize the menu structure by adding built-in entries, separators, custom section labels, or custom commands/URLs, reordering or toggling individual items, and checking changes in an inline live preview or live tray popup.
 - **CLI toggle and shortcut commands**: Added `fluentlogi api scroll-policy toggle` and `fluentlogi api scroll-policy set-hotkey <CHORD> | --clear` for scripted automation.
+
+### Removed
+
+- **Obsolete per-app tray smooth-scroll item**: Removed the legacy `"Allow / Exclude <app> for smooth scroll"` Windows tray menu entry and its locale keys in favor of the global **Smooth scrolling** toggle and selective policy settings.
 
 ### Fixed
 
 - **Hi-Res mice staying smoothed when app-wide smooth scrolling is toggled off with empty lists**: Fixed an edge case where switching global smooth scrolling to `Off` after clearing custom application lists could still leave high-resolution Logitech mice in selective mode instead of immediately switching to discrete `120`-delta wheel notches.
+- **Windows debug and layout stack headroom**: Configured an 8 MiB virtual stack reserve on Windows MSVC targets (matching macOS and Linux defaults at zero physical RAM cost until touched) so large translation catalogs and deep GPUI settings trees never overflow the default 1 MiB Windows stack.
 
 ## [0.4.1] - 2026-12-08
 

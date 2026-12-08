@@ -100,6 +100,25 @@ pub enum ActionRequest {
     },
     /// Toggle global smooth scrolling between `Selective` and `Off`.
     ToggleSmoothScroll,
+    /// A DPI preset action wrote `dpi` to `route`.
+    DpiChanged {
+        /// The target mouse route.
+        route: DeviceRoute,
+        /// The newly selected DPI value.
+        dpi: u16,
+    },
+    /// Precision mode toggled on `route`.
+    PrecisionModeChanged {
+        /// The target mouse route.
+        route: DeviceRoute,
+        /// Whether precision mode is now engaged.
+        enabled: bool,
+    },
+    /// SmartShift wheel mode toggle was issued for `route`.
+    SmartShiftToggled {
+        /// The target mouse route.
+        route: DeviceRoute,
+    },
 }
 
 /// Application identity captured with a physical press and retained through
@@ -290,8 +309,14 @@ impl ActionExecutor {
         let Some((on, write)) = self.pointer_speeds.toggle_precision(device_key, press) else {
             return false;
         };
+        let route = write.route.clone();
         info!(on, target = ?write.target, "precision mode toggled → writing pointer speed");
-        self.write_speed(write);
+        self.write_speed_with_notify(
+            write,
+            None,
+            Some(ActionRequest::PrecisionModeChanged { route, enabled: on }),
+            || {},
+        );
         true
     }
 
@@ -310,9 +335,13 @@ impl ActionExecutor {
     /// cache forgets that DPI, so a DPI shift reads the mouse instead.
     fn write_preset(&self, route: &DeviceRoute, dpi: Dpi) {
         let rejected = self.preset_rejected(route.clone());
-        self.write_speed_then(
+        self.write_speed_with_notify(
             self.pointer_speeds.preset_write(route, dpi),
             None,
+            Some(ActionRequest::DpiChanged {
+                route: route.clone(),
+                dpi: dpi.into_inner(),
+            }),
             move || {
                 rejected(dpi);
             },
@@ -339,7 +368,18 @@ impl ActionExecutor {
         before: Option<DpiBeforeShift>,
         on_failed: impl FnOnce() + Send + 'static,
     ) {
+        self.write_speed_with_notify(write, before, None, on_failed);
+    }
+
+    fn write_speed_with_notify(
+        &self,
+        write: SpeedWrite,
+        before: Option<DpiBeforeShift>,
+        after_applied: Option<ActionRequest>,
+        on_failed: impl FnOnce() + Send + 'static,
+    ) {
         let speeds = Arc::clone(&self.pointer_speeds);
+        let requests = self.requests.clone();
         let SpeedWrite {
             route,
             target,
@@ -360,6 +400,9 @@ impl ActionExecutor {
                     speeds.restored(&restore);
                 }
                 applied();
+                if let Some(request) = after_applied {
+                    let _ = requests.send(request);
+                }
             },
             move || {
                 on_failed();
@@ -531,6 +574,9 @@ impl ActionExecutor {
                 if let Some(target) = target {
                     info!("SmartShift toggle → flipping wheel mode");
                     toggle_smartshift_in_background(self.access.op(&target));
+                    let _ = self
+                        .requests
+                        .send(ActionRequest::SmartShiftToggled { route: target });
                 } else {
                     debug!("no target device — SmartShift toggle skipped");
                 }

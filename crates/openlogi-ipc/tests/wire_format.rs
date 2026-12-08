@@ -63,7 +63,9 @@ use openlogi_ipc::{
     LockKeyObservation, MonitorEvent, Notice, NoticeKind, NoticeObservation, Observation,
     ObservedLight, PROTOCOL_VERSION, PairingCommandError, PairingFailure, PairingPhase,
     PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict, SecureInput,
-    SmoothScrollObservation, VirtualKeyboardStatus,
+    SmoothScrollObservation, StatusToastAccent, StatusToastIcon, StatusToastObservation,
+    StatusToastPayload, TrayFlyoutIcon, TrayFlyoutInvocation, TrayFlyoutNode,
+    TrayFlyoutObservation, VirtualKeyboardStatus,
 };
 use succession::{Compat, Run};
 
@@ -528,6 +530,57 @@ fn easy_switch_channel_actions() {
         "03010101026465",
     );
     assert_wire(&AgentRequest::ObserveSmoothScroll { since: 3 }, "3b03");
+    assert_wire(&AgentRequest::ObserveStatusToast { since: 4 }, "3c04");
+    assert_wire(&AgentRequest::ObserveTrayFlyout { since: 2 }, "3e02");
+    assert_wire(
+        &AgentRequest::TrayFlyoutActivate {
+            session_id: 7,
+            action_id: 3,
+        },
+        "3f0703",
+    );
+    assert_wire(&AgentRequest::TrayFlyoutDismiss { session_id: 7 }, "4007");
+    assert_wire(&AgentRequest::PreviewTrayFlyout {}, "41");
+    assert_wire(
+        &StatusToastObservation {
+            generation: 2,
+            shown: Some(StatusToastPayload {
+                icon: StatusToastIcon::Dpi,
+                active: true,
+                title: "1600".into(),
+                subtitle: None,
+                accent: StatusToastAccent::Accent,
+            }),
+            language: Some("de".into()),
+        },
+        "020101010431363030000101026465",
+    );
+    assert_wire(
+        &TrayFlyoutObservation {
+            generation: 1,
+            invocation: Some(TrayFlyoutInvocation {
+                session_id: 5,
+                anchor_x: 100,
+                anchor_y: 200,
+                dark_mode: true,
+                nodes: vec![
+                    TrayFlyoutNode::Separator,
+                    TrayFlyoutNode::Item {
+                        title: "Go".into(),
+                        subtitle: None,
+                        badge: None,
+                        icon: Some(TrayFlyoutIcon::AppWindow),
+                        checked: false,
+                        enabled: true,
+                        destructive: false,
+                        action_id: Some(1),
+                    },
+                ],
+                language: None,
+            }),
+        },
+        "010105c8fb90010102000202476f0000010a000100010100",
+    );
 }
 
 /// The Easy-Switch channel icons are unit variants appended after `Ban`, so

@@ -3,7 +3,8 @@
 //! monitor selection nor HWND positioning can use logical containment.
 
 use gpui::{
-    Bounds, DevicePixels, DisplayId, Pixels, Point, Size, WindowBounds, WindowOptions, point, size,
+    Bounds, DevicePixels, DisplayId, Pixels, Point, Size, WindowBackgroundAppearance, WindowBounds,
+    WindowKind, WindowOptions, point, size,
 };
 use openlogi_core::config::HudPosition;
 
@@ -165,6 +166,120 @@ pub(crate) fn anchored_work_bounds(
         (work.bottom() - window_size.height).max(work.top()),
     );
     Bounds::new(point(x, y).clamp(&work.origin, &max), window_size)
+}
+
+/// Logical clearance kept between a tray flyout window and the monitor's
+/// work-area edge.
+pub(crate) const TRAY_EDGE_CLEARANCE_LOGICAL: f32 = 8.0;
+
+/// One native monitor snapshot for the Windows 11 Fluent 2 tray flyout,
+/// kept through bootstrap-window creation and submenu height updates.
+#[derive(Clone, Copy)]
+pub(crate) struct TrayPlacement {
+    display_id: DisplayId,
+    anchor: Point<DevicePixels>,
+    display: Bounds<DevicePixels>,
+    work: Bounds<DevicePixels>,
+    dpi: u32,
+    size: Size<Pixels>,
+}
+
+impl TrayPlacement {
+    /// Bootstrap window options for the tray flyout: transparent `PopUp` that
+    /// accepts focus for keyboard navigation and deactivation dismissal.
+    pub(crate) fn window_options(&self) -> WindowOptions {
+        WindowOptions {
+            display_id: Some(self.display_id),
+            window_bounds: Some(WindowBounds::Windowed(bootstrap_bounds(
+                self.display,
+                self.dpi,
+            ))),
+            titlebar: None,
+            focus: true,
+            show: true,
+            kind: WindowKind::PopUp,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: WindowBackgroundAppearance::Transparent,
+            app_id: Some(crate::tray_flyout::TRAY_APP_ID.to_owned()),
+            ..WindowOptions::default()
+        }
+    }
+
+    /// Physical screen bounds positioned above or below [`Self::anchor`],
+    /// clamped strictly inside `work` with [`TRAY_EDGE_CLEARANCE_LOGICAL`]
+    /// logical pixels of edge clearance.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "flyout dimensions scaled by a native display DPI fit in screen-sized i32 pixels"
+    )]
+    pub(crate) fn bounds(&self, dpi: u32) -> Bounds<DevicePixels> {
+        let scaled = |logical: f32| {
+            DevicePixels((f64::from(logical) * f64::from(dpi) / 96.0).round() as i32)
+        };
+        let width = scaled(self.size.width.as_f32());
+        let height = scaled(self.size.height.as_f32());
+        let clearance = scaled(TRAY_EDGE_CLEARANCE_LOGICAL);
+        flyout_work_bounds(self.work, self.anchor, size(width, height), clearance)
+    }
+}
+
+/// Position a flyout of `window_size` near `anchor`, choosing above or below
+/// the anchor and clamping strictly inside `work` with `clearance` physical
+/// pixels of edge clearance whenever `work` is large enough.
+pub(crate) fn flyout_work_bounds(
+    work: Bounds<DevicePixels>,
+    anchor: Point<DevicePixels>,
+    window_size: Size<DevicePixels>,
+    clearance: DevicePixels,
+) -> Bounds<DevicePixels> {
+    let desired_x = anchor.x - DevicePixels(window_size.width.0 / 2);
+    let desired_y = if anchor.y >= work.bottom() {
+        work.bottom() - window_size.height - clearance
+    } else if anchor.y <= work.top() {
+        work.top() + clearance
+    } else {
+        let room_above = anchor.y.0 - clearance.0 - work.top().0;
+        let room_below = work.bottom().0 - (anchor.y.0 + clearance.0);
+        if room_above >= window_size.height.0 || room_above >= room_below {
+            anchor.y - window_size.height - clearance
+        } else {
+            anchor.y + clearance
+        }
+    };
+    let x = clamp_axis(
+        desired_x,
+        work.left(),
+        work.right(),
+        window_size.width,
+        clearance,
+    );
+    let y = clamp_axis(
+        desired_y,
+        work.top(),
+        work.bottom(),
+        window_size.height,
+        clearance,
+    );
+    Bounds::new(point(x, y), window_size)
+}
+
+fn clamp_axis(
+    desired: DevicePixels,
+    start: DevicePixels,
+    end: DevicePixels,
+    length: DevicePixels,
+    clearance: DevicePixels,
+) -> DevicePixels {
+    let padded_min = start + clearance;
+    let padded_max = end - length - clearance;
+    if padded_min <= padded_max {
+        DevicePixels(desired.0.clamp(padded_min.0, padded_max.0))
+    } else {
+        let fallback_max = (end - length).max(start);
+        DevicePixels(desired.0.clamp(start.0, fallback_max.0))
+    }
 }
 
 /// The 1px bootstrap at the monitor's centre, in its logical pixels.
@@ -415,5 +530,31 @@ mod tests {
             );
             assert_eq!(bounds.size, win);
         }
+    }
+
+    #[test]
+    fn tray_flyout_sits_above_bottom_taskbar_and_clamps_to_work_area() {
+        let work = rect_bounds((0, 0, 1920, 1032));
+        let win = size(DevicePixels(288), DevicePixels(320));
+        let clearance = DevicePixels(8);
+
+        // Cursor in the bottom-right notification area below `work.bottom()`.
+        let tray = flyout_work_bounds(
+            work,
+            point(DevicePixels(1820), DevicePixels(1056)),
+            win,
+            clearance,
+        );
+        assert_eq!(tray.origin, point(DevicePixels(1624), DevicePixels(704)));
+        assert_eq!(tray.size, win);
+
+        // Cursor near the top edge flips the flyout below the cursor.
+        let top = flyout_work_bounds(
+            work,
+            point(DevicePixels(960), DevicePixels(80)),
+            win,
+            clearance,
+        );
+        assert_eq!(top.origin, point(DevicePixels(816), DevicePixels(88)));
     }
 }

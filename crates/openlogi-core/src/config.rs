@@ -25,8 +25,10 @@ mod key_trigger;
 mod migrate;
 mod per_app;
 mod per_device;
+mod popup_rules;
 mod revision;
 mod settings;
+mod tray_menu;
 mod wheel_hold;
 
 // Stacked, not `all(test, …)`: clippy reads the combined form as a test
@@ -51,6 +53,10 @@ pub use flow::{
 pub use function_key::FunctionKey;
 pub use identity::canonical_device_key;
 pub use key_trigger::{KeyModifiers, KeyTrigger, KeyboardConfig, ParseTriggerError};
+pub use popup_rules::{
+    CustomPopupRule, FormattedCustomPopup, PopupAccent, PopupEventSettings, PopupSignalContext,
+    PopupStateFilter, PopupTriggerKind,
+};
 pub use revision::ConfigRevision;
 pub use settings::LightSettings;
 pub use settings::{
@@ -61,6 +67,7 @@ pub use settings::{
     SmoothWheelMode, SmoothWheelPolicy, ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity,
     WheelMode,
 };
+pub use tray_menu::{TrayLeftClickAction, TrayMenuConfig, TrayMenuEntry, TrayMenuItemKind};
 
 use crate::app::AppAliases;
 use crate::binding::Action;

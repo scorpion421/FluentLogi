@@ -16,6 +16,9 @@ use crate::device::ChangedOnLight;
 use crate::hid::{LightCommand, SmartShiftAutoDisengage, SmartShiftThreshold, TunableTorque};
 use crate::update_feed::UpdateChannel;
 
+use super::popup_rules::{CustomPopupRule, PopupEventSettings};
+use super::tray_menu::TrayMenuConfig;
+
 /// Light/dark appearance preference. `System` follows the OS appearance (the
 /// historical behaviour); `Light` / `Dark` force a mode regardless of the OS.
 /// Platform-free so the core crate stays GUI-agnostic - the GUI maps this onto
@@ -588,6 +591,20 @@ pub struct AppSettings {
     /// between `Selective` and `Off` from any application.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smooth_scroll_hotkey: Option<crate::binding::KeyCombo>,
+    /// Built-in status popup event toggles (smooth scrolling, backlight, DPI,
+    /// SmartShift, device connections, profile switches, and host switches).
+    #[serde(default, skip_serializing_if = "PopupEventSettings::is_default")]
+    pub popup_events: PopupEventSettings,
+    /// Whether Advanced Mode custom status popup trigger rules are evaluated.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hud_advanced_mode: bool,
+    /// User-defined status popup rules evaluated when [`Self::hud_advanced_mode`]
+    /// is enabled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hud_custom_rules: Vec<CustomPopupRule>,
+    /// Personalized system tray menu layout and left-click action.
+    #[serde(default, skip_serializing_if = "TrayMenuConfig::is_default")]
+    pub tray_menu: TrayMenuConfig,
 }
 
 const SENSITIVITY_MIN: u8 = 1;
@@ -845,6 +862,10 @@ impl Default for AppSettings {
             always_run_as_admin: false,
             hud_overlay: HudOverlaySettings::default(),
             smooth_scroll_hotkey: None,
+            popup_events: PopupEventSettings::default(),
+            hud_advanced_mode: false,
+            hud_custom_rules: Vec::new(),
+            tray_menu: TrayMenuConfig::default(),
         }
     }
 }

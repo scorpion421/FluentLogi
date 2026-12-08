@@ -33,6 +33,8 @@ pub(crate) const TEXT_PRIMARY_DARK: Hsla = neutral(1.0, 1.0);
 pub(crate) const TEXT_SECONDARY_DARK: Hsla = neutral(207.0 / 255.0, 1.0);
 /// Primary text (`#1A1A1A`) on light Fluent surfaces.
 pub(crate) const TEXT_PRIMARY_LIGHT: Hsla = neutral(26.0 / 255.0, 1.0);
+/// Secondary text (`#606060`) on light Fluent surfaces.
+pub(crate) const TEXT_SECONDARY_LIGHT: Hsla = neutral(96.0 / 255.0, 1.0);
 
 fn opacity_factor(opacity_percent: u8) -> f32 {
     f32::from(opacity_percent.clamp(
@@ -77,6 +79,69 @@ pub(crate) fn text_secondary_dark(opacity_percent: u8) -> Hsla {
 #[must_use]
 pub(crate) fn progress_track_dark(opacity_percent: u8) -> Hsla {
     neutral(1.0, 0.16 * opacity_factor(opacity_percent))
+}
+
+/// Fluent 2 elevated overlay surface (`#2C2C2C` dark / `#FFFFFF` light) scaled
+/// to `opacity_percent`.
+#[must_use]
+pub(crate) fn surface_for(dark: bool, opacity_percent: u8) -> Hsla {
+    if dark {
+        surface_dark(opacity_percent)
+    } else {
+        neutral(1.0, opacity_factor(opacity_percent))
+    }
+}
+
+/// Crisp `1px` hairline border for dark or light overlay surfaces, scaled with
+/// `opacity_percent`.
+#[must_use]
+pub(crate) fn border_for(dark: bool, opacity_percent: u8) -> Hsla {
+    if dark {
+        border_dark(opacity_percent)
+    } else {
+        let a = opacity_factor(opacity_percent);
+        neutral(0.0, 0.08 * (0.4 + 0.6 * a))
+    }
+}
+
+/// Primary text (`#FFFFFF` dark / `#1A1A1A` light) softened at lower opacities.
+#[must_use]
+pub(crate) fn text_primary_for(dark: bool, opacity_percent: u8) -> Hsla {
+    if dark {
+        text_primary_dark(opacity_percent)
+    } else {
+        neutral(TEXT_PRIMARY_LIGHT.l, content_alpha(opacity_percent))
+    }
+}
+
+/// Secondary text (`#CFCFCF` dark / `#606060` light) softened at lower opacities.
+#[must_use]
+pub(crate) fn text_secondary_for(dark: bool, opacity_percent: u8) -> Hsla {
+    if dark {
+        text_secondary_dark(opacity_percent)
+    } else {
+        neutral(TEXT_SECONDARY_LIGHT.l, content_alpha(opacity_percent))
+    }
+}
+
+/// Fluent 2 subtle hover fill for interactive menu rows.
+#[must_use]
+pub(crate) const fn row_hover_for(dark: bool) -> Hsla {
+    if dark {
+        neutral(1.0, 0.06)
+    } else {
+        neutral(0.0, 0.04)
+    }
+}
+
+/// Fluent 2 `1px` hairline divider stroke for dark or light surfaces.
+#[must_use]
+pub(crate) const fn separator_for(dark: bool) -> Hsla {
+    if dark {
+        neutral(1.0, 0.08)
+    } else {
+        neutral(0.0, 0.08)
+    }
 }
 
 /// Windows 11 system UI font family for overlay surfaces.
@@ -160,11 +225,24 @@ mod tests {
     }
 
     #[test]
+    fn light_and_dark_surface_helpers_stay_achromatic_and_legible() {
+        assert!((surface_for(true, 95).l - SURFACE_DARK.l).abs() < 1e-6);
+        assert!((surface_for(false, 95).l - SURFACE_LIGHT.l).abs() < 1e-6);
+        assert!((text_primary_for(false, 100).l - TEXT_PRIMARY_LIGHT.l).abs() < 1e-6);
+        assert!((text_secondary_for(false, 100).l - TEXT_SECONDARY_LIGHT.l).abs() < 1e-6);
+        assert!(row_hover_for(true).a > 0.0 && row_hover_for(false).a > 0.0);
+        assert!(separator_for(true).a > 0.0 && separator_for(false).a > 0.0);
+    }
+
+    #[test]
     fn overlay_views_never_use_font_weight_bold() {
         for (name, source) in [
             ("fluent.rs", include_str!("fluent.rs")),
             ("notice.rs", include_str!("notice.rs")),
             ("lock_key.rs", include_str!("lock_key.rs")),
+            ("smooth_scroll.rs", include_str!("smooth_scroll.rs")),
+            ("status_toast.rs", include_str!("status_toast.rs")),
+            ("tray_flyout.rs", include_str!("tray_flyout.rs")),
             ("backlight.rs", include_str!("backlight.rs")),
             ("ring.rs", include_str!("ring.rs")),
         ] {

@@ -67,6 +67,8 @@ mod language;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod permissions;
 mod receivers;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod tray_menu;
 mod updates;
 
 pub(super) use kit::{SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, Settings};
@@ -77,6 +79,9 @@ pub(super) use kit::{SelectIndex, SettingField, SettingGroup, SettingItem, Setti
 pub enum SettingsPage {
     #[default]
     General,
+    Popups,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    TrayMenu,
     Updates,
     /// Where Linux shows input-device access, which the agent needs to run.
     #[cfg(target_os = "linux")]
@@ -88,27 +93,19 @@ pub enum SettingsPage {
 impl SettingsPage {
     /// Sidebar index - must track the `.page(...)` order in `render`.
     fn index(self) -> usize {
+        let tray_offset = usize::from(cfg!(any(target_os = "macos", target_os = "windows")));
+        let permissions_offset = usize::from(cfg!(any(target_os = "macos", target_os = "linux")));
         match self {
             Self::General => 0,
-            Self::Updates => 1,
+            Self::Popups => 1,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            Self::TrayMenu => 2,
+            Self::Updates => 2 + tray_offset,
             #[cfg(target_os = "linux")]
-            Self::Permissions => 2,
-            // One lower on Windows: the Permissions page isn't registered
-            // there (see the `mod permissions` cfg).
-            Self::Receivers => {
-                if cfg!(any(target_os = "macos", target_os = "linux")) {
-                    5
-                } else {
-                    4
-                }
-            }
-            Self::About => {
-                if cfg!(any(target_os = "macos", target_os = "linux")) {
-                    6
-                } else {
-                    5
-                }
-            }
+            Self::Permissions => 3 + tray_offset,
+            // Appearance and Assets sit between Updates/Permissions and Receivers.
+            Self::Receivers => 5 + tray_offset + permissions_offset,
+            Self::About => 6 + tray_offset + permissions_offset,
         }
     }
 }
@@ -197,6 +194,11 @@ pub struct SettingsView {
     momentum_panel: Entity<MomentumPanel>,
     /// The General page's selective per-application smooth-scrolling editor.
     smooth_policy_panel: Entity<SmoothPolicyEditor>,
+    /// The Popups page's Advanced Mode custom popup rules editor.
+    custom_popup_editor: Entity<hud_popups::CustomPopupRulesEditor>,
+    /// The Tray menu page's interactive structure editor and live preview.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    tray_menu_editor: Entity<tray_menu::TrayMenuEditor>,
     /// Shared app-wide updater, surfaced on the Updates page. A launch-time
     /// check result is already visible when the window opens.
     updater: Entity<Updater>,
@@ -287,30 +289,9 @@ impl SettingsView {
         let state_obs = Self::observe_state(window, cx);
         let activation_obs = Self::observe_registration_status(window, cx);
 
-        let theme_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder(tr!("appearance.filter_themes")));
-        cx.subscribe(&theme_search, |_, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-        })
-        .detach();
-        let current = AppState::try_read(cx).and_then(|s| s.app_settings().language.clone());
-        let options = language::language_options();
-        let selected = language::selected_language_index(current.as_deref(), &options);
-        let language_select = cx.new(|cx| SelectState::new(options, Some(selected), window, cx));
-        cx.subscribe_in(&language_select, window, Self::on_language_select)
-            .detach();
-
-        let current_source = AppState::try_read(cx).map_or(AssetSourcePreference::Automatic, |s| {
-            s.app_settings().asset_source
-        });
-        let source_options = assets::asset_source_options();
-        let selected_source = assets::selected_source_index(current_source, &source_options);
-        let asset_source_select =
-            cx.new(|cx| SelectState::new(source_options, Some(selected_source), window, cx));
-        cx.subscribe_in(&asset_source_select, window, Self::on_asset_source_select)
-            .detach();
+        let theme_search = Self::build_theme_search(window, cx);
+        let language_select = Self::build_language_select(window, cx);
+        let asset_source_select = Self::build_asset_source_select(window, cx);
 
         let thumbwheel_sensitivity = Self::thumbwheel_sensitivity_slider(cx);
         let vertical_scroll_sensitivity = Self::vertical_scroll_sensitivity_slider(cx);
@@ -320,35 +301,12 @@ impl SettingsView {
         let momentum_panel = cx.new(|cx| MomentumPanel::new(MomentumScope::General, cx));
         let smooth_policy_panel =
             cx.new(|cx| SmoothPolicyEditor::new(SmoothPolicyScope::General, icons, window, cx));
+        let custom_popup_editor = cx.new(|cx| hud_popups::CustomPopupRulesEditor::new(window, cx));
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let tray_menu_editor = cx.new(|cx| tray_menu::TrayMenuEditor::new(window, cx));
 
-        // Poll the agent's live event monitor while this window is open. The task
-        // is held in the view, so closing Settings drops it, polling stops, and
-        // the agent disables monitoring on its own.
         #[cfg(all(target_os = "macos", debug_assertions))]
-        let monitor_task = cx.spawn(async move |_view, cx| {
-            loop {
-                // Refresh the event-tap snapshot the Diagnostics page reads, so
-                // its per-frame render works off this cache instead of issuing
-                // CGGetEventTapList syscalls on every repaint.
-                let taps = openlogi_hook::Hook::list_event_taps();
-                let sender = cx.update(|cx| AppState::global(cx).read(cx).ipc_sender());
-                let (tx, rx) = tokio::sync::oneshot::channel();
-                let events = if sender
-                    .send(crate::services::ipc::PollEventMonitor { reply: tx }.into())
-                    .is_ok()
-                {
-                    rx.await.unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                cx.update(|cx| {
-                    AppState::apply(cx, |state| state.record_monitor_poll(taps, events));
-                });
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(300))
-                    .await;
-            }
-        });
+        let monitor_task = Self::spawn_event_monitor(cx);
 
         Self {
             focus_handle,
@@ -370,6 +328,9 @@ impl SettingsView {
             hud_duration_tenths,
             momentum_panel,
             smooth_policy_panel,
+            custom_popup_editor,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            tray_menu_editor,
             updater,
             updater_obs,
             copied: false,
@@ -385,6 +346,72 @@ impl SettingsView {
             #[cfg(all(target_os = "macos", debug_assertions))]
             _monitor_task: monitor_task,
         }
+    }
+
+    fn build_theme_search(window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        let theme_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr!("appearance.filter_themes")));
+        cx.subscribe(&theme_search, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        theme_search
+    }
+
+    fn build_language_select(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SelectState<Vec<language::LanguageOption>>> {
+        let current = AppState::try_read(cx).and_then(|s| s.app_settings().language.clone());
+        let options = language::language_options();
+        let selected = language::selected_language_index(current.as_deref(), &options);
+        let language_select = cx.new(|cx| SelectState::new(options, Some(selected), window, cx));
+        cx.subscribe_in(&language_select, window, Self::on_language_select)
+            .detach();
+        language_select
+    }
+
+    fn build_asset_source_select(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SelectState<Vec<assets::AssetSourceOption>>> {
+        let current_source = AppState::try_read(cx).map_or(AssetSourcePreference::Automatic, |s| {
+            s.app_settings().asset_source
+        });
+        let source_options = assets::asset_source_options();
+        let selected_source = assets::selected_source_index(current_source, &source_options);
+        let asset_source_select =
+            cx.new(|cx| SelectState::new(source_options, Some(selected_source), window, cx));
+        cx.subscribe_in(&asset_source_select, window, Self::on_asset_source_select)
+            .detach();
+        asset_source_select
+    }
+
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    fn spawn_event_monitor(cx: &mut Context<Self>) -> gpui::Task<()> {
+        cx.spawn(async move |_view, cx| {
+            loop {
+                let taps = openlogi_hook::Hook::list_event_taps();
+                let sender = cx.update(|cx| AppState::global(cx).read(cx).ipc_sender());
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let events = if sender
+                    .send(crate::services::ipc::PollEventMonitor { reply: tx }.into())
+                    .is_ok()
+                {
+                    rx.await.unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| state.record_monitor_poll(taps, events));
+                });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(300))
+                    .await;
+            }
+        })
     }
 
     fn refresh_registration_status(&mut self, cx: &mut Context<Self>) {
@@ -720,15 +747,8 @@ pub fn open_at(page: SettingsPage, cx: &mut App) {
     );
 }
 
-impl Render for SettingsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        theme::apply_ui_scale(window, cx);
-        crate::ui::components::localize_placeholder(
-            &self.theme_search,
-            tr!("appearance.filter_themes"),
-            window,
-            cx,
-        );
+impl SettingsView {
+    fn sync_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A failed write restores AppState's persisted configuration. Re-seat
         // these independently owned sliders so neither can keep presenting the
         // rejected value after that rollback.
@@ -746,19 +766,15 @@ impl Render for SettingsView {
             self.hud_margin.sync(hud.margin_px, window, cx);
             self.hud_duration_tenths.sync(duration_tenths, window, cx);
         }
-        let pal = theme::palette(cx);
+    }
+
+    fn build_settings_shell(&self, window: &Window, cx: &Context<Self>) -> Settings {
         let view = cx.entity();
-        let receivers = AppState::try_read(cx).map_or_default(|state| state.receivers().to_vec());
-        // Only surface the Camera permission when a webcam is actually present,
-        // so people without a Logitech camera are never asked for camera access.
-        // Gated to the platforms that register the permission page below (macOS
-        // consent is the AVFoundation gate; Windows has no such page).
+        let receivers =
+            AppState::try_read(cx).map_or_else(Vec::new, |state| state.receivers().to_vec());
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let has_camera = AppState::try_read(cx).is_some_and(AppState::has_camera);
 
-        // Filled group boxes use the theme's content-surface token, keeping
-        // settings groups distinct from the page without borrowing a control
-        // colour for a large card.
         let settings = Settings::new(("settings", self.nav_generation))
             .with_group_variant(GroupBoxVariant::Fill)
             .sidebar_width((window.rem_size() * 14.25).clamp(px(228.), px(250.)))
@@ -772,20 +788,23 @@ impl Render for SettingsView {
                     vertical_scroll: self.vertical_scroll_sensitivity.slider().clone(),
                     thumbwheel: self.thumbwheel_sensitivity.slider().clone(),
                 },
-                hud_popups::HudPopupSliders {
-                    opacity: self.hud_opacity.slider().clone(),
-                    margin: self.hud_margin.slider().clone(),
-                    duration_tenths: self.hud_duration_tenths.slider().clone(),
-                },
                 self.smooth_policy_panel.clone(),
                 self.momentum_panel.clone(),
                 self.registration_status,
                 #[cfg(target_os = "windows")]
                 self.elevated_autostart,
             ))
-            .page(updates::updates_page(self.updater.clone()));
-        // Registered only where grants exist to manage - see the `mod
-        // permissions` cfg for why Windows skips it.
+            .page(hud_popups::popups_page(
+                self.custom_popup_editor.clone(),
+                hud_popups::HudPopupSliders {
+                    opacity: self.hud_opacity.slider().clone(),
+                    margin: self.hud_margin.slider().clone(),
+                    duration_tenths: self.hud_duration_tenths.slider().clone(),
+                },
+            ));
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let settings = settings.page(tray_menu::tray_menu_page(self.tray_menu_editor.clone()));
+        let settings = settings.page(updates::updates_page(self.updater.clone()));
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let settings = settings.page(permissions::permissions_page(view.clone(), has_camera));
         let settings = settings
@@ -802,12 +821,25 @@ impl Render for SettingsView {
             ))
             .page(receivers::receivers_page(&receivers))
             .page(about::about_page(view, self.copied));
-        // Surfaces competing macOS event taps (a pointer-lag cause) and, in debug
-        // builds, the full tap list and a live event monitor. Appended after
-        // About so [`SettingsPage::index`] stays platform-independent.
         #[cfg(target_os = "macos")]
         let settings = settings.page(diagnostics::diagnostics_page());
+        settings
+    }
+}
 
+impl Render for SettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        theme::apply_ui_scale(window, cx);
+        crate::ui::components::localize_placeholder(
+            &self.theme_search,
+            tr!("appearance.filter_themes"),
+            window,
+            cx,
+        );
+        self.sync_sliders(window, cx);
+
+        let pal = theme::palette(cx);
+        let settings = self.build_settings_shell(window, cx);
         let canvas_bg = if self.inline {
             gpui::transparent_black()
         } else {
@@ -1120,7 +1152,7 @@ mod tests {
 
         let initial_top = visual
             .debug_bounds("settings-group-0-1")
-            .expect("General floating status popups group must render")
+            .expect("General second group must render")
             .top();
         let nav_anchor = visual
             .debug_bounds("settings-nav-group-0-1")
@@ -1131,7 +1163,7 @@ mod tests {
 
         let scrolled_top = visual
             .debug_bounds("settings-group-0-1")
-            .expect("General floating status popups group must stay rendered after jump")
+            .expect("General second group must stay rendered after jump")
             .top();
         assert!(
             scrolled_top < initial_top,
@@ -1140,22 +1172,22 @@ mod tests {
 
         // Cross-page jump: expand Appearance, return to General, then jump
         // directly to Appearance -> Theme.
-        let (appearance_nav_sel, theme_nav_sel, lang_sel, theme_sel) =
-            if cfg!(any(target_os = "macos", target_os = "linux")) {
-                (
-                    "settings-nav-page-3",
-                    "settings-nav-group-3-1",
-                    "settings-group-3-0",
-                    "settings-group-3-1",
-                )
-            } else {
-                (
-                    "settings-nav-page-2",
-                    "settings-nav-group-2-1",
-                    "settings-group-2-0",
-                    "settings-group-2-1",
-                )
-            };
+        let (appearance_nav_sel, theme_nav_sel, lang_sel, theme_sel) = if cfg!(target_os = "macos")
+        {
+            (
+                "settings-nav-page-5",
+                "settings-nav-group-5-1",
+                "settings-group-5-0",
+                "settings-group-5-1",
+            )
+        } else {
+            (
+                "settings-nav-page-4",
+                "settings-nav-group-4-1",
+                "settings-group-4-0",
+                "settings-group-4-1",
+            )
+        };
         let appearance_nav = visual
             .debug_bounds(appearance_nav_sel)
             .expect("Appearance sidebar page item must render");
@@ -1186,6 +1218,97 @@ mod tests {
         assert!(
             lang_top < px(0.) && theme_top < px(200.),
             "cross-page jump to Appearance -> Theme must scroll Theme to the top (lang_top={lang_top:?}, theme_top={theme_top:?})"
+        );
+        rust_i18n::set_locale("en");
+    }
+
+    #[gpui::test]
+    fn popups_page_renders_events_advanced_rules_and_layout(cx: &mut TestAppContext) {
+        use gpui::{AppContext as _, px, size};
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::theme::register_builtin_themes(cx);
+            let mut config = Config::ephemeral();
+            config.app_settings.hud_advanced_mode = true;
+            let (commands, _) = tokio::sync::mpsc::unbounded_channel();
+            let state = cx.new(|_| {
+                AppState::new(Sources::in_memory(config, &AssetResolver::new(), commands))
+            });
+            AppState::set_global(state, cx);
+        });
+
+        let handle = cx.open_window(size(px(920.), px(640.)), |window, cx| {
+            let settings = cx.new(|cx| SettingsView::new(SettingsPage::Popups, window, cx));
+            gpui_kit::component::Root::new(settings, window, cx)
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert!(
+            visual.debug_bounds("settings-page-1").is_some(),
+            "Popups settings page must render at index 1"
+        );
+        assert!(
+            visual.debug_bounds("settings-group-1-0").is_some(),
+            "Popup events group must render"
+        );
+        assert!(
+            visual.debug_bounds("hud-advanced-rules-editor").is_some(),
+            "Advanced custom popup rules editor must expand when enabled"
+        );
+        assert!(
+            visual.debug_bounds("settings-group-1-2").is_some(),
+            "Popup layout group must render"
+        );
+        rust_i18n::set_locale("en");
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[gpui::test]
+    fn tray_menu_page_renders_structure_and_live_preview(cx: &mut TestAppContext) {
+        use gpui::{AppContext as _, px, size};
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::theme::register_builtin_themes(cx);
+            let (commands, _) = tokio::sync::mpsc::unbounded_channel();
+            let state = cx.new(|_| {
+                AppState::new(Sources::in_memory(
+                    Config::ephemeral(),
+                    &AssetResolver::new(),
+                    commands,
+                ))
+            });
+            AppState::set_global(state, cx);
+        });
+
+        let handle = cx.open_window(size(px(920.), px(640.)), |window, cx| {
+            let settings = cx.new(|cx| SettingsView::new(SettingsPage::TrayMenu, window, cx));
+            gpui_kit::component::Root::new(settings, window, cx)
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert!(
+            visual.debug_bounds("settings-page-2").is_some(),
+            "Tray menu settings page must render at index 2"
+        );
+        assert!(
+            visual.debug_bounds("tray-menu-editor").is_some(),
+            "Tray menu editor must render"
+        );
+        assert!(
+            visual.debug_bounds("tray-menu-structure-list").is_some(),
+            "Active tray menu structure list must render"
+        );
+        assert!(
+            visual.debug_bounds("tray-live-preview").is_some(),
+            "Live Fluent 2 tray menu mini-preview must render"
         );
         rust_i18n::set_locale("en");
     }

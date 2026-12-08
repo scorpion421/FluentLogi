@@ -34,6 +34,7 @@ use tokio::sync::watch;
 use crate::lock_keys::LockKeyIndicator;
 use crate::notices::NoticeBoard;
 use crate::smooth_scroll_overlay::SmoothScrollIndicator;
+use crate::status_toast::{StatusToastCenter, TrayFlyoutCell};
 
 /// The agent's observable state, and the notification that it changed.
 pub struct ObservableState {
@@ -41,6 +42,8 @@ pub struct ObservableState {
     notices: NoticeBoard,
     lock_keys: LockKeyIndicator,
     smooth_scroll: SmoothScrollIndicator,
+    status_toast: StatusToastCenter,
+    tray_flyout: TrayFlyoutCell,
 }
 
 impl ObservableState {
@@ -91,6 +94,8 @@ impl ObservableState {
             notices: NoticeBoard::default(),
             lock_keys: LockKeyIndicator::default(),
             smooth_scroll: SmoothScrollIndicator::default(),
+            status_toast: StatusToastCenter::default(),
+            tray_flyout: TrayFlyoutCell::default(),
         }
     }
 
@@ -110,6 +115,18 @@ impl ObservableState {
     #[must_use]
     pub fn smooth_scroll(&self) -> &SmoothScrollIndicator {
         &self.smooth_scroll
+    }
+
+    /// Unified transient status toast channel (built-in and custom rules).
+    #[must_use]
+    pub fn status_toast(&self) -> &StatusToastCenter {
+        &self.status_toast
+    }
+
+    /// Windows 11 Fluent 2 tray flyout popup channel.
+    #[must_use]
+    pub fn tray_flyout(&self) -> &TrayFlyoutCell {
+        &self.tray_flyout
     }
 
     /// Clone the whole current state.

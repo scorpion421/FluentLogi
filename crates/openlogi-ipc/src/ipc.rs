@@ -905,6 +905,203 @@ pub struct SmoothScrollObservation {
     pub language: Option<String>,
 }
 
+/// Icon displayed on a generic transient [`StatusToastPayload`].
+///
+/// Variants are append-only because this enum crosses bincode IPC.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StatusToastIcon {
+    /// Mouse / smooth scrolling glyph.
+    #[default]
+    SmoothScroll,
+    /// DPI / pointer speed gauge glyph.
+    Dpi,
+    /// SmartShift / wheel mode glyph.
+    WheelMode,
+    /// Device connection glyph.
+    Device,
+    /// Per-application profile glyph.
+    Profile,
+    /// Easy-Switch / Flow host switch glyph.
+    HostSwitch,
+    /// Battery state glyph.
+    Battery,
+    /// Keyboard lock-key glyph.
+    LockKey,
+    /// Keyboard backlight glyph.
+    Backlight,
+    /// Custom rule / notification bell glyph.
+    Bell,
+}
+
+/// Semantic accent tone for a [`StatusToastPayload`].
+///
+/// Variants are append-only because this enum crosses bincode IPC.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StatusToastAccent {
+    /// Neutral Fluent surface glyph.
+    #[default]
+    Neutral,
+    /// Windows system accent highlight.
+    Accent,
+    /// Positive / enabled state highlight.
+    Success,
+    /// Attention / caution highlight.
+    Caution,
+    /// Critical / warning highlight.
+    Critical,
+}
+
+impl From<openlogi_core::config::PopupAccent> for StatusToastAccent {
+    fn from(accent: openlogi_core::config::PopupAccent) -> Self {
+        match accent {
+            openlogi_core::config::PopupAccent::Neutral => Self::Neutral,
+            openlogi_core::config::PopupAccent::Accent => Self::Accent,
+            openlogi_core::config::PopupAccent::Success => Self::Success,
+            openlogi_core::config::PopupAccent::Caution => Self::Caution,
+            openlogi_core::config::PopupAccent::Critical => Self::Critical,
+        }
+    }
+}
+
+/// Generic transient status popup payload rendered by the overlay helper.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusToastPayload {
+    /// Semantic glyph rendered beside the title.
+    pub icon: StatusToastIcon,
+    /// Whether the underlying state is active/on (dims neutral glyph when false).
+    pub active: bool,
+    /// Primary 14px Semibold status headline.
+    pub title: String,
+    /// Optional 12px Regular detail subtitle below `title`.
+    pub subtitle: Option<String>,
+    /// Semantic accent applied to the glyph and accent bar.
+    pub accent: StatusToastAccent,
+}
+
+/// One observation from [`Agent::observe_status_toast`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusToastObservation {
+    /// Monotonic generation bumped on every toast show/hide transition.
+    pub generation: Generation,
+    /// Currently visible status toast, or `None` when dismissed.
+    pub shown: Option<StatusToastPayload>,
+    /// Configured UI locale, or `None` to follow the overlay host's system locale.
+    pub language: Option<String>,
+}
+
+/// Icon glyph for a row inside the Windows 11 Fluent 2 tray flyout menu.
+///
+/// Variants are append-only because this enum crosses bincode IPC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrayFlyoutIcon {
+    /// Mouse device icon.
+    DeviceMouse,
+    /// Keyboard device icon.
+    DeviceKeyboard,
+    /// Generic connected device icon.
+    DeviceGeneric,
+    /// Smooth scrolling toggle icon.
+    SmoothScroll,
+    /// Momentum scrolling toggle icon.
+    Momentum,
+    /// DPI / pointer speed icon.
+    Dpi,
+    /// Wheel mode / SmartShift icon.
+    WheelMode,
+    /// Active application profile icon.
+    Profile,
+    /// Cross-machine Flow icon.
+    Flow,
+    /// Add device icon.
+    AddDevice,
+    /// Main app window icon.
+    AppWindow,
+    /// Settings gear icon.
+    Settings,
+    /// Status popups bell icon.
+    Popups,
+    /// Tray menu layout icon.
+    TrayMenu,
+    /// Check updates / reload icon.
+    Refresh,
+    /// Custom command terminal icon.
+    Terminal,
+    /// Custom shortcut keyboard icon.
+    Shortcut,
+    /// Quit / close icon.
+    Quit,
+}
+
+/// One node in the Windows 11 Fluent 2 tray flyout menu tree.
+///
+/// Variants are append-only because this enum crosses bincode IPC.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrayFlyoutNode {
+    /// 1px Fluent horizontal divider line.
+    Separator,
+    /// Non-interactive muted 12px section caption.
+    SectionHeader { title: String },
+    /// Interactive or informational menu row.
+    Item {
+        /// Primary 14px row label.
+        title: String,
+        /// Optional 12px secondary detail line.
+        subtitle: Option<String>,
+        /// Optional right-aligned pill/status text (`"On"`, `"Off"`, `"85%"`, `"Ctrl+Alt+S"`).
+        badge: Option<String>,
+        /// Optional leading 16px glyph.
+        icon: Option<TrayFlyoutIcon>,
+        /// Draws a Fluent checkmark / accent dot when selected.
+        checked: bool,
+        /// Non-interactive info row when false.
+        enabled: bool,
+        /// Destructive styling for Quit when true.
+        destructive: bool,
+        /// Action id dispatched via [`Agent::tray_flyout_activate`] on click.
+        action_id: Option<u32>,
+    },
+    /// In-card drill-down submenu (`< Title` back header when opened).
+    Submenu {
+        /// Primary 14px row label.
+        title: String,
+        /// Optional 12px secondary detail line.
+        subtitle: Option<String>,
+        /// Optional right-aligned summary badge (`"85% · Bolt"`).
+        badge: Option<String>,
+        /// Optional leading 16px glyph.
+        icon: Option<TrayFlyoutIcon>,
+        /// Child nodes rendered inside the drill-down view.
+        items: Vec<TrayFlyoutNode>,
+    },
+}
+
+/// One request for the overlay helper to open the Fluent 2 tray popup menu.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrayFlyoutInvocation {
+    /// Session id echoed back on [`Agent::tray_flyout_activate`] and
+    /// [`Agent::tray_flyout_dismiss`].
+    pub session_id: u64,
+    /// Physical screen X coordinate of the cursor/tray anchor.
+    pub anchor_x: i32,
+    /// Physical screen Y coordinate of the cursor/tray anchor.
+    pub anchor_y: i32,
+    /// Whether to render the dark Fluent 2 surface (`true`) or light (`false`).
+    pub dark_mode: bool,
+    /// Top-level nodes of the personalized tray menu.
+    pub nodes: Vec<TrayFlyoutNode>,
+    /// Configured UI locale, or `None` to follow the overlay host's system locale.
+    pub language: Option<String>,
+}
+
+/// One observation from [`Agent::observe_tray_flyout`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrayFlyoutObservation {
+    /// Monotonic generation bumped on every open/close transition.
+    pub generation: Generation,
+    /// Currently open tray flyout, or `None` when closed.
+    pub invocation: Option<TrayFlyoutInvocation>,
+}
+
 /// A lock key that a keyboard reported turning on or off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LockKeyChange {
@@ -1291,4 +1488,21 @@ pub trait Agent {
     async fn preview_hud_overlay(language: Option<String>, duration_ms: u16);
     /// Long-poll the transient smooth-scrolling toggle indicator.
     async fn observe_smooth_scroll(since: Generation) -> SmoothScrollObservation;
+    /// Long-poll the unified transient status toast indicator (DPI, SmartShift,
+    /// device connections, profiles, hosts, and Advanced Mode custom rules).
+    async fn observe_status_toast(since: Generation) -> StatusToastObservation;
+    /// Trigger a live preview of a custom status toast from Settings.
+    async fn preview_custom_toast(
+        toast: StatusToastPayload,
+        language: Option<String>,
+        duration_ms: u16,
+    );
+    /// Long-poll the Windows 11 Fluent 2 tray flyout popup state.
+    async fn observe_tray_flyout(since: Generation) -> TrayFlyoutObservation;
+    /// Execute a selected leaf action inside an open tray flyout session.
+    async fn tray_flyout_activate(session_id: u64, action_id: u32);
+    /// Dismiss an open tray flyout session without executing an action.
+    async fn tray_flyout_dismiss(session_id: u64);
+    /// Open a live preview of the configured Fluent 2 tray flyout at the cursor.
+    async fn preview_tray_flyout();
 }

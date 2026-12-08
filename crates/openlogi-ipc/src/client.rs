@@ -35,7 +35,7 @@ use tarpc::context::{self, Context};
 use crate::{
     AgentClient, BacklightObservation, ClientKind, Generation, LockKeyObservation,
     NoticeObservation, OBSERVE_HOLD, Observation, PROTOCOL_VERSION, RingObservation,
-    SmoothScrollObservation, transport,
+    SmoothScrollObservation, StatusToastObservation, TrayFlyoutObservation, transport,
 };
 
 /// Why a client could not be established.
@@ -240,6 +240,18 @@ impl Stamped for SmoothScrollObservation {
     }
 }
 
+impl Stamped for StatusToastObservation {
+    fn generation(&self) -> Generation {
+        self.generation
+    }
+}
+
+impl Stamped for TrayFlyoutObservation {
+    fn generation(&self) -> Generation {
+        self.generation
+    }
+}
+
 /// One connection's view of the agent's generation counter.
 ///
 /// Starts at 0 — "I have seen nothing" — so the first answer is the agent's
@@ -375,6 +387,28 @@ impl Observer<SmoothScrollObservation> {
         Self::new(client, |client, since| {
             let client = client.clone();
             Box::pin(async move { client.observe_smooth_scroll(observe_context(), since).await })
+        })
+    }
+}
+
+impl Observer<StatusToastObservation> {
+    /// Observe unified transient status toasts over `client`.
+    #[must_use]
+    pub fn status_toast(client: AgentClient) -> Self {
+        Self::new(client, |client, since| {
+            let client = client.clone();
+            Box::pin(async move { client.observe_status_toast(observe_context(), since).await })
+        })
+    }
+}
+
+impl Observer<TrayFlyoutObservation> {
+    /// Observe the Windows 11 Fluent 2 tray flyout over `client`.
+    #[must_use]
+    pub fn tray_flyout(client: AgentClient) -> Self {
+        Self::new(client, |client, since| {
+            let client = client.clone();
+            Box::pin(async move { client.observe_tray_flyout(observe_context(), since).await })
         })
     }
 }

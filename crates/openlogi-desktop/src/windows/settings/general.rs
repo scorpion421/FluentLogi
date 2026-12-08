@@ -2,7 +2,6 @@
 
 #[cfg(target_os = "windows")]
 use super::ElevatedAutostartState;
-use super::hud_popups::{HudPopupSliders, hud_popups_group};
 use super::{
     App, AppState, Entity, FluentBuilder, IconName, InteractiveElement, ParentElement,
     SettingField, SettingGroup, SettingItem, SettingPage, SettingsView, SharedString, Slider,
@@ -35,7 +34,6 @@ pub(super) struct SensitivitySliders {
 pub(super) fn general_page(
     #[cfg_attr(not(target_os = "windows"), allow(unused_variables))] view: Entity<SettingsView>,
     sliders: SensitivitySliders,
-    hud_sliders: HudPopupSliders,
     smooth_policy: Entity<SmoothPolicyEditor>,
     momentum: Entity<MomentumPanel>,
     registration_status: ServiceStatus,
@@ -105,12 +103,6 @@ pub(super) fn general_page(
         }),
     );
 
-    let hud_group = hud_popups_group(
-        lock_key_notifications_item(),
-        low_battery_notifications_item(),
-        hud_sliders,
-    );
-
     // Momentum scrolling's app-wide default. A mouse can set its own on its
     // Pointer tab; the card counts those.
     let momentum_group = SettingGroup::new()
@@ -120,8 +112,7 @@ pub(super) fn general_page(
     let page = SettingPage::new(tr!("app.general"))
         .icon(IconName::Settings)
         .resettable(false)
-        .group(group)
-        .group(hud_group);
+        .group(group);
     #[cfg(target_os = "windows")]
     let page = page.group(windows_privileges_group(view, elevated_autostart));
     page.group(momentum_group)
@@ -266,40 +257,6 @@ fn animate_desktop_switch_item() -> SettingItem {
         ),
     )
     .description(tr!("app.animate_desktop_switch_description"))
-}
-
-/// The switch for the overlay's low-battery notices.
-fn low_battery_notifications_item() -> SettingItem {
-    SettingItem::new(
-        tr!("app.low_battery_notifications"),
-        SettingField::switch(
-            |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().low_battery_notifications),
-            |enabled, cx| {
-                AppState::apply(cx, |state| state.commit_low_battery_notifications(enabled));
-            },
-        ),
-    )
-    .description(tr!("app.low_battery_notifications_description"))
-}
-
-/// The switch for the overlay's lock-key indicator.
-fn lock_key_notifications_item() -> SettingItem {
-    SettingItem::new(
-        tr!("app.lock_key_notifications"),
-        SettingField::switch(
-            |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().lock_key_notifications),
-            |enabled, cx| {
-                AppState::apply(cx, |state| state.commit_lock_key_notifications(enabled));
-            },
-        ),
-    )
-    // macOS gives Num Lock and Scroll Lock no meaning, so the indicator shows
-    // only Caps Lock there (`LockKey::is_indicated_here`).
-    .description(if cfg!(target_os = "macos") {
-        tr!("app.lock_key_notifications_description_macos")
-    } else {
-        tr!("app.lock_key_notifications_description")
-    })
 }
 
 /// A sensitivity slider laid out as the device pages lay theirs out - label

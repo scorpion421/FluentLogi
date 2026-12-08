@@ -116,6 +116,7 @@ pub(crate) fn present(cx: &mut App, shown: Option<bool>) {
         return;
     };
     crate::lock_key::close_open(cx);
+    crate::status_toast::close_open(cx);
     let hud = crate::hud_config::current();
     let title = window_title();
     if open.is_empty() {

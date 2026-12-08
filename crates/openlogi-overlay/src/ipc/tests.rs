@@ -215,9 +215,16 @@ fn only_terminal_commands_are_retryable() {
         slot: ActionRingSlot::Top,
     };
     let cancellation = OverlayCommand::Cancel { session_id: 1 };
+    let tray_activate = OverlayCommand::TrayActivate {
+        session_id: 2,
+        action_id: 0,
+    };
+    let tray_dismiss = OverlayCommand::TrayDismiss { session_id: 2 };
     assert!(!hover.is_terminal());
     assert!(activation.is_terminal());
     assert!(cancellation.is_terminal());
+    assert!(tray_activate.is_terminal());
+    assert!(tray_dismiss.is_terminal());
 }
 
 #[test]
