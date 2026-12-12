@@ -678,6 +678,13 @@ impl Agent for AgentServer {
         #[cfg(target_os = "windows")]
         crate::tray_windows::preview_flyout();
     }
+
+    async fn set_hotkey_recording(self, _: Context, recording: bool) {
+        #[cfg(target_os = "windows")]
+        crate::hotkey_windows::set_recording_suspended(recording);
+        #[cfg(not(target_os = "windows"))]
+        let _ = recording;
+    }
 }
 
 /// Run the action a ring session closed on, whether a click on the overlay

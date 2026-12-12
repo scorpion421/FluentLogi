@@ -8,7 +8,7 @@
 #![expect(unsafe_code, reason = "Win32 RegisterHotKey and message-only HWND FFI")]
 
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use openlogi_agent_core::runtime::ActionRequest;
@@ -22,14 +22,18 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VkKeyScanW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG,
-    PostMessageW, RegisterClassW, TranslateMessage, WM_APP, WM_HOTKEY, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HWND_MESSAGE, KillTimer, MSG,
+    PostMessageW, RegisterClassW, SetTimer, TranslateMessage, WM_APP, WM_HOTKEY, WM_TIMER,
+    WNDCLASSW,
 };
 
 const HOTKEY_ID: i32 = 1;
 const WM_SYNC_HOTKEY: u32 = WM_APP + 1;
+const RESUME_TIMER_ID: usize = 1;
+const RECORDING_RESUME_TIMEOUT_MS: u32 = 30_000;
 
 static HOTKEY_HWND: AtomicIsize = AtomicIsize::new(0);
+static RECORDING_SUSPENDED: AtomicBool = AtomicBool::new(false);
 static DESIRED_HOTKEY: OnceLock<Mutex<Option<KeyCombo>>> = OnceLock::new();
 static TRIGGER_TX: OnceLock<mpsc::UnboundedSender<ActionRequest>> = OnceLock::new();
 
@@ -54,6 +58,18 @@ pub(crate) fn set_hotkey(hotkey: Option<KeyCombo>) {
     if let Ok(mut guard) = desired.lock() {
         *guard = hotkey;
     }
+    RECORDING_SUSPENDED.store(false, Ordering::Release);
+    post_sync_hotkey();
+}
+
+/// Temporarily suspend or resume global smooth-scrolling hotkey interception
+/// while Settings records a new shortcut chord.
+pub(crate) fn set_recording_suspended(suspended: bool) {
+    RECORDING_SUSPENDED.store(suspended, Ordering::Release);
+    post_sync_hotkey();
+}
+
+fn post_sync_hotkey() {
     let raw = HOTKEY_HWND.load(Ordering::Acquire);
     if raw != 0 {
         // SAFETY: `raw` is a valid HWND created on the global-hotkey thread
@@ -126,8 +142,10 @@ fn run_hotkey_loop() {
             DispatchMessageW(&raw const msg);
         }
     }
-    // SAFETY: Unregister on thread exit; harmless if none is registered.
+    // SAFETY: Unregister hotkey and disarm failsafe timer on thread exit;
+    // harmless if neither is active.
     unsafe {
+        let _ = KillTimer(hwnd, RESUME_TIMER_ID);
         let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
     }
     HOTKEY_HWND.store(0, Ordering::Release);
@@ -144,6 +162,12 @@ unsafe extern "system" fn wnd_proc(
             sync_registered_hotkey(hwnd);
             0
         }
+        WM_TIMER if wparam == RESUME_TIMER_ID => {
+            debug!("global hotkey recording suspension timed out - resuming hotkey");
+            RECORDING_SUSPENDED.store(false, Ordering::Release);
+            sync_registered_hotkey(hwnd);
+            0
+        }
         WM_HOTKEY if wparam == HOTKEY_ID as usize => {
             if let Some(tx) = TRIGGER_TX.get() {
                 debug!("global smooth-scrolling hotkey pressed");
@@ -157,9 +181,22 @@ unsafe extern "system" fn wnd_proc(
 }
 
 fn sync_registered_hotkey(hwnd: HWND) {
-    // SAFETY: Always clear any prior registration before installing the new one.
+    // SAFETY: Always clear any prior registration and failsafe resume timer
+    // on `hwnd`, which belongs to this thread.
     unsafe {
         let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
+        let _ = KillTimer(hwnd, RESUME_TIMER_ID);
+    }
+    if RECORDING_SUSPENDED.load(Ordering::Acquire) {
+        // SAFETY: `hwnd` belongs to the calling thread; the 30s timer restores
+        // global hotkey registration if the GUI exits mid-recording.
+        let timer = unsafe { SetTimer(hwnd, RESUME_TIMER_ID, RECORDING_RESUME_TIMEOUT_MS, None) };
+        if timer == 0 {
+            warn!("could not arm failsafe resume timer for suspended global hotkey");
+        } else {
+            debug!("suspended global smooth-scrolling hotkey while recording shortcut");
+        }
+        return;
     }
     let combo = DESIRED_HOTKEY
         .get()
@@ -298,5 +335,15 @@ mod tests {
         let (mods, vk) = combo_to_win32_hotkey(&f9).expect("maps to Win32 hotkey");
         assert_eq!(mods, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT);
         assert_eq!(vk, 0x78);
+    }
+
+    #[test]
+    fn saving_a_new_hotkey_clears_recording_suspension() {
+        set_recording_suspended(true);
+        assert!(RECORDING_SUSPENDED.load(Ordering::Acquire));
+
+        let chord: KeyCombo = "Ctrl+Alt+S".parse().expect("valid chord");
+        set_hotkey(Some(chord));
+        assert!(!RECORDING_SUSPENDED.load(Ordering::Acquire));
     }
 }

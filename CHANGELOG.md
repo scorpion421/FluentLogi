@@ -5,6 +5,20 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-12-12
+
+Hardened HiDPI multi-monitor tray placement, nested submenu ergonomics, 125% UI scale wrapping, status popup trigger coverage, OS-hook smooth-scroll glide cancellation, and shortcut-recorder hotkey handling.
+
+### Fixed
+
+- **HiDPI and mixed-DPI tray flyout and cursor alignment**: Enabled `PerMonitorV2` DPI awareness in the Windows background agent (`fluentlogi-agent.exe`) before creating any window or input hook, ensuring tray flyout placement, Actions Ring cursor coordinates, and pointer-hover window detection match physical screen coordinates accurately at `125%`, `150%`, and `200%` display scaling.
+- **Tray flyout height clamping, submenu scroll memory, and focus handoff**: Clamped the Fluent 2 tray flyout height to the scaled monitor work area so long menus scroll cleanly above the taskbar on `200%`-scaled `1080p` displays, locked the initial vertical expansion direction across submenu resizes, preserved parent scroll offset and keyboard focus when navigating in and out of device submenus, auto-scrolled keyboard `Up`/`Down` selection into view, restored focus to the previously active application before running custom tray shortcuts, debounced right-click toggle-to-close on the tray icon, stripped orphaned section headers above empty device groups, supported CLI arguments in custom tray commands, and freed transient Win32 `HICON` handles while refreshing taskbar icons live on Windows theme changes.
+- **Standard 1x wheel resolution restored on Windows exit (`HID++ 0x2121`)**: Handing a diverted high-resolution mouse wheel (such as the MX Master 3S over Logi Bolt or Unifying) back to native Windows HID reporting on agent exit or UIPI fallback now always resets `0x2121` to standard `1x` ratchet resolution (`Low`), eliminating `8x-12x` (`24-36` line) scroll jumps after quitting FluentLogi even when **High resolution** was selected in Pointer settings.
+- **Immediate VSync glide stop for OS-hook smooth scrolling**: Toggling smooth scrolling off now immediately wakes the scroll output worker to cancel in-flight `DwmFlush` VSync momentum frames and clear residual sub-notch scroll quantization even when no further wheel ticks arrive.
+- **Complete status popup trigger coverage**: Wired Advanced Mode custom rules for **Battery alerts** (`BatteryStateChanged`), surfaced concrete **Ratchet** and **Free spin** wheel-mode popups after confirmed hardware writes (including DPI and wheel-mode changes selected from the Windows tray menu and initial uncached DPI preset steps), and ensured direct USB or Bluetooth disconnects display **Disconnected** popups with full product names on first connection.
+- **Re-recording the active global smooth-scrolling shortcut**: Temporarily suspends Windows `RegisterHotKey` interception (with a 30-second automatic failsafe resume) while the Settings shortcut recorder is listening, so pressing your currently active toggle shortcut records cleanly instead of toggling smooth scrolling mid-capture.
+- **Responsive wrapping at 125% UI scale and 1:1 tray preview**: Enabled clean multi-line wrapping on segmented controls in **Settings -> Tray menu** and **Settings -> Status popups** for long localized labels at `125%` scale, eliminated the empty card gap when **Advanced mode** is turned off, expanded real device rows and shortcut badges inside the inline tray preview, expanded Settings search keywords across all sub-controls, added a direct **Customize tray menu** shortcut under **Settings -> General**, and refined English and German localization copy.
+
 ## [0.5.0] - 2026-12-08
 
 Restored the classic Logitech "Toggle Smooth Scrolling" keybind, expanded floating status popups into a dedicated Settings page with per-event switches and an Advanced Mode custom rule builder, replaced the legacy Win32 tray context menu with a native Windows 11 Fluent 2 flyout, and added a full Tray menu customizer.

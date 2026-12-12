@@ -12,6 +12,7 @@ pub mod scroll;
 
 use std::collections::{HashMap, HashSet};
 use std::io;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -26,7 +27,7 @@ pub(crate) use self::pointer::{FocusBinding, PointerPress, PointerSelection};
 use crate::dpi::DpiBeforeShift;
 use crate::hardware::{
     DeviceAccess, restore_dpi_in_background, step_dpi_in_background,
-    toggle_smartshift_in_background, write_pointer_speed_in_background,
+    write_pointer_speed_in_background,
 };
 use crate::pointer_speed::{PrecisionPress, Restore, ShiftRestore, SpeedPlace, SpeedWrite};
 use crate::{DpiCycleState, DpiCycles, PointerSpeeds};
@@ -114,10 +115,13 @@ pub enum ActionRequest {
         /// Whether precision mode is now engaged.
         enabled: bool,
     },
-    /// SmartShift wheel mode toggle was issued for `route`.
+    /// SmartShift wheel mode toggle completed for `route`.
     SmartShiftToggled {
         /// The target mouse route.
         route: DeviceRoute,
+        /// `Some(true)` when switched to Ratchet, `Some(false)` for Free spin,
+        /// or `None` when the resulting mode was not reported.
+        ratchet: Option<bool>,
     },
 }
 
@@ -355,7 +359,7 @@ impl ActionExecutor {
         let cycles = Arc::clone(&self.dpi_cycle);
         move |dpi| match cycles.write() {
             Ok(mut cycles) => cycles.rejected_at(&route, dpi),
-            Err(e) => warn!(error = %e, "dpi_cycle lock poisoned — rejected DPI kept"),
+            Err(e) => warn!(error = %e, "dpi_cycle lock poisoned - rejected DPI kept"),
         }
     }
 
@@ -423,7 +427,7 @@ impl ActionExecutor {
                 .send(ActionRequest::SettingsWritten { route })
                 .is_err()
             {
-                debug!("agent runtime unavailable — action write not announced");
+                debug!("agent runtime unavailable - action write not announced");
             }
         }
     }
@@ -459,7 +463,7 @@ impl ActionExecutor {
                 }
             }),
             Err(e) => {
-                warn!(error = %e, "dpi_cycle lock poisoned — step skipped");
+                warn!(error = %e, "dpi_cycle lock poisoned - step skipped");
                 None
             }
         }
@@ -496,19 +500,33 @@ impl ActionExecutor {
         let applied = self.announce_written(&route);
         let failed = self.announce_written(&route);
         let rejected = self.preset_rejected(route.clone());
+        let chosen_dpi = Arc::new(AtomicU16::new(0));
+        let chosen_for_step = Arc::clone(&chosen_dpi);
+        let requests = self.requests.clone();
+        let route_for_notify = route.clone();
         step_dpi_in_background(
             self.access.op(&route),
             ticket,
             led,
             move |reading| {
                 let mut cycles = cycles.write().ok()?;
-                step(cycles.by_key.get_mut(&key)?, reading).map(|(dpi, _)| dpi)
+                step(cycles.by_key.get_mut(&key)?, reading).map(|(dpi, _)| {
+                    chosen_for_step.store(dpi.into_inner(), Ordering::Release);
+                    dpi
+                })
             },
             move || {
                 if let Some(restore) = restore {
                     speeds.restored(&restore);
                 }
                 applied();
+                let dpi = chosen_dpi.load(Ordering::Acquire);
+                if dpi != 0 {
+                    let _ = requests.send(ActionRequest::DpiChanged {
+                        route: route_for_notify,
+                        dpi,
+                    });
+                }
             },
             move |dpi| {
                 rejected(dpi);
@@ -518,10 +536,34 @@ impl ActionExecutor {
         true
     }
 
+    fn toggle_smartshift(&self, device_key: Option<&str>) {
+        let target = self
+            .dpi_cycle
+            .read()
+            .ok()
+            .and_then(|cycles| cycles.target_for(device_key));
+        let Some(route) = target else {
+            debug!("no target device - SmartShift toggle skipped");
+            return;
+        };
+        info!("SmartShift toggle -> flipping wheel mode");
+        let requests = self.requests.clone();
+        let op = self.access.op(&route);
+        op.detach("SmartShift toggle", move |c| async move {
+            let next_mode = openlogi_hid::toggle_smartshift_on(&c).await?;
+            debug!(?next_mode, "SmartShift toggled");
+            let _ = requests.send(ActionRequest::SmartShiftToggled {
+                route,
+                ratchet: Some(next_mode == openlogi_hid::SmartShiftMode::Ratchet),
+            });
+            Ok(())
+        });
+    }
+
     fn dispatch_to(&self, action: &Action, device_key: Option<&str>, target: ActionDispatchTarget) {
         if let Some(request) = agent_request(action, device_key) {
             if self.requests.send(request).is_err() {
-                warn!(action = %action.label(), "agent runtime unavailable — request ignored");
+                warn!(action = %action.label(), "agent runtime unavailable - request ignored");
             }
             return;
         }
@@ -545,7 +587,7 @@ impl ActionExecutor {
                 match self.dpi_cycle.write() {
                     Ok(mut guard) => guard.state_for(device_key).and_then(DpiCycleState::cycle),
                     Err(e) => {
-                        warn!(error = %e, "dpi_cycle lock poisoned — cycle skipped");
+                        warn!(error = %e, "dpi_cycle lock poisoned - cycle skipped");
                         None
                     }
                 }
@@ -561,30 +603,17 @@ impl ActionExecutor {
                     .state_for(device_key)
                     .and_then(|state| state.set(usize::from(*i))),
                 Err(e) => {
-                    warn!(error = %e, "dpi_cycle lock poisoned — set skipped");
+                    warn!(error = %e, "dpi_cycle lock poisoned - set skipped");
                     None
                 }
             },
             Action::ToggleSmartShift => {
-                let target = self
-                    .dpi_cycle
-                    .read()
-                    .ok()
-                    .and_then(|cycles| cycles.target_for(device_key));
-                if let Some(target) = target {
-                    info!("SmartShift toggle → flipping wheel mode");
-                    toggle_smartshift_in_background(self.access.op(&target));
-                    let _ = self
-                        .requests
-                        .send(ActionRequest::SmartShiftToggled { route: target });
-                } else {
-                    debug!("no target device — SmartShift toggle skipped");
-                }
+                self.toggle_smartshift(device_key);
                 return;
             }
             Action::TogglePrecisionMode => {
                 if !self.toggle_precision_mode(device_key, PrecisionPress::Assigned) {
-                    debug!("no online mouse with pointer scaling — precision toggle skipped");
+                    debug!("no online mouse with pointer scaling - precision toggle skipped");
                 }
                 return;
             }
@@ -606,7 +635,7 @@ impl ActionExecutor {
                         browser_nav_debounce_cancel(reservation);
                     }
                 } else {
-                    info!(action = %action.label(), "browser nav debounced — duplicate dispatch path suppressed");
+                    info!(action = %action.label(), "browser nav debounced - duplicate dispatch path suppressed");
                 }
                 None
             }
@@ -630,7 +659,7 @@ impl ActionExecutor {
                 // land after it.
                 self.write_preset(&target, dpi);
             } else {
-                debug!(%dpi, "no target device — DPI write skipped");
+                debug!(%dpi, "no target device - DPI write skipped");
             }
         } else if matches!(
             action,
@@ -641,7 +670,7 @@ impl ActionExecutor {
         ) {
             info!(
                 action = %action.label(),
-                "no DPI presets configured for active device — press ignored"
+                "no DPI presets configured for active device - press ignored"
             );
         }
     }
@@ -699,7 +728,7 @@ impl HeldDpiShifts {
             Some((key.to_owned(), low, route, cycles.current(key), before))
         });
         let Some((key, low, route, current, before)) = shift else {
-            debug!("no DPI presets or target — DPI shift ignored");
+            debug!("no DPI presets or target - DPI shift ignored");
             return;
         };
         let device = route.to_string();
@@ -750,7 +779,7 @@ impl HeldDpiShifts {
         ) else {
             // Precision mode sets the DPI now, so the reading is stale.
             held.before.clear();
-            debug!("precision mode holds the DPI — DPI shift restore skipped");
+            debug!("precision mode holds the DPI - DPI shift restore skipped");
             return;
         };
         let cycles = Arc::clone(&executor.dpi_cycle);
@@ -828,7 +857,7 @@ impl ButtonEventHandler {
                         .send(ActionRequest::ActionsRingTriggerReleased)
                         .is_err()
                 {
-                    warn!("agent runtime unavailable — Actions Ring release ignored");
+                    warn!("agent runtime unavailable - Actions Ring release ignored");
                 }
                 if let EndReason::Canceled(reason) = reason {
                     match press.control() {
@@ -1149,7 +1178,7 @@ fn dispatch_browser_navigation(
         ActionDispatchTarget::SafariProcess(pid) => {
             let navigated = ax_navigate(pid, matches!(action, Action::BrowserForward));
             if !navigated {
-                info!(pid, action = %action.label(), "captured Safari navigation unavailable — keyboard fallback suppressed");
+                info!(pid, action = %action.label(), "captured Safari navigation unavailable - keyboard fallback suppressed");
             }
             navigated
         }
@@ -1392,8 +1421,8 @@ mod tests {
         );
     }
 
-    /// Page actions go to the agent, keyed by the pressing keypad, and — like
-    /// the ring — no pointer target gates them: the press acts on the keypad.
+    /// Page actions go to the agent, keyed by the pressing keypad, and - like
+    /// the ring - no pointer target gates them: the press acts on the keypad.
     #[test]
     fn page_actions_reach_the_agent_as_page_turns() {
         let (_signal, device_io) = openlogi_hid::device_io_channel();
@@ -1622,7 +1651,13 @@ mod tests {
 
         assert_eq!(
             next_request(&mut received).await,
-            ActionRequest::SettingsWritten { route }
+            ActionRequest::SettingsWritten {
+                route: route.clone()
+            }
+        );
+        assert_eq!(
+            next_request(&mut received).await,
+            ActionRequest::DpiChanged { route, dpi: 1600 }
         );
     }
 

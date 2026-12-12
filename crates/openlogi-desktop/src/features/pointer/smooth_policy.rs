@@ -198,10 +198,16 @@ impl SmoothPolicyEditor {
 
     fn toggle_hotkey_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.hotkey_recorder.take().is_some() {
+            if let Some(state) = AppState::try_read(cx) {
+                state.set_smooth_scroll_hotkey_recording(false);
+            }
             cx.notify();
             return;
         }
         self.hotkey_error = None;
+        if let Some(state) = AppState::try_read(cx) {
+            state.set_smooth_scroll_hotkey_recording(true);
+        }
         self.hotkey_recorder = Some(ShortcutRecorder::start(&self.hotkey_focus, window, cx));
         cx.notify();
     }
@@ -304,6 +310,9 @@ impl RecordsShortcut for SmoothPolicyEditor {
         cx: &mut Context<Self>,
     ) {
         self.hotkey_recorder = None;
+        if let Some(state) = AppState::try_read(cx) {
+            state.set_smooth_scroll_hotkey_recording(false);
+        }
         match recording {
             Recording::Chord(combo) => {
                 self.hotkey_error = None;

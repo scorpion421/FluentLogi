@@ -14,6 +14,7 @@ use crate::app::{AppView, DetailTab, Route};
 use crate::services::assets::AssetResolver;
 use crate::state::tests::device_list::snapshot_candidate;
 use crate::state::{AppState, ConfigPersistence, Sources};
+use crate::windows::settings::SettingsPage;
 use crate::windows::{WindowRegistry, main_window};
 
 /// The canonical profile's Bolt mouse in slot 1, and its RGB keyboard, which
@@ -264,5 +265,60 @@ fn camera_links_open_the_camera_on_its_preview_or_its_device_information(cx: &mu
         links.dispatch(DeeplinkCommand::OpenCamera(KEY.into()), cx);
         assert_eq!(page(cx), (device_page(KEY), DetailTab::Device));
         assert_eq!(selected(cx), KEY);
+    });
+}
+
+fn selected_settings_page(cx: &mut App) -> SettingsPage {
+    let main = cx
+        .default_global::<WindowRegistry>()
+        .main
+        .expect("the main window is open");
+    main.update(cx, |root, _, cx| {
+        let view = root
+            .view()
+            .clone()
+            .downcast::<AppView>()
+            .expect("the app view");
+        view.read(cx).settings_view.read(cx).selected_page()
+    })
+    .expect("the main window is live")
+}
+
+#[gpui::test]
+fn settings_links_navigate_inline_to_popups_and_tray_menu_pages(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        launch(Config::ephemeral(), ConfigPersistence::MemoryOnly, cx);
+        let mut links = Deeplinks::default();
+
+        assert_eq!(
+            link("fluentlogi://open-popups-settings"),
+            DeeplinkCommand::OpenPopupsSettings
+        );
+        links.dispatch(DeeplinkCommand::OpenPopupsSettings, cx);
+        assert_eq!(
+            page(cx).0,
+            Route::Settings {
+                page: SettingsPage::Popups,
+            }
+        );
+        assert_eq!(selected_settings_page(cx), SettingsPage::Popups);
+
+        assert_eq!(
+            link("fluentlogi://open-tray-settings"),
+            DeeplinkCommand::OpenTraySettings
+        );
+        links.dispatch(DeeplinkCommand::OpenTraySettings, cx);
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let expected_tray_page = SettingsPage::TrayMenu;
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let expected_tray_page = SettingsPage::General;
+        assert_eq!(
+            page(cx).0,
+            Route::Settings {
+                page: expected_tray_page,
+            }
+        );
+        assert_eq!(selected_settings_page(cx), expected_tray_page);
     });
 }

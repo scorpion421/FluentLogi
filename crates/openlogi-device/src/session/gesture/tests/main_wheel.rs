@@ -533,3 +533,23 @@ async fn a_high_resolution_divert_hands_back_the_configured_resolution() {
         [[DIVERTED | HIGH_RES, PRIORITY, RATE], [0, PRIORITY, RATE]]
     );
 }
+
+/// On Windows, handing a high-resolution diverted `0x2121` wheel back to native
+/// OS reporting must always reset to `WheelResolution::Low` even when
+/// `scroll_resolution = "high"` is configured, preventing 8x-12x multi-line
+/// wheel jumps over Logi Bolt and Unifying receivers after agent exit.
+#[cfg(target_os = "windows")]
+#[tokio::test]
+async fn windows_high_resolution_divert_always_restores_low_on_exit() {
+    let mut spec = spec(Some(ScrollResolution::High), None);
+    if let Some(divert) = spec.divert_main_wheel.as_mut() {
+        divert.high_resolution = true;
+    }
+    let armed = arm(0, HIGH_RES, SetReply::Apply, &spec).await;
+    armed.result.as_ref().unwrap();
+    let handle = restore(armed).await;
+    assert_eq!(
+        mode_writes(&handle),
+        [[DIVERTED | HIGH_RES, PRIORITY, RATE], [0, PRIORITY, RATE]]
+    );
+}

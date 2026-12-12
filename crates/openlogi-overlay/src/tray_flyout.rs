@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, FocusHandle, Focusable,
-    Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle, Size,
-    StatefulInteractiveElement as _, Styled, Subscription, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions, div, prelude::FluentBuilder as _, px,
-    svg,
+    Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Point, Render,
+    ScrollHandle, Size, StatefulInteractiveElement as _, Styled, Subscription, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point,
+    prelude::FluentBuilder as _, px, svg,
 };
 use openlogi_ipc::{TrayFlyoutIcon, TrayFlyoutInvocation, TrayFlyoutNode};
 use openlogi_ui::color;
@@ -104,12 +104,19 @@ fn accent_indicator_color(dark: bool) -> Hsla {
     }
 }
 
+struct SubmenuFrame {
+    title: String,
+    items: Vec<TrayFlyoutNode>,
+    parent_focus: Option<usize>,
+    parent_scroll: Point<Pixels>,
+}
+
 /// Fluent 2 tray flyout view with in-card submenu drill-down.
 pub(crate) struct TrayFlyoutView {
     session_id: u64,
     dark_mode: bool,
     root_nodes: Vec<TrayFlyoutNode>,
-    nav_stack: Vec<(String, Vec<TrayFlyoutNode>)>,
+    nav_stack: Vec<SubmenuFrame>,
     focus_index: Option<usize>,
     focus_handle: FocusHandle,
     scroll_handle: ScrollHandle,
@@ -173,11 +180,11 @@ impl TrayFlyoutView {
     fn current_nodes(&self) -> &[TrayFlyoutNode] {
         self.nav_stack
             .last()
-            .map_or(&self.root_nodes, |(_, items)| items)
+            .map_or(&self.root_nodes, |frame| &frame.items)
     }
 
     fn current_back_title(&self) -> Option<&str> {
-        self.nav_stack.last().map(|(title, _)| title.as_str())
+        self.nav_stack.last().map(|frame| frame.title.as_str())
     }
 
     fn selectable_indices(&self) -> Vec<usize> {
@@ -200,11 +207,15 @@ impl TrayFlyoutView {
             return;
         }
         self.settled = true;
+        window.remove_window();
+        #[cfg(target_os = "windows")]
+        if let Some(p) = &self.placement {
+            p.restore_prior_foreground();
+        }
         let _ = self.commands.send(OverlayCommand::TrayActivate {
             session_id: self.session_id,
             action_id,
         });
-        window.remove_window();
     }
 
     fn dismiss(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
@@ -225,16 +236,23 @@ impl TrayFlyoutView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.nav_stack.push((title, items));
+        self.nav_stack.push(SubmenuFrame {
+            title,
+            items,
+            parent_focus: self.focus_index,
+            parent_scroll: self.scroll_handle.offset(),
+        });
         self.focus_index = None;
+        self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
         self.resize_to_current(window, cx);
         cx.notify();
     }
 
     fn pop_submenu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.nav_stack.pop().is_some() {
-            self.focus_index = None;
+        if let Some(frame) = self.nav_stack.pop() {
+            self.focus_index = frame.parent_focus;
             self.resize_to_current(window, cx);
+            self.scroll_handle.set_offset(frame.parent_scroll);
             cx.notify();
         }
     }
@@ -263,7 +281,9 @@ impl TrayFlyoutView {
             None if forward => 0,
             None => selectable.len() - 1,
         };
-        self.focus_index = Some(selectable[next_pos]);
+        let target = selectable[next_pos];
+        self.focus_index = Some(target);
+        self.scroll_handle.scroll_to_item(target);
     }
 
     fn handle_key_down(
@@ -382,14 +402,22 @@ impl TrayFlyoutView {
                 .into_any_element(),
             TrayFlyoutNode::SectionHeader { title } => div()
                 .h(px(HEADER_HEIGHT))
+                .w_full()
+                .min_w_0()
                 .px(px(12.0))
                 .flex()
                 .items_center()
                 .flex_none()
-                .text_xs()
-                .font_weight(fluent::TITLE_WEIGHT)
-                .text_color(fluent::text_secondary_for(dark, 100))
-                .child(title.clone())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .font_weight(fluent::TITLE_WEIGHT)
+                        .text_color(fluent::text_secondary_for(dark, 100))
+                        .child(title.clone()),
+                )
                 .into_any_element(),
             TrayFlyoutNode::Item {
                 title,
@@ -746,8 +774,11 @@ pub(crate) fn present(
         }
     };
     let placed = handle
-        .update(cx, |_, window, cx| {
-            placement.show(window).map(|()| window.bounds_changed(cx))
+        .update(cx, |view, window, cx| {
+            view.placement
+                .as_mut()
+                .map_or(Ok(()), |p| p.show(window))
+                .map(|()| window.bounds_changed(cx))
         })
         .and_then(std::convert::identity);
     if let Err(error) = placed {
@@ -772,6 +803,24 @@ fn spawn_outside_click_watcher(
         cx.background_executor()
             .timer(Duration::from_millis(120))
             .await;
+        #[cfg(target_os = "windows")]
+        TrayPlacement::clear_mouse_press_latches();
+        let still_open = cx.update(|cx| {
+            handle
+                .update(cx, |view, _, _| {
+                    if view.session_id != session_id || view.settled {
+                        return false;
+                    }
+                    // Arm deactivation dismissal even if Windows foreground lock
+                    // refused SetForegroundWindow during initial show.
+                    view.was_active = true;
+                    true
+                })
+                .unwrap_or(false)
+        });
+        if !still_open {
+            return;
+        }
         loop {
             cx.background_executor()
                 .timer(Duration::from_millis(60))
@@ -943,5 +992,63 @@ mod tests {
             rx.try_recv().is_err(),
             "agent-driven close sends no TrayDismiss"
         );
+    }
+
+    #[gpui::test]
+    fn submenu_navigation_restores_parent_focus_index(cx: &mut gpui::TestAppContext) {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let invocation = TrayFlyoutInvocation {
+            session_id: 99,
+            anchor_x: 900,
+            anchor_y: 600,
+            dark_mode: true,
+            nodes: vec![
+                TrayFlyoutNode::SectionHeader {
+                    title: "Devices".to_owned(),
+                },
+                TrayFlyoutNode::Submenu {
+                    title: "MX Master 3S".to_owned(),
+                    subtitle: None,
+                    badge: None,
+                    icon: Some(TrayFlyoutIcon::DeviceMouse),
+                    items: vec![TrayFlyoutNode::Item {
+                        title: "1600 DPI".to_owned(),
+                        subtitle: None,
+                        badge: None,
+                        icon: None,
+                        checked: true,
+                        enabled: true,
+                        destructive: false,
+                        action_id: Some(0),
+                    }],
+                },
+            ],
+            language: None,
+        };
+
+        cx.update(|cx| present(cx, Some(invocation), tx));
+        let handle = cx.update(|cx| {
+            cx.windows()
+                .iter()
+                .find_map(AnyWindowHandle::downcast::<TrayFlyoutView>)
+        });
+        let Some(handle) = handle else {
+            panic!("expected open TrayFlyoutView window");
+        };
+
+        let _ = cx.update(|cx| {
+            handle.update(cx, |view, window, cx| {
+                view.move_selection(true);
+                assert_eq!(view.focus_index, Some(1));
+                view.activate_focused(true, window, cx);
+                assert_eq!(view.nav_stack.len(), 1);
+                assert_eq!(view.focus_index, None);
+                view.move_selection(true);
+                assert_eq!(view.focus_index, Some(0));
+                view.pop_submenu(window, cx);
+                assert!(view.nav_stack.is_empty());
+                assert_eq!(view.focus_index, Some(1));
+            })
+        });
     }
 }

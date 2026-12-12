@@ -70,6 +70,18 @@ impl ArmedMainWheel {
             high_resolution: requested.high_resolution && capabilities.multiplier > 1,
         };
         let restore_resolution = if divert.high_resolution {
+            #[cfg(target_os = "windows")]
+            let native = {
+                // Over Logi Bolt, Unifying, and Lightspeed USB receivers on
+                // Windows, the generic mouse HID collection has no Resolution
+                // Multiplier scale factor for vendor `0x2121 HiResWheel`, so
+                // leaving `WheelResolution::High` active after agent exit or
+                // UIPI release causes 8x-12x line jumps (24-36 lines per
+                // physical ratchet step). Always restore standard 1x native
+                // ratchet steps (`WheelResolution::Low`), matching Options+.
+                WheelResolution::Low
+            };
+            #[cfg(not(target_os = "windows"))]
             let native = match divert.resolution {
                 Some(resolution) => hidpp_resolution(resolution),
                 None => native_resolution(feature.get_wheel_mode().await?),
@@ -137,6 +149,7 @@ pub(crate) async fn undivert(
 /// divert chose, so its current resolution is not the native one. The
 /// hand-back then assumes low resolution, the mode a wheel scrolls in without
 /// host software, rather than keep the leftover.
+#[cfg(not(target_os = "windows"))]
 fn native_resolution(current: WheelMode) -> WheelResolution {
     if current.target == WheelEventTarget::Diverted {
         WheelResolution::Low
@@ -187,7 +200,7 @@ fn documented(mode: WheelMode) -> (WheelEventTarget, WheelResolution, bool) {
 /// dispatch either.
 ///
 /// Only the vertical delta is kept. No wheel OpenLogi knows reports
-/// horizontal movement over `0x2121` — tilt arrives as `0x1b04` controls —
+/// horizontal movement over `0x2121` - tilt arrives as `0x1b04` controls -
 /// and nothing documents which way its sign points, so scrolling it could
 /// only guess.
 pub(super) fn movement_input(

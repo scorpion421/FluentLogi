@@ -17,11 +17,14 @@ use windows_sys::Win32::Graphics::Gdi::{
     MonitorFromPoint, MonitorFromWindow,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetWindowLongW, GetWindowRect, HWND_TOPMOST,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow,
-    SetWindowLongW, SetWindowPos, WS_CAPTION, WS_EX_NOACTIVATE, WS_POPUP, WS_THICKFRAME,
+    GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetForegroundWindow, GetWindowLongW, GetWindowRect,
+    HWND_TOPMOST, IsWindow, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetForegroundWindow, SetWindowLongW, SetWindowPos, WS_CAPTION, WS_EX_NOACTIVATE, WS_POPUP,
+    WS_THICKFRAME,
 };
 
 use openlogi_core::config::{HudDisplayTarget, HudOverlaySettings};
@@ -80,7 +83,7 @@ impl NoticePlacement {
 impl TrayPlacement {
     #[expect(
         unsafe_code,
-        reason = "read-only Win32 monitor and DPI queries for the tray anchor point"
+        reason = "read-only Win32 monitor, DPI, and foreground-window queries for the tray anchor point"
     )]
     pub(crate) fn capture(
         _cx: &mut App,
@@ -110,6 +113,9 @@ impl TrayPlacement {
             hr >= 0 && dpi != 0,
             "could not read tray monitor DPI (HRESULT {hr:#x})"
         );
+        // SAFETY: read-only query of the foreground HWND before the flyout opens.
+        let fg_raw = unsafe { GetForegroundWindow() } as isize;
+        let prior_foreground = (fg_raw != 0).then_some(fg_raw);
         Ok(Self {
             display_id: DisplayId::from(monitor as usize as u64),
             anchor: point(DevicePixels(anchor_x), DevicePixels(anchor_y)),
@@ -117,6 +123,8 @@ impl TrayPlacement {
             work: device_bounds(info.rcWork),
             dpi,
             size,
+            opens_above: None,
+            prior_foreground,
         })
     }
 
@@ -127,7 +135,7 @@ impl TrayPlacement {
         unsafe_code,
         reason = "position and foreground the borrowed GPUI HWND on its owning UI thread"
     )]
-    pub(crate) fn show(&self, window: &mut Window) -> Result<()> {
+    pub(crate) fn show(&mut self, window: &mut Window) -> Result<()> {
         let hwnd = win32_hwnd(window)?;
         if let Err(error) = make_frameless(hwnd) {
             warn!(%error, "could not remove tray flyout window frame");
@@ -144,7 +152,7 @@ impl TrayPlacement {
         // SAFETY: `hwnd` belongs to the still-borrowed GPUI window.
         let dpi = unsafe { GetDpiForWindow(hwnd) };
         let resolved_dpi = if dpi != 0 { dpi } else { self.dpi };
-        let bounds = self.bounds(resolved_dpi);
+        let bounds = self.resolve_bounds(resolved_dpi);
         // SAFETY: `hwnd` is live on the owning UI thread; HWND_TOPMOST keeps
         // the flyout above the Windows taskbar.
         if unsafe {
@@ -184,22 +192,64 @@ impl TrayPlacement {
         // SAFETY: `hwnd` belongs to the still-borrowed GPUI window.
         let dpi = unsafe { GetDpiForWindow(hwnd) };
         let resolved_dpi = if dpi != 0 { dpi } else { self.dpi };
-        let bounds = self.bounds(resolved_dpi);
+        let bounds = self.resolve_bounds(resolved_dpi);
         set_bounds(hwnd, bounds, SWP_NOACTIVATE | SWP_NOZORDER)
     }
 
-    /// Return `true` when either primary or secondary mouse button is pressed
-    /// while the cursor sits outside `window`'s screen rectangle.
+    /// Restore keyboard focus to the application window that held the
+    /// foreground before the tray flyout opened, if that window still exists.
+    #[expect(
+        unsafe_code,
+        reason = "validate and foreground the previously captured Win32 HWND"
+    )]
+    pub(crate) fn restore_prior_foreground(&self) {
+        let Some(raw) = self.prior_foreground else {
+            return;
+        };
+        let hwnd = raw as HWND;
+        // SAFETY: `IsWindow` validates the captured handle before
+        // `SetForegroundWindow` touches it.
+        unsafe {
+            if IsWindow(hwnd) != 0 {
+                SetForegroundWindow(hwnd);
+            }
+        }
+    }
+
+    /// Clear any latched `GetAsyncKeyState` transition bits left over from
+    /// the click that opened the tray flyout.
+    #[expect(
+        unsafe_code,
+        reason = "poll GetAsyncKeyState once per mouse button to clear the 0x0001 transition latch"
+    )]
+    pub(crate) fn clear_mouse_press_latches() {
+        // SAFETY: querying GetAsyncKeyState for standard mouse virtual-key codes is side-effect-free beyond clearing the per-key latch bit.
+        unsafe {
+            let _ = GetAsyncKeyState(i32::from(VK_LBUTTON));
+            let _ = GetAsyncKeyState(i32::from(VK_RBUTTON));
+            let _ = GetAsyncKeyState(i32::from(VK_MBUTTON));
+        }
+    }
+
+    /// Return `true` when primary, secondary, or middle mouse button is held
+    /// or was clicked since the last poll while the cursor sits outside
+    /// `window`'s screen rectangle.
     #[expect(
         unsafe_code,
         reason = "read-only Win32 key-state, cursor, and window-rect checks"
     )]
     pub(crate) fn is_outside_click_pressed(window: &Window) -> bool {
-        // SAFETY: side-effect-free key-state query for the left mouse button.
-        let left_down = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) } < 0;
-        // SAFETY: side-effect-free key-state query for the right mouse button.
-        let right_down = unsafe { GetAsyncKeyState(i32::from(VK_RBUTTON)) } < 0;
-        if !left_down && !right_down {
+        // Poll all three buttons eagerly so no button retains an unconsumed
+        // 0x0001 latch bit across polls.
+        // SAFETY: side-effect-free key-state queries for left, right, and middle mouse buttons.
+        let (left, right, middle) = unsafe {
+            (
+                GetAsyncKeyState(i32::from(VK_LBUTTON)),
+                GetAsyncKeyState(i32::from(VK_RBUTTON)),
+                GetAsyncKeyState(i32::from(VK_MBUTTON)),
+            )
+        };
+        if (left | right | middle) == 0 {
             return false;
         }
         let Ok(hwnd) = win32_hwnd(window) else {

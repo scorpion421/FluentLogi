@@ -16,8 +16,10 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::Future;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use openlogi_agent_core::observable::ObservableState;
 use openlogi_agent_core::orchestrator::{ConfigReload, SettingError, SharedHandles};
@@ -44,13 +46,13 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, AppendMenuW, CW_USEDEFAULT, CreateIconFromResourceEx,
-    CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW, EnumWindows,
-    GetCursorPos, GetMessageW, GetWindowThreadProcessId, HICON, HMENU, IDI_APPLICATION, IsIconic,
-    IsWindowVisible, LR_DEFAULTCOLOR, LoadIconW, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
-    MF_STRING, MSG, PostMessageW, RegisterClassW, RegisterWindowMessageW, SW_RESTORE,
-    SetForegroundWindow, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-    TranslateMessage, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
-    WNDCLASSW, WS_OVERLAPPED,
+    CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DispatchMessageW,
+    EnumWindows, GetCursorPos, GetMessageW, GetWindowThreadProcessId, HICON, HMENU,
+    IDI_APPLICATION, IsIconic, IsWindowVisible, LR_DEFAULTCOLOR, LoadIconW, MF_CHECKED, MF_GRAYED,
+    MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, RegisterClassW, RegisterWindowMessageW,
+    SW_RESTORE, SetForegroundWindow, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WNDCLASSW, WS_OVERLAPPED,
 };
 
 use crate::server::AgentServer;
@@ -100,6 +102,9 @@ const DEFAULT_DPI_PRESETS: [u16; 5] = [800, 1200, 1600, 2400, 3200];
 const PENDING_DEEPLINK_FILE: &str = "pending-deeplink.url";
 /// Win32 `ASFW_ANY` constant permitting any helper process to take foreground.
 const ASFW_ANY: u32 = 0xFFFF_FFFF;
+/// Debounce window so a tray click whose mouse-down just dismissed the open
+/// flyout toggles it closed on mouse-up instead of bouncing back open.
+const FLYOUT_TOGGLE_DEBOUNCE: Duration = Duration::from_millis(250);
 
 /// The `TaskbarCreated` broadcast id, resolved once the window exists.
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
@@ -126,6 +131,7 @@ static BACKEND: OnceLock<Backend> = OnceLock::new();
 static CONFIG: OnceLock<Mutex<Arc<Config>>> = OnceLock::new();
 static MEMORY: OnceLock<Mutex<HashMap<RoutedDevice, DeviceMemory>>> = OnceLock::new();
 static FLYOUT_SESSION: OnceLock<Mutex<Option<FlyoutSession>>> = OnceLock::new();
+static LAST_FLYOUT_DISMISS: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
 
 thread_local! {
     /// Where the win32 tray callback hands process termination to the async
@@ -143,6 +149,18 @@ fn memory_store() -> &'static Mutex<HashMap<RoutedDevice, DeviceMemory>> {
 
 fn flyout_session_store() -> &'static Mutex<Option<(u64, Vec<TrayAction>)>> {
     FLYOUT_SESSION.get_or_init(|| Mutex::new(None))
+}
+
+fn last_flyout_dismiss_store() -> &'static Mutex<Option<Instant>> {
+    LAST_FLYOUT_DISMISS.get_or_init(|| Mutex::new(None))
+}
+
+fn take_recent_dismiss(slot: &mut Option<Instant>, now: Instant) -> bool {
+    let recent = slot.is_some_and(|at| now.saturating_duration_since(at) <= FLYOUT_TOGGLE_DEBOUNCE);
+    if recent {
+        *slot = None;
+    }
+    recent
 }
 
 fn current_config() -> Arc<Config> {
@@ -196,7 +214,7 @@ pub fn spawn(show_in_tray: bool, shutdown_tx: ShutdownRequestSender) {
     TRAY_VISIBLE.store(show_in_tray, Ordering::Release);
     if let Err(e) = std::thread::Builder::new()
         .name("fluentlogi-tray".into())
-        .spawn(move || run_tray_loop(show_in_tray, shutdown_tx))
+        .spawn(move || run_tray_loop(shutdown_tx))
     {
         warn!(error = %e, "could not spawn the tray thread");
     }
@@ -339,6 +357,14 @@ pub(crate) fn build_flyout_menu(
     }
 
     normalize_separators(&mut nodes);
+    if nodes.is_empty() {
+        nodes.push(leaf_item(
+            t!("tray.item_show_app").into_owned(),
+            Some(TrayFlyoutIcon::AppWindow),
+            TrayAction::OpenGui(DeeplinkCommand::Show),
+            &mut actions,
+        ));
+    }
     (nodes, actions)
 }
 
@@ -767,18 +793,37 @@ fn append_wheel_items(
     }
 }
 
-/// Remove leading, trailing, and consecutive duplicate separators in place.
+/// Remove leading, trailing, and consecutive duplicate separators, as well as
+/// orphaned `SectionHeader` rows that have no items before the next separator,
+/// section header, or menu end.
 fn normalize_separators(nodes: &mut Vec<TrayFlyoutNode>) {
     let mut cleaned = Vec::with_capacity(nodes.len());
     for node in nodes.drain(..) {
-        if matches!(node, TrayFlyoutNode::Separator)
-            && (cleaned.is_empty() || matches!(cleaned.last(), Some(TrayFlyoutNode::Separator)))
-        {
-            continue;
+        match node {
+            TrayFlyoutNode::Separator => {
+                while matches!(cleaned.last(), Some(TrayFlyoutNode::SectionHeader { .. })) {
+                    cleaned.pop();
+                }
+                if cleaned.is_empty() || matches!(cleaned.last(), Some(TrayFlyoutNode::Separator)) {
+                    continue;
+                }
+                cleaned.push(TrayFlyoutNode::Separator);
+            }
+            TrayFlyoutNode::SectionHeader { .. } => {
+                while matches!(cleaned.last(), Some(TrayFlyoutNode::SectionHeader { .. })) {
+                    cleaned.pop();
+                }
+                cleaned.push(node);
+            }
+            TrayFlyoutNode::Item { .. } | TrayFlyoutNode::Submenu { .. } => {
+                cleaned.push(node);
+            }
         }
-        cleaned.push(node);
     }
-    while matches!(cleaned.last(), Some(TrayFlyoutNode::Separator)) {
+    while matches!(
+        cleaned.last(),
+        Some(TrayFlyoutNode::Separator | TrayFlyoutNode::SectionHeader { .. })
+    ) {
         cleaned.pop();
     }
     *nodes = cleaned;
@@ -836,7 +881,7 @@ fn apps_use_light_theme() -> bool {
 
 /// Create the hidden window, optionally install the icon, and pump messages for
 /// the agent's lifetime.
-fn run_tray_loop(show_in_tray: bool, shutdown_tx: ShutdownRequestSender) {
+fn run_tray_loop(shutdown_tx: ShutdownRequestSender) {
     SHUTDOWN_TX.with_borrow_mut(|slot| *slot = Some(shutdown_tx));
     let class_name = wide("FluentLogiAgentTray");
     // SAFETY: plain win32 registration/creation calls with pointers that
@@ -882,7 +927,7 @@ fn run_tray_loop(show_in_tray: bool, shutdown_tx: ShutdownRequestSender) {
             RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
             Ordering::Relaxed,
         );
-        if show_in_tray && TRAY_VISIBLE.load(Ordering::Acquire) {
+        if TRAY_VISIBLE.load(Ordering::Acquire) {
             if add_tray_icon(hwnd) {
                 info!("tray icon installed");
             } else {
@@ -944,6 +989,15 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_CLOSE => {
             quit_agent_only(hwnd);
+            0
+        }
+        WM_SETTINGCHANGE => {
+            if TRAY_VISIBLE.load(Ordering::Acquire) {
+                // SAFETY: `hwnd` is live on the owning tray thread.
+                unsafe {
+                    update_tray_icon(hwnd);
+                }
+            }
             0
         }
         m if m != 0 && m == TASKBAR_CREATED.load(Ordering::Relaxed) => {
@@ -1008,7 +1062,7 @@ struct Shell {
 impl NotifyArea for Shell {
     fn modify(&mut self) -> bool {
         // SAFETY: `self.hwnd` is live on the owning tray thread.
-        unsafe { modify_tray_icon(self.hwnd) }
+        unsafe { update_tray_icon(self.hwnd) }
     }
 
     fn add(&mut self) -> bool {
@@ -1037,17 +1091,33 @@ unsafe fn add_tray_icon(hwnd: HWND) -> bool {
     let mut nid = notify_data(hwnd);
     nid.uFlags |= NIF_MESSAGE | NIF_ICON;
     nid.uCallbackMessage = WM_TRAY;
-    // SAFETY: `tray_icon` reads embedded PNG; `nid` is initialized.
+    // SAFETY: `tray_icon` creates or loads a valid HICON; `Shell_NotifyIconW`
+    // copies the icon synchronously, after which any owned HICON is destroyed.
     unsafe {
-        nid.hIcon = tray_icon();
-        Shell_NotifyIconW(NIM_ADD, &raw const nid) != 0
+        let (icon, owned_icon) = tray_icon();
+        nid.hIcon = icon;
+        let added = Shell_NotifyIconW(NIM_ADD, &raw const nid) != 0;
+        if owned_icon {
+            DestroyIcon(icon);
+        }
+        added
     }
 }
 
-unsafe fn modify_tray_icon(hwnd: HWND) -> bool {
-    let nid = notify_data(hwnd);
-    // SAFETY: `nid` is initialized and outlives the call.
-    unsafe { Shell_NotifyIconW(NIM_MODIFY, &raw const nid) != 0 }
+unsafe fn update_tray_icon(hwnd: HWND) -> bool {
+    let mut nid = notify_data(hwnd);
+    nid.uFlags |= NIF_ICON;
+    // SAFETY: `tray_icon` creates or loads a valid HICON; `Shell_NotifyIconW`
+    // copies the icon synchronously, after which any owned HICON is destroyed.
+    unsafe {
+        let (icon, owned_icon) = tray_icon();
+        nid.hIcon = icon;
+        let updated = Shell_NotifyIconW(NIM_MODIFY, &raw const nid) != 0;
+        if owned_icon {
+            DestroyIcon(icon);
+        }
+        updated
+    }
 }
 
 unsafe fn remove_tray_icon(hwnd: HWND) {
@@ -1062,11 +1132,11 @@ unsafe fn remove_tray_icon(hwnd: HWND) {
     clippy::cast_possible_truncation,
     reason = "the PNG is embedded at build time and is a few kilobytes"
 )]
-unsafe fn tray_icon() -> HICON {
+unsafe fn tray_icon() -> (HICON, bool) {
     const BLACK: &[u8] = include_bytes!("../assets/tray-icon@2x.png");
     const WHITE: &[u8] = include_bytes!("../assets/tray-icon-white@2x.png");
     let png: &[u8] = if taskbar_is_light() { BLACK } else { WHITE };
-    // SAFETY: buffer is a valid embedded PNG; Win32 copies it.
+    // SAFETY: buffer is a valid embedded PNG; Win32 copies it into a fresh HICON.
     let icon = unsafe {
         CreateIconFromResourceEx(
             png.as_ptr(),
@@ -1080,10 +1150,13 @@ unsafe fn tray_icon() -> HICON {
     };
     if icon.is_null() {
         warn!("tray icon PNG rejected - falling back to the stock icon");
-        // SAFETY: loading a stock system icon.
-        unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) }
+        // SAFETY: loading a shared stock system icon (must not be destroyed).
+        (
+            unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) },
+            false,
+        )
     } else {
-        icon
+        (icon, true)
     }
 }
 
@@ -1118,6 +1191,9 @@ pub(crate) fn preview_flyout() {
 
 /// Execute an action chosen from an open Fluent 2 tray flyout session.
 pub(crate) fn activate_flyout_action(session_id: u64, action_id: u32) {
+    *last_flyout_dismiss_store()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     let action = {
         let mut guard = flyout_session_store()
             .lock()
@@ -1155,12 +1231,37 @@ pub(crate) fn dismiss_flyout(session_id: u64) {
             *guard = None;
         }
     }
+    *last_flyout_dismiss_store()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
     if let Some(backend) = BACKEND.get() {
         backend.observable.tray_flyout().dismiss(Some(session_id));
     }
 }
 
 unsafe fn open_flyout_or_fallback(hwnd: Option<HWND>, toggle_if_open: bool) {
+    if toggle_if_open
+        && let Some(backend) = BACKEND.get()
+        && backend.observable.tray_flyout().has_observer()
+    {
+        let recently_dismissed = {
+            let mut last = last_flyout_dismiss_store()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            take_recent_dismiss(&mut last, Instant::now())
+        };
+        if backend.observable.tray_flyout().is_open() || recently_dismissed {
+            *last_flyout_dismiss_store()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            backend.observable.tray_flyout().dismiss(None);
+            *flyout_session_store()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            return;
+        }
+    }
+
     let snapshot = BACKEND.get().map(|backend| backend.observable.snapshot());
     let config = current_config();
     if let (Some(backend), Some(snap)) = (BACKEND.get(), snapshot.as_ref()) {
@@ -1180,13 +1281,9 @@ unsafe fn open_flyout_or_fallback(hwnd: Option<HWND>, toggle_if_open: bool) {
     if let Some(backend) = BACKEND.get()
         && backend.observable.tray_flyout().has_observer()
     {
-        if toggle_if_open && backend.observable.tray_flyout().is_open() {
-            backend.observable.tray_flyout().dismiss(None);
-            *flyout_session_store()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-            return;
-        }
+        *last_flyout_dismiss_store()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         let session_id = NEXT_FLYOUT_SESSION.fetch_add(1, Ordering::Relaxed);
         *flyout_session_store()
             .lock()
@@ -1436,7 +1533,14 @@ fn dispatch_custom_command(target: String) {
             info!(target = trimmed, "tray opened custom target");
             return;
         }
-        match std::process::Command::new(trimmed).spawn() {
+        let launched = if Path::new(trimmed).exists() {
+            std::process::Command::new(trimmed).spawn()
+        } else if let Some((prog, args)) = split_command_line(trimmed) {
+            std::process::Command::new(prog).args(args).spawn()
+        } else {
+            return;
+        };
+        match launched {
             Ok(_) => info!(target = trimmed, "tray launched custom command"),
             Err(error) => warn!(target = trimmed, %error, "tray could not launch custom command"),
         }
@@ -1446,6 +1550,58 @@ fn dispatch_custom_command(target: String) {
     } else {
         run();
     }
+}
+
+fn split_command_line(trimmed: &str) -> Option<(&str, Vec<String>)> {
+    let trimmed = trimmed.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(after_open) = trimmed.strip_prefix('"') {
+        if let Some(end_quote) = after_open.find('"') {
+            let prog = after_open[..end_quote].trim();
+            if prog.is_empty() {
+                return None;
+            }
+            let rest = after_open[end_quote + 1..].trim_start();
+            return Some((prog, parse_command_args(rest)));
+        }
+        let prog = after_open.trim();
+        return (!prog.is_empty()).then_some((prog, Vec::new()));
+    }
+    match trimmed.find(char::is_whitespace) {
+        Some(ws_idx) => {
+            let prog = &trimmed[..ws_idx];
+            let rest = trimmed[ws_idx..].trim_start();
+            Some((prog, parse_command_args(rest)))
+        }
+        None => Some((trimmed, Vec::new())),
+    }
+}
+
+fn parse_command_args(rest: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut has_token = false;
+    for ch in rest.chars() {
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            has_token = true;
+        } else if ch.is_whitespace() && !in_quotes {
+            if has_token {
+                args.push(std::mem::take(&mut current));
+                has_token = false;
+            }
+        } else {
+            current.push(ch);
+            has_token = true;
+        }
+    }
+    if has_token {
+        args.push(current);
+    }
+    args
 }
 
 fn refresh_devices(backend: &Backend, rows: &[DeviceRow]) {
@@ -1514,8 +1670,24 @@ fn dispatch_device_change(device: RoutedDevice, change: Change) {
         return;
     };
     let server = backend.server.clone();
+    let trigger_tx = backend.trigger_tx.clone();
     backend.runtime.spawn(async move {
         let outcome = apply_device_change(&server, &device, change).await;
+        match &outcome {
+            Ok(Some(Change::Dpi(dpi))) => {
+                let _ = trigger_tx.send(ActionRequest::DpiChanged {
+                    route: device.route.clone(),
+                    dpi: dpi.into_inner(),
+                });
+            }
+            Ok(Some(Change::Wheel(status))) => {
+                let _ = trigger_tx.send(ActionRequest::SmartShiftToggled {
+                    route: device.route.clone(),
+                    ratchet: Some(status.mode == SmartShiftMode::Ratchet),
+                });
+            }
+            _ => {}
+        }
         let mut guard = memory_store()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1711,7 +1883,8 @@ mod tests {
     };
 
     use super::{
-        NotifyArea, Readd, TrayAction, build_flyout_menu, is_gui_process_name, normalize_separators,
+        FLYOUT_TOGGLE_DEBOUNCE, NotifyArea, Readd, TrayAction, build_flyout_menu,
+        is_gui_process_name, normalize_separators, split_command_line, take_recent_dismiss,
     };
     use crate::tray_model::{Change, DeviceMemory, Read, Reading};
 
@@ -1983,24 +2156,137 @@ mod tests {
     }
 
     #[test]
-    fn separator_normalization_strips_leading_trailing_and_adjacent() {
+    fn separator_normalization_strips_leading_trailing_adjacent_and_orphaned_headers() {
+        let item = |name: &str| TrayFlyoutNode::Item {
+            title: name.to_owned(),
+            subtitle: None,
+            badge: None,
+            icon: None,
+            checked: false,
+            enabled: true,
+            destructive: false,
+            action_id: Some(0),
+        };
         let mut nodes = vec![
             TrayFlyoutNode::Separator,
             TrayFlyoutNode::Separator,
             TrayFlyoutNode::SectionHeader {
-                title: "A".to_owned(),
+                title: "OrphanDevices".to_owned(),
             },
-            TrayFlyoutNode::Separator,
             TrayFlyoutNode::Separator,
             TrayFlyoutNode::SectionHeader {
-                title: "B".to_owned(),
+                title: "OrphanBeforeHeader".to_owned(),
+            },
+            TrayFlyoutNode::SectionHeader {
+                title: "QuickActions".to_owned(),
+            },
+            item("Smooth scrolling"),
+            TrayFlyoutNode::Separator,
+            TrayFlyoutNode::SectionHeader {
+                title: "OrphanMiddle".to_owned(),
             },
             TrayFlyoutNode::Separator,
+            item("Settings"),
+            TrayFlyoutNode::Separator,
+            TrayFlyoutNode::SectionHeader {
+                title: "OrphanTrailing".to_owned(),
+            },
         ];
         normalize_separators(&mut nodes);
-        assert_eq!(nodes.len(), 3);
-        assert!(matches!(&nodes[0], TrayFlyoutNode::SectionHeader { title } if title == "A"));
-        assert!(matches!(&nodes[1], TrayFlyoutNode::Separator));
-        assert!(matches!(&nodes[2], TrayFlyoutNode::SectionHeader { title } if title == "B"));
+        assert_eq!(nodes.len(), 4);
+        assert!(matches!(
+            &nodes[0],
+            TrayFlyoutNode::SectionHeader { title } if title == "QuickActions"
+        ));
+        assert!(matches!(
+            &nodes[1],
+            TrayFlyoutNode::Item { title, .. } if title == "Smooth scrolling"
+        ));
+        assert!(matches!(&nodes[2], TrayFlyoutNode::Separator));
+        assert!(matches!(
+            &nodes[3],
+            TrayFlyoutNode::Item { title, .. } if title == "Settings"
+        ));
+    }
+
+    #[test]
+    fn empty_or_all_orphaned_flyout_falls_back_to_show_app_item() {
+        rust_i18n::set_locale("en");
+        let snapshot = bolt_mouse_snapshot(false, None);
+        let mut config = Config::default();
+        config.app_settings.tray_menu.items = vec![
+            TrayMenuEntry::new(TrayMenuItemKind::SectionLabel {
+                text: "Devices".to_owned(),
+            }),
+            TrayMenuEntry::new(TrayMenuItemKind::ConnectedDevices),
+            TrayMenuEntry::new(TrayMenuItemKind::Separator),
+        ];
+
+        let (nodes, actions) = build_flyout_menu(Some(&snapshot), &config, &HashMap::new());
+        assert_eq!(nodes.len(), 1);
+        assert!(matches!(
+            &nodes[0],
+            TrayFlyoutNode::Item {
+                icon: Some(TrayFlyoutIcon::AppWindow),
+                action_id: Some(id),
+                ..
+            } if actions.get(*id as usize) == Some(&TrayAction::OpenGui(DeeplinkCommand::Show))
+        ));
+    }
+
+    #[test]
+    fn split_command_line_handles_quoted_programs_and_arguments() {
+        assert_eq!(split_command_line("   "), None);
+        assert_eq!(split_command_line("\"\""), None);
+        assert_eq!(
+            split_command_line("notepad.exe"),
+            Some(("notepad.exe", Vec::new()))
+        );
+        assert_eq!(
+            split_command_line(
+                r#""C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -Command "Get-Date""#
+            ),
+            Some((
+                r"C:\Program Files\PowerShell\7\pwsh.exe",
+                vec![
+                    "-NoLogo".to_owned(),
+                    "-Command".to_owned(),
+                    "Get-Date".to_owned(),
+                ],
+            ))
+        );
+        assert_eq!(
+            split_command_line(r#"wt.exe -p "Windows PowerShell" -d C:\Temp"#),
+            Some((
+                "wt.exe",
+                vec![
+                    "-p".to_owned(),
+                    "Windows PowerShell".to_owned(),
+                    "-d".to_owned(),
+                    r"C:\Temp".to_owned(),
+                ],
+            ))
+        );
+    }
+
+    #[test]
+    fn recent_dismiss_debounce_consumes_once_within_window() {
+        let t0 = std::time::Instant::now();
+        let mut slot = Some(t0);
+        assert!(take_recent_dismiss(
+            &mut slot,
+            t0 + std::time::Duration::from_millis(120)
+        ));
+        assert!(slot.is_none(), "debounce latch clears once consumed");
+        assert!(!take_recent_dismiss(
+            &mut slot,
+            t0 + std::time::Duration::from_millis(150)
+        ));
+
+        let mut stale = Some(t0);
+        assert!(!take_recent_dismiss(
+            &mut stale,
+            t0 + FLYOUT_TOGGLE_DEBOUNCE + std::time::Duration::from_millis(10)
+        ));
     }
 }

@@ -606,6 +606,8 @@ impl Agent for TestAgent {
     async fn tray_flyout_dismiss(self, _: TarpcContext, _session_id: u64) {}
 
     async fn preview_tray_flyout(self, _: TarpcContext) {}
+
+    async fn set_hotkey_recording(self, _: TarpcContext, _recording: bool) {}
 }
 
 /// The client end of an in-process agent, past the handshake `connect_as`

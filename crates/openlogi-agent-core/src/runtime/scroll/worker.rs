@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -38,6 +38,7 @@ struct ScrollPreferenceSnapshot {
 /// consistent settings snapshot instead of two independently changing values.
 pub struct ScrollPreferences {
     encoded: AtomicU8,
+    waker: Mutex<Option<mpsc::SyncSender<ScrollCommand>>>,
 }
 
 impl ScrollPreferences {
@@ -46,6 +47,7 @@ impl ScrollPreferences {
     pub fn new(smooth_scroll: bool, vertical_sensitivity: VerticalScrollSensitivity) -> Self {
         Self {
             encoded: AtomicU8::new(Self::encode(smooth_scroll, vertical_sensitivity)),
+            waker: Mutex::new(None),
         }
     }
 
@@ -55,6 +57,25 @@ impl ScrollPreferences {
             Self::encode(smooth_scroll, vertical_sensitivity),
             Ordering::Relaxed,
         );
+    }
+
+    /// Wake any attached scroll worker after publishing updated preferences so
+    /// an active gesture, VSync glide, or quantizer accumulator cancels at once.
+    pub fn notify_preferences_changed(&self) {
+        let guard = self.waker.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(commands) = guard.as_ref() {
+            let _ = commands.try_send(ScrollCommand::Wake);
+        }
+    }
+
+    fn attach_waker(&self, commands: mpsc::SyncSender<ScrollCommand>) {
+        let mut guard = self.waker.lock().unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(commands);
+    }
+
+    fn clear_waker(&self) {
+        let mut guard = self.waker.lock().unwrap_or_else(PoisonError::into_inner);
+        *guard = None;
     }
 
     /// Whether finite smooth scrolling is currently enabled.
@@ -440,6 +461,12 @@ impl ScrollInputHandle {
         self.cancel_all();
     }
 
+    /// Wake the scroll worker after publishing updated [`ScrollPreferences`]
+    /// so any in-flight smooth gesture or VSync glide cancels immediately.
+    pub fn notify_preferences_changed(&self) {
+        self.wake();
+    }
+
     /// Cancel active smooth/glide output for only the main wheel of `session`
     /// without affecting its thumb wheel or admitting trailing glide frames.
     pub(crate) fn cancel_hidpp_main_wheel(&self, session: &HidppSessionId) {
@@ -550,6 +577,7 @@ impl ScrollRuntime {
         let (controls, control_rx) = mpsc::channel();
         let generation = Arc::new(AtomicU64::new(0));
         let sequence = Arc::new(AtomicU64::new(0));
+        preferences.attach_waker(commands.clone());
         let input = ScrollInputHandle {
             commands,
             controls: controls.clone(),
@@ -571,6 +599,7 @@ impl ScrollRuntime {
                     #[cfg(target_os = "windows")]
                     vsync.as_ref(),
                 );
+                preferences.clear_waker();
                 #[cfg(target_os = "windows")]
                 if let Some(mut vsync) = vsync {
                     vsync.shutdown();
@@ -1881,6 +1910,71 @@ mod tests {
             (resumed_vertical - 1.0).abs() < 1.0e-9,
             "resumed main wheel must emit its full 1.0 tick distance, got {resumed_vertical}"
         );
+
+        runtime.shutdown();
+    }
+
+    #[test]
+    fn disabling_smoothing_and_notifying_cancels_in_flight_gesture_immediately_while_idle() {
+        let preferences = preferences(true, 14);
+        let (frames, received) = mpsc::channel();
+        let mut runtime = ScrollRuntime::spawn_with(
+            Arc::clone(&preferences),
+            move |frame| {
+                frames
+                    .send(frame)
+                    .expect("test frame receiver remains open");
+            },
+            |_| {},
+        )
+        .expect("spawn scroll worker");
+        let handle = runtime.input();
+        assert!(handle.try_hook_scroll(ScrollDelta::wheel_ticks(0.0, 4.0)));
+        let first = received
+            .recv_timeout(Duration::from_secs(1))
+            .expect("smooth gesture begins");
+        assert_eq!(first.phase, openlogi_inject::SmoothScrollPhase::Began);
+
+        preferences.publish(false, sensitivity(14));
+        handle.notify_preferences_changed();
+
+        let mut total_y = first.delta.y;
+        loop {
+            let frame = received
+                .recv_timeout(Duration::from_millis(250))
+                .expect("worker wakes and cancels immediately while idle");
+            total_y += frame.delta.y;
+            if frame.phase == openlogi_inject::SmoothScrollPhase::Cancelled {
+                break;
+            }
+            assert_eq!(frame.phase, openlogi_inject::SmoothScrollPhase::Changed);
+        }
+        assert!(
+            total_y < 4.0,
+            "cancelled smooth gesture must stop before completing its 4.0 tick target, got {total_y}"
+        );
+
+        // Verify preferences.notify_preferences_changed() wakes the attached worker too.
+        preferences.publish(true, sensitivity(14));
+        preferences.notify_preferences_changed();
+        assert!(handle.try_hook_scroll(ScrollDelta::wheel_ticks(0.0, 4.0)));
+        assert_eq!(
+            received
+                .recv_timeout(Duration::from_secs(1))
+                .expect("re-enabled smooth gesture begins")
+                .phase,
+            openlogi_inject::SmoothScrollPhase::Began
+        );
+        preferences.publish(false, sensitivity(14));
+        preferences.notify_preferences_changed();
+        loop {
+            let frame = received
+                .recv_timeout(Duration::from_millis(250))
+                .expect("preferences waker cancels immediately while idle");
+            if frame.phase == openlogi_inject::SmoothScrollPhase::Cancelled {
+                break;
+            }
+        }
 
         runtime.shutdown();
     }

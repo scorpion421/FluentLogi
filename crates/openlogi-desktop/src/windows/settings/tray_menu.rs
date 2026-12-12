@@ -5,13 +5,13 @@
 //!    Fluent 2 visual mini-preview.
 
 use gpui::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
     Disableable as _, Icon, IconName, Selectable as _,
-    button::{Button, ButtonGroup, ButtonVariants as _},
+    button::{Button, ButtonVariants as _},
     h_flex,
     input::{InputEvent, InputState},
     v_flex,
@@ -64,7 +64,9 @@ impl TrayMenuEditor {
         let state_obs = AppState::repaint_on(cx, |event| {
             matches!(
                 event,
-                StateEvent::SettingsChanged | StateEvent::LanguageChanged
+                StateEvent::SettingsChanged
+                    | StateEvent::InventoryChanged
+                    | StateEvent::LanguageChanged
             )
         });
         Self {
@@ -371,13 +373,7 @@ impl Render for TrayMenuEditor {
 
         let pal = theme::palette(cx);
         let menu = current_tray_menu(cx);
-        let (smooth_on, momentum_on) = AppState::try_read(cx).map_or((false, false), |state| {
-            let settings = state.app_settings();
-            (
-                settings.effective_smooth_scroll_policy().mode == SmoothWheelMode::Selective,
-                settings.momentum_scrolling.enabled,
-            )
-        });
+        let preview_rows = expand_preview_rows(&menu.items, AppState::try_read(cx));
 
         v_flex()
             .debug_selector(|| "tray-menu-editor".into())
@@ -394,12 +390,7 @@ impl Render for TrayMenuEditor {
             .child(self.render_structure_list(&menu.items, pal, cx))
             .child(Self::render_catalog_section(pal, cx))
             .child(self.render_custom_builder(pal, cx))
-            .child(render_live_preview(
-                &menu.items,
-                smooth_on,
-                momentum_on,
-                pal,
-            ))
+            .child(render_live_preview(preview_rows, pal))
     }
 }
 
@@ -444,6 +435,10 @@ pub(super) fn tray_menu_page(editor: Entity<TrayMenuEditor>) -> SettingPage {
             SettingItem::render(move |_, _, _| editor.clone()).keywords([
                 tr!("tray.settings_layout_group"),
                 tr!("tray.catalog_heading"),
+                tr!("tray.preview_heading"),
+                tr!("tray.preview_flyout"),
+                tr!("tray.custom_item_heading"),
+                tr!("tray.add_separator"),
             ]),
         );
 
@@ -460,35 +455,35 @@ fn current_tray_menu(cx: &App) -> TrayMenuConfig {
     })
 }
 
-fn left_click_segment(cx: &App) -> ButtonGroup {
-    let selected = current_tray_menu(cx).left_click;
-    ButtonGroup::new("tray-left-click-action")
-        .outline()
+fn left_click_segment(cx: &App) -> gpui::Div {
+    let current = current_tray_menu(cx).left_click;
+    h_flex()
+        .debug_selector(|| "tray-left-click-action".into())
+        .w_full()
+        .min_w_0()
+        .flex_wrap()
+        .gap_1p5()
         .children(
             TrayLeftClickAction::ALL
                 .into_iter()
                 .enumerate()
                 .map(|(ix, action)| {
-                    let active = selected == action;
+                    let active = current == action;
                     let label = left_click_label(action);
-                    Button::new(("tray-left-click", ix))
+                    control_button(("tray-left-click", ix))
                         .debug_selector(move || format!("tray-left-click-{ix}"))
                         .accessibility_label(label.clone())
+                        .outline()
                         .label(label)
                         .selected(active)
                         .selected_segment(active, cx)
+                        .on_click(move |_, _, cx| {
+                            let mut menu = current_tray_menu(cx);
+                            menu.left_click = action;
+                            AppState::apply(cx, |state| state.commit_tray_menu(menu));
+                        })
                 }),
         )
-        .on_click(|indices, _, cx| {
-            if let Some(&action) = indices
-                .first()
-                .and_then(|&index| TrayLeftClickAction::ALL.get(index))
-            {
-                let mut menu = current_tray_menu(cx);
-                menu.left_click = action;
-                AppState::apply(cx, |state| state.commit_tray_menu(menu));
-            }
-        })
 }
 
 fn row_controls(
@@ -506,15 +501,22 @@ fn row_controls(
         .gap_1()
         .flex_none()
         .child(
-            Toggle::new(("tray-row-toggle", index))
-                .selected(enabled)
-                .accessibility_label(title)
-                .on_change(move |checked, _, cx| {
-                    let mut menu = current_tray_menu(cx);
-                    if menu.set_enabled(index, *checked) {
-                        AppState::apply(cx, |state| state.commit_tray_menu(menu));
-                    }
-                }),
+            div()
+                .id(("tray-row-toggle-guard", index))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    Toggle::new(("tray-row-toggle", index))
+                        .selected(enabled)
+                        .accessibility_label(title)
+                        .on_change(move |checked, _, cx| {
+                            cx.stop_propagation();
+                            let mut menu = current_tray_menu(cx);
+                            if menu.set_enabled(index, *checked) {
+                                AppState::apply(cx, |state| state.commit_tray_menu(menu));
+                            }
+                        }),
+                ),
         )
         .child(
             Button::new(("tray-row-up", index))
@@ -553,16 +555,168 @@ fn row_controls(
         )
 }
 
-fn render_live_preview(
-    items: &[TrayMenuEntry],
+enum PreviewRow {
+    Separator,
+    SectionLabel(SharedString),
+    Item {
+        label: SharedString,
+        badge: Option<SharedString>,
+        has_submenu: bool,
+        destructive: bool,
+    },
+}
+
+fn expand_preview_rows(items: &[TrayMenuEntry], state: Option<&AppState>) -> Vec<PreviewRow> {
+    let (smooth_on, momentum_on) = state.map_or((false, false), |st| {
+        let settings = st.app_settings();
+        (
+            settings.effective_smooth_scroll_policy().mode == SmoothWheelMode::Selective,
+            settings.momentum_scrolling.enabled,
+        )
+    });
+    let devices = state.map_or(&[][..], AppState::devices);
+    let mut rows = Vec::with_capacity(items.len());
+
+    for entry in items.iter().filter(|e| e.enabled) {
+        append_preview_item(&entry.item, devices, smooth_on, momentum_on, &mut rows);
+    }
+
+    normalize_preview_rows(&mut rows);
+    rows
+}
+
+fn append_preview_item(
+    kind: &TrayMenuItemKind,
+    devices: &[crate::state::DeviceRecord],
     smooth_on: bool,
     momentum_on: bool,
-    pal: Palette,
-) -> gpui::Div {
-    let rows = items
-        .iter()
-        .filter(|entry| entry.enabled)
-        .map(|entry| preview_node(&entry.item, smooth_on, momentum_on, pal));
+    rows: &mut Vec<PreviewRow>,
+) {
+    match kind {
+        TrayMenuItemKind::Separator => rows.push(PreviewRow::Separator),
+        TrayMenuItemKind::SectionLabel { text } => {
+            if !text.trim().is_empty() {
+                rows.push(PreviewRow::SectionLabel(SharedString::from(text.clone())));
+            }
+        }
+        TrayMenuItemKind::ConnectedDevices => {
+            append_device_preview_rows(devices, false, item_catalog_label(kind), rows);
+        }
+        TrayMenuItemKind::AllDevices => {
+            append_device_preview_rows(devices, true, item_catalog_label(kind), rows);
+        }
+        TrayMenuItemKind::CustomCommand { label, target } => {
+            if !target.trim().is_empty() {
+                let title = if label.trim().is_empty() {
+                    target.clone()
+                } else {
+                    label.clone()
+                };
+                rows.push(PreviewRow::Item {
+                    label: SharedString::from(title),
+                    badge: None,
+                    has_submenu: false,
+                    destructive: false,
+                });
+            }
+        }
+        TrayMenuItemKind::CustomShortcut { label, chord } => {
+            let chord_text = chord.rendered_label();
+            let title = if label.trim().is_empty() {
+                chord_text.clone()
+            } else {
+                label.clone()
+            };
+            rows.push(PreviewRow::Item {
+                label: SharedString::from(title),
+                badge: Some(SharedString::from(chord_text)),
+                has_submenu: false,
+                destructive: false,
+            });
+        }
+        other => {
+            let badge = match other {
+                TrayMenuItemKind::ToggleSmoothScrolling => Some(if smooth_on {
+                    tr!("tray.state_on")
+                } else {
+                    tr!("tray.state_off")
+                }),
+                TrayMenuItemKind::ToggleMomentumScrolling => Some(if momentum_on {
+                    tr!("tray.state_on")
+                } else {
+                    tr!("tray.state_off")
+                }),
+                _ => None,
+            };
+            rows.push(PreviewRow::Item {
+                label: item_catalog_label(other),
+                badge,
+                has_submenu: false,
+                destructive: matches!(other, TrayMenuItemKind::Quit),
+            });
+        }
+    }
+}
+
+fn append_device_preview_rows(
+    devices: &[crate::state::DeviceRecord],
+    include_offline: bool,
+    fallback_label: SharedString,
+    rows: &mut Vec<PreviewRow>,
+) {
+    if devices.is_empty() {
+        rows.push(PreviewRow::Item {
+            label: fallback_label,
+            badge: None,
+            has_submenu: true,
+            destructive: false,
+        });
+        return;
+    }
+    for dev in devices.iter().filter(|d| include_offline || d.is_online()) {
+        rows.push(PreviewRow::Item {
+            label: SharedString::from(dev.display_name.clone()),
+            badge: (!dev.is_online()).then(|| tr!("device.offline")),
+            has_submenu: true,
+            destructive: false,
+        });
+    }
+}
+
+fn normalize_preview_rows(rows: &mut Vec<PreviewRow>) {
+    collapse_preview_separators(rows);
+    let mut with_live_sections = Vec::with_capacity(rows.len());
+    let mut iter = std::mem::take(rows).into_iter().peekable();
+    while let Some(row) = iter.next() {
+        if matches!(row, PreviewRow::SectionLabel(_))
+            && !matches!(iter.peek(), Some(PreviewRow::Item { .. }))
+        {
+            continue;
+        }
+        with_live_sections.push(row);
+    }
+    collapse_preview_separators(&mut with_live_sections);
+    *rows = with_live_sections;
+}
+
+fn collapse_preview_separators(rows: &mut Vec<PreviewRow>) {
+    let mut cleaned = Vec::with_capacity(rows.len());
+    for row in rows.drain(..) {
+        if matches!(row, PreviewRow::Separator)
+            && (cleaned.is_empty() || matches!(cleaned.last(), Some(PreviewRow::Separator)))
+        {
+            continue;
+        }
+        cleaned.push(row);
+    }
+    while matches!(cleaned.last(), Some(PreviewRow::Separator)) {
+        cleaned.pop();
+    }
+    *rows = cleaned;
+}
+
+fn render_live_preview(rows: Vec<PreviewRow>, pal: Palette) -> gpui::Div {
+    let elements = rows.into_iter().map(|row| preview_row_element(row, pal));
 
     v_flex()
         .w_full()
@@ -583,86 +737,70 @@ fn render_live_preview(
                 .border_1()
                 .border_color(pal.border)
                 .bg(pal.panel)
-                .children(rows),
+                .children(elements),
         )
 }
 
-fn preview_node(
-    kind: &TrayMenuItemKind,
-    smooth_on: bool,
-    momentum_on: bool,
-    pal: Palette,
-) -> gpui::Div {
-    match kind {
-        TrayMenuItemKind::Separator => div().my_1().mx_1().h(px(1.)).bg(pal.border),
-        TrayMenuItemKind::SectionLabel { text } => div()
+fn preview_row_element(row: PreviewRow, pal: Palette) -> gpui::Div {
+    match row {
+        PreviewRow::Separator => div().my_1().mx_1().h(px(1.)).bg(pal.border),
+        PreviewRow::SectionLabel(text) => div()
+            .w_full()
+            .min_w_0()
             .px_2()
             .pt_1()
             .pb_0p5()
+            .truncate()
             .text_caption()
             .text_color(pal.text_muted)
-            .child(text.clone()),
-        other => {
-            let label = item_catalog_label(other);
-            let state_badge = match other {
-                TrayMenuItemKind::ToggleSmoothScrolling => Some(if smooth_on {
-                    tr!("tray.state_on")
-                } else {
-                    tr!("tray.state_off")
-                }),
-                TrayMenuItemKind::ToggleMomentumScrolling => Some(if momentum_on {
-                    tr!("tray.state_on")
-                } else {
-                    tr!("tray.state_off")
-                }),
-                _ => None,
-            };
-            let has_submenu = matches!(
-                other,
-                TrayMenuItemKind::ConnectedDevices | TrayMenuItemKind::AllDevices
-            );
-            let is_quit = matches!(other, TrayMenuItemKind::Quit);
-            h_flex()
-                .w_full()
-                .h(px(theme::CONTROL_H))
-                .px_2()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .rounded(pal.control_radius)
-                .child(
+            .child(text),
+        PreviewRow::Item {
+            label,
+            badge,
+            has_submenu,
+            destructive,
+        } => h_flex()
+            .w_full()
+            .min_w_0()
+            .h(px(theme::CONTROL_H))
+            .px_2()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .rounded(pal.control_radius)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_body()
+                    .text_color(if destructive {
+                        pal.text_danger
+                    } else {
+                        pal.text_primary
+                    })
+                    .child(label),
+            )
+            .when_some(badge, |item_row, badge| {
+                item_row.child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_body()
-                        .text_color(if is_quit {
-                            pal.text_danger
-                        } else {
-                            pal.text_primary
-                        })
-                        .child(label),
+                        .flex_none()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded(pal.control_radius)
+                        .bg(pal.muted)
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(badge),
                 )
-                .when_some(state_badge, |row, badge| {
-                    row.child(
-                        div()
-                            .px_1p5()
-                            .py_0p5()
-                            .rounded(pal.control_radius)
-                            .bg(pal.muted)
-                            .text_caption()
-                            .text_color(pal.text_muted)
-                            .child(badge),
-                    )
-                })
-                .when(has_submenu, |row| {
-                    row.child(
-                        Icon::new(IconName::ChevronRight)
-                            .size_3p5()
-                            .text_color(pal.text_muted),
-                    )
-                })
-        }
+            })
+            .when(has_submenu, |item_row| {
+                item_row.child(
+                    Icon::new(IconName::ChevronRight)
+                        .size_3p5()
+                        .text_color(pal.text_muted),
+                )
+            }),
     }
 }
 
@@ -720,5 +858,60 @@ fn item_catalog_label(kind: &TrayMenuItemKind) -> SharedString {
         TrayMenuItemKind::SectionLabel { text } => SharedString::from(text.clone()),
         TrayMenuItemKind::Separator => tr!("tray.item_separator"),
         TrayMenuItemKind::Quit => tr!("tray.item_quit"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use openlogi_core::binding::KeyCombo;
+
+    use super::*;
+
+    #[test]
+    fn preview_rows_collapse_separators_drop_orphaned_labels_and_show_shortcut_chords() {
+        let chord: KeyCombo = "Ctrl+Shift+M".parse().expect("valid test shortcut");
+        let expected_badge = SharedString::from(chord.rendered_label());
+        let entries = [
+            TrayMenuEntry::new(TrayMenuItemKind::Separator),
+            TrayMenuEntry::new(TrayMenuItemKind::SectionLabel {
+                text: "Orphan Lead".into(),
+            }),
+            TrayMenuEntry::new(TrayMenuItemKind::Separator),
+            TrayMenuEntry::new(TrayMenuItemKind::SectionLabel {
+                text: "Quick Tools".into(),
+            }),
+            TrayMenuEntry::new(TrayMenuItemKind::CustomShortcut {
+                label: "Mute Mic".into(),
+                chord,
+            }),
+            TrayMenuEntry::new(TrayMenuItemKind::Separator),
+            TrayMenuEntry::new(TrayMenuItemKind::Separator),
+            TrayMenuEntry::new(TrayMenuItemKind::SectionLabel {
+                text: "Empty Middle".into(),
+            }),
+            TrayMenuEntry::new(TrayMenuItemKind::Separator),
+            TrayMenuEntry::new(TrayMenuItemKind::Quit),
+            TrayMenuEntry::new(TrayMenuItemKind::SectionLabel {
+                text: "Trailing Orphan".into(),
+            }),
+            TrayMenuEntry::new(TrayMenuItemKind::Separator),
+        ];
+
+        let rows = expand_preview_rows(&entries, None);
+        assert_eq!(rows.len(), 4);
+        assert!(matches!(&rows[0], PreviewRow::SectionLabel(text) if text == "Quick Tools"));
+        assert!(matches!(
+            &rows[1],
+            PreviewRow::Item { label, badge: Some(b), .. }
+                if label == "Mute Mic" && *b == expected_badge
+        ));
+        assert!(matches!(&rows[2], PreviewRow::Separator));
+        assert!(matches!(
+            &rows[3],
+            PreviewRow::Item {
+                destructive: true,
+                ..
+            }
+        ));
     }
 }

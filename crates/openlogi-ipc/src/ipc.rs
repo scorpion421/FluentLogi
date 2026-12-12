@@ -201,7 +201,9 @@ pub use succession::Identity;
 /// v49: `Action::ToggleSmoothScroll`, `SmoothScrollObservation`, and
 ///      `Agent::observe_smooth_scroll` appended for global smooth-scrolling
 ///      hotkey toggling and floating OSD feedback.
-pub const PROTOCOL_VERSION: u32 = 49;
+/// v50: `Agent::set_hotkey_recording` appended to suspend global OS shortcut
+///      interception while Settings records a new shortcut.
+pub const PROTOCOL_VERSION: u32 = 50;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -1505,4 +1507,6 @@ pub trait Agent {
     async fn tray_flyout_dismiss(session_id: u64);
     /// Open a live preview of the configured Fluent 2 tray flyout at the cursor.
     async fn preview_tray_flyout();
+    /// Temporarily suspend or resume global OS shortcut interception while the GUI records a new shortcut.
+    async fn set_hotkey_recording(recording: bool);
 }

@@ -121,7 +121,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 49);
+    assert_eq!(PROTOCOL_VERSION, 50);
 }
 
 #[test]
@@ -541,6 +541,14 @@ fn easy_switch_channel_actions() {
     );
     assert_wire(&AgentRequest::TrayFlyoutDismiss { session_id: 7 }, "4007");
     assert_wire(&AgentRequest::PreviewTrayFlyout {}, "41");
+    assert_wire(
+        &AgentRequest::SetHotkeyRecording { recording: true },
+        "4201",
+    );
+    assert_wire(
+        &AgentRequest::SetHotkeyRecording { recording: false },
+        "4200",
+    );
     assert_wire(
         &StatusToastObservation {
             generation: 2,

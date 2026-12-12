@@ -347,6 +347,14 @@ impl AppState {
         StateEvent::SettingsChanged.into()
     }
 
+    /// Suspend or resume the agent's global OS hotkey while the Settings
+    /// shortcut recorder is actively capturing keystrokes.
+    pub fn set_smooth_scroll_hotkey_recording(&self, recording: bool) {
+        let _ = self
+            .ipc_commands
+            .send(crate::services::ipc::SetHotkeyRecording { recording }.into());
+    }
+
     /// The live foreground application evaluated for smooth-scrolling previews:
     /// the current foreground app when it is not FluentLogi itself, otherwise
     /// the most recent external application.

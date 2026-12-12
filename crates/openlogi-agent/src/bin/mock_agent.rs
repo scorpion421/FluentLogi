@@ -1655,6 +1655,8 @@ impl Agent for MockAgent {
     async fn tray_flyout_dismiss(self, _: Context, _session_id: u64) {}
 
     async fn preview_tray_flyout(self, _: Context) {}
+
+    async fn set_hotkey_recording(self, _: Context, _recording: bool) {}
 }
 
 #[cfg(test)]

@@ -1162,6 +1162,24 @@ impl Request for PreviewTrayFlyout {
     fn deliver(self, _outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {}
 }
 
+/// Suspend or resume the background agent's global OS hotkey while recording a
+/// replacement shortcut in Settings.
+pub struct SetHotkeyRecording {
+    pub recording: bool,
+}
+
+impl Request for SetHotkeyRecording {
+    type Answer = ();
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_hotkey_recording(context::current(), self.recording)
+            .await
+    }
+
+    fn deliver(self, _outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {}
+}
+
 /// The message from the GPUI thread to the client thread: one variant per
 /// request type, so the state tests can see exactly what was sent. Every
 /// request converts into it with `From`, and running it dispatches to the
@@ -1239,6 +1257,7 @@ commands! {
     PreviewCustomToast,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     PreviewTrayFlyout,
+    SetHotkeyRecording,
     #[cfg(all(target_os = "macos", debug_assertions))]
     PollEventMonitor,
 }

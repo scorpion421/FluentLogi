@@ -15,8 +15,9 @@ use gpui::{
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Selectable as _,
-    button::{Button, ButtonGroup, ButtonVariants as _},
+    ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _,
+    Size as ComponentSize,
+    button::{Button, ButtonVariants as _},
     h_flex,
     input::{InputEvent, InputState},
     v_flex,
@@ -31,7 +32,9 @@ use super::{
     StateEvent, theme,
 };
 use crate::ui::commit_slider::SliderUnit as _;
-use crate::ui::components::{Pill, Toggle, control_button, control_input, localize_placeholder};
+use crate::ui::components::{
+    Pill, Toggle, control_button, control_input, localize_placeholder, toggle_row,
+};
 use crate::ui::slider_row::SliderRow;
 use crate::ui::theme::{
     FocusRingStyle as _, Palette, PressableStyle as _, SelectableStyle as _, Typography as _,
@@ -131,60 +134,28 @@ impl CustomPopupRulesEditor {
                     })
             });
 
+        let trigger_row = h_flex()
+            .w_full()
+            .min_w_0()
+            .flex_wrap()
+            .gap_1p5()
+            .children(trigger_pills);
         let state_group = build_state_filter_group(self.state_filter, &view, cx);
         let accent_group = build_accent_group(self.accent, &view, cx);
 
         v_flex()
             .debug_selector(|| "hud-custom-rule-builder".into())
             .w_full()
+            .min_w_0()
             .p_3()
             .gap_3()
             .rounded(pal.card_radius)
             .border_1()
             .border_color(pal.border)
             .bg(pal.panel)
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap_1p5()
-                    .child(
-                        div()
-                            .text_caption()
-                            .text_color(pal.text_muted)
-                            .child(tr!("app.hud_rule_trigger")),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .flex_wrap()
-                            .gap_1p5()
-                            .children(trigger_pills),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap_1p5()
-                    .child(
-                        div()
-                            .text_caption()
-                            .text_color(pal.text_muted)
-                            .child(tr!("app.hud_rule_state")),
-                    )
-                    .child(state_group),
-            )
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap_1p5()
-                    .child(
-                        div()
-                            .text_caption()
-                            .text_color(pal.text_muted)
-                            .child(tr!("app.hud_rule_accent")),
-                    )
-                    .child(accent_group),
-            )
+            .child(labeled_group(tr!("app.hud_rule_trigger"), trigger_row, pal))
+            .child(labeled_group(tr!("app.hud_rule_state"), state_group, pal))
+            .child(labeled_group(tr!("app.hud_rule_accent"), accent_group, pal))
             .child(labeled_input(
                 tr!("app.hud_rule_filter"),
                 &self.filter_input,
@@ -226,24 +197,40 @@ impl Render for CustomPopupRulesEditor {
             cx,
         );
 
+        let pal = theme::palette(cx);
         let advanced_enabled =
             AppState::try_read(cx).is_some_and(|state| state.app_settings().hud_advanced_mode);
-        if !advanced_enabled {
-            return div();
-        }
-
-        let pal = theme::palette(cx);
-        let rules = current_rules(cx);
-        let list_card = render_rule_list_card(&rules, pal);
-        let builder_card = self.render_builder_card(pal, cx);
+        let enable_row = toggle_row(
+            "hud-advanced-enable-row",
+            pal,
+            tr!("app.hud_advanced_enable"),
+            tr!("app.hud_advanced_enable_description"),
+            Toggle::new("hud-advanced-enable-toggle")
+                .with_size(ComponentSize::Medium)
+                .selected(advanced_enabled)
+                .on_change(|enabled, _, cx| {
+                    let enabled = *enabled;
+                    AppState::apply(cx, |state| state.commit_hud_advanced_mode(enabled));
+                }),
+        );
 
         v_flex()
-            .debug_selector(|| "hud-advanced-rules-editor".into())
             .w_full()
             .min_w_0()
-            .gap_3()
-            .child(list_card)
-            .child(builder_card)
+            .gap_4()
+            .child(enable_row)
+            .when(advanced_enabled, |col| {
+                let rules = current_rules(cx);
+                col.child(
+                    v_flex()
+                        .debug_selector(|| "hud-advanced-rules-editor".into())
+                        .w_full()
+                        .min_w_0()
+                        .gap_3()
+                        .child(render_rule_list_card(&rules, pal))
+                        .child(self.render_builder_card(pal, cx)),
+                )
+            })
     }
 }
 
@@ -316,20 +303,17 @@ fn advanced_rules_group(custom_editor: Entity<CustomPopupRulesEditor>) -> Settin
         .title(tr!("app.hud_advanced_title"))
         .description(tr!("app.hud_advanced_description"))
         .item(
-            SettingItem::new(
+            SettingItem::render(move |_, _, _| custom_editor.clone()).keywords([
+                tr!("app.hud_advanced_title"),
                 tr!("app.hud_advanced_enable"),
-                SettingField::switch(
-                    |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().hud_advanced_mode),
-                    |enabled, cx| {
-                        AppState::apply(cx, |state| state.commit_hud_advanced_mode(enabled));
-                    },
-                ),
-            )
-            .description(tr!("app.hud_advanced_enable_description")),
-        )
-        .item(
-            SettingItem::render(move |_, _, _| custom_editor.clone())
-                .keywords([tr!("app.hud_advanced_title"), tr!("app.hud_rule_add")]),
+                tr!("app.hud_advanced_enable_description"),
+                tr!("app.hud_rule_add"),
+                tr!("app.hud_rule_trigger"),
+                tr!("app.hud_rule_state"),
+                tr!("app.hud_rule_filter"),
+                tr!("app.hud_rule_message"),
+                tr!("app.hud_rule_accent"),
+            ]),
         )
 }
 
@@ -356,12 +340,16 @@ fn popup_layout_group(sliders: HudPopupSliders) -> SettingGroup {
                 tr!("app.hud_display"),
                 SettingField::render(|_, _, cx| display_target_segment(cx)),
             )
+            .layout(gpui::Axis::Vertical)
             .description(tr!("app.hud_display_description")),
         )
         .item(hud_opacity_item(opacity))
         .item(hud_margin_item(margin))
         .item(hud_duration_item(duration_tenths))
-        .item(SettingItem::render(|_, _, cx| hud_actions_row(cx)))
+        .item(
+            SettingItem::render(|_, _, cx| hud_actions_row(cx))
+                .keywords([tr!("app.hud_preview"), tr!("app.hud_reset_defaults")]),
+        )
 }
 
 fn popup_event_switch(
@@ -522,6 +510,8 @@ fn render_rule_row(index: usize, total: usize, rule: &CustomPopupRule, pal: Pale
                 .gap_0p5()
                 .child(
                     h_flex()
+                        .w_full()
+                        .min_w_0()
                         .items_center()
                         .gap_1p5()
                         .flex_wrap()
@@ -617,20 +607,32 @@ fn rule_row_actions(index: usize, total: usize, preview_rule: CustomPopupRule) -
 
 fn caption_badge(text: SharedString, pal: Palette) -> gpui::Div {
     div()
+        .max_w(px(180.))
         .px_1p5()
         .py_0p5()
         .rounded(pal.control_radius)
         .border_1()
         .border_color(pal.border)
         .bg(pal.muted)
+        .truncate()
         .text_caption()
         .text_color(pal.text_muted)
         .child(text)
 }
 
+fn labeled_group(label: SharedString, control: impl IntoElement, pal: Palette) -> gpui::Div {
+    v_flex()
+        .w_full()
+        .min_w_0()
+        .gap_1p5()
+        .child(div().text_caption().text_color(pal.text_muted).child(label))
+        .child(control)
+}
+
 fn labeled_input(label: SharedString, state: &Entity<InputState>, pal: Palette) -> gpui::Div {
     v_flex()
         .w_full()
+        .min_w_0()
         .gap_1()
         .child(div().text_caption().text_color(pal.text_muted).child(label))
         .child(control_input(state))
@@ -640,10 +642,13 @@ fn build_state_filter_group(
     selected: PopupStateFilter,
     view: &Entity<CustomPopupRulesEditor>,
     cx: &App,
-) -> ButtonGroup {
-    let view = view.clone();
-    ButtonGroup::new("hud-rule-state-group")
-        .outline()
+) -> gpui::Div {
+    h_flex()
+        .debug_selector(|| "hud-rule-state-group".into())
+        .w_full()
+        .min_w_0()
+        .flex_wrap()
+        .gap_1p5()
         .children(
             PopupStateFilter::ALL
                 .into_iter()
@@ -651,34 +656,35 @@ fn build_state_filter_group(
                 .map(|(ix, filter)| {
                     let active = selected == filter;
                     let label = state_filter_label(filter);
-                    Button::new(("hud-rule-state", ix))
+                    let view = view.clone();
+                    control_button(("hud-rule-state", ix))
+                        .debug_selector(move || format!("hud-rule-state-{ix}"))
                         .accessibility_label(label.clone())
+                        .outline()
                         .label(label)
                         .selected(active)
                         .selected_segment(active, cx)
+                        .on_click(move |_, _, cx| {
+                            view.update(cx, |this, cx| {
+                                this.state_filter = filter;
+                                cx.notify();
+                            });
+                        })
                 }),
         )
-        .on_click(move |indices, _, cx| {
-            if let Some(&filter) = indices
-                .first()
-                .and_then(|&index| PopupStateFilter::ALL.get(index))
-            {
-                view.update(cx, |this, cx| {
-                    this.state_filter = filter;
-                    cx.notify();
-                });
-            }
-        })
 }
 
 fn build_accent_group(
     selected: PopupAccent,
     view: &Entity<CustomPopupRulesEditor>,
     cx: &App,
-) -> ButtonGroup {
-    let view = view.clone();
-    ButtonGroup::new("hud-rule-accent-group")
-        .outline()
+) -> gpui::Div {
+    h_flex()
+        .debug_selector(|| "hud-rule-accent-group".into())
+        .w_full()
+        .min_w_0()
+        .flex_wrap()
+        .gap_1p5()
         .children(
             PopupAccent::ALL
                 .into_iter()
@@ -686,24 +692,22 @@ fn build_accent_group(
                 .map(|(ix, accent)| {
                     let active = selected == accent;
                     let label = accent_label(accent);
-                    Button::new(("hud-rule-accent", ix))
+                    let view = view.clone();
+                    control_button(("hud-rule-accent", ix))
+                        .debug_selector(move || format!("hud-rule-accent-{ix}"))
                         .accessibility_label(label.clone())
+                        .outline()
                         .label(label)
                         .selected(active)
                         .selected_segment(active, cx)
+                        .on_click(move |_, _, cx| {
+                            view.update(cx, |this, cx| {
+                                this.accent = accent;
+                                cx.notify();
+                            });
+                        })
                 }),
         )
-        .on_click(move |indices, _, cx| {
-            if let Some(&accent) = indices
-                .first()
-                .and_then(|&index| PopupAccent::ALL.get(index))
-            {
-                view.update(cx, |this, cx| {
-                    this.accent = accent;
-                    cx.notify();
-                });
-            }
-        })
 }
 
 fn trigger_label(trigger: PopupTriggerKind) -> SharedString {
@@ -807,6 +811,9 @@ fn position_grid_picker(cx: &App) -> gpui::Div {
     };
 
     h_flex()
+        .w_full()
+        .min_w_0()
+        .flex_wrap()
         .items_center()
         .gap_4()
         .child(
@@ -851,10 +858,14 @@ fn position_grid_picker(cx: &App) -> gpui::Div {
         )
 }
 
-fn display_target_segment(cx: &App) -> ButtonGroup {
+fn display_target_segment(cx: &App) -> gpui::Div {
     let selected = current_hud(cx).display;
-    ButtonGroup::new("hud-display-target")
-        .outline()
+    h_flex()
+        .debug_selector(|| "hud-display-target".into())
+        .w_full()
+        .min_w_0()
+        .flex_wrap()
+        .gap_1p5()
         .children(HudDisplayTarget::ALL.into_iter().map(|target| {
             let active = selected == target;
             let id = match target {
@@ -862,21 +873,17 @@ fn display_target_segment(cx: &App) -> ButtonGroup {
                 HudDisplayTarget::Primary => "hud-display-primary",
             };
             let label = display_label(target);
-            Button::new(id)
+            control_button(id)
                 .debug_selector(move || id.into())
                 .accessibility_label(label.clone())
+                .outline()
                 .label(label)
                 .selected(active)
                 .selected_segment(active, cx)
+                .on_click(move |_, _, cx| {
+                    update_hud(cx, |hud| hud.display = target);
+                })
         }))
-        .on_click(|indices, _, cx| {
-            if let Some(&target) = indices
-                .first()
-                .and_then(|&index| HudDisplayTarget::ALL.get(index))
-            {
-                update_hud(cx, |hud| hud.display = target);
-            }
-        })
 }
 
 fn hud_opacity_item(slider: Entity<SliderState>) -> SettingItem {
@@ -944,6 +951,8 @@ fn hud_actions_row(cx: &App) -> gpui::Div {
 
     h_flex()
         .w_full()
+        .min_w_0()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap_2()

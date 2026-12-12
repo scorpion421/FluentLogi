@@ -1415,6 +1415,7 @@ impl Orchestrator {
         self.shared
             .scroll_preferences
             .publish(smooth_active, sensitivity);
+        self.shared.scroll_preferences.notify_preferences_changed();
         #[cfg(not(test))]
         {
             let passthrough = elevated
@@ -1781,6 +1782,7 @@ impl Orchestrator {
         hid_open_failures: bool,
         confirm_reapply: bool,
     ) {
+        let was_ready = matches!(self.inventory, InventoryState::Ready { .. });
         // Even an empty snapshot is a *completed* enumeration - the watcher
         // skips failed ticks - so the device set is now known either way (and
         // a recovered backend upgrades `Unavailable` back to live data).
@@ -1867,7 +1869,7 @@ impl Orchestrator {
             self.reapply_volatile_settings(&devices[idx], &devices);
         }
         self.drive_disabled_keys_recovery(&devices, &targets, &disabled_keys_targets);
-        if !self.devices.is_empty() {
+        if was_ready || !self.devices.is_empty() {
             self.announce_device_connections(&devices);
         }
         let changed = next_current != self.current
@@ -2129,24 +2131,35 @@ impl Orchestrator {
     }
 
     fn announce_device_connections(&self, next: &[AgentDevice]) {
-        for dev in next {
+        let mut seen = HashSet::new();
+        for dev in next.iter().chain(&self.devices) {
+            if !seen.insert(dev.config_key.as_str()) {
+                continue;
+            }
             let was_online = self
                 .devices
                 .iter()
-                .find(|prev| prev.config_key == dev.config_key)
-                .map(|prev| prev.online);
-            if was_online == Some(dev.online) {
+                .any(|prev| prev.config_key == dev.config_key && prev.online);
+            let now_online = next
+                .iter()
+                .any(|curr| curr.config_key == dev.config_key && curr.online);
+            if was_online == now_online {
                 continue;
             }
-            let name = self.display_name_for_key(&dev.config_key);
-            let state_word = if dev.online {
+            let representative = next
+                .iter()
+                .find(|curr| curr.config_key == dev.config_key && curr.online)
+                .or_else(|| next.iter().find(|curr| curr.config_key == dev.config_key))
+                .unwrap_or(dev);
+            let name = self.display_name_for_agent_device(representative);
+            let state_word = if now_online {
                 "Connected"
             } else {
                 "Disconnected"
             };
             let signal = PopupSignalContext {
                 trigger: PopupTriggerKind::DeviceConnectionChanged,
-                active: Some(dev.online),
+                active: Some(now_online),
                 state_label: state_word.into(),
                 device: Some(name.clone()),
                 app: None,
@@ -2163,21 +2176,44 @@ impl Orchestrator {
         }
     }
 
+    fn display_name_for_agent_device(&self, dev: &AgentDevice) -> String {
+        if let Some(custom) = self.config.device_custom_name(&dev.config_key) {
+            return custom.to_string();
+        }
+        if let Some(identity) = self.config.device_identity(&dev.config_key) {
+            let trimmed = identity.display_name.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        if let Some(codename) = dev.codename.as_deref() {
+            return prettify_codename(codename);
+        }
+        if let Some(prev) = self
+            .devices
+            .iter()
+            .find(|prev| prev.config_key == dev.config_key)
+            && let Some(codename) = prev.codename.as_deref()
+        {
+            return prettify_codename(codename);
+        }
+        dev.model_key.clone()
+    }
+
     fn display_name_for_key(&self, key: &str) -> String {
+        if let Some(dev) = self.devices.iter().find(|dev| dev.config_key == key) {
+            return self.display_name_for_agent_device(dev);
+        }
         if let Some(custom) = self.config.device_custom_name(key) {
             return custom.to_string();
         }
-        self.devices
-            .iter()
-            .find(|dev| dev.config_key == key)
-            .map_or_else(
-                || key.to_string(),
-                |dev| {
-                    dev.codename
-                        .as_deref()
-                        .map_or_else(|| dev.model_key.clone(), prettify_codename)
-                },
-            )
+        if let Some(identity) = self.config.device_identity(key) {
+            let trimmed = identity.display_name.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        key.to_string()
     }
 
     fn display_name_for_route(&self, route: &DeviceRoute) -> String {
@@ -2205,13 +2241,6 @@ impl Orchestrator {
             let Some(battery) = device.battery.as_ref() else {
                 continue;
             };
-            if !self.low_battery.take_reading(
-                &self.config.app_settings,
-                &device.config_key,
-                battery,
-            ) {
-                continue;
-            }
             // The same precedence the tray and the GUI use: a user-assigned
             // name, then the product name the settings app persisted, then the
             // firmware codename.
@@ -2226,7 +2255,64 @@ impl Orchestrator {
                         .filter(|name| !name.is_empty())
                 })
                 .or_else(|| device.codename.as_deref().map(prettify_codename));
+            let device_name = name
+                .clone()
+                .unwrap_or_else(|| self.display_name_for_agent_device(device));
+            let battery_value = battery.percentage.map_or_else(
+                || {
+                    if battery.level == openlogi_core::device::BatteryLevel::Critical {
+                        "Critical".to_string()
+                    } else {
+                        "Low".to_string()
+                    }
+                },
+                |pct| format!("{pct}%"),
+            );
+            let signal = PopupSignalContext {
+                trigger: PopupTriggerKind::BatteryStateChanged,
+                active: Some(true),
+                state_label: battery_value.clone(),
+                device: Some(device_name.clone()),
+                app: None,
+                value: Some(battery_value.clone()),
+                default_title: format!("{device_name}: Low battery ({battery_value})"),
+                subtitle: None,
+            };
+            let matches_custom_rule = self.config.app_settings.hud_advanced_mode
+                && self
+                    .config
+                    .app_settings
+                    .hud_custom_rules
+                    .iter()
+                    .any(|rule| {
+                        rule.evaluate(&signal, self.config.app_settings.hud_overlay.duration_ms)
+                            .is_some()
+                    });
+            let should_announce =
+                if !self.config.app_settings.low_battery_notifications && matches_custom_rule {
+                    let mut rule_settings = self.config.app_settings.clone();
+                    rule_settings.low_battery_notifications = true;
+                    self.low_battery
+                        .take_reading(&rule_settings, &device.config_key, battery)
+                } else {
+                    self.low_battery.take_reading(
+                        &self.config.app_settings,
+                        &device.config_key,
+                        battery,
+                    )
+                };
+            if !should_announce {
+                continue;
+            }
             info!(device = %device.config_key, ?battery, "announcing a low battery");
+            if self.observable.status_toast().announce_signal(
+                &self.config.app_settings,
+                &signal,
+                StatusToastIcon::Battery,
+                false,
+            ) {
+                continue;
+            }
             self.observable.notices().post(
                 NoticeKind::LowBattery {
                     name,
@@ -3219,3 +3305,170 @@ fn publish_arc_if_changed<T: PartialEq>(publication: &watch::Sender<Arc<T>>, val
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod popup_trigger_tests {
+    use std::sync::Arc;
+
+    use openlogi_core::config::{
+        Config, CustomPopupRule, PopupAccent, PopupStateFilter, PopupTriggerKind,
+    };
+    use openlogi_core::device::{
+        BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceInventory, DeviceKind,
+        DeviceModelInfo, DeviceTransports, PairedDevice, ReceiverInfo,
+    };
+    use openlogi_hid::{DIRECT_DEVICE_INDEX, DeviceRoute};
+    use openlogi_ipc::{StatusToastAccent, StatusToastIcon};
+
+    use super::Orchestrator;
+    use crate::observable::ObservableState;
+
+    fn test_mouse_inventory(
+        serial: &str,
+        codename: &str,
+        battery: Option<BatteryInfo>,
+    ) -> DeviceInventory {
+        DeviceInventory {
+            receiver: ReceiverInfo {
+                name: codename.to_string(),
+                vendor_id: 0x046d,
+                product_id: 0xb034,
+                unique_id: None,
+            },
+            paired: vec![PairedDevice {
+                slot: DIRECT_DEVICE_INDEX,
+                codename: Some(codename.to_string()),
+                wpid: None,
+                kind: DeviceKind::Mouse,
+                online: true,
+                battery,
+                model_info: Some(DeviceModelInfo {
+                    entity_count: 1,
+                    serial_number: Some(serial.to_string()),
+                    unit_id: [0x12, 0x34, 0x56, 0x78],
+                    transports: DeviceTransports::default(),
+                    model_ids: [0xb034, 0, 0],
+                    extended_model_id: 2,
+                }),
+                capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Mouse)),
+                settings_revision: 0,
+                hidpp10: false,
+            }],
+        }
+    }
+
+    #[tokio::test]
+    async fn battery_state_changed_fires_custom_rule_without_duplicate_notice() {
+        let mut config = Config::default();
+        config.app_settings.hud_advanced_mode = true;
+        config.app_settings.hud_custom_rules = vec![CustomPopupRule {
+            id: "bat-rule".to_string(),
+            enabled: true,
+            trigger: PopupTriggerKind::BatteryStateChanged,
+            state_filter: PopupStateFilter::Any,
+            target_filter: Some("MX Master 3S".to_string()),
+            message_template: "Charge {device} now ({value})".to_string(),
+            accent: PopupAccent::Critical,
+            duration_ms: Some(2000),
+        }];
+        let observable = Arc::new(ObservableState::new("test".to_string()));
+        let mut orch = Orchestrator::new(config, Arc::clone(&observable));
+
+        let low_battery = BatteryInfo {
+            percentage: Some(12),
+            level: BatteryLevel::Low,
+            status: BatteryStatus::Discharging,
+        };
+        let inv = test_mouse_inventory("SER999", "MX Master 3S", Some(low_battery));
+        orch.refresh_inventory(&[inv], &[], false);
+
+        let toast = observable
+            .status_toast()
+            .observe(0)
+            .await
+            .shown
+            .expect("custom battery toast must fire");
+        assert_eq!(toast.icon, StatusToastIcon::Battery);
+        assert_eq!(toast.title, "Charge MX Master 3S now (12%)");
+        assert_eq!(toast.accent, StatusToastAccent::Critical);
+        assert!(toast.active);
+
+        let notices = observable.notices().observe(0).await.notices;
+        assert!(
+            notices.is_empty(),
+            "custom battery rule must suppress duplicate built-in low-battery notice"
+        );
+    }
+
+    #[tokio::test]
+    async fn device_connection_announces_pretty_first_connect_and_usb_disconnect() {
+        let mut config = Config::default();
+        config.app_settings.popup_events.device_connection = true;
+        let observable = Arc::new(ObservableState::new("test".to_string()));
+        let mut orch = Orchestrator::new(config, Arc::clone(&observable));
+
+        // Initial empty enumeration completes cold boot.
+        orch.refresh_inventory(&[], &[], false);
+        assert!(observable.status_toast().observe(0).await.shown.is_none());
+
+        // First-time USB/Bluetooth connection resolves pretty codename from `next`.
+        let inv = test_mouse_inventory("SER111", "MX MASTER 3S", None);
+        orch.refresh_inventory(&[inv], &[], false);
+        let connected = observable
+            .status_toast()
+            .observe(0)
+            .await
+            .shown
+            .expect("first connect toast");
+        assert_eq!(connected.icon, StatusToastIcon::Device);
+        assert!(connected.active);
+        assert_eq!(connected.title, "MX Master 3S: Connected");
+
+        // Unplugging the USB/Bluetooth device removes it completely from `next`.
+        orch.refresh_inventory(&[], &[], false);
+        let disconnected = observable
+            .status_toast()
+            .observe(0)
+            .await
+            .shown
+            .expect("disconnect toast when device disappears from inventory");
+        assert_eq!(disconnected.icon, StatusToastIcon::Device);
+        assert!(!disconnected.active);
+        assert_eq!(disconnected.title, "MX Master 3S: Disconnected");
+    }
+
+    #[tokio::test]
+    async fn announce_wheel_mode_distinguishes_ratchet_and_free_spin() {
+        let config = Config::default();
+        let observable = Arc::new(ObservableState::new("test".to_string()));
+        let mut orch = Orchestrator::new(config, Arc::clone(&observable));
+
+        let inv = test_mouse_inventory("SER222", "MX Master 3S", None);
+        let route = DeviceRoute::for_slot(&inv, DIRECT_DEVICE_INDEX).expect("direct route");
+        orch.refresh_inventory(&[inv], &[], false);
+
+        orch.announce_wheel_mode(&route, Some(true));
+        let ratchet = observable
+            .status_toast()
+            .observe(0)
+            .await
+            .shown
+            .expect("ratchet toast");
+        assert_eq!(ratchet.icon, StatusToastIcon::WheelMode);
+        assert!(ratchet.active);
+        assert_eq!(ratchet.title, "Wheel mode: Ratchet");
+        assert_eq!(ratchet.subtitle.as_deref(), Some("MX Master 3S"));
+
+        orch.announce_wheel_mode(&route, Some(false));
+        let free_spin = observable
+            .status_toast()
+            .observe(0)
+            .await
+            .shown
+            .expect("free-spin toast");
+        assert_eq!(free_spin.icon, StatusToastIcon::WheelMode);
+        assert!(!free_spin.active);
+        assert_eq!(free_spin.title, "Wheel mode: Free spin");
+        assert_eq!(free_spin.subtitle.as_deref(), Some("MX Master 3S"));
+    }
+}

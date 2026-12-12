@@ -69,7 +69,7 @@ pub(super) fn general_page(
     };
     let group = group.item(launch_at_login_item());
 
-    // Switched off under System Settings › Login Items: nothing can start
+    // Switched off under System Settings > Login Items: nothing can start
     // the service until the user flips it back on there - surface it instead
     // of letting the switch above claim a state macOS is overriding.
     let group = if registration_status == ServiceStatus::RequiresApproval {
@@ -79,8 +79,7 @@ pub(super) fn general_page(
     };
 
     // One `show_in_menu_bar` setting drives the macOS status item and the
-    // Windows notification-area icon (live on macOS, at the next agent launch
-    // on Windows); Linux has no tray, so no switch.
+    // Windows notification-area icon live; Linux has no tray, so no switch.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let group = group.item(
         SettingItem::new(
@@ -103,19 +102,59 @@ pub(super) fn general_page(
         }),
     );
 
-    // Momentum scrolling's app-wide default. A mouse can set its own on its
-    // Pointer tab; the card counts those.
-    let momentum_group = SettingGroup::new()
-        .title(tr!("pointer.momentum_title"))
-        .description(tr!("pointer.momentum_general_description"))
-        .item(SettingItem::render(move |_, _, _| momentum.clone()));
+    #[cfg(target_os = "windows")]
+    let group = group.item(tray_menu_shortcut_item(view.clone()));
+
     let page = SettingPage::new(tr!("app.general"))
         .icon(IconName::Settings)
         .resettable(false)
         .group(group);
     #[cfg(target_os = "windows")]
     let page = page.group(windows_privileges_group(view, elevated_autostart));
-    page.group(momentum_group)
+    page.group(momentum_group(momentum))
+}
+
+#[cfg(target_os = "windows")]
+fn tray_menu_shortcut_item(view: Entity<SettingsView>) -> SettingItem {
+    SettingItem::new(
+        tr!("tray.settings_page_title"),
+        SettingField::render(move |_, _, _| {
+            let view = view.clone();
+            control_button("general-open-tray-settings")
+                .debug_selector(|| "general-open-tray-settings".into())
+                .accessibility_label(tr!("tray.item_customize_menu"))
+                .outline()
+                .label(tr!("tray.item_customize_menu"))
+                .on_click(move |_, _, cx| {
+                    view.update(cx, |this, cx| {
+                        this.select_page(super::SettingsPage::TrayMenu, cx);
+                    });
+                    crate::windows::settings::open_at(super::SettingsPage::TrayMenu, cx);
+                })
+        }),
+    )
+    .description(tr!("tray.settings_layout_group_description"))
+    .keywords([tr!("tray.item_customize_menu")])
+}
+
+/// Momentum scrolling's app-wide default. A mouse can set its own on its
+/// Pointer tab; the card counts those.
+fn momentum_group(momentum: Entity<MomentumPanel>) -> SettingGroup {
+    SettingGroup::new()
+        .title(tr!("pointer.momentum_title"))
+        .description(tr!("pointer.momentum_general_description"))
+        .item(
+            SettingItem::render(move |_, _, _| momentum.clone()).keywords([
+                tr!("pointer.momentum_title"),
+                tr!("pointer.momentum"),
+                tr!("pointer.momentum_section_glide"),
+                tr!("pointer.momentum_glide_shape"),
+                tr!("pointer.momentum_max_glide_speed"),
+                tr!("pointer.momentum_glide_length"),
+                tr!("pointer.momentum_pixels_per_notch"),
+                tr!("pointer.momentum_repeat_boost"),
+            ]),
+        )
 }
 
 #[cfg(target_os = "windows")]
@@ -243,6 +282,13 @@ fn smooth_scrolling_item(smooth_policy: Entity<SmoothPolicyEditor>) -> SettingIt
     )
     .layout(gpui::Axis::Vertical)
     .description(tr!("pointer.smooth_scrolling_description"))
+    .keywords([
+        tr!("pointer.smooth_toggle_hotkey"),
+        tr!("pointer.smooth_target_picker"),
+        tr!("pointer.smooth_builtin_browsers"),
+        tr!("pointer.smooth_enabled_apps"),
+        tr!("pointer.smooth_disabled_apps"),
+    ])
 }
 
 /// The switch for the Previous/Next Desktop slide.

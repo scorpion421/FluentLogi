@@ -62,7 +62,26 @@ mod virtual_keyboard;
 use openlogi_core::config::Config;
 use tracing::{info, warn};
 
+#[cfg(target_os = "windows")]
+#[expect(
+    unsafe_code,
+    reason = "enable PerMonitorV2 DPI awareness before any Win32 window or hook is created"
+)]
+fn enable_per_monitor_dpi_awareness() {
+    use windows_sys::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+    };
+    // SAFETY: enabling PerMonitorV2 DPI awareness at process entry before any
+    // Win32 window or hook exists is thread-safe and has no preconditions.
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
 fn main() {
+    #[cfg(target_os = "windows")]
+    enable_per_monitor_dpi_awareness();
+
     // A probe instance answers and leaves before any agent machinery - log,
     // singleton lock, devices - starts.
     #[cfg(target_os = "macos")]

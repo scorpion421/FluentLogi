@@ -182,6 +182,9 @@ pub(crate) struct TrayPlacement {
     work: Bounds<DevicePixels>,
     dpi: u32,
     size: Size<Pixels>,
+    opens_above: Option<bool>,
+    #[cfg(target_os = "windows")]
+    prior_foreground: Option<isize>,
 }
 
 impl TrayPlacement {
@@ -208,61 +211,96 @@ impl TrayPlacement {
     }
 
     /// Physical screen bounds positioned above or below [`Self::anchor`],
-    /// clamped strictly inside `work` with [`TRAY_EDGE_CLEARANCE_LOGICAL`]
-    /// logical pixels of edge clearance.
+    /// locking the initial vertical direction into [`Self::opens_above`] so
+    /// subsequent submenu height changes keep the same anchored edge.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "flyout dimensions scaled by a native display DPI fit in screen-sized i32 pixels"
     )]
-    pub(crate) fn bounds(&self, dpi: u32) -> Bounds<DevicePixels> {
+    pub(crate) fn resolve_bounds(&mut self, dpi: u32) -> Bounds<DevicePixels> {
         let scaled = |logical: f32| {
             DevicePixels((f64::from(logical) * f64::from(dpi) / 96.0).round() as i32)
         };
         let width = scaled(self.size.width.as_f32());
         let height = scaled(self.size.height.as_f32());
         let clearance = scaled(TRAY_EDGE_CLEARANCE_LOGICAL);
-        flyout_work_bounds(self.work, self.anchor, size(width, height), clearance)
+        let (bounds, opens_above) = resolve_flyout_work_bounds(
+            self.work,
+            self.anchor,
+            size(width, height),
+            clearance,
+            self.opens_above,
+        );
+        self.opens_above = Some(opens_above);
+        bounds
     }
 }
 
 /// Position a flyout of `window_size` near `anchor`, choosing above or below
 /// the anchor and clamping strictly inside `work` with `clearance` physical
 /// pixels of edge clearance whenever `work` is large enough.
+#[cfg(test)]
 pub(crate) fn flyout_work_bounds(
     work: Bounds<DevicePixels>,
     anchor: Point<DevicePixels>,
     window_size: Size<DevicePixels>,
     clearance: DevicePixels,
 ) -> Bounds<DevicePixels> {
-    let desired_x = anchor.x - DevicePixels(window_size.width.0 / 2);
-    let desired_y = if anchor.y >= work.bottom() {
-        work.bottom() - window_size.height - clearance
-    } else if anchor.y <= work.top() {
-        work.top() + clearance
+    resolve_flyout_work_bounds(work, anchor, window_size, clearance, None).0
+}
+
+/// Position a flyout of `window_size` near `anchor`, clamping height to fit
+/// `work` before positioning and honoring `locked_opens_above` when `Some` so
+/// submenu resizes keep their initial vertical expansion direction.
+pub(crate) fn resolve_flyout_work_bounds(
+    work: Bounds<DevicePixels>,
+    anchor: Point<DevicePixels>,
+    window_size: Size<DevicePixels>,
+    clearance: DevicePixels,
+    locked_opens_above: Option<bool>,
+) -> (Bounds<DevicePixels>, bool) {
+    let double_clearance = clearance.0.saturating_mul(2);
+    let max_height = if work.size.height.0 > double_clearance {
+        DevicePixels((work.size.height.0 - double_clearance).max(1))
     } else {
-        let room_above = anchor.y.0 - clearance.0 - work.top().0;
-        let room_below = work.bottom().0 - (anchor.y.0 + clearance.0);
-        if room_above >= window_size.height.0 || room_above >= room_below {
-            anchor.y - window_size.height - clearance
+        DevicePixels(work.size.height.0.max(1))
+    };
+    let clamped_height = DevicePixels(window_size.height.0.min(max_height.0).max(1));
+    let clamped_size = size(window_size.width, clamped_height);
+
+    let opens_above = locked_opens_above.unwrap_or_else(|| {
+        if anchor.y >= work.bottom() {
+            true
+        } else if anchor.y <= work.top() {
+            false
         } else {
-            anchor.y + clearance
+            let room_above = anchor.y.0 - clearance.0 - work.top().0;
+            let room_below = work.bottom().0 - (anchor.y.0 + clearance.0);
+            room_above >= clamped_height.0 || room_above >= room_below
         }
+    });
+
+    let desired_x = anchor.x - DevicePixels(clamped_size.width.0 / 2);
+    let desired_y = if opens_above {
+        anchor.y.min(work.bottom()) - clamped_height - clearance
+    } else {
+        anchor.y.max(work.top()) + clearance
     };
     let x = clamp_axis(
         desired_x,
         work.left(),
         work.right(),
-        window_size.width,
+        clamped_size.width,
         clearance,
     );
     let y = clamp_axis(
         desired_y,
         work.top(),
         work.bottom(),
-        window_size.height,
+        clamped_size.height,
         clearance,
     );
-    Bounds::new(point(x, y), window_size)
+    (Bounds::new(point(x, y), clamped_size), opens_above)
 }
 
 fn clamp_axis(
@@ -532,6 +570,29 @@ mod tests {
         }
     }
 
+    fn tray_placement(
+        anchor: (i32, i32),
+        display: (i32, i32, i32, i32),
+        work: (i32, i32, i32, i32),
+        dpi: u32,
+        logical_height: f32,
+    ) -> TrayPlacement {
+        TrayPlacement {
+            display_id: DisplayId::from(11),
+            anchor: point(DevicePixels(anchor.0), DevicePixels(anchor.1)),
+            display: rect_bounds(display),
+            work: rect_bounds(work),
+            dpi,
+            size: Size::new(
+                gpui::px(crate::tray_flyout::WIDTH),
+                gpui::px(logical_height),
+            ),
+            opens_above: None,
+            #[cfg(target_os = "windows")]
+            prior_foreground: None,
+        }
+    }
+
     #[test]
     fn tray_flyout_sits_above_bottom_taskbar_and_clamps_to_work_area() {
         let work = rect_bounds((0, 0, 1920, 1032));
@@ -556,5 +617,74 @@ mod tests {
             clearance,
         );
         assert_eq!(top.origin, point(DevicePixels(816), DevicePixels(88)));
+    }
+
+    #[test]
+    fn tray_flyout_clamps_height_inside_work_area_on_200_percent_1080p() {
+        // 1920x1080 physical at 200% DPI (192) with a 48 DIP (96 px) bottom
+        // taskbar leaves 984 physical px (492 DIP) of work height - shorter
+        // than a 20-item 520 DIP (1040 px) flyout.
+        let mut placement = tray_placement(
+            (1820, 1056),
+            (0, 0, 1920, 1080),
+            (0, 0, 1920, 984),
+            192,
+            520.0,
+        );
+        let options = placement.window_options();
+        assert_eq!(options.display_id, Some(DisplayId::from(11)));
+
+        let bounds = placement.resolve_bounds(192);
+        // Clearance is 8 DIP * 2 = 16 px on both top and bottom edges:
+        // max height = 984 - 32 = 952 px (476 DIP), sitting at y = 16..968.
+        assert_eq!(bounds.size, size(DevicePixels(576), DevicePixels(952)));
+        assert_eq!(bounds.origin.y, DevicePixels(16));
+        assert_eq!(bounds.bottom(), DevicePixels(968));
+    }
+
+    #[test]
+    fn tray_flyout_locks_vertical_direction_across_submenu_resizes() {
+        // Mid-screen anchor at y = 440 on a 1032 px work area (100% DPI):
+        // room above = 432 px, room below = 584 px. A tall 500 px root menu
+        // opens BELOW the anchor (y = 448..948). Drilling into a short 160 px
+        // submenu would fit above (160 <= 432), yet must stay locked below the
+        // anchor so the menu never jumps across the cursor.
+        let mut below = tray_placement(
+            (960, 440),
+            (0, 0, 1920, 1080),
+            (0, 0, 1920, 1032),
+            96,
+            500.0,
+        );
+        let root_below = below.resolve_bounds(96);
+        assert_eq!(below.opens_above, Some(false));
+        assert_eq!(root_below.origin.y, DevicePixels(448));
+        assert_eq!(root_below.size.height, DevicePixels(500));
+
+        below.size.height = gpui::px(160.0);
+        let submenu_below = below.resolve_bounds(96);
+        assert_eq!(below.opens_above, Some(false));
+        assert_eq!(submenu_below.origin.y, DevicePixels(448));
+        assert_eq!(submenu_below.size.height, DevicePixels(160));
+
+        // Symmetric case: anchor at y = 620 (room above = 612, room below = 404).
+        // A 480 px root menu opens ABOVE the anchor with bottom edge at 612;
+        // resizing to a 160 px submenu keeps the bottom edge locked at 612.
+        let mut above = tray_placement(
+            (960, 620),
+            (0, 0, 1920, 1080),
+            (0, 0, 1920, 1032),
+            96,
+            480.0,
+        );
+        let root_above = above.resolve_bounds(96);
+        assert_eq!(above.opens_above, Some(true));
+        assert_eq!(root_above.bottom(), DevicePixels(612));
+
+        above.size.height = gpui::px(160.0);
+        let submenu_above = above.resolve_bounds(96);
+        assert_eq!(above.opens_above, Some(true));
+        assert_eq!(submenu_above.bottom(), DevicePixels(612));
+        assert_eq!(submenu_above.origin.y, DevicePixels(452));
     }
 }

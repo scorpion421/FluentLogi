@@ -402,12 +402,12 @@ impl Armed {
                             .await
                             .announce_precision_changed(&route, enabled);
                     }
-                    ActionRequest::SmartShiftToggled { route } => {
+                    ActionRequest::SmartShiftToggled { route, ratchet } => {
                         running
                             .orchestrator
                             .lock()
                             .await
-                            .announce_wheel_mode(&route, None);
+                            .announce_wheel_mode(&route, ratchet);
                     }
                 },
                 Ok(()) = ring.changed() => {
