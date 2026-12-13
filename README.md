@@ -18,10 +18,14 @@ FluentLogi is a lightweight, local-first Windows 11 companion for Logitech HID++
 
 ## Executive summary
 
+> [!TIP]
+> **Hidden hardware bonus on MX Master 3 and MX Master 3S (`Thumb Wheel Tap`):** The metal thumb wheel contains a built-in capacitive touch sensor (`HID++ 0x2150` `single_tap`) that Logitech never exposed in Logi Options+ and later dropped from the MX Master 4 firmware. Open **Buttons -> Thumb Wheel -> Thumb Wheel Tap** in FluentLogi to turn a light tap on the resting thumb wheel into an extra bindable button (such as Toggle Smooth Scrolling, Mic Mute, Play/Pause, or Actions Ring) without lifting your thumb.
+
 | Capability | Summary |
 | --- | --- |
 | Windows 11 Fluent 2 design | Native `DWM` Mica backdrop, system accent synchronization, WinUI `NavigationView` shell, strict two-size (`14 px` / `12 px`) typography, uniform `32 px` / `24 px` control heights on a unified `20 px` alignment grid, `InfoBar` status banners, and customizable floating status popups. |
 | Selective smooth scrolling | From-scratch pure-Rust reimplementation of Logitech Options+'s Windows smooth-scrolling dynamics for both the main wheel (`0x2121`) and horizontal thumbwheel (`0x2150`) with `DwmFlush` VSync pacing, software scroll inversion, and a four-tier per-application gate (`disabled_apps` -> built-in browsers -> `enabled_apps` -> discrete `120` `WHEEL_DELTA` fallback). |
+| Hidden `Thumb Wheel Tap` (MX Master 3 / 3S) | Unlocks the capacitive touch sensor inside the metal thumb wheel (`HID++ 0x2150` `single_tap`) that Logi Options+ never exposed and the MX Master 4 removed, filtering out active wheel rolls so a light tap on the resting wheel cleanly triggers any custom action or stays disabled (`Do Nothing`) by default. |
 | Smart Actions, gestures, and hardware control | Inline multi-step Smart Actions workflow builder, Windows Unicode text typing, continuous analog hold-and-drag gestures (`WM_INPUT` raw deltas), opt-in persistent `0x1b04` hardware remaps, MX Mechanical 6-effect backlighting with instant live hardware brightness and effect preview, CoreAudio global microphone mute, and sub-50 ms wake plus Modern Standby recovery. |
 | Profiles, Actions Ring, and encrypted Flow | Per-app profiles for mouse buttons, keyboard keys, DPI, and SmartShift with UWP app unwrapping, curated Windows 11 starter templates, TOML/JSON profile import and export, nested Actions Ring sub-rings with custom local SVG/PNG icons, and mTLS QUIC Flow clipboard and file sync across mixed-DPI displays. |
 | Windows tray quick controls | Native Windows 11 Fluent 2 system tray flyout with in-card device submenus (battery, DPI presets, SmartShift mode), customizable live multi-line mouseover tooltip (connected devices, battery status, transport, DPI, wheel mode, active profile, scroll and Flow status, and custom text), global smooth-scrolling and microphone-mute toggles, configurable left-click action, and a full **Settings -> Tray menu** customizer. |
