@@ -97,6 +97,22 @@ impl LogiSmoothParams {
         accel_max_speed: 0.0,
     };
 
+    /// Responsive smooth-glide preset for `0x2150` thumbwheels without the
+    /// `3.0x` MagSpeed acceleration spike.
+    pub(crate) const THUMBWHEEL: Self = Self {
+        v_min: WHEEL_DELTA / 2000.0,
+        v_max: WHEEL_DELTA / 20.0,
+        vel_boost_k: 1.0,
+        vel_boost_exp: 1.0,
+        alpha_min: 0.08,
+        alpha_span: 0.32,
+        max_step_scale: 1.0,
+        alpha_decay_cap: 0.45,
+        error_norm: 480.0,
+        accel_max: 1.0,
+        accel_max_speed: 0.0,
+    };
+
     /// Linearly map unsigned velocity (`WHEEL_DELTA`/ms) onto `alpha` in `[alpha_min, 1.0]`.
     #[must_use]
     fn alpha_for_velocity(self, abs_velocity: f64) -> f64 {
@@ -315,14 +331,28 @@ impl LogiAxisFilter {
     }
 
     fn enqueue(&mut self, now_ms: f64, delta_wd: f64, is_hires: bool) {
-        if !delta_wd.is_finite() || delta_wd == 0.0 {
-            return;
-        }
-        self.params = if is_hires {
+        let params = if is_hires {
             LogiSmoothParams::HIGH_RES
         } else {
             LogiSmoothParams::LOW_RES
         };
+        self.enqueue_with_params(now_ms, delta_wd, params);
+    }
+
+    fn enqueue_with_params(&mut self, now_ms: f64, delta_wd: f64, params: LogiSmoothParams) {
+        if !delta_wd.is_finite() || delta_wd == 0.0 {
+            return;
+        }
+        if self.active
+            && (self.params.accel_max - params.accel_max).abs() > f64::EPSILON
+            && self.params.accel_max > 0.0
+        {
+            let remaining =
+                (self.stage2.target - self.stage2.pos) * (params.accel_max / self.params.accel_max);
+            self.stage2.pos = 0.0;
+            self.stage2.target = remaining;
+        }
+        self.params = params;
         let scaled = self.apply_accel(now_ms, delta_wd);
         self.stage1.on_input(now_ms, scaled, &self.params);
         let alpha = self.params.alpha_for_velocity(self.stage1.velocity.abs());
@@ -432,6 +462,10 @@ pub(crate) struct LogiSmoothEngine {
     accum_v: f64,
     accum_h: f64,
     axis_lock: DominantAxisLock,
+    /// True while horizontal motion originated from an independent `0x2150`
+    /// thumbwheel, so simultaneous vertical main-wheel scrolling never drops
+    /// horizontal thumbwheel output through `DominantAxisLock`.
+    horizontal_from_thumbwheel: bool,
 }
 
 impl LogiSmoothEngine {
@@ -442,7 +476,21 @@ impl LogiSmoothEngine {
 
     /// Enqueue a horizontal scroll impulse in `WHEEL_DELTA` units (`120.0` = 1 notch).
     pub(crate) fn enqueue_horizontal(&mut self, now_ms: f64, delta_wd: f64, is_hires: bool) {
+        self.horizontal_from_thumbwheel = false;
         self.horizontal.enqueue(now_ms, delta_wd, is_hires);
+    }
+
+    /// Enqueue a `0x2150` thumbwheel impulse using [`LogiSmoothParams::THUMBWHEEL`].
+    pub(crate) fn enqueue_thumbwheel(&mut self, now_ms: f64, horiz_wd: f64, vert_wd: f64) {
+        if horiz_wd.is_finite() && horiz_wd != 0.0 {
+            self.horizontal_from_thumbwheel = true;
+            self.horizontal
+                .enqueue_with_params(now_ms, horiz_wd, LogiSmoothParams::THUMBWHEEL);
+        }
+        if vert_wd.is_finite() && vert_wd != 0.0 {
+            self.vertical
+                .enqueue_with_params(now_ms, vert_wd, LogiSmoothParams::THUMBWHEEL);
+        }
     }
 
     /// Whether either axis still has active motion to step on the next VBlank.
@@ -467,6 +515,11 @@ impl LogiSmoothEngine {
         }
         if !self.horizontal.active && out_h == 0 {
             self.accum_h = 0.0;
+            self.horizontal_from_thumbwheel = false;
+        }
+
+        if self.horizontal_from_thumbwheel && out_h != 0 {
+            return (out_h, out_v);
         }
 
         self.axis_lock.filter(now_ms, out_h, out_v)
@@ -482,12 +535,24 @@ impl LogiSmoothEngine {
         }
     }
 
+    /// Immediately discard all horizontal motion and residual (used when switching
+    /// focus to a `Standard120` app so zero smooth thumbwheel frames bleed across).
+    pub(crate) fn reset_horizontal(&mut self) {
+        self.horizontal.reset();
+        self.accum_h = 0.0;
+        self.horizontal_from_thumbwheel = false;
+        if !self.vertical.active {
+            self.axis_lock.reset();
+        }
+    }
+
     /// Immediately discard all motion and residuals on both axes.
     pub(crate) fn reset_all(&mut self) {
         self.vertical.reset();
         self.horizontal.reset();
         self.accum_v = 0.0;
         self.accum_h = 0.0;
+        self.horizontal_from_thumbwheel = false;
         self.axis_lock.reset();
     }
 }
@@ -591,9 +656,27 @@ impl LogiVsyncWorker {
         }
     }
 
+    pub(crate) fn enqueue_thumbwheel(&self, horiz_wd: f64, vert_wd: f64) {
+        let now_ms = self.now_ms();
+        let Ok(mut state) = self.shared.state.lock() else {
+            return;
+        };
+        let was_active = state.engine.is_active();
+        state.engine.enqueue_thumbwheel(now_ms, horiz_wd, vert_wd);
+        if !was_active && state.engine.is_active() {
+            self.shared.wake.notify_one();
+        }
+    }
+
     pub(crate) fn reset_vertical(&self) {
         if let Ok(mut state) = self.shared.state.lock() {
             state.engine.reset_vertical();
+        }
+    }
+
+    pub(crate) fn reset_horizontal(&self) {
+        if let Ok(mut state) = self.shared.state.lock() {
+            state.engine.reset_horizontal();
         }
     }
 
@@ -899,5 +982,65 @@ mod tests {
         assert_eq!(lock.filter(50.0, 40, 10), (40, 0));
         // After 100 ms quiet window, vertical works again immediately.
         assert_eq!(lock.filter(200.0, 0, 15), (0, 15));
+    }
+
+    #[test]
+    fn thumbwheel_uses_responsive_glide_without_magspeed_spikes() {
+        let mut engine = LogiSmoothEngine::default();
+        let mut t = 0.0;
+        let mut next_vblank = REFERENCE_FRAME_MS;
+        let mut total_x = 0_i32;
+        let mut max_frame_x = 0_i32;
+        for _ in 0..8 {
+            engine.enqueue_thumbwheel(t, 60.0, 0.0);
+            t += 12.0;
+            while next_vblank <= t {
+                let (dx, dy) = engine.step(next_vblank, REFERENCE_FRAME_MS);
+                assert_eq!(dy, 0);
+                total_x += dx;
+                max_frame_x = max_frame_x.max(dx.abs());
+                next_vblank += REFERENCE_FRAME_MS;
+            }
+        }
+        for (dx, dy) in drain_frames(&mut engine, next_vblank, REFERENCE_FRAME_MS) {
+            assert_eq!(dy, 0);
+            total_x += dx;
+            max_frame_x = max_frame_x.max(dx.abs());
+        }
+        assert!(
+            (320..=500).contains(&total_x),
+            "thumbwheel total travel should stay bounded near 1x input (480), got {total_x}"
+        );
+        assert!(
+            max_frame_x <= 120,
+            "thumbwheel frame step should stay smooth without 3x spikes, got {max_frame_x}"
+        );
+    }
+
+    #[test]
+    fn simultaneous_thumbwheel_horizontal_is_not_dropped_by_vertical_axis_lock() {
+        let mut engine = LogiSmoothEngine::default();
+        engine.enqueue_vertical(0.0, 120.0, true);
+        let (dx0, dy0) = engine.step(REFERENCE_FRAME_MS, REFERENCE_FRAME_MS);
+        assert_eq!(dx0, 0);
+        assert!(dy0 > 0, "vertical lock should now be engaged");
+
+        // Enqueue a small horizontal thumbwheel impulse while vertical scrolling is active.
+        engine.enqueue_thumbwheel(REFERENCE_FRAME_MS, 24.0, 0.0);
+        engine.enqueue_vertical(REFERENCE_FRAME_MS, 60.0, true);
+        let mut total_x = 0_i32;
+        let mut total_y = 0_i32;
+        for (dx, dy) in drain_frames(&mut engine, REFERENCE_FRAME_MS * 2.0, REFERENCE_FRAME_MS) {
+            total_x += dx;
+            total_y += dy;
+        }
+        assert!(
+            total_x > 0,
+            "horizontal thumbwheel scroll must not be dropped by vertical DominantAxisLock"
+        );
+        assert!(
+            total_y > 0,
+            "vertical main-wheel scroll should continue concurrently"
+        );
     }
 }

@@ -21,22 +21,28 @@ fn replacement_session_does_not_inherit_progress_or_cooldown() {
     let mut wheels = SessionWheels::default();
 
     assert_eq!(
-        wheels
-            .for_session(&old)
-            .advance(rotation(threshold), &Action::NextTab, scale(), now,),
+        wheels.for_session(&old).advance(
+            rotation(threshold),
+            &Action::MissionControl,
+            scale(),
+            now,
+        ),
         WheelOutput::FireAction(1)
     );
     assert_eq!(
-        wheels
-            .for_session(&old)
-            .advance(rotation(threshold), &Action::NextTab, scale(), now,),
+        wheels.for_session(&old).advance(
+            rotation(threshold),
+            &Action::MissionControl,
+            scale(),
+            now,
+        ),
         WheelOutput::Idle,
         "the old session must still be cooling down"
     );
     assert_eq!(
         wheels.for_session(&replacement).advance(
             rotation(threshold),
-            &Action::NextTab,
+            &Action::MissionControl,
             scale(),
             now,
         ),

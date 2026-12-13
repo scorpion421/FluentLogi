@@ -43,9 +43,25 @@ use crate::reprog_controls::{CidReportingChangeEcho, ReprogControlsV4};
 use crate::{ChannelRegistry, DeviceIoGate, DeviceRoute, SharedChannel};
 
 /// How long a reconnected device gets before its diversions are re-issued.
-/// The reconnect broadcast arrives the instant the link is back, occasionally
-/// before the device accepts feature writes again.
-const REARM_SETTLE_DELAY: Duration = Duration::from_millis(200);
+/// The reconnect broadcast arrives the instant the link is back; 25ms covers
+/// normal fast wakes, with [`REARM_RETRY_DELAY`] as a fallback if firmware is
+/// not yet ready for feature writes.
+const REARM_SETTLE_DELAY: Duration = Duration::from_millis(25);
+
+/// Fallback settle delay when an early wake re-arm encounters a write error.
+const REARM_RETRY_DELAY: Duration = Duration::from_millis(150);
+
+/// Result of one wake re-arm attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RearmOutcome {
+    /// Every diverted control was re-armed cleanly.
+    Applied,
+    /// At least one write failed transiently; worth one settled retry.
+    TransientError,
+    /// Critical state (such as onboard host mode) could not be recovered;
+    /// restart the capture session if a retry also fails.
+    RestartSession,
+}
 
 /// What the process running a capture session hands it: where inputs go, when
 /// to stop, and the handles that tie the session to the rest of the device
@@ -148,7 +164,7 @@ pub(super) trait ArmedCapture {
     ) -> impl Fn(&v20::Message) + Send + Sync + 'static;
 
     /// Build the handler for every raw report read from the node, before the
-    /// channel decides what protocol it belongs to — the path by which a
+    /// channel decides what protocol it belongs to - the path by which a
     /// session captures vendor PDUs that share the node with HID++ and never
     /// parse as messages. It runs on the channel's read thread, by shared
     /// reference. The default ignores them; sessions that observe a vendor
@@ -168,6 +184,16 @@ pub(super) trait ArmedCapture {
     /// reconnection broadcast can retry is logged. `false` ends the session:
     /// its controls are restored and capture arms again from scratch.
     async fn rearm(&self) -> bool;
+
+    /// Re-issue diversions after a wake, distinguishing transient write errors
+    /// (worth one settled retry) from fatal session teardown.
+    async fn rearm_after_wake(&self) -> RearmOutcome {
+        if self.rearm().await {
+            RearmOutcome::Applied
+        } else {
+            RearmOutcome::RestartSession
+        }
+    }
 
     /// Resolve when the session's owner asks this capture to divert a
     /// different set of controls. Waiting does not consume the request: it
@@ -260,7 +286,7 @@ pub(super) async fn run_capture<A: ArmedCapture>(
         chan.add_raw_report_listener_guarded(armed.raw_report_handler(device_index, sink.clone()));
 
     // Wireless devices drop their diverted-control state when they
-    // power-cycle (idle sleep, power switch, Easy-Switch host change) — the
+    // power-cycle (idle sleep, power switch, Easy-Switch host change) - the
     // reconnection broadcast on `0x1d4b` is the firmware asking the host to
     // reconfigure. Re-arm on every broadcast, or the captured controls
     // silently revert to their native functions after the first nap.
@@ -295,7 +321,7 @@ pub(super) async fn run_capture<A: ArmedCapture>(
                 ?error,
                 index = device_index,
                 capture = A::NAME,
-                "wake feature discovery failed — restarting capture"
+                "wake feature discovery failed - restarting capture"
             );
             match shutdown.try_recv() {
                 Ok(CaptureSessionStop::Handoff(route)) => CaptureStop::Handoff(route),
@@ -308,7 +334,7 @@ pub(super) async fn run_capture<A: ArmedCapture>(
 
     // The slot is one last-writer-wins cell shared by every session, so a
     // sibling may have published its own channel after ours. Clear it only
-    // while it still holds *this* session's channel — evicting the sibling's
+    // while it still holds *this* session's channel - evicting the sibling's
     // would silently demote its hardware writes to the fresh-open slow path.
     if let Ok(mut slot) = channel_slot.write()
         && slot
@@ -321,7 +347,7 @@ pub(super) async fn run_capture<A: ArmedCapture>(
     // agent drains this listener's forwarding task before publishing ordered
     // Done, so this session remains the sole owner of every input captured
     // while its controls could still be diverted. The raw listener follows the
-    // same contract — dropped after restoration, never mid-way.
+    // same contract - dropped after restoration, never mid-way.
     let pending = armed.into_pending(&shared);
     let outcome = drop_listener_after(
         raw_listener,
@@ -386,7 +412,7 @@ async fn retarget<A: ArmedCapture>(context: &mut CaptureMonitor<'_, A>) -> Resul
             ?error,
             index = context.device_index,
             capture = A::NAME,
-            "changing the diverted controls failed — restarting capture"
+            "changing the diverted controls failed - restarting capture"
         );
         stop_for_current_publication(context.registry, context.shared)
     })
@@ -406,6 +432,10 @@ async fn idle_deadline(watchdog: Option<&Watchdog<'_>>) {
 /// and change the diverted controls in place when the owner asks for a
 /// different set. Returns only the typed reason capture stopped; restoration
 /// performs a fresh registry lookup after monitoring.
+#[expect(
+    clippy::too_many_lines,
+    reason = "single select loop coordinates wireless wake, reporting changes, device I/O, watchdog, and shutdown"
+)]
 async fn monitor<A: ArmedCapture>(
     mut context: CaptureMonitor<'_, A>,
     wireless: Option<WirelessDeviceStatusFeature>,
@@ -446,7 +476,7 @@ async fn monitor<A: ArmedCapture>(
                 context.registry,
                 context.shared,
             ) => {
-                info!(index = context.device_index, capture = A::NAME, "inventory replaced or removed capture channel — restarting session");
+                info!(index = context.device_index, capture = A::NAME, "inventory replaced or removed capture channel - restarting session");
                 return transition;
             }
             requested = &mut shutdown => {
@@ -472,12 +502,33 @@ async fn monitor<A: ArmedCapture>(
                     wake_events = None;
                     continue;
                 };
-                info!(?broadcast, capture = A::NAME, "device reconnected — re-arming capture");
+                info!(?broadcast, capture = A::NAME, "device reconnected - re-arming capture");
                 context.armed.reset_input_state();
                 tokio::time::sleep(REARM_SETTLE_DELAY).await;
-                if device_io.allows_io() && !context.armed.rearm().await {
-                    warn!(index = context.device_index, capture = A::NAME, "re-arm after wake failed — restarting session");
-                    return stop_for_current_publication(context.registry, context.shared);
+                if device_io.allows_io() {
+                    let outcome = match context.armed.rearm_after_wake().await {
+                        RearmOutcome::Applied => RearmOutcome::Applied,
+                        RearmOutcome::TransientError | RearmOutcome::RestartSession => {
+                            debug!(
+                                index = context.device_index,
+                                capture = A::NAME,
+                                "early wake re-arm did not complete cleanly - retrying after settle delay"
+                            );
+                            tokio::time::sleep(REARM_RETRY_DELAY).await;
+                            if device_io.allows_io() {
+                                context.armed.rearm_after_wake().await
+                            } else {
+                                RearmOutcome::Applied
+                            }
+                        }
+                    };
+                    if matches!(
+                        outcome,
+                        RearmOutcome::RestartSession | RearmOutcome::TransientError
+                    ) {
+                        warn!(index = context.device_index, capture = A::NAME, "re-arm after wake failed - restarting session");
+                        return stop_for_current_publication(context.registry, context.shared);
+                    }
                 }
             }
             echo = changes.next() => {
@@ -513,7 +564,7 @@ async fn monitor<A: ArmedCapture>(
                     watchdog.activity.seq(),
                     outcome,
                 ) == LivenessDecision::Restart {
-                    warn!(index = context.device_index, capture = A::NAME, "capture channel stopped delivering — restarting session on a fresh channel");
+                    warn!(index = context.device_index, capture = A::NAME, "capture channel stopped delivering - restarting session on a fresh channel");
                     return stop_for_dead_channel(context.registry, context.shared);
                 }
             }

@@ -63,10 +63,16 @@ pub(crate) enum ThumbwheelPreset {
     VerticalScrollReversed,
     HorizontalScroll,
     HorizontalScrollReversed,
+    Zoom,
+    ZoomReversed,
+    BrushSize,
+    BrushSizeReversed,
+    Brightness,
+    BrightnessReversed,
 }
 
 impl ThumbwheelPreset {
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 20] = [
         Self::BackForward,
         Self::UndoRedo,
         Self::BrowserHistory,
@@ -81,6 +87,12 @@ impl ThumbwheelPreset {
         Self::VerticalScrollReversed,
         Self::HorizontalScroll,
         Self::HorizontalScrollReversed,
+        Self::Zoom,
+        Self::ZoomReversed,
+        Self::BrushSize,
+        Self::BrushSizeReversed,
+        Self::Brightness,
+        Self::BrightnessReversed,
     ];
 
     #[must_use]
@@ -105,6 +117,12 @@ impl ThumbwheelPreset {
             Self::HorizontalScrollReversed => {
                 (Action::HorizontalScrollLeft, Action::HorizontalScrollRight)
             }
+            Self::Zoom => (Action::ZoomOut, Action::ZoomIn),
+            Self::ZoomReversed => (Action::ZoomIn, Action::ZoomOut),
+            Self::BrushSize => (Action::BrushSizeDown, Action::BrushSizeUp),
+            Self::BrushSizeReversed => (Action::BrushSizeUp, Action::BrushSizeDown),
+            Self::Brightness => (Action::BrightnessDown, Action::BrightnessUp),
+            Self::BrightnessReversed => (Action::BrightnessUp, Action::BrightnessDown),
         };
         ThumbwheelPair { backward, forward }
     }
@@ -130,7 +148,7 @@ impl ThumbwheelPreset {
             Self::DesktopsReversed => "pointer.next_previous_desktop",
             Self::Tracks => "pointer.previous_next_track",
             // `Self::Volume` is the intuitive pairing (rolling the wheel up
-            // raises the volume — see `pair()` above), so it takes the label a
+            // raises the volume - see `pair()` above), so it takes the label a
             // user reads that way, "Volume Up / Down"; `VolumeReversed` gets
             // the other wording, matching the actual inverted direction it
             // configures.
@@ -141,6 +159,33 @@ impl ThumbwheelPreset {
             Self::VerticalScrollReversed => "pointer.vertical_scroll_reversed",
             Self::HorizontalScroll => "pointer.horizontal_scroll",
             Self::HorizontalScrollReversed => "pointer.horizontal_scroll_reversed",
+            Self::Zoom | Self::ZoomReversed => "pointer.zoom_in_out",
+            Self::BrushSize | Self::BrushSizeReversed => "pointer.brush_size",
+            Self::Brightness | Self::BrightnessReversed => "pointer.brightness_up_down",
+        }
+    }
+
+    /// Localized display label, distinguishing reversed presets whose base
+    /// catalog entry only covers the primary direction.
+    #[must_use]
+    pub(crate) fn localized_label(self) -> gpui::SharedString {
+        match self {
+            Self::ZoomReversed => {
+                format!("{} / {}", tr!("actions.zoom_out"), tr!("actions.zoom_in")).into()
+            }
+            Self::BrushSizeReversed => format!(
+                "{} / {}",
+                tr!("actions.brush_size_down"),
+                tr!("actions.brush_size_up")
+            )
+            .into(),
+            Self::BrightnessReversed => format!(
+                "{} / {}",
+                tr!("actions.brightness_down"),
+                tr!("actions.brightness_up")
+            )
+            .into(),
+            _ => tr!(self.translation_key()),
         }
     }
 
@@ -159,6 +204,9 @@ impl ThumbwheelPreset {
             Self::HorizontalScroll | Self::HorizontalScrollReversed => {
                 "action-icons/chevrons-right.svg"
             }
+            Self::Zoom | Self::ZoomReversed => "action-icons/search.svg",
+            Self::BrushSize | Self::BrushSizeReversed => "action-icons/palette.svg",
+            Self::Brightness | Self::BrightnessReversed => "action-icons/monitor.svg",
         }
     }
 }
@@ -195,11 +243,41 @@ mod tests {
             (Action::ScrollUp, Action::ScrollDown),
             (Action::HorizontalScrollRight, Action::HorizontalScrollLeft),
             (Action::HorizontalScrollLeft, Action::HorizontalScrollRight),
+            (Action::ZoomOut, Action::ZoomIn),
+            (Action::ZoomIn, Action::ZoomOut),
+            (Action::BrushSizeDown, Action::BrushSizeUp),
+            (Action::BrushSizeUp, Action::BrushSizeDown),
+            (Action::BrightnessDown, Action::BrightnessUp),
+            (Action::BrightnessUp, Action::BrightnessDown),
         ];
 
         assert_eq!(expected.len(), ThumbwheelPreset::ALL.len());
         for (preset, (backward, forward)) in ThumbwheelPreset::ALL.into_iter().zip(expected) {
             assert_eq!(preset.pair(), ThumbwheelPair { backward, forward });
+        }
+    }
+
+    #[test]
+    fn zoom_brush_size_and_brightness_presets_have_distinct_reversed_pairs_and_labels() {
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+
+        for (plain, reversed) in [
+            (ThumbwheelPreset::Zoom, ThumbwheelPreset::ZoomReversed),
+            (
+                ThumbwheelPreset::BrushSize,
+                ThumbwheelPreset::BrushSizeReversed,
+            ),
+            (
+                ThumbwheelPreset::Brightness,
+                ThumbwheelPreset::BrightnessReversed,
+            ),
+        ] {
+            let plain_pair = plain.pair();
+            let reversed_pair = reversed.pair();
+            assert_eq!(reversed_pair.backward, plain_pair.forward);
+            assert_eq!(reversed_pair.forward, plain_pair.backward);
+            assert_ne!(plain.localized_label(), reversed.localized_label());
         }
     }
 
@@ -253,7 +331,7 @@ mod tests {
 
     #[test]
     fn volume_preset_labels_match_the_direction_they_actually_configure() {
-        // The label must read the way the wheel actually behaves — whichever
+        // The label must read the way the wheel actually behaves - whichever
         // preset's `forward` (rolling the wheel up) raises the volume is the
         // one a user expects "Up" to come first for.
         for preset in [ThumbwheelPreset::Volume, ThumbwheelPreset::VolumeReversed] {

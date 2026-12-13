@@ -4,22 +4,29 @@
     reason = "SendInput and the low-level keyboard hook are the Win32 APIs for synthetic input and for watching it"
 )]
 
+use std::ffi::c_void;
 use std::mem::size_of;
 use std::os::windows::process::CommandExt;
 use std::sync::{LazyLock, Mutex};
 
+use windows_sys::Win32::Foundation::{FreeLibrary, POINT};
+use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN,
-    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
-    SendInput,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_HWHEEL,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
+    MOUSEEVENTF_XUP, MOUSEINPUT, SendInput,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{XBUTTON1, XBUTTON2};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, XBUTTON1, XBUTTON2};
 
 use openlogi_core::binding::{
-    Action, Effect, KeyCombo, KeyboardUsage, MediaKey, MouseButton, NativeAction, Shortcut,
+    Action, BareModifiers, Effect, KeyCombo, KeyboardUsage, MediaKey, ModifiedClick, Modifiers,
+    MouseButton, NativeAction, Shortcut,
 };
 use openlogi_core::scroll::ScrollDelta;
 
@@ -36,9 +43,15 @@ static SCROLL_QUANTIZER: LazyLock<Mutex<ScrollQuantizer>> =
     LazyLock::new(|| Mutex::new(ScrollQuantizer::default()));
 
 const VK_D: u16 = 0x44;
+const VK_E: u16 = 0x45;
+const VK_H: u16 = 0x48;
+const VK_I: u16 = 0x49;
 const VK_L: u16 = 0x4C;
+const VK_N: u16 = 0x4E;
 const VK_S: u16 = 0x53;
 const VK_TAB: u16 = 0x09;
+const VK_RETURN: u16 = 0x0D;
+const VK_SPACE: u16 = 0x20;
 const VK_LEFT: u16 = 0x25;
 const VK_UP: u16 = 0x26;
 const VK_RIGHT: u16 = 0x27;
@@ -49,6 +62,7 @@ const VK_MENU: u16 = 0x12;
 const VK_LWIN: u16 = 0x5B;
 const VK_RWIN: u16 = 0x5C;
 const VK_SNAPSHOT: u16 = 0x2C;
+const VK_F4: u16 = 0x73;
 const VK_BROWSER_BACK: u16 = 0xA6;
 const VK_BROWSER_FORWARD: u16 = 0xA7;
 const VK_VOLUME_MUTE: u16 = 0xAD;
@@ -57,6 +71,8 @@ const VK_VOLUME_UP: u16 = 0xAF;
 const VK_MEDIA_NEXT_TRACK: u16 = 0xB0;
 const VK_MEDIA_PREV_TRACK: u16 = 0xB1;
 const VK_MEDIA_PLAY_PAUSE: u16 = 0xB3;
+const VK_LAUNCH_APP2: u16 = 0xB7;
+const VK_OEM_PERIOD: u16 = 0xBE;
 
 /// The rest of the extended keys this backend can produce, from
 /// WinUser.h. The file codes virtual keys as plain numbers, like the
@@ -204,17 +220,20 @@ fn posts_virtual_key_alone(vk: u16) -> bool {
             | VK_MEDIA_NEXT_TRACK
             | VK_MEDIA_PREV_TRACK
             | VK_MEDIA_PLAY_PAUSE
+            | VK_LAUNCH_APP2
     )
 }
 
 /// Windows implementation: classify `action` into an [`Effect`] and
 /// synthesise events via `SendInput`. macOS window-manager actions map to
 /// their Windows equivalents; `CustomShortcut` maps macOS `kVK_*` codes to
-/// Windows virtual-key codes (Cmd → Ctrl).
+/// Windows virtual-key codes (Cmd -> Ctrl).
 pub(super) fn execute(action: &Action) {
     match action.effect() {
         Effect::None => {}
         Effect::Click(button) => post_click(button),
+        Effect::MultiClick { button, count } => post_multi_click(button, count),
+        Effect::ModifiedClick(spec) => post_modified_click(spec),
         Effect::Shortcut(shortcut) => press_shortcut(shortcut),
         Effect::Key(combo) | Effect::HeldKey(combo) => press_combo(combo),
         Effect::Scroll { dx, dy } => dispatch_scroll(dx, dy),
@@ -261,6 +280,11 @@ fn combo(shortcut: Shortcut) -> Result<KeyCombo, u16> {
         Shortcut::NextTab => "Ctrl+Tab",
         Shortcut::PrevTab => "Ctrl+Shift+Tab",
         Shortcut::ReloadPage => "Ctrl+R",
+        Shortcut::ZoomIn => "Ctrl+=",
+        Shortcut::ZoomOut => "Ctrl+-",
+        Shortcut::ZoomReset => "Ctrl+0",
+        Shortcut::BrushSizeUp => "]",
+        Shortcut::BrushSizeDown => "[",
     };
     Ok(super::parse_shortcut(text))
 }
@@ -290,13 +314,250 @@ fn dispatch_native(native: NativeAction) {
         // used to serve `Screenshot` too, so the two actions behaved the
         // same (#1864).
         NativeAction::CaptureRegion => post_vk(VK_S, &[VK_LWIN, VK_SHIFT]),
-        // Suspending reliably needs `SetSuspendState` (powrprof.dll), which
-        // hibernates instead when hibernation is enabled - no clean win from
-        // a background agent, so the action is skipped on Windows for now.
-        NativeAction::Sleep => {
-            tracing::debug!("Sleep has no Windows synthesis yet - action skipped");
+        NativeAction::Sleep => sleep_system(),
+        NativeAction::BrightnessUp => adjust_display_brightness(10),
+        NativeAction::BrightnessDown => adjust_display_brightness(-10),
+        NativeAction::CloseWindow => post_vk(VK_F4, &[VK_MENU]),
+        NativeAction::MaximizeWindow => post_vk(VK_UP, &[VK_LWIN]),
+        NativeAction::MinimizeWindow => post_vk(VK_DOWN, &[VK_LWIN]),
+        NativeAction::SnapWindowLeft => post_vk(VK_LEFT, &[VK_LWIN]),
+        NativeAction::SnapWindowRight => post_vk(VK_RIGHT, &[VK_LWIN]),
+        NativeAction::MoveWindowNextMonitor => post_vk(VK_RIGHT, &[VK_LWIN, VK_SHIFT]),
+        NativeAction::SwitchApplications => post_vk(VK_TAB, &[VK_CONTROL, VK_MENU]),
+        NativeAction::EmojiPicker => post_vk(VK_OEM_PERIOD, &[VK_LWIN]),
+        NativeAction::VoiceTyping => post_vk(VK_H, &[VK_LWIN]),
+        NativeAction::NotificationCenter => post_vk(VK_N, &[VK_LWIN]),
+        NativeAction::WindowsSearch => post_vk(VK_S, &[VK_LWIN]),
+        NativeAction::SwitchInputLanguage => post_vk(VK_SPACE, &[VK_LWIN]),
+        NativeAction::OpenCalculator => post_vk(VK_LAUNCH_APP2, &[]),
+        NativeAction::OpenFileExplorer => post_vk(VK_E, &[VK_LWIN]),
+        NativeAction::OpenWindowsSettings => post_vk(VK_I, &[VK_LWIN]),
+    }
+}
+
+/// Suspend the system via `powrprof.dll`'s `SetSuspendState(0, 0, 0)` resolved
+/// dynamically from `System32`.
+fn sleep_system() {
+    std::thread::spawn(|| {
+        const POWRPROF: &[u16] = &[
+            b'p' as u16,
+            b'o' as u16,
+            b'w' as u16,
+            b'r' as u16,
+            b'p' as u16,
+            b'r' as u16,
+            b'o' as u16,
+            b'f' as u16,
+            b'.' as u16,
+            b'd' as u16,
+            b'l' as u16,
+            b'l' as u16,
+            0,
+        ];
+        // SAFETY: POWRPROF is a valid null-terminated UTF-16 DLL basename loaded strictly from System32.
+        let module = unsafe {
+            LoadLibraryExW(
+                POWRPROF.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
+        if module.is_null() {
+            tracing::warn!("could not load powrprof.dll for Sleep");
+            return;
+        }
+        // SAFETY: module is a live HMODULE and c"SetSuspendState" is null-terminated ASCII.
+        let proc = unsafe { GetProcAddress(module, c"SetSuspendState".as_ptr().cast()) };
+        if let Some(proc) = proc {
+            // SAFETY: SetSuspendState has signature BOOLEAN (BOOLEAN, BOOLEAN, BOOLEAN) under stdcall/"system".
+            let set_suspend_state: unsafe extern "system" fn(u8, u8, u8) -> u8 =
+                unsafe { std::mem::transmute(proc) };
+            // SAFETY: (0, 0, 0) requests standard standby sleep without forcing or disabling wake events.
+            let _ = unsafe { set_suspend_state(0, 0, 0) };
+        } else {
+            tracing::warn!("SetSuspendState not found in powrprof.dll");
+        }
+        // SAFETY: module was returned by LoadLibraryExW above and is freed once here.
+        unsafe {
+            FreeLibrary(module);
+        }
+    });
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct PhysicalMonitor {
+    handle: *mut c_void,
+    description: [u16; 128],
+}
+
+/// Adjust display brightness by `delta_percent` (for example `+10` or `-10`)
+/// asynchronously so monitor DDC/CI or WMI latency never stalls input hooks.
+fn adjust_display_brightness(delta_percent: i32) {
+    std::thread::spawn(move || {
+        if try_adjust_dxva2_brightness(delta_percent) {
+            return;
+        }
+        adjust_wmi_brightness_fallback(delta_percent);
+    });
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "self-contained dynamic dxva2.dll physical monitor brightness adjustment"
+)]
+fn try_adjust_dxva2_brightness(delta_percent: i32) -> bool {
+    const DXVA2: &[u16] = &[
+        b'd' as u16,
+        b'x' as u16,
+        b'v' as u16,
+        b'a' as u16,
+        b'2' as u16,
+        b'.' as u16,
+        b'd' as u16,
+        b'l' as u16,
+        b'l' as u16,
+        0,
+    ];
+    let mut cursor = POINT { x: 0, y: 0 };
+    // SAFETY: cursor points to valid writable stack memory.
+    let _ = unsafe { GetCursorPos(&raw mut cursor) };
+    // SAFETY: MonitorFromPoint accepts any screen POINT and falls back to primary monitor.
+    let hmonitor = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY) };
+    if hmonitor.is_null() {
+        return false;
+    }
+
+    // SAFETY: DXVA2 is a valid null-terminated UTF-16 DLL name loaded from System32.
+    let module = unsafe {
+        LoadLibraryExW(
+            DXVA2.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
+    if module.is_null() {
+        return false;
+    }
+
+    // SAFETY: module is a live HMODULE and each symbol name is a null-terminated C string.
+    let procs = unsafe {
+        (
+            GetProcAddress(
+                module,
+                c"GetNumberOfPhysicalMonitorsFromHMONITOR".as_ptr().cast(),
+            ),
+            GetProcAddress(module, c"GetPhysicalMonitorsFromHMONITOR".as_ptr().cast()),
+            GetProcAddress(module, c"GetMonitorBrightness".as_ptr().cast()),
+            GetProcAddress(module, c"SetMonitorBrightness".as_ptr().cast()),
+            GetProcAddress(module, c"DestroyPhysicalMonitors".as_ptr().cast()),
+        )
+    };
+
+    let mut adjusted = false;
+    if let (
+        Some(get_count),
+        Some(get_monitors),
+        Some(get_bright),
+        Some(set_bright),
+        Some(destroy),
+    ) = procs
+    {
+        type GetCountFn = unsafe extern "system" fn(*mut c_void, *mut u32) -> i32;
+        type GetMonitorsFn =
+            unsafe extern "system" fn(*mut c_void, u32, *mut PhysicalMonitor) -> i32;
+        type GetBrightFn =
+            unsafe extern "system" fn(*mut c_void, *mut u32, *mut u32, *mut u32) -> i32;
+        type SetBrightFn = unsafe extern "system" fn(*mut c_void, u32) -> i32;
+        type DestroyFn = unsafe extern "system" fn(u32, *const PhysicalMonitor) -> i32;
+
+        type RawProc = unsafe extern "system" fn() -> isize;
+        // SAFETY: function signatures match Win32 PhysicalMonitorEnumerationAPI.h and HighLevelMonitorConfigurationAPI.h.
+        let (get_count, get_monitors, get_bright, set_bright, destroy) = unsafe {
+            (
+                std::mem::transmute::<RawProc, GetCountFn>(get_count),
+                std::mem::transmute::<RawProc, GetMonitorsFn>(get_monitors),
+                std::mem::transmute::<RawProc, GetBrightFn>(get_bright),
+                std::mem::transmute::<RawProc, SetBrightFn>(set_bright),
+                std::mem::transmute::<RawProc, DestroyFn>(destroy),
+            )
+        };
+
+        let mut count: u32 = 0;
+        // SAFETY: hmonitor is valid and count is writable.
+        if unsafe { get_count(hmonitor, &raw mut count) } != 0 && count > 0 && count <= 16 {
+            let mut monitors = vec![
+                PhysicalMonitor {
+                    handle: std::ptr::null_mut(),
+                    description: [0; 128],
+                };
+                count as usize
+            ];
+            // SAFETY: monitors has capacity `count` matching get_count.
+            if unsafe { get_monitors(hmonitor, count, monitors.as_mut_ptr()) } != 0 {
+                for monitor in &monitors {
+                    let (mut min, mut cur, mut max) = (0_u32, 0_u32, 0_u32);
+                    // SAFETY: monitor.handle was populated by GetPhysicalMonitorsFromHMONITOR.
+                    if unsafe {
+                        get_bright(monitor.handle, &raw mut min, &raw mut cur, &raw mut max)
+                    } != 0
+                        && max > min
+                    {
+                        let span = i64::from(max - min);
+                        let delta = (span * i64::from(delta_percent)) / 100;
+                        let step = if delta == 0 {
+                            i64::from(delta_percent.signum())
+                        } else {
+                            delta
+                        };
+                        let target = (i64::from(cur) + step).clamp(i64::from(min), i64::from(max));
+                        if let Ok(target_u32) = u32::try_from(target) {
+                            // SAFETY: target_u32 is clamped to [min, max] reported by GetMonitorBrightness.
+                            if unsafe { set_bright(monitor.handle, target_u32) } != 0 {
+                                adjusted = true;
+                            }
+                        }
+                    }
+                }
+                // SAFETY: releases all physical monitor handles returned by get_monitors.
+                let _ = unsafe { destroy(count, monitors.as_ptr()) };
+            }
         }
     }
+
+    // SAFETY: module was loaded via LoadLibraryExW above.
+    unsafe {
+        FreeLibrary(module);
+    }
+    adjusted
+}
+
+fn adjust_wmi_brightness_fallback(delta_percent: i32) {
+    static WMI_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WMI_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let script = format!(
+        "$b = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue | Select-Object -First 1; \
+         if ($null -ne $b) {{ \
+             $t = [Math]::Max(0, [Math]::Min(100, [int]$b.CurrentBrightness + ({delta_percent}))); \
+             $m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue | Select-Object -First 1; \
+             if ($null -ne $m) {{ Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{{ Timeout = [uint32]1; Brightness = [byte]$t }} | Out-Null }} \
+         }}"
+    );
+    let ps_exe = std::env::var_os("SystemRoot").map_or_else(
+        || std::ffi::OsString::from("powershell.exe"),
+        |root| {
+            std::path::PathBuf::from(root)
+                .join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
+                .into_os_string()
+        },
+    );
+    let mut command = std::process::Command::new(ps_exe);
+    command
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW);
+    let _ = super::finish(&mut command);
 }
 
 fn dispatch_media(key: MediaKey) {
@@ -310,12 +571,83 @@ fn dispatch_media(key: MediaKey) {
     }
 }
 
-/// Not implemented yet: SendInput's KEYEVENTF_UNICODE path is unwired.
+/// Type arbitrary Unicode text via `SendInput` (`KEYEVENTF_UNICODE`), mapping
+/// `\r\n` and `\n` to `VK_RETURN` and `\t` to `VK_TAB`.
 pub(super) fn type_text(text: &str) {
-    tracing::warn!(
-        chars = text.chars().count(),
-        "TypeText injection is not implemented on Windows yet"
-    );
+    if text.is_empty() {
+        return;
+    }
+    let layout = ForegroundLayout::current();
+    let inputs = unicode_text_inputs(text, layout);
+    send_input_chunks(&inputs);
+}
+
+const UNICODE_SENDINPUT_CHUNK: usize = 64;
+
+fn send_input_chunks(inputs: &[INPUT]) {
+    let mut start = 0;
+    while start < inputs.len() {
+        let mut end = (start + UNICODE_SENDINPUT_CHUNK).min(inputs.len());
+        // Keep UTF-16 surrogate pairs (4 INPUTs: high down/up + low down/up)
+        // in the same SendInput batch when a high surrogate falls at end - 2.
+        if end < inputs.len() && end >= start + 4 {
+            // SAFETY: unicode_text_inputs initializes every element as INPUT_KEYBOARD.
+            let prev_down = unsafe { inputs[end - 2].Anonymous.ki };
+            if (prev_down.dwFlags & KEYEVENTF_UNICODE) != 0
+                && (0xD800..=0xDBFF).contains(&prev_down.wScan)
+            {
+                end -= 2;
+            }
+        }
+        send_inputs(&inputs[start..end]);
+        start = end;
+    }
+}
+
+fn unicode_unit_input(unit: u16, key_up: bool) -> INPUT {
+    let mut flags = KEYEVENTF_UNICODE;
+    if key_up {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: 0,
+                wScan: unit,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+fn unicode_text_inputs(text: &str, layout: ForegroundLayout) -> Vec<INPUT> {
+    let mut units = text.encode_utf16().peekable();
+    let mut inputs = Vec::with_capacity(text.len() * 2);
+    let enter = Key::for_vk(VK_RETURN, layout);
+    let tab = Key::for_vk(VK_TAB, layout);
+
+    while let Some(unit) = units.next() {
+        if unit == u16::from(b'\r') {
+            if units.peek() == Some(&u16::from(b'\n')) {
+                let _ = units.next();
+            }
+            inputs.push(key_input(enter, false));
+            inputs.push(key_input(enter, true));
+        } else if unit == u16::from(b'\n') {
+            inputs.push(key_input(enter, false));
+            inputs.push(key_input(enter, true));
+        } else if unit == u16::from(b'\t') {
+            inputs.push(key_input(tab, false));
+            inputs.push(key_input(tab, true));
+        } else {
+            inputs.push(unicode_unit_input(unit, false));
+            inputs.push(unicode_unit_input(unit, true));
+        }
+    }
+    inputs
 }
 
 pub(super) fn run_apple_script(_src: &str) {
@@ -353,8 +685,86 @@ fn mouse_button_flags(button: MouseButton) -> (u32, u32, i32) {
     }
 }
 
+pub(super) fn click_button(button: MouseButton) {
+    post_click(button);
+}
+
 fn post_click(button: MouseButton) {
     super::click_mouse(button);
+}
+
+fn multi_click_inputs(button: MouseButton, count: u8) -> Vec<INPUT> {
+    let (down, up, data) = mouse_button_flags(button);
+    let mut inputs = Vec::with_capacity(usize::from(count) * 2);
+    for _ in 0..count {
+        inputs.push(mouse_input(down, data));
+        inputs.push(mouse_input(up, data));
+    }
+    inputs
+}
+
+fn post_multi_click(button: MouseButton, count: u8) {
+    if count == 0 {
+        return;
+    }
+    let inputs = multi_click_inputs(button, count);
+    let _ = super::with_mouse_owners(|owners| {
+        if owners.click(button).is_some() {
+            send_inputs(&inputs);
+        }
+        ((), Vec::new())
+    });
+}
+
+fn bare_modifiers_vks(modifiers: BareModifiers) -> Vec<u16> {
+    let bits = modifiers.modifiers();
+    let mut out = Vec::with_capacity(4);
+    if bits.contains(Modifiers::COMMAND) || bits.contains(Modifiers::CONTROL) {
+        out.push(VK_CONTROL);
+    }
+    if bits.contains(Modifiers::SHIFT) {
+        out.push(VK_SHIFT);
+    }
+    if bits.contains(Modifiers::OPTION) {
+        out.push(VK_MENU);
+    }
+    if bits.contains(Modifiers::SUPER) {
+        out.push(VK_LWIN);
+    }
+    out
+}
+
+fn modified_click_inputs(
+    spec: ModifiedClick,
+    layout: ForegroundLayout,
+    down: &ModifiersDown,
+) -> Vec<INPUT> {
+    let mod_keys: Vec<Key> = bare_modifiers_vks(spec.modifiers)
+        .into_iter()
+        .filter(|&vk| !down.contains(vk))
+        .map(|vk| Key::for_vk(vk, layout))
+        .collect();
+    let (btn_down, btn_up, data) = mouse_button_flags(spec.button);
+    let mut inputs = Vec::with_capacity(mod_keys.len() * 2 + 2);
+    inputs.extend(mod_keys.iter().map(|&m| key_input(m, false)));
+    inputs.push(mouse_input(btn_down, data));
+    inputs.push(mouse_input(btn_up, data));
+    inputs.extend(mod_keys.iter().rev().map(|&m| key_input(m, true)));
+    inputs
+}
+
+fn post_modified_click(spec: ModifiedClick) {
+    let layout = ForegroundLayout::current();
+    super::with_held_output(|held| {
+        let down = ModifiersDown::current(held);
+        let inputs = modified_click_inputs(spec, layout, &down);
+        let _ = super::with_mouse_owners(|owners| {
+            if owners.click(spec.button).is_some() {
+                send_inputs(&inputs);
+            }
+            ((), Vec::new())
+        });
+    });
 }
 
 /// Post one isolated edge of `button`, for a held mouse button.
@@ -597,6 +1007,9 @@ pub(super) fn hold_keys(keys: &[HeldKey], phase: KeyPhase) {
     let mut inputs: Vec<_> = keys.iter().map(|key| key_input(*key, key_up)).collect();
     if key_up {
         inputs.reverse();
+    }
+    if inputs.is_empty() {
+        return;
     }
     send_inputs(&inputs);
 }
@@ -1583,5 +1996,77 @@ mod tests {
         let after_reset = quantizer.quantize(ScrollDelta::wheel_ticks(0.0, 0.004), 120.0);
         assert_eq!(after_reset.y, 0);
         *quantizer = super::ScrollQuantizer::default();
+    }
+
+    #[test]
+    fn unicode_type_text_emits_keyeventf_unicode_surrogate_pairs_and_control_keys() {
+        use super::{
+            INPUT_MOUSE, KEYEVENTF_UNICODE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_RETURN,
+            VK_TAB, modified_click_inputs, multi_click_inputs, unicode_text_inputs,
+        };
+        use openlogi_core::binding::{ModifiedClick, MouseButton};
+
+        let layout = ForegroundLayout::current();
+        // U+1D11E MUSICAL SYMBOL G CLEF (surrogate pair 0xD834, 0xDD1E) + CRLF + Tab + 'A'
+        let text = "A\r\n\t\u{1D11E}\n";
+        let inputs = unicode_text_inputs(text, layout);
+        // 'A' (2) + CRLF->Enter (2) + Tab (2) + high surrogate (2) + low surrogate (2) + LF->Enter (2) = 12
+        assert_eq!(inputs.len(), 12);
+
+        // 'A' down/up with KEYEVENTF_UNICODE and wVk = 0
+        // SAFETY: unicode_text_inputs initializes keyboard INPUTs.
+        let a_down = unsafe { inputs[0].Anonymous.ki };
+        // SAFETY: unicode_text_inputs initializes keyboard INPUTs.
+        let a_up = unsafe { inputs[1].Anonymous.ki };
+        assert_eq!(
+            (a_down.wVk, a_down.wScan, a_down.dwFlags),
+            (0, u16::from(b'A'), KEYEVENTF_UNICODE)
+        );
+        assert_eq!(
+            (a_up.wVk, a_up.wScan, a_up.dwFlags),
+            (0, u16::from(b'A'), KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)
+        );
+
+        // CRLF -> single VK_RETURN tap
+        // SAFETY: unicode_text_inputs initializes keyboard INPUTs.
+        let enter_down = unsafe { inputs[2].Anonymous.ki };
+        assert_eq!(enter_down.wVk, VK_RETURN);
+
+        // Tab -> VK_TAB tap
+        // SAFETY: unicode_text_inputs initializes keyboard INPUTs.
+        let tab_down = unsafe { inputs[4].Anonymous.ki };
+        assert_eq!(tab_down.wVk, VK_TAB);
+
+        // Surrogate pair (0xD834, 0xDD1E)
+        // SAFETY: unicode_text_inputs initializes keyboard INPUTs.
+        let hi_down = unsafe { inputs[6].Anonymous.ki };
+        // SAFETY: unicode_text_inputs initializes keyboard INPUTs.
+        let lo_down = unsafe { inputs[8].Anonymous.ki };
+        assert_eq!(
+            (hi_down.wVk, hi_down.wScan, hi_down.dwFlags),
+            (0, 0xD834, KEYEVENTF_UNICODE)
+        );
+        assert_eq!(
+            (lo_down.wVk, lo_down.wScan, lo_down.dwFlags),
+            (0, 0xDD1E, KEYEVENTF_UNICODE)
+        );
+
+        // Double-click and modified-click INPUT shapes
+        let dbl = multi_click_inputs(MouseButton::Left, 2);
+        assert_eq!(dbl.len(), 4);
+        assert_eq!(dbl[0].r#type, INPUT_MOUSE);
+
+        let spec = ModifiedClick::new("Ctrl+Shift".parse().expect("valid"), MouseButton::Left);
+        let mod_inputs = modified_click_inputs(spec, layout, &ModifiersDown(vec![VK_CONTROL]));
+        // Ctrl is already down, so only Shift down + Left down + Left up + Shift up = 4 INPUTs!
+        assert_eq!(mod_inputs.len(), 4);
+        // SAFETY: first and last are keyboard Shift, middle two are mouse click.
+        unsafe {
+            assert_eq!(mod_inputs[0].Anonymous.ki.wVk, VK_SHIFT);
+            assert_eq!(mod_inputs[1].Anonymous.mi.dwFlags, MOUSEEVENTF_LEFTDOWN);
+            assert_eq!(mod_inputs[2].Anonymous.mi.dwFlags, MOUSEEVENTF_LEFTUP);
+            assert_eq!(mod_inputs[3].Anonymous.ki.wVk, VK_SHIFT);
+            assert_ne!(mod_inputs[3].Anonymous.ki.dwFlags & KEYEVENTF_KEYUP, 0);
+        }
     }
 }

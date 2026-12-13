@@ -10,8 +10,10 @@ use openlogi_core::config::TrayMenuConfig;
 use openlogi_core::config::{
     AppIcon, AppSettings, Appearance, AssetSourcePreference, CustomPopupRule, DeviceViewMode,
     MomentumScrolling, MouseProfileTarget, PopupEventSettings, PopupSignalContext,
-    PopupStateFilter, PopupTriggerKind, ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity,
+    PopupStateFilter, PopupTriggerKind, ProfileBundle, ThumbwheelSensitivity, UiScale,
+    VerticalScrollSensitivity,
 };
+use openlogi_core::device::DeviceKind;
 use openlogi_core::update_feed::UpdateChannel;
 use openlogi_ipc::{StatusToastAccent, StatusToastIcon, StatusToastPayload};
 
@@ -667,12 +669,167 @@ impl AppState {
             .ipc_commands
             .send(crate::services::ipc::PreviewTrayFlyout.into());
     }
+
+    /// Resolve a device's live or saved DPI for the tray mouseover preview card.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[must_use]
+    pub(crate) fn tooltip_preview_dpi(
+        &self,
+        record: &super::devices::DeviceRecord,
+    ) -> Option<openlogi_core::hid::Dpi> {
+        if !record.capabilities_or_presumed().pointer {
+            return None;
+        }
+        if let Some(super::load::Load::Ready(info)) =
+            self.pointer.reads.dpi_load(&record.device_key())
+        {
+            return Some(info.current);
+        }
+        record
+            .persistent_config_key()
+            .and_then(|key| self.config.devices.get(key))
+            .and_then(|device| device.effective_dpi(&record.route_key))
+    }
+
+    /// Resolve a device's live or saved SmartShift wheel status for the tray
+    /// mouseover preview card.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[must_use]
+    pub(crate) fn tooltip_preview_wheel(
+        &self,
+        record: &super::devices::DeviceRecord,
+    ) -> Option<openlogi_core::hid::SmartShiftStatus> {
+        if !record.capabilities_or_presumed().pointer {
+            return None;
+        }
+        if let Some(super::load::Load::Ready(status)) =
+            self.pointer.reads.smartshift_load(&record.device_key())
+        {
+            return Some(**status);
+        }
+        record
+            .persistent_config_key()
+            .and_then(|key| self.config.devices.get(key))
+            .and_then(|device| device.effective_smartshift(&record.route_key))
+            .map(Into::into)
+    }
+
+    /// Resolve the active non-FluentLogi foreground application name for the
+    /// tray mouseover preview card.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[must_use]
+    pub(crate) fn tooltip_preview_active_app(&self) -> Option<String> {
+        self.foreground()
+            .recent
+            .first()
+            .map(|app| app.display_name.clone())
+            .or_else(|| {
+                let current = self.foreground().current.as_ref()?;
+                if openlogi_core::brand::is_openlogi_foreground_id(&current.id) {
+                    return None;
+                }
+                Some(if current.display_name.trim().is_empty() {
+                    current.id.clone()
+                } else {
+                    current.display_name.clone()
+                })
+            })
+    }
+
+    /// Whether Logitech Flow is currently enabled in the agent snapshot.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[must_use]
+    pub(crate) fn tooltip_preview_flow_enabled(&self) -> bool {
+        self.agent.flow.enabled
+    }
+
+    /// Select the persistent mouse or keyboard that receives starter profile
+    /// templates: the currently selected compatible device, else the first
+    /// persistent mouse, trackball, or keyboard in the device catalog.
+    #[must_use]
+    pub fn target_profile_device(&self) -> Option<(String, String)> {
+        let is_compatible = |kind: DeviceKind| {
+            matches!(kind, DeviceKind::Mouse | DeviceKind::Trackball) || kind.is_keyboard_family()
+        };
+        if let Some(record) = self.current_record()
+            && is_compatible(record.kind)
+            && let Some(key) = record.persistent_config_key()
+        {
+            return Some((key.to_owned(), record.display_name.clone()));
+        }
+        self.devices().iter().find_map(|record| {
+            is_compatible(record.kind).then_some(())?;
+            let key = record.persistent_config_key()?;
+            Some((key.to_owned(), record.display_name.clone()))
+        })
+    }
+
+    /// Apply a built-in starter application profile template to the target
+    /// persistent device, persist the configuration, and reload the agent.
+    pub fn commit_apply_starter_template(
+        &mut self,
+        template_id: &str,
+    ) -> Result<(String, StateEvents), String> {
+        let Some((device_key, display_name)) = self.target_profile_device() else {
+            return Err(rust_i18n::t!("presets.select_device_first").into_owned());
+        };
+        let applied = self
+            .config
+            .edit(|config| config.apply_starter_template(&device_key, template_id));
+        if !applied {
+            return Err(rust_i18n::t!("presets.unknown_template", id = template_id).into_owned());
+        }
+        if !self.persist_and_reload("starter profile template") {
+            return Err(rust_i18n::t!("presets.save_config_failed").into_owned());
+        }
+        self.restore_binding_projections();
+        self.pointer.dpi = self
+            .editing_app_dpi_override()
+            .unwrap_or_else(|| self.dpi_for_current());
+        let events = StateEvents::from(StateEvent::SettingsChanged)
+            .and(self.for_current_device(StateEvent::BindingsChanged))
+            .and(self.for_current_device(StateEvent::DpiChanged))
+            .and(self.for_current_device(StateEvent::SmartShiftChanged));
+        Ok((display_name, events))
+    }
+
+    /// Export all configured per-application profiles into a portable bundle.
+    #[must_use]
+    pub fn export_profile_bundle(&self, app_filter: Option<&str>) -> ProfileBundle {
+        self.config.export_profile_bundle(app_filter)
+    }
+
+    /// Import a parsed profile bundle into the live configuration, persist it,
+    /// and reload the agent.
+    pub fn commit_import_profile_bundle(
+        &mut self,
+        bundle: &ProfileBundle,
+        overwrite: bool,
+    ) -> Result<(usize, StateEvents), String> {
+        let imported = self
+            .config
+            .edit(|config| config.import_profile_bundle(bundle, overwrite));
+        if !self.persist_and_reload("profile import") {
+            return Err(rust_i18n::t!("presets.save_config_failed").into_owned());
+        }
+        self.restore_binding_projections();
+        self.pointer.dpi = self
+            .editing_app_dpi_override()
+            .unwrap_or_else(|| self.dpi_for_current());
+        let events = StateEvents::from(StateEvent::SettingsChanged)
+            .and(self.for_current_device(StateEvent::BindingsChanged))
+            .and(self.for_current_device(StateEvent::DpiChanged))
+            .and(self.for_current_device(StateEvent::SmartShiftChanged));
+        Ok((imported, events))
+    }
 }
 
 const fn status_toast_icon_for_trigger(trigger: PopupTriggerKind) -> StatusToastIcon {
     match trigger {
         PopupTriggerKind::SmoothScrollChanged => StatusToastIcon::SmoothScroll,
-        PopupTriggerKind::LockKeyChanged => StatusToastIcon::LockKey,
+        PopupTriggerKind::LockKeyChanged | PopupTriggerKind::FnLockChanged => {
+            StatusToastIcon::LockKey
+        }
         PopupTriggerKind::BacklightChanged => StatusToastIcon::Backlight,
         PopupTriggerKind::DpiChanged => StatusToastIcon::Dpi,
         PopupTriggerKind::WheelModeChanged => StatusToastIcon::WheelMode,
@@ -681,6 +838,7 @@ const fn status_toast_icon_for_trigger(trigger: PopupTriggerKind) -> StatusToast
         PopupTriggerKind::ActiveAppChanged => StatusToastIcon::Profile,
         PopupTriggerKind::HostOrFlowChanged => StatusToastIcon::HostSwitch,
         PopupTriggerKind::KeypadPageChanged => StatusToastIcon::Bell,
+        PopupTriggerKind::MicMuteChanged => StatusToastIcon::Microphone,
     }
 }
 
@@ -767,6 +925,19 @@ fn sample_trigger_copy(
             "Page 2/3".to_owned(),
             Some("Page 2/3".to_owned()),
             format!("{device}: Page 2 of 3"),
+        ),
+        PopupTriggerKind::MicMuteChanged => {
+            let state = if active { "Muted" } else { "Unmuted" };
+            (
+                state.to_owned(),
+                Some(state.to_owned()),
+                format!("Microphone: {state}"),
+            )
+        }
+        PopupTriggerKind::FnLockChanged => (
+            on_off.to_owned(),
+            Some(on_off.to_owned()),
+            format!("Fn Lock {on_off}"),
         ),
     }
 }

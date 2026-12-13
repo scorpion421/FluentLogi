@@ -608,6 +608,22 @@ impl Agent for TestAgent {
     async fn preview_tray_flyout(self, _: TarpcContext) {}
 
     async fn set_hotkey_recording(self, _: TarpcContext, _recording: bool) {}
+
+    async fn read_mic_mute(self, _: TarpcContext) -> Result<Option<bool>, String> {
+        Ok(None)
+    }
+
+    async fn toggle_mic_mute(self, _: TarpcContext) -> Result<bool, String> {
+        unreachable!("profile capture must never toggle microphone mute")
+    }
+
+    async fn reset_hardware_remaps(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<(), WriteError> {
+        unreachable!("profile capture must never reset hardware remaps")
+    }
 }
 
 /// The client end of an in-process agent, past the handshake `connect_as`
@@ -663,6 +679,9 @@ fn fixture_agent_with(edit: impl FnOnce(&mut DeviceProfile)) -> TestAgent {
         nb_levels: 8,
         power_save: false,
         duration: None,
+        powered_duration: None,
+        effect: openlogi_core::hid::BacklightEffect::default(),
+        supported_effects: openlogi_core::hid::BacklightEffects::default(),
         controls: BacklightControls::default(),
     });
     profile.standalone[0].address.identity = RAW_STANDALONE_ID.to_string();

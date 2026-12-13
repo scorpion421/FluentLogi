@@ -26,8 +26,10 @@ mod migrate;
 mod per_app;
 mod per_device;
 mod popup_rules;
+mod profile_bundle;
 mod revision;
 mod settings;
+mod starter_templates;
 mod tray_menu;
 mod wheel_hold;
 
@@ -57,6 +59,9 @@ pub use popup_rules::{
     CustomPopupRule, FormattedCustomPopup, PopupAccent, PopupEventSettings, PopupSignalContext,
     PopupStateFilter, PopupTriggerKind,
 };
+pub use profile_bundle::{
+    DeviceProfileBundle, PROFILE_BUNDLE_VERSION, ProfileBundle, ProfileBundleError,
+};
 pub use revision::ConfigRevision;
 pub use settings::LightSettings;
 pub use settings::{
@@ -67,7 +72,14 @@ pub use settings::{
     SmoothWheelMode, SmoothWheelPolicy, ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity,
     WheelMode,
 };
-pub use tray_menu::{TrayLeftClickAction, TrayMenuConfig, TrayMenuEntry, TrayMenuItemKind};
+pub use starter_templates::{
+    STARTER_TEMPLATES, StarterAppTemplate, apply_starter_template, starter_template_by_id,
+    starter_templates,
+};
+pub use tray_menu::{
+    TrayLeftClickAction, TrayMenuConfig, TrayMenuEntry, TrayMenuItemKind, TrayTooltipConfig,
+    TrayTooltipEntry, TrayTooltipItemKind,
+};
 
 use crate::app::AppAliases;
 use crate::binding::Action;

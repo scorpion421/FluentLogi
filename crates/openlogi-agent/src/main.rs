@@ -25,6 +25,8 @@ mod hotkey_windows;
 mod input_monitoring;
 mod lifecycle;
 mod logging;
+#[cfg(target_os = "windows")]
+mod mic_windows;
 mod overlay;
 mod pairing;
 #[cfg(target_os = "linux")]

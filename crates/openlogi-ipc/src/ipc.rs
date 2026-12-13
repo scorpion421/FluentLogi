@@ -203,7 +203,13 @@ pub use succession::Identity;
 ///      hotkey toggling and floating OSD feedback.
 /// v50: `Agent::set_hotkey_recording` appended to suspend global OS shortcut
 ///      interception while Settings records a new shortcut.
-pub const PROTOCOL_VERSION: u32 = 50;
+/// v51: `BacklightState::{powered_duration, effect, supported_effects}` and
+///      `BacklightChange::{PoweredDuration, Effect}` appended; new `Action`
+///      variants appended; `ActionRingPresentation::{custom_icon_path, is_sub_ring}`
+///      and `ActionRingInvocation::sub_ring_title` appended; `Microphone` and
+///      `MicrophoneOff` appended to `StatusToastIcon` and `TrayFlyoutIcon`;
+///      `Agent::{read_mic_mute, toggle_mic_mute, reset_hardware_remaps}` appended.
+pub const PROTOCOL_VERSION: u32 = 51;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -833,6 +839,11 @@ pub struct ActionRingPresentation {
     pub literal: bool,
     /// Fully resolved icon; the overlay does not need the executable action.
     pub icon: ActionRingIcon,
+    /// Optional custom SVG or PNG icon file path selected by the user.
+    pub custom_icon_path: Option<String>,
+    /// True when activating this slot opens a nested sub-ring rather than
+    /// closing the ring session.
+    pub is_sub_ring: bool,
 }
 
 /// One request for the overlay helper to display an Actions Ring.
@@ -847,6 +858,9 @@ pub struct ActionRingInvocation {
     pub language: Option<String>,
     /// How large the overlay draws this ring.
     pub size: ActionRingSize,
+    /// Active nested sub-ring title when displaying a sub-ring, or `None` on
+    /// the root ring.
+    pub sub_ring_title: Option<String>,
 }
 
 /// The ring the overlay should be showing, stamped with its generation.
@@ -933,6 +947,10 @@ pub enum StatusToastIcon {
     Backlight,
     /// Custom rule / notification bell glyph.
     Bell,
+    /// Active (unmuted) microphone glyph.
+    Microphone,
+    /// Muted microphone glyph.
+    MicrophoneOff,
 }
 
 /// Semantic accent tone for a [`StatusToastPayload`].
@@ -1032,6 +1050,10 @@ pub enum TrayFlyoutIcon {
     Shortcut,
     /// Quit / close icon.
     Quit,
+    /// Active (unmuted) microphone icon.
+    Microphone,
+    /// Muted microphone icon.
+    MicrophoneOff,
 }
 
 /// One node in the Windows 11 Fluent 2 tray flyout menu tree.
@@ -1509,4 +1531,10 @@ pub trait Agent {
     async fn preview_tray_flyout();
     /// Temporarily suspend or resume global OS shortcut interception while the GUI records a new shortcut.
     async fn set_hotkey_recording(recording: bool);
+    /// Query the default communications/capture microphone mute state (`None` when no capture endpoint exists).
+    async fn read_mic_mute() -> Result<Option<bool>, String>;
+    /// Toggle system microphone mute state and return the new muted flag (`true` = muted).
+    async fn toggle_mic_mute() -> Result<bool, String>;
+    /// Clear persistent HID++ hardware control remaps on `route` back to factory firmware defaults.
+    async fn reset_hardware_remaps(route: DeviceRoute) -> Result<(), WriteError>;
 }

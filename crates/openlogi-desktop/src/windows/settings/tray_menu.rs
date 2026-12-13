@@ -20,6 +20,7 @@ use openlogi_core::config::{
     SmoothWheelMode, TrayLeftClickAction, TrayMenuConfig, TrayMenuEntry, TrayMenuItemKind,
 };
 
+use super::tray_tooltip::TrayTooltipEditor;
 use super::{AppState, SettingField, SettingGroup, SettingItem, SettingPage, StateEvent, theme};
 use crate::ui::components::{Toggle, control_button, control_input, localize_placeholder};
 use crate::ui::theme::{Palette, SelectableStyle as _, Typography as _};
@@ -394,8 +395,12 @@ impl Render for TrayMenuEditor {
     }
 }
 
-/// Build the `Tray menu` Settings page with icon behavior and menu structure groups.
-pub(super) fn tray_menu_page(editor: Entity<TrayMenuEditor>) -> SettingPage {
+/// Build the `Tray menu` Settings page with icon behavior, mouseover tooltip,
+/// and menu structure groups.
+pub(super) fn tray_menu_page(
+    tooltip_editor: Entity<TrayTooltipEditor>,
+    editor: Entity<TrayMenuEditor>,
+) -> SettingPage {
     let visibility_item = SettingItem::new(
         if cfg!(target_os = "macos") {
             tr!("app.show_in_menu_bar")
@@ -428,6 +433,20 @@ pub(super) fn tray_menu_page(editor: Entity<TrayMenuEditor>) -> SettingPage {
         .item(visibility_item)
         .item(left_click_item);
 
+    let tooltip_group = SettingGroup::new()
+        .title(tr!("tray.tooltip_group_title"))
+        .description(tr!("tray.tooltip_group_description"))
+        .item(
+            SettingItem::render(move |_, _, _| tooltip_editor.clone()).keywords([
+                tr!("tray.tooltip_group_title"),
+                tr!("tray.tooltip_detail_battery"),
+                tr!("tray.tooltip_detail_connection"),
+                tr!("tray.tooltip_detail_dpi"),
+                tr!("tray.tooltip_preview_heading"),
+                tr!("tray.tooltip_catalog_heading"),
+            ]),
+        );
+
     let layout_group = SettingGroup::new()
         .title(tr!("tray.settings_layout_group"))
         .description(tr!("tray.settings_layout_group_description"))
@@ -446,6 +465,7 @@ pub(super) fn tray_menu_page(editor: Entity<TrayMenuEditor>) -> SettingPage {
         .icon(IconName::Menu)
         .resettable(false)
         .group(icon_group)
+        .group(tooltip_group)
         .group(layout_group)
 }
 
@@ -646,6 +666,7 @@ fn append_preview_item(
                 } else {
                     tr!("tray.state_off")
                 }),
+                TrayMenuItemKind::MicMuteToggle => Some(tr!("tray.state_off")),
                 _ => None,
             };
             rows.push(PreviewRow::Item {
@@ -858,6 +879,7 @@ fn item_catalog_label(kind: &TrayMenuItemKind) -> SharedString {
         TrayMenuItemKind::SectionLabel { text } => SharedString::from(text.clone()),
         TrayMenuItemKind::Separator => tr!("tray.item_separator"),
         TrayMenuItemKind::Quit => tr!("tray.item_quit"),
+        TrayMenuItemKind::MicMuteToggle => tr!("tray.mic_mute"),
     }
 }
 
@@ -912,6 +934,26 @@ mod tests {
                 destructive: true,
                 ..
             }
+        ));
+    }
+
+    #[test]
+    fn mic_mute_toggle_renders_in_tray_catalog_and_live_preview() {
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+
+        assert!(TrayMenuItemKind::CATALOG.contains(&TrayMenuItemKind::MicMuteToggle));
+        let entries = [TrayMenuEntry::new(TrayMenuItemKind::MicMuteToggle)];
+        let rows = expand_preview_rows(&entries, None);
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(
+            &rows[0],
+            PreviewRow::Item {
+                label,
+                badge: Some(badge),
+                has_submenu: false,
+                destructive: false,
+            } if label == "Microphone mute" && badge == "Off"
         ));
     }
 }

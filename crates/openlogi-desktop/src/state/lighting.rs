@@ -38,12 +38,24 @@ impl AppState {
             .and_then(|device| device.effective_lighting(route_key))
             .cloned()
     }
+    /// Push a transient live lighting preview to the active online keyboard
+    /// during an interactive brightness drag without rewriting `config.toml`
+    /// on every frame.
+    pub fn preview_lighting(&self, lighting: Lighting) {
+        if let Some(route) = self
+            .current_record()
+            .and_then(|record| record.route.clone())
+        {
+            self.send_ipc(crate::services::ipc::SetLighting { route, lighting });
+        }
+    }
+
     /// Persist a new lighting config for the active device and push it to the
     /// hardware (best-effort). No-op when no device is selected.
     pub fn commit_lighting(&mut self, lighting: Lighting) -> StateEvents {
         let events = self.for_current_device(StateEvent::LightingChanged);
         let Some(record) = self.current_record() else {
-            debug!("no active device — lighting change ignored");
+            debug!("no active device - lighting change ignored");
             return events;
         };
         let key = record.persistent_config_key().map(str::to_string);

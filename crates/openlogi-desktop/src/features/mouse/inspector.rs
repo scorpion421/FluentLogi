@@ -15,7 +15,8 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _, v_flex,
 };
 use openlogi_core::binding::{
-    Action, ButtonId, GamingLayout, GestureDirection, default_binding, default_binding_on,
+    Action, BareModifiers, ButtonId, GamingLayout, GestureDirection, ModifiedClick, MouseButton,
+    WorkflowStep, default_binding, default_binding_on,
 };
 
 use super::editor_mode::Selection;
@@ -26,9 +27,13 @@ use crate::features::binding_editor::{
     ActionOffer, GESTURE_BUTTON_ICON, PickFn, action_icon_path, action_rows_with,
     application_editor, command_editor, editor_section, gesture_direction_icon,
 };
+use crate::features::workflow_editor::{
+    MOUSE_BUTTONS, WorkflowDraft, WorkflowEditorCallbacks, mouse_button_short_label,
+    render_workflow_editor,
+};
 use crate::state::AppState;
 use crate::ui::action::localized_action_label;
-use crate::ui::components::{MenuRow, Toggle, control_button, control_input, toggle_row};
+use crate::ui::components::{MenuRow, Pill, Toggle, control_button, control_input, toggle_row};
 use crate::ui::theme::{
     self, ACCENT_BLUE, Palette, PressableStyle as _, SelectableStyle as _, Typography as _,
 };
@@ -67,9 +72,17 @@ pub(super) struct ActionPickerContext<'a> {
     pub shortcut_input: &'a Entity<InputState>,
     pub application_input: &'a Entity<InputState>,
     pub command_input: &'a Entity<InputState>,
+    pub type_text_input: &'a Entity<InputState>,
+    pub workflow_step_input: &'a Entity<InputState>,
+    pub workflow_steps: &'a [WorkflowStep],
+    pub workflow_draft: &'a WorkflowDraft,
     pub shortcut_mode: ShortcutMode,
     /// The thumb-wheel direction the custom thumb-wheel editor binds.
     pub wheel_direction: ThumbwheelDirection,
+    /// Which collapsible power-user editor pill is currently expanded.
+    pub expanded_tool: Option<ExpandedPowerTool>,
+    /// Draft modifier + mouse button state for the Modified Click editor.
+    pub modified_click: ModifiedClickDraft,
     /// Whether Record is waiting for the next key press.
     pub shortcut_recording: bool,
     /// The Record button's area, which holds focus while recording.
@@ -81,13 +94,78 @@ pub(super) struct ActionPickerContext<'a> {
     pub toggle: fn(&mut MouseModelView, &mut Window, &mut Context<MouseModelView>, bool),
 }
 
+/// Collapsible power-user action editor toggled by the compact pill bar inside
+/// `action_library`. Kept collapsed by default so catalog rows stay visible in
+/// the initial viewport without scrolling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ExpandedPowerTool {
+    TypeText,
+    ModifiedClick,
+    Workflow,
+}
+
+/// Draft modifier + mouse button state for `Action::ModifiedClick`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent keyboard modifier toggle pills"
+)]
+pub(super) struct ModifiedClickDraft {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub win: bool,
+    pub button: MouseButton,
+}
+
+impl Default for ModifiedClickDraft {
+    fn default() -> Self {
+        Self {
+            ctrl: true,
+            shift: false,
+            alt: false,
+            win: false,
+            button: MouseButton::Left,
+        }
+    }
+}
+
+impl ModifiedClickDraft {
+    fn build(self) -> Option<Action> {
+        let mut tokens = Vec::new();
+        if self.ctrl {
+            tokens.push("Ctrl");
+        }
+        if self.shift {
+            tokens.push("Shift");
+        }
+        if self.alt {
+            tokens.push("Alt");
+        }
+        if self.win {
+            tokens.push("Win");
+        }
+        let modifiers = tokens.join("+").parse::<BareModifiers>().ok()?;
+        Some(Action::ModifiedClick(ModifiedClick::new(
+            modifiers,
+            self.button,
+        )))
+    }
+}
+
 /// Which custom-action editors rejected their last Add, so each shows an
 /// inline error until its text changes or the picker reopens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent per-field validation flags for inline custom editors"
+)]
 pub(super) struct InvalidDrafts {
     pub shortcut: Option<ShortcutError>,
     pub application: bool,
     pub command: bool,
+    pub type_text: bool,
+    pub modified_click: bool,
 }
 
 /// Why the custom shortcut editor shows an error.
@@ -482,6 +560,7 @@ fn gesture_inspector(
             Some(tr!("actions.five_directions")),
             pal,
         ))
+        .child(gesture_presets_row(button, gesture_map, pal))
         .child(gesture_directions(
             direction,
             gesture_map,
@@ -660,7 +739,7 @@ fn thumbwheel_inspector(
     };
     let current_label = current.map_or_else(
         || custom_pair_label(&backward, &forward),
-        |p| tr!(p.translation_key()),
+        ThumbwheelPreset::localized_label,
     );
     let current_icon = current.map_or("action-icons/chevrons-right.svg", ThumbwheelPreset::icon);
     let observer = picker.view.clone();
@@ -690,10 +769,11 @@ fn thumbwheel_inspector(
                         |(index, preset)| {
                             let selected = current == Some(preset);
                             let observer = observer.clone();
+                            let preset_label = preset.localized_label();
                             MenuRow::new(("inspector-thumbwheel", index))
                                 .selected(selected)
                                 .role(Role::Button)
-                                .aria_label(tr!(preset.translation_key()))
+                                .aria_label(preset_label.clone())
                                 .child(
                                     h_flex()
                                         .items_center()
@@ -704,7 +784,7 @@ fn thumbwheel_inspector(
                                                 .size_4()
                                                 .text_color(pal.text_muted),
                                         )
-                                        .child(div().child(tr!(preset.translation_key()))),
+                                        .child(div().child(preset_label)),
                                 )
                                 .when(selected, |row| {
                                     row.child(
@@ -1081,6 +1161,9 @@ fn action_library(
             on_pick,
             pal,
         ))
+        .child(power_tools_launcher(
+            id_prefix, current, &picker, on_pick, pal,
+        ))
         .child(editor_section(tr!("actions.actions"), pal))
         .child(control_input(picker.search).cleanable(true))
         .child(
@@ -1260,6 +1343,412 @@ fn gesture_action(
             Action::None
         }
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GesturePreset {
+    Desktops,
+    MediaVolume,
+    ZoomScroll,
+    BrightnessTabs,
+}
+
+impl GesturePreset {
+    const ALL: [Self; 4] = [
+        Self::Desktops,
+        Self::MediaVolume,
+        Self::ZoomScroll,
+        Self::BrightnessTabs,
+    ];
+
+    fn label(self) -> gpui::SharedString {
+        match self {
+            Self::Desktops => tr!("presets.gesture_preset_desktops"),
+            Self::MediaVolume => tr!("presets.gesture_preset_media_volume"),
+            Self::ZoomScroll => tr!("presets.gesture_preset_zoom_scroll"),
+            Self::BrightnessTabs => tr!("presets.gesture_preset_brightness_tabs"),
+        }
+    }
+
+    fn directions(self) -> [(GestureDirection, Action); 4] {
+        match self {
+            Self::Desktops => [
+                (GestureDirection::Up, Action::MissionControl),
+                (GestureDirection::Down, Action::ShowDesktop),
+                (GestureDirection::Left, Action::PreviousDesktop),
+                (GestureDirection::Right, Action::NextDesktop),
+            ],
+            Self::MediaVolume => [
+                (GestureDirection::Up, Action::VolumeUp),
+                (GestureDirection::Down, Action::VolumeDown),
+                (GestureDirection::Left, Action::PrevTrack),
+                (GestureDirection::Right, Action::NextTrack),
+            ],
+            Self::ZoomScroll => [
+                (GestureDirection::Up, Action::ZoomIn),
+                (GestureDirection::Down, Action::ZoomOut),
+                (GestureDirection::Left, Action::HorizontalScrollLeft),
+                (GestureDirection::Right, Action::HorizontalScrollRight),
+            ],
+            Self::BrightnessTabs => [
+                (GestureDirection::Up, Action::BrightnessUp),
+                (GestureDirection::Down, Action::BrightnessDown),
+                (GestureDirection::Left, Action::PrevTab),
+                (GestureDirection::Right, Action::NextTab),
+            ],
+        }
+    }
+
+    fn matches(self, gesture_map: &BTreeMap<GestureDirection, Action>) -> bool {
+        self.directions()
+            .into_iter()
+            .all(|(dir, expected)| gesture_map.get(&dir) == Some(&expected))
+    }
+}
+
+fn gesture_presets_row(
+    button: ButtonId,
+    gesture_map: &BTreeMap<GestureDirection, Action>,
+    pal: Palette,
+) -> impl IntoElement {
+    v_flex()
+        .gap_1()
+        .child(editor_section(tr!("common.presets"), pal))
+        .child(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .gap_1()
+                .children(GesturePreset::ALL.into_iter().map(|preset| {
+                    let selected = preset.matches(gesture_map);
+                    Pill::new(
+                        gpui::SharedString::from(format!("gesture-preset-{preset:?}")),
+                        preset.label(),
+                    )
+                    .selected(selected)
+                    .on_click(move |_, _, cx| {
+                        AppState::apply(cx, |state| {
+                            state.commit_gesture_preset(button, preset.directions())
+                        });
+                    })
+                })),
+        )
+}
+
+/// Compact 24px pill launcher row for Type Text, Modified Click, and Smart Actions,
+/// plus the expanded inline editor when one pill is toggled open.
+fn power_tools_launcher(
+    id_prefix: &'static str,
+    current: Option<&Action>,
+    picker: &ActionPickerContext<'_>,
+    on_pick: &PickFn,
+    pal: Palette,
+) -> impl IntoElement {
+    let current_cloned = current.cloned();
+    let expanded = picker.expanded_tool;
+    let tools = [
+        (
+            ExpandedPowerTool::TypeText,
+            "type-text",
+            tr!("actions.workflow_step_type_text"),
+        ),
+        (
+            ExpandedPowerTool::ModifiedClick,
+            "modified-click",
+            tr!("actions.modified_click"),
+        ),
+        (
+            ExpandedPowerTool::Workflow,
+            "smart-actions",
+            tr!("actions.smart_actions"),
+        ),
+    ];
+
+    let launcher_row = h_flex()
+        .w_full()
+        .flex_wrap()
+        .gap_1()
+        .children(tools.into_iter().map(|(tool, slug, label)| {
+            let view = picker.view.clone();
+            let current = current_cloned.clone();
+            Pill::new(
+                gpui::SharedString::from(format!("{id_prefix}-tool-{slug}")),
+                label,
+            )
+            .selected(expanded == Some(tool))
+            .on_click(move |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.toggle_power_tool(tool, current.as_ref(), window, cx);
+                });
+            })
+        }));
+
+    let body = expanded.map(|tool| match tool {
+        ExpandedPowerTool::TypeText => {
+            type_text_inline_editor(id_prefix, picker, on_pick, pal).into_any_element()
+        }
+        ExpandedPowerTool::ModifiedClick => {
+            modified_click_inline_editor(id_prefix, picker, on_pick, pal).into_any_element()
+        }
+        ExpandedPowerTool::Workflow => {
+            mouse_workflow_inline_editor(id_prefix, picker, on_pick, pal).into_any_element()
+        }
+    });
+
+    v_flex()
+        .w_full()
+        .gap_1p5()
+        .child(launcher_row)
+        .children(body)
+}
+
+fn type_text_inline_editor(
+    id_prefix: &'static str,
+    picker: &ActionPickerContext<'_>,
+    on_pick: &PickFn,
+    pal: Palette,
+) -> impl IntoElement {
+    let input = picker.type_text_input.clone();
+    let view = picker.view.clone();
+    let on_pick = on_pick.clone();
+    v_flex()
+        .w_full()
+        .gap_1p5()
+        .p_2()
+        .rounded(pal.control_radius)
+        .border_1()
+        .border_color(pal.border)
+        .bg(pal.page)
+        .child(
+            h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .debug_selector(move || format!("{id_prefix}-type-text-input"))
+                        .child(control_input(picker.type_text_input).cleanable(true)),
+                )
+                .child(
+                    Button::new(format!("{id_prefix}-type-text-add"))
+                        .debug_selector(move || format!("{id_prefix}-type-text-add"))
+                        .compact()
+                        .label(tr!("common.add"))
+                        .on_click(move |_, window, cx| {
+                            let text = input.read(cx).value().to_string();
+                            if text.is_empty() {
+                                view.update(cx, |view, cx| {
+                                    view.edit_picker_drafts(|drafts| {
+                                        drafts.invalid.type_text = true;
+                                    });
+                                    cx.notify();
+                                });
+                            } else {
+                                (on_pick)(Action::TypeText(text), window, cx);
+                            }
+                        }),
+                ),
+        )
+        .when(picker.invalid.type_text, |col| {
+            col.child(
+                div()
+                    .debug_selector(move || format!("{id_prefix}-type-text-error"))
+                    .text_caption()
+                    .text_color(pal.text_danger)
+                    .child(tr!("action_ring.custom_action_invalid_input")),
+            )
+        })
+}
+
+fn modified_click_inline_editor(
+    id_prefix: &'static str,
+    picker: &ActionPickerContext<'_>,
+    on_pick: &PickFn,
+    pal: Palette,
+) -> impl IntoElement {
+    let draft = picker.modified_click;
+    let modifiers = [
+        ("ctrl", "Ctrl", draft.ctrl),
+        ("shift", "Shift", draft.shift),
+        ("alt", "Alt", draft.alt),
+        ("win", "Win", draft.win),
+    ];
+
+    let mod_row = h_flex()
+        .w_full()
+        .flex_wrap()
+        .gap_1()
+        .children(modifiers.into_iter().map(|(slug, label, active)| {
+            let view = picker.view.clone();
+            Pill::new(
+                gpui::SharedString::from(format!("{id_prefix}-mod-{slug}")),
+                label,
+            )
+            .selected(active)
+            .on_click(move |_, _, cx| {
+                view.update(cx, |view, cx| {
+                    view.edit_picker_drafts(|drafts| {
+                        drafts.invalid.modified_click = false;
+                        match slug {
+                            "ctrl" => drafts.modified_click.ctrl = !drafts.modified_click.ctrl,
+                            "shift" => drafts.modified_click.shift = !drafts.modified_click.shift,
+                            "alt" => drafts.modified_click.alt = !drafts.modified_click.alt,
+                            "win" => drafts.modified_click.win = !drafts.modified_click.win,
+                            _ => {}
+                        }
+                    });
+                    cx.notify();
+                });
+            })
+        }));
+
+    let button_row = h_flex()
+        .w_full()
+        .flex_wrap()
+        .gap_1()
+        .children(MOUSE_BUTTONS.into_iter().map(|button| {
+            let view = picker.view.clone();
+            Pill::new(
+                gpui::SharedString::from(format!("{id_prefix}-modbtn-{button:?}")),
+                mouse_button_short_label(button),
+            )
+            .selected(draft.button == button)
+            .on_click(move |_, _, cx| {
+                view.update(cx, |view, cx| {
+                    view.edit_picker_drafts(|drafts| {
+                        drafts.modified_click.button = button;
+                        drafts.invalid.modified_click = false;
+                    });
+                    cx.notify();
+                });
+            })
+        }));
+
+    let view_add = picker.view.clone();
+    let on_pick = on_pick.clone();
+    v_flex()
+        .w_full()
+        .gap_2()
+        .p_2()
+        .rounded(pal.control_radius)
+        .border_1()
+        .border_color(pal.border)
+        .bg(pal.page)
+        .child(mod_row)
+        .child(button_row)
+        .when(picker.invalid.modified_click, |col| {
+            col.child(
+                div()
+                    .text_caption()
+                    .text_color(pal.text_danger)
+                    .child(tr!("action_ring.custom_action_invalid_input")),
+            )
+        })
+        .child(
+            h_flex().w_full().justify_end().child(
+                Button::new(format!("{id_prefix}-modified-click-add"))
+                    .debug_selector(move || format!("{id_prefix}-modified-click-add"))
+                    .compact()
+                    .label(tr!("common.add"))
+                    .on_click(move |_, window, cx| {
+                        if let Some(action) = draft.build() {
+                            (on_pick)(action, window, cx);
+                        } else {
+                            view_add.update(cx, |view, cx| {
+                                view.edit_picker_drafts(|drafts| {
+                                    drafts.invalid.modified_click = true;
+                                });
+                                cx.notify();
+                            });
+                        }
+                    }),
+            ),
+        )
+}
+
+fn mouse_workflow_inline_editor(
+    id_prefix: &'static str,
+    picker: &ActionPickerContext<'_>,
+    on_pick: &PickFn,
+    pal: Palette,
+) -> impl IntoElement {
+    let view = picker.view;
+    let on_pick = on_pick.clone();
+    let callbacks = WorkflowEditorCallbacks {
+        on_select_kind: Rc::new({
+            let view = view.clone();
+            move |kind, window, cx| {
+                view.update(cx, |view, cx| view.set_workflow_kind(kind, window, cx));
+            }
+        }),
+        on_select_mouse: Rc::new({
+            let view = view.clone();
+            move |button, _, cx| {
+                view.update(cx, |view, cx| view.set_workflow_mouse_button(button, cx));
+            }
+        }),
+        on_select_delay: Rc::new({
+            let view = view.clone();
+            move |ms, window, cx| {
+                view.update(cx, |view, cx| view.set_workflow_delay(ms, window, cx));
+            }
+        }),
+        on_edit_step: Rc::new({
+            let view = view.clone();
+            move |idx, window, cx| {
+                view.update(cx, |view, cx| view.edit_workflow_step(idx, window, cx));
+            }
+        }),
+        on_move_up: Rc::new({
+            let view = view.clone();
+            move |idx, _, cx| {
+                view.update(cx, |view, cx| view.move_workflow_step_up(idx, cx));
+            }
+        }),
+        on_move_down: Rc::new({
+            let view = view.clone();
+            move |idx, _, cx| {
+                view.update(cx, |view, cx| view.move_workflow_step_down(idx, cx));
+            }
+        }),
+        on_remove_step: Rc::new({
+            let view = view.clone();
+            move |idx, _, cx| {
+                view.update(cx, |view, cx| view.remove_workflow_step(idx, cx));
+            }
+        }),
+        on_submit_step: Rc::new({
+            let view = view.clone();
+            move |window, cx| {
+                view.update(cx, |view, cx| view.submit_workflow_step(window, cx));
+            }
+        }),
+        on_cancel_edit: Rc::new({
+            let view = view.clone();
+            move |window, cx| {
+                view.update(cx, |view, cx| view.cancel_workflow_step_edit(window, cx));
+            }
+        }),
+        on_save: Rc::new({
+            let view = view.clone();
+            move |window, cx| {
+                let steps = view.read(cx).workflow_steps.clone();
+                if !steps.is_empty() {
+                    (on_pick)(Action::Workflow(steps), window, cx);
+                }
+            }
+        }),
+        on_cancel: None,
+    };
+
+    render_workflow_editor(
+        id_prefix,
+        picker.workflow_steps,
+        picker.workflow_draft,
+        picker.workflow_step_input,
+        callbacks,
+        pal,
+    )
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-//! HID++ `ReprogControlsV4` (feature `0x1b04`) — temporary control diversion
+//! HID++ `ReprogControlsV4` (feature `0x1b04`) - temporary control diversion
 //! and raw-XY reporting, the mechanism behind MX-line reprogrammable controls.
 //!
 //! The full protocol wrapper lives in `openlogi-hidpp`; this module keeps the
@@ -10,9 +10,9 @@
 //! the first two decoded by [`decode_event`] and the third by
 //! [`decode_raw_wheel_event`]:
 //!
-//! - function `0` `divertedButtonsEvent` — up to four currently-pressed CIDs.
-//! - function `1` `rawXYEvent` — signed `dx`/`dy` while a raw-XY control is held.
-//! - function `4` `divertedRawWheel` — the main wheel's movement while a
+//! - function `0` `divertedButtonsEvent` - up to four currently-pressed CIDs.
+//! - function `1` `rawXYEvent` - signed `dx`/`dy` while a raw-XY control is held.
+//! - function `4` `divertedRawWheel` - the main wheel's movement while a
 //!   control diverted with raw-wheel reporting is held, in place of scrolling.
 //!
 //! Wire formats cross-checked against Solaar's `hidpp20.py` and
@@ -48,7 +48,7 @@ pub const FEATURE_ID: u16 = 0x1b04;
 pub const GESTURE_BUTTON_CID: u16 = 0x00c3;
 
 /// Control ID of the multiplatform mice's thumb gesture button
-/// (`Multiplatform gesture button`) — the M720 Triathlon's thumb button,
+/// (`Multiplatform gesture button`) - the M720 Triathlon's thumb button,
 /// which reports this CID instead of [`GESTURE_BUTTON_CID`].
 ///
 /// Confirmed on real hardware (M720, Bluetooth): divertable with raw-XY, task
@@ -56,7 +56,7 @@ pub const GESTURE_BUTTON_CID: u16 = 0x00c3;
 /// binding on the button was ignored until this CID was a gesture source.
 pub const MULTIPLATFORM_GESTURE_BUTTON_CID: u16 = control_ids::MULTIPLATFORM_GESTURE_BUTTON.0;
 
-/// Control ID of the MX Master 4 Haptic Sense Panel — the touch-sensitive
+/// Control ID of the MX Master 4 Haptic Sense Panel - the touch-sensitive
 /// thumb rest that replaces the dedicated gesture button on that model.
 ///
 /// Reverse-engineered on real hardware (MX Master 4, Bolt receiver); not in
@@ -85,28 +85,79 @@ pub const DPI_MODE_SHIFT_CIDS: [u16; 3] = [0x00c4, 0x00ed, 0x00fd];
 /// [`ButtonId::Back`](openlogi_core::binding::ButtonId::Back).
 ///
 /// Known CIDs (from the `0x1b04` control-ID list / Solaar `special_keys.py`):
-/// - `0x0053` — Back (classic mouse CID, used by MX Vertical)
-/// - `0x00BD` — MultiPlatform Back
-/// - `0x00CE` — Multiplatform Back (alternate)
-/// - `0x00DB` — Back (generic)
+/// - `0x0053` - Back (classic mouse CID, used by MX Vertical)
+/// - `0x00BD` - MultiPlatform Back
+/// - `0x00CE` - Multiplatform Back (alternate)
+/// - `0x00DB` - Back (generic)
 pub const BACK_CIDS: [u16; 4] = [0x0053, 0x00BD, 0x00CE, 0x00DB];
+
+/// Control ID of the classic primary (left) mouse button.
+pub const LEFT_CLICK_CID: u16 = 0x0050;
+
+/// Control ID of the classic secondary (right) mouse button.
+pub const RIGHT_CLICK_CID: u16 = 0x0051;
+
+/// Control ID of the classic middle (wheel-click) mouse button.
+pub const MIDDLE_CLICK_CID: u16 = 0x0052;
 
 /// Control IDs of the Forward button family. Counterpart to [`BACK_CIDS`]:
 /// captured and mapped to
 /// [`ButtonId::Forward`](openlogi_core::binding::ButtonId::Forward).
 ///
 /// Known CIDs:
-/// - `0x0056` — Forward (classic mouse CID, used by MX Vertical)
-/// - `0x00CF` — Multiplatform Forward
+/// - `0x0056` - Forward (classic mouse CID, used by MX Vertical)
+/// - `0x00CF` - Multiplatform Forward
 pub const FORWARD_CIDS: [u16; 2] = [0x0056, 0x00CF];
+
+/// Resolve the physical target control ID in `controls` for `button`.
+#[must_use]
+pub fn resolve_mouse_button_cid(
+    button: openlogi_core::binding::MouseButton,
+    controls: &[CtrlIdInfo],
+) -> Option<u16> {
+    let has = |cid: u16| controls.iter().any(|c| c.cid == cid);
+    match button {
+        openlogi_core::binding::MouseButton::Left => has(LEFT_CLICK_CID).then_some(LEFT_CLICK_CID),
+        openlogi_core::binding::MouseButton::Right => {
+            has(RIGHT_CLICK_CID).then_some(RIGHT_CLICK_CID)
+        }
+        openlogi_core::binding::MouseButton::Middle => {
+            has(MIDDLE_CLICK_CID).then_some(MIDDLE_CLICK_CID)
+        }
+        openlogi_core::binding::MouseButton::Back => BACK_CIDS.iter().copied().find(|&c| has(c)),
+        openlogi_core::binding::MouseButton::Forward => {
+            FORWARD_CIDS.iter().copied().find(|&c| has(c))
+        }
+    }
+}
+
+/// Candidate `0x1b04` control IDs corresponding to a standard mouse `ButtonId`.
+#[must_use]
+pub fn cids_for_mouse_button_id(button: openlogi_core::binding::ButtonId) -> &'static [u16] {
+    match button {
+        openlogi_core::binding::ButtonId::LeftClick => &[LEFT_CLICK_CID],
+        openlogi_core::binding::ButtonId::RightClick => &[RIGHT_CLICK_CID],
+        openlogi_core::binding::ButtonId::MiddleClick => &[MIDDLE_CLICK_CID],
+        openlogi_core::binding::ButtonId::Back => &BACK_CIDS,
+        openlogi_core::binding::ButtonId::Forward => &FORWARD_CIDS,
+        openlogi_core::binding::ButtonId::WheelTiltLeft => &[0x005b],
+        openlogi_core::binding::ButtonId::WheelTiltRight => &[0x005d],
+        openlogi_core::binding::ButtonId::DpiToggle => &DPI_MODE_SHIFT_CIDS,
+        openlogi_core::binding::ButtonId::GestureButton => {
+            &[GESTURE_BUTTON_CID, MULTIPLATFORM_GESTURE_BUTTON_CID]
+        }
+        openlogi_core::binding::ButtonId::HapticPanel => &[HAPTIC_PANEL_CID],
+        _ => &[],
+    }
+}
 
 /// Identity and capabilities of one reprogrammable control, as returned by
 /// `getCtrlIdInfo`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CtrlIdInfo {
-    /// Control ID — stable across firmware (e.g. [`GESTURE_BUTTON_CID`]).
+    /// Control ID - stable across firmware (e.g. [`GESTURE_BUTTON_CID`]).
     pub cid: u16,
-    /// Task ID — the control's default on-device action.
+    /// Task ID - the control's default on-device action.
     pub task_id: u16,
     /// `KeyFlag` capability bitfield (response bytes 4 and 8 combined).
     pub flags: u16,
@@ -125,7 +176,7 @@ impl CtrlIdInfo {
         self.typed_flags().is_divertable()
     }
 
-    /// Whether the control can report raw XY movement while held — required to
+    /// Whether the control can report raw XY movement while held - required to
     /// decode a swipe into a direction.
     #[must_use]
     pub fn supports_raw_xy(self) -> bool {
@@ -133,7 +184,7 @@ impl CtrlIdInfo {
     }
 
     /// Whether the control can report the main wheel's movement while held,
-    /// in place of scrolling — required for a wheel-hold button.
+    /// in place of scrolling - required for a wheel-hold button.
     #[must_use]
     pub fn supports_raw_wheel(self) -> bool {
         self.typed_flags().supports_raw_wheel()
@@ -181,7 +232,7 @@ impl ReprogControlsV4 {
         }
     }
 
-    /// The feature index this accessor talks to — used to match unsolicited
+    /// The feature index this accessor talks to - used to match unsolicited
     /// events in [`decode_event`].
     #[must_use]
     pub fn feature_index(&self) -> u8 {

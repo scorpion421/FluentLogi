@@ -290,7 +290,7 @@ impl RenderOnce for LabelTrigger {
             .cursor_pointer()
             .pressable_fill(highlighted, pal)
             .focus_visible(move |style| style.focus_ring(pal))
-            // Button name — the caption (xs / muted), the same size as the
+            // Button name - the caption (xs / muted), the same size as the
             // inspector title and category headers it shares the binding flow with.
             .child(
                 div()
@@ -298,7 +298,7 @@ impl RenderOnce for LabelTrigger {
                     .text_color(pal.text_muted)
                     .child(button_name),
             )
-            // Current binding — the value (sm), the same size as the action rows
+            // Current binding - the value (sm), the same size as the action rows
             // it edits.
             .child(
                 self.binding
@@ -355,7 +355,7 @@ pub(super) fn binding_label_for_control(
                 .unwrap_or_else(|| default_binding(ButtonId::ThumbwheelScrollUp));
             if let Some(preset) = ThumbwheelPreset::recognize(&backward, &forward) {
                 BindingLabel {
-                    text: tr!(preset.translation_key()),
+                    text: preset.localized_label(),
                     icon: Some(preset.icon()),
                 }
             } else {

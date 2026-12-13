@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use openlogi_core::config::{FlowConfig, FlowPeer};
+use openlogi_flow::clipboard::{ClipboardProvider, ClipboardSnapshot, SystemClipboard};
 use openlogi_flow::discovery::{
     CandidateSource, DEFAULT_PORT, DiscoveryError, ManualCandidateSource, MdnsAdvertiser,
     MdnsCandidateSource, MdnsRecord,
@@ -70,6 +71,8 @@ enum Event {
         transfer_id: u64,
         report: SendReport,
     },
+    /// A background local clipboard poll finished.
+    ClipboardPollDone(Option<ClipboardSnapshot>),
 }
 
 /// What a generation needs from the agent.
@@ -171,6 +174,8 @@ struct Binding {
     /// Open the session's pointer probe. Without it, as on Wayland or with
     /// no display, the generation still receives handoffs.
     probe: bool,
+    /// Platform clipboard provider for cross-host clipboard and file sync.
+    clipboard: Arc<dyn ClipboardProvider>,
 }
 
 impl FlowRuntime {
@@ -186,6 +191,7 @@ impl FlowRuntime {
                 address: SocketAddr::from((Ipv6Addr::UNSPECIFIED, DEFAULT_PORT)),
                 mdns: true,
                 probe: true,
+                clipboard: Arc::new(SystemClipboard::new()),
             },
         )
     }
@@ -202,6 +208,7 @@ impl FlowRuntime {
             address,
             mdns,
             probe,
+            clipboard,
         } = binding;
         let local_key = identity.public_key();
         let peer_keys: Vec<PublicKey> = config
@@ -213,7 +220,7 @@ impl FlowRuntime {
             address,
             identity,
             PeerTrust::pinned(peer_keys.iter().copied()),
-            hello(local_key),
+            hello_with_clipboard(local_key, config.clipboard_sync),
         )?);
         let (advertiser, browser) = if mdns {
             (advertise(&endpoint)?, browse())
@@ -246,6 +253,7 @@ impl FlowRuntime {
             pointer,
             observable,
             hardware,
+            clipboard,
             ActorInputs {
                 events: events_rx,
                 events_tx: events_tx.clone(),
@@ -381,6 +389,17 @@ pub(super) fn hello(local_key: PublicKey) -> proto::Hello {
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
         ..Default::default()
     }
+}
+
+pub(super) fn hello_with_clipboard(local_key: PublicKey, clipboard_sync: bool) -> proto::Hello {
+    let mut message = hello(local_key);
+    if clipboard_sync {
+        message.capabilities = vec![
+            proto::Capability::ClipboardText.into(),
+            proto::Capability::ClipboardFiles.into(),
+        ];
+    }
+    message
 }
 
 fn advertise(endpoint: &FlowEndpoint) -> Result<Option<MdnsAdvertiser>, FlowRuntimeError> {

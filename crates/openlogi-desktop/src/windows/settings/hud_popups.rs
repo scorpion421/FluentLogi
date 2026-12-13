@@ -296,6 +296,18 @@ fn popup_events_group() -> SettingGroup {
             |events| events.host_switch,
             |events, enabled| events.host_switch = enabled,
         ))
+        .item(popup_event_switch(
+            tr!("app.mic_mute_notifications"),
+            tr!("app.mic_mute_notifications_description"),
+            |events| events.mic_mute,
+            |events, enabled| events.mic_mute = enabled,
+        ))
+        .item(popup_event_switch(
+            tr!("app.fn_lock_notifications"),
+            tr!("app.fn_lock_notifications_description"),
+            |events| events.fn_lock,
+            |events, enabled| events.fn_lock = enabled,
+        ))
 }
 
 fn advanced_rules_group(custom_editor: Entity<CustomPopupRulesEditor>) -> SettingGroup {
@@ -722,6 +734,8 @@ fn trigger_label(trigger: PopupTriggerKind) -> SharedString {
         PopupTriggerKind::ActiveAppChanged => tr!("app.hud_trigger_active_app"),
         PopupTriggerKind::HostOrFlowChanged => tr!("app.hud_trigger_host_switch"),
         PopupTriggerKind::KeypadPageChanged => tr!("app.hud_trigger_keypad_page"),
+        PopupTriggerKind::MicMuteChanged => tr!("app.hud_trigger_mic_mute"),
+        PopupTriggerKind::FnLockChanged => tr!("app.hud_trigger_fn_lock"),
     }
 }
 

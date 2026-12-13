@@ -226,87 +226,83 @@ fn custom_action_fires_on_threshold_then_respects_its_cooldown() {
     let threshold = ThumbwheelSensitivity::DEFAULT.action_threshold();
 
     assert_eq!(
-        direction.advance(&Action::NextTab, threshold, scale, now),
+        direction.advance(&Action::MissionControl, threshold, scale, now),
         WheelOutput::FireAction(1)
     );
     assert_eq!(
-        direction.advance(&Action::NextTab, threshold, scale, now),
+        direction.advance(&Action::MissionControl, threshold, scale, now),
         WheelOutput::Idle
     );
     assert_eq!(
-        direction.advance(&Action::NextTab, threshold, scale, now + ACTION_COOLDOWN),
+        direction.advance(
+            &Action::MissionControl,
+            threshold,
+            scale,
+            now + ACTION_COOLDOWN
+        ),
         WheelOutput::FireAction(1),
         "the same action may fire again at the cooldown boundary"
     );
 }
 
-/// Regression for one-flick-once; counter-proof:
-/// [`continuous_spin_counter_proof_fire_based_cooldown_refires`].
+/// Continuous spinning of a non-repeatable action must not self-lock forever:
+/// preserving the original fire timestamp allows refiring once `ACTION_COOLDOWN`
+/// elapses from the fire rather than extending cooldown on every tick.
 #[test]
-fn a_continuous_spin_fires_a_custom_action_once_until_the_wheel_pauses() {
+fn continuous_spin_of_non_repeatable_action_does_not_self_lock_forever() {
     let mut direction = WheelDirection::default();
     let start = Instant::now();
     let scale = unscaled(ThumbwheelSensitivity::MAX);
     let report_gap = Duration::from_millis(20);
 
     assert_eq!(
-        direction.advance(&Action::NextTab, 1, scale, start),
+        direction.advance(&Action::MissionControl, 1, scale, start),
         WheelOutput::FireAction(1)
     );
-    let spin_end = start + report_gap * 30;
     let refires = (1..=30)
         .filter(|&i| {
-            direction.advance(&Action::NextTab, 1, scale, start + report_gap * i)
+            direction.advance(&Action::MissionControl, 1, scale, start + report_gap * i)
                 != WheelOutput::Idle
         })
         .count();
-    assert_eq!(
-        refires, 0,
-        "a spin longer than the cooldown must not refire"
-    );
-    assert_eq!(
-        direction.advance(&Action::NextTab, 1, scale, spin_end + ACTION_COOLDOWN),
-        WheelOutput::FireAction(1),
-        "a pause as long as the cooldown re-arms the action"
-    );
-}
-
-/// Reverted line (pre-53b89318): `last_fired.is_some_and(|t| now - t < ACTION_COOLDOWN)`.
-/// Twenty-ms reports across 600 ms cross that fire-based window at 200 ms, so a
-/// threshold-1 binding refires mid-spin. That is why
-/// [`a_continuous_spin_fires_a_custom_action_once_until_the_wheel_pauses`] fails
-/// when the fix is reverted.
-#[test]
-fn continuous_spin_counter_proof_fire_based_cooldown_refires() {
-    let start = Instant::now();
-    let report_gap = Duration::from_millis(20);
-    let threshold = 1_i32;
-    let mut increments = 0_i32;
-    let mut last_fired: Option<Instant> = None;
-    let mut refires = 0_u32;
-
-    for i in 0..=30 {
-        let now = start + report_gap * i;
-        let cooling_down =
-            last_fired.is_some_and(|time| now.saturating_duration_since(time) < ACTION_COOLDOWN);
-        if cooling_down {
-            continue;
-        }
-        increments += 1;
-        if increments >= threshold {
-            increments = 0;
-            last_fired = Some(now);
-            refires += 1;
-        }
-    }
     assert!(
         refires >= 2,
-        "fire-based cooldown must refire during a continuous spin"
+        "continuous spin must refire once cooldown elapses instead of self-locking forever, got {refires}"
     );
 }
 
 #[test]
-fn discrete_cooldown_ignores_increments_until_pause() {
+fn repeatable_step_actions_fire_across_thresholds_without_cooldown() {
+    let scale = unscaled(ThumbwheelSensitivity::DEFAULT);
+    let threshold = ThumbwheelSensitivity::DEFAULT.action_threshold();
+    let now = Instant::now();
+    for action in [
+        Action::VolumeUp,
+        Action::VolumeDown,
+        Action::ZoomIn,
+        Action::ZoomOut,
+        Action::BrushSizeUp,
+        Action::BrushSizeDown,
+        Action::BrightnessUp,
+        Action::BrightnessDown,
+        Action::PrevTab,
+        Action::NextTab,
+        Action::Undo,
+        Action::Redo,
+        Action::BacklightLevelUp,
+        Action::BacklightLevelDown,
+    ] {
+        let mut direction = WheelDirection::default();
+        assert_eq!(
+            direction.advance(&action, threshold * 2, scale, now),
+            WheelOutput::FireAction(2),
+            "{action:?} should be repeatable"
+        );
+    }
+}
+
+#[test]
+fn discrete_cooldown_ignores_increments_until_cooldown_elapses() {
     let mut direction = WheelDirection::default();
     let start = Instant::now();
     let scale = unscaled(ThumbwheelSensitivity::DEFAULT);
@@ -314,27 +310,27 @@ fn discrete_cooldown_ignores_increments_until_pause() {
     let report_gap = Duration::from_millis(20);
 
     assert_eq!(
-        direction.advance(&Action::NextTab, threshold, scale, start),
+        direction.advance(&Action::MissionControl, threshold, scale, start),
         WheelOutput::FireAction(1)
     );
     let subthreshold = threshold - 1;
     assert!(
-        (1..=15).all(|i| {
+        (1..=9).all(|i| {
             direction.advance(
-                &Action::NextTab,
+                &Action::MissionControl,
                 subthreshold,
                 scale,
                 start + report_gap * i,
             ) == WheelOutput::Idle
         }),
-        "cooling-down must not accumulate increments toward another fire"
+        "cooling-down must not accumulate increments before cooldown elapses"
     );
     assert_eq!(
         direction.advance(
-            &Action::NextTab,
+            &Action::MissionControl,
             threshold,
             scale,
-            start + report_gap * 15 + ACTION_COOLDOWN,
+            start + ACTION_COOLDOWN,
         ),
         WheelOutput::FireAction(1)
     );
@@ -349,13 +345,13 @@ fn a_flick_after_a_pause_accumulates_to_the_threshold_again() {
     let report_gap = Duration::from_millis(20);
 
     assert_eq!(
-        direction.advance(&Action::NextTab, threshold, scale, start),
+        direction.advance(&Action::MissionControl, threshold, scale, start),
         WheelOutput::FireAction(1)
     );
     let flick = start + Duration::from_secs(1);
     let fires = (0..threshold.cast_unsigned())
         .filter(|&i| {
-            direction.advance(&Action::NextTab, 1, scale, flick + report_gap * i)
+            direction.advance(&Action::MissionControl, 1, scale, flick + report_gap * i)
                 != WheelOutput::Idle
         })
         .count();
@@ -373,20 +369,20 @@ fn custom_binding_changes_discard_progress_and_cooldown() {
     let threshold = ThumbwheelSensitivity::DEFAULT.action_threshold();
 
     assert_eq!(
-        direction.advance(&Action::NextTab, threshold - 1, scale, now),
+        direction.advance(&Action::MissionControl, threshold - 1, scale, now),
         WheelOutput::Idle
     );
     assert_eq!(
-        direction.advance(&Action::PrevTab, 1, scale, now),
+        direction.advance(&Action::ShowDesktop, 1, scale, now),
         WheelOutput::Idle,
         "the new action must not inherit the previous action's progress"
     );
     assert_eq!(
-        direction.advance(&Action::PrevTab, threshold - 1, scale, now),
+        direction.advance(&Action::ShowDesktop, threshold - 1, scale, now),
         WheelOutput::FireAction(1)
     );
     assert_eq!(
-        direction.advance(&Action::NextTab, threshold, scale, now),
+        direction.advance(&Action::MissionControl, threshold, scale, now),
         WheelOutput::FireAction(1),
         "the new binding must not inherit another action's cooldown"
     );
@@ -400,12 +396,12 @@ fn sensitivity_changes_discard_progress_and_cooldown() {
     let threshold = ThumbwheelSensitivity::DEFAULT.action_threshold();
 
     assert_eq!(
-        direction.advance(&Action::NextTab, threshold - 1, default, now),
+        direction.advance(&Action::MissionControl, threshold - 1, default, now),
         WheelOutput::Idle
     );
     assert_eq!(
         direction.advance(
-            &Action::NextTab,
+            &Action::MissionControl,
             1,
             unscaled(ThumbwheelSensitivity::MIN),
             now,
@@ -416,7 +412,7 @@ fn sensitivity_changes_discard_progress_and_cooldown() {
 
     assert_eq!(
         direction.advance(
-            &Action::NextTab,
+            &Action::MissionControl,
             ThumbwheelSensitivity::MIN.action_threshold(),
             unscaled(ThumbwheelSensitivity::MIN),
             now,
@@ -425,7 +421,7 @@ fn sensitivity_changes_discard_progress_and_cooldown() {
     );
     assert_eq!(
         direction.advance(
-            &Action::NextTab,
+            &Action::MissionControl,
             ThumbwheelSensitivity::MAX.action_threshold(),
             unscaled(ThumbwheelSensitivity::MAX),
             now,
@@ -448,7 +444,7 @@ fn a_repeatable_action_fires_once_per_threshold_crossed_in_one_swipe() {
         WheelOutput::FireAction(3),
         "a swipe spanning three thresholds at once must fire three times"
     );
-    // The very next event, an instant later, still fires — no cooldown gate.
+    // The very next event, an instant later, still fires - no cooldown gate.
     assert_eq!(
         direction.advance(&Action::VolumeUp, threshold, scale, now),
         WheelOutput::FireAction(1),

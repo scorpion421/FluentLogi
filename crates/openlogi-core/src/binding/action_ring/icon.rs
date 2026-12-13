@@ -127,7 +127,7 @@ pub enum ActionRingIcon {
 impl ActionRingIcon {
     /// Path of this glyph's embedded SVG, as the GPUI frontends' asset source
     /// serves it. The catalogue of shipped glyphs is a property of the icon
-    /// set, so it lives with the variants rather than in either frontend —
+    /// set, so it lives with the variants rather than in either frontend -
     /// `openlogi-ui` owns the bytes and tests that every variant resolves.
     #[must_use]
     pub const fn asset_path(self) -> &'static str {
@@ -337,6 +337,8 @@ macro_rules! derive_action_icon {
                     | Action::HoldModifier(_) => Self::Keyboard,
                     Action::RunAppleScript(_) | Action::RunShellCommand(_) => Self::Terminal,
                     Action::OpenApplication(_) => Self::Applications,
+                    Action::ModifiedClick(_) => Self::Pointer,
+                    Action::OpenSubRing(_) => Self::Grid,
                 }
             }
         }

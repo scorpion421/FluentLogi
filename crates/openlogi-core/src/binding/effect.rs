@@ -2,7 +2,7 @@
 //!
 //! [`Action`] has one variant per user-facing behaviour (52 of them), but the
 //! three `openlogi-inject` backends don't care about most of that
-//! granularity — they care about *mechanism*: "press this chord", "click
+//! granularity - they care about *mechanism*: "press this chord", "click
 //! this mouse button", "fire this media key", "there is no portable way to
 //! do this, use the OS-specific path". [`Action::effect`] is the single
 //! exhaustive match that sorts every variant into one of those buckets, so
@@ -15,10 +15,12 @@
 //! virtual key with no modifier on Windows), so each backend owns its own
 //! lookup table from these enums to its platform's key/API. The
 //! exhaustiveness check on those enums is what keeps all three backends
-//! honest when a variant is added — a backend that forgets a case fails to
+//! honest when a variant is added - a backend that forgets a case fails to
 //! compile rather than silently no-op-ing.
 
-use super::action::{Action, WorkflowStep};
+use serde::{Deserialize, Serialize};
+
+use super::action::{Action, ModifiedClick, WorkflowStep};
 use super::key_combo::KeyCombo;
 
 /// What firing an [`Action`] should do, independent of platform.
@@ -31,9 +33,18 @@ pub enum Effect<'a> {
     None,
     /// Synthesise a physical mouse button click.
     Click(MouseButton),
+    /// Synthesise a multi-click sequence (such as double-click or triple-click).
+    MultiClick {
+        /// Physical mouse button to click.
+        button: MouseButton,
+        /// Number of rapid clicks to emit.
+        count: u8,
+    },
+    /// Synthesise a mouse button click with keyboard modifiers held around it.
+    ModifiedClick(ModifiedClick),
     /// Fire a named shortcut. Each backend maps this to its own platform
     /// chord (or, for the rare shortcut with no chord at all on some OS, a
-    /// dedicated native code path) — see that backend's `combo` table.
+    /// dedicated native code path) - see that backend's `combo` table.
     Shortcut(Shortcut),
     /// Press an already-resolved keyboard chord: a user-recorded
     /// [`Action::CustomShortcut`], or a workflow's `PressKey` step.
@@ -60,14 +71,14 @@ pub enum Effect<'a> {
     /// dedicated OS mechanism rather than an ordinary keyboard chord.
     Media(MediaKey),
     /// A window-manager or power action with no shared cross-platform
-    /// chord — each backend has its own dedicated handling, which may be a
+    /// chord - each backend has its own dedicated handling, which may be a
     /// debug-logged no-op where the OS has no equivalent at all.
     Native(NativeAction),
     /// A power-user scripting escape hatch.
     Script(Script<'a>),
     /// Type this text via unicode input.
     Text(&'a str),
-    /// Handled entirely by the agent/hook layer — DPI presets, SmartShift,
+    /// Handled entirely by the agent/hook layer - DPI presets, SmartShift,
     /// the Actions Ring, and launching an application. The injector logs
     /// and does nothing.
     ///
@@ -85,7 +96,7 @@ pub enum Effect<'a> {
 }
 
 /// A physical mouse button an [`Effect::Click`] should press.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MouseButton {
     /// Primary button.
     Left,
@@ -99,12 +110,26 @@ pub enum MouseButton {
     Forward,
 }
 
+impl MouseButton {
+    /// Human-readable English label for a click of this mouse button.
+    #[must_use]
+    pub const fn click_label(self) -> &'static str {
+        match self {
+            Self::Left => "Left Click",
+            Self::Right => "Right Click",
+            Self::Middle => "Middle Click",
+            Self::Back => "Back Click",
+            Self::Forward => "Forward Click",
+        }
+    }
+}
+
 /// A named shortcut whose chord is the same *concept* on every OS but not
 /// the same keys.
 ///
 /// Each backend owns a `Shortcut -> KeyCombo` table (plus, for the couple of
 /// shortcuts a given OS has no ordinary chord for, a small override) rather
-/// than sharing one table — see the per-backend `combo`/`press_shortcut`.
+/// than sharing one table - see the per-backend `combo`/`press_shortcut`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, strum::VariantArray)]
 pub enum Shortcut {
     /// Copy the selection.
@@ -139,6 +164,16 @@ pub enum Shortcut {
     PrevTab,
     /// Reload the current page.
     ReloadPage,
+    /// Zoom in.
+    ZoomIn,
+    /// Zoom out.
+    ZoomOut,
+    /// Reset zoom to 100%.
+    ZoomReset,
+    /// Increase brush or tool size.
+    BrushSizeUp,
+    /// Decrease brush or tool size.
+    BrushSizeDown,
 }
 
 impl Shortcut {
@@ -147,7 +182,7 @@ impl Shortcut {
     /// `#[derive(strum::VariantArray)]` generates this straight from the
     /// enum's variant list at compile time, so it cannot go stale the way a
     /// hand-written array literal could: there is no second, independently
-    /// editable list for it to drift from — a variant that's missing here
+    /// editable list for it to drift from - a variant that's missing here
     /// would mean the enum itself doesn't have it. The single shared
     /// iteration source for each backend's `Shortcut -> KeyCombo`
     /// table-completeness test.
@@ -156,9 +191,9 @@ impl Shortcut {
 
 /// A media/volume key.
 ///
-/// Every backend reaches these through a dedicated OS mechanism — NX
+/// Every backend reaches these through a dedicated OS mechanism - NX
 /// system-defined keys on macOS, MPRIS/XF86 keys on Linux, dedicated media
-/// virtual keys on Windows — rather than an ordinary keyboard chord.
+/// virtual keys on Windows - rather than an ordinary keyboard chord.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MediaKey {
     /// Toggle play/pause.
@@ -177,7 +212,7 @@ pub enum MediaKey {
 
 /// A window-manager or power action with no shared cross-platform chord.
 ///
-/// Each backend reaches it through its own dedicated OS API — or, where the
+/// Each backend reaches it through its own dedicated OS API - or, where the
 /// OS has no equivalent at all, a debug-logged no-op.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NativeAction {
@@ -201,6 +236,40 @@ pub enum NativeAction {
     CaptureRegion,
     /// Put the computer to sleep.
     Sleep,
+    /// Increase display brightness.
+    BrightnessUp,
+    /// Decrease display brightness.
+    BrightnessDown,
+    /// Close the active window.
+    CloseWindow,
+    /// Maximize the active window.
+    MaximizeWindow,
+    /// Minimize the active window.
+    MinimizeWindow,
+    /// Snap the active window to the left half of the display.
+    SnapWindowLeft,
+    /// Snap the active window to the right half of the display.
+    SnapWindowRight,
+    /// Move the active window to the next monitor.
+    MoveWindowNextMonitor,
+    /// Open the persistent application switcher view.
+    SwitchApplications,
+    /// Open the system emoji picker.
+    EmojiPicker,
+    /// Start system voice typing / dictation.
+    VoiceTyping,
+    /// Open the system notification center.
+    NotificationCenter,
+    /// Open system search.
+    WindowsSearch,
+    /// Switch to the next keyboard input language.
+    SwitchInputLanguage,
+    /// Launch the system calculator.
+    OpenCalculator,
+    /// Launch the system file manager.
+    OpenFileExplorer,
+    /// Open the system settings application.
+    OpenWindowsSettings,
 }
 
 /// A power-user scripting escape hatch, borrowed from the originating
@@ -221,8 +290,12 @@ impl Action {
     /// `openlogi-inject`'s backends dispatch on.
     ///
     /// This is the single exhaustive match over the full [`Action`]
-    /// vocabulary that a new backend needs — see the module docs.
+    /// vocabulary that a new backend needs - see the module docs.
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "single exhaustive mapping table from Action to Effect"
+    )]
     pub fn effect(&self) -> Effect<'_> {
         match self {
             Action::None => Effect::None,
@@ -232,6 +305,15 @@ impl Action {
             Action::MiddleClick => Effect::Click(MouseButton::Middle),
             Action::MouseBack => Effect::Click(MouseButton::Back),
             Action::MouseForward => Effect::Click(MouseButton::Forward),
+            Action::DoubleClick => Effect::MultiClick {
+                button: MouseButton::Left,
+                count: 2,
+            },
+            Action::TripleClick => Effect::MultiClick {
+                button: MouseButton::Left,
+                count: 3,
+            },
+            Action::ModifiedClick(spec) => Effect::ModifiedClick(*spec),
 
             Action::Copy => Effect::Shortcut(Shortcut::Copy),
             Action::Paste => Effect::Shortcut(Shortcut::Paste),
@@ -241,6 +323,11 @@ impl Action {
             Action::SelectAll => Effect::Shortcut(Shortcut::SelectAll),
             Action::Find => Effect::Shortcut(Shortcut::Find),
             Action::Save => Effect::Shortcut(Shortcut::Save),
+            Action::ZoomIn => Effect::Shortcut(Shortcut::ZoomIn),
+            Action::ZoomOut => Effect::Shortcut(Shortcut::ZoomOut),
+            Action::ZoomReset => Effect::Shortcut(Shortcut::ZoomReset),
+            Action::BrushSizeUp => Effect::Shortcut(Shortcut::BrushSizeUp),
+            Action::BrushSizeDown => Effect::Shortcut(Shortcut::BrushSizeDown),
 
             Action::BrowserBack => Effect::Shortcut(Shortcut::BrowserBack),
             Action::BrowserForward => Effect::Shortcut(Shortcut::BrowserForward),
@@ -262,6 +349,23 @@ impl Action {
             Action::Screenshot => Effect::Native(NativeAction::Screenshot),
             Action::CaptureRegion => Effect::Native(NativeAction::CaptureRegion),
             Action::Sleep => Effect::Native(NativeAction::Sleep),
+            Action::BrightnessUp => Effect::Native(NativeAction::BrightnessUp),
+            Action::BrightnessDown => Effect::Native(NativeAction::BrightnessDown),
+            Action::CloseWindow => Effect::Native(NativeAction::CloseWindow),
+            Action::MaximizeWindow => Effect::Native(NativeAction::MaximizeWindow),
+            Action::MinimizeWindow => Effect::Native(NativeAction::MinimizeWindow),
+            Action::SnapWindowLeft => Effect::Native(NativeAction::SnapWindowLeft),
+            Action::SnapWindowRight => Effect::Native(NativeAction::SnapWindowRight),
+            Action::MoveWindowNextMonitor => Effect::Native(NativeAction::MoveWindowNextMonitor),
+            Action::SwitchApplications => Effect::Native(NativeAction::SwitchApplications),
+            Action::EmojiPicker => Effect::Native(NativeAction::EmojiPicker),
+            Action::VoiceTyping => Effect::Native(NativeAction::VoiceTyping),
+            Action::NotificationCenter => Effect::Native(NativeAction::NotificationCenter),
+            Action::WindowsSearch => Effect::Native(NativeAction::WindowsSearch),
+            Action::SwitchInputLanguage => Effect::Native(NativeAction::SwitchInputLanguage),
+            Action::OpenCalculator => Effect::Native(NativeAction::OpenCalculator),
+            Action::OpenFileExplorer => Effect::Native(NativeAction::OpenFileExplorer),
+            Action::OpenWindowsSettings => Effect::Native(NativeAction::OpenWindowsSettings),
 
             Action::PlayPause => Effect::Media(MediaKey::PlayPause),
             Action::NextTrack => Effect::Media(MediaKey::NextTrack),
@@ -272,7 +376,7 @@ impl Action {
 
             // DPI/SmartShift/precision mode/Easy-Switch/the Actions
             // Ring/OpenApplication are all handled above (or beside) the
-            // injector — see `Effect::AgentSide`.
+            // injector - see `Effect::AgentSide`.
             Action::CycleDpiPresets
             | Action::NextDpiPreset
             | Action::PreviousDpiPreset
@@ -289,7 +393,15 @@ impl Action {
             | Action::NextKeypadPage
             | Action::OpenApplication(_)
             | Action::HoldModifier(_)
-            | Action::ToggleSmoothScroll => Effect::AgentSide,
+            | Action::ToggleSmoothScroll
+            | Action::ToggleMicMute
+            | Action::MuteMic
+            | Action::UnmuteMic
+            | Action::CycleBacklightEffect
+            | Action::BacklightLevelUp
+            | Action::BacklightLevelDown
+            | Action::ToggleFnLock
+            | Action::OpenSubRing(_) => Effect::AgentSide,
 
             Action::ScrollUp => Effect::Scroll { dx: 0, dy: 1 },
             Action::ScrollDown => Effect::Scroll { dx: 0, dy: -1 },

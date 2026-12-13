@@ -13,7 +13,7 @@
 //! `config.toml` (and tells the agent or the device when they care), `set_*`
 //! changes this process's memory and nothing else.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{App, Context, Entity, Global};
 use openlogi_core::app::{AppAliases, ForegroundApp, profile_applies_to};
@@ -207,6 +207,8 @@ pub struct AppState {
     bindings: BindingState,
     /// Per-device Actions Ring profile open in this window's editor.
     action_ring_editing_apps: BTreeMap<String, String>,
+    /// Per-device Actions Ring sub-ring open in this window's editor.
+    action_ring_editing_sub_rings: BTreeMap<String, String>,
     /// DPI/SmartShift reads and the active pointer editor value.
     pointer: PointerState,
     /// Dedicated generation-fenced Disable Keys read owner.
@@ -222,6 +224,8 @@ pub struct AppState {
     /// Pending inline `InfoBar` confirmation for coupled smooth-wheel and
     /// momentum-glide toggles on a specific device config key.
     smooth_wheel_momentum_prompt: Option<(String, SmoothWheelMomentumPrompt)>,
+    /// Device config keys where factory hardware button mappings were just restored.
+    hardware_remap_reset_notices: BTreeSet<String>,
     /// Sender to the IPC client thread. The agent owns the hook and device I/O.
     ipc_commands: mpsc::UnboundedSender<crate::services::ipc::Command>,
     /// Camera-consent poll started by an in-app macOS prompt. The app-state
@@ -330,10 +334,12 @@ impl AppState {
             receivers,
             bindings,
             action_ring_editing_apps: BTreeMap::new(),
+            action_ring_editing_sub_rings: BTreeMap::new(),
             pointer: PointerState::default(),
             lights: LightSession::default(),
             duration_steps: DurationSteps::Short,
             smooth_wheel_momentum_prompt: None,
+            hardware_remap_reset_notices: BTreeSet::new(),
             disable_keys_reads: DisableKeysReads::default(),
             next_disable_keys_request_id: 0,
             ipc_commands,

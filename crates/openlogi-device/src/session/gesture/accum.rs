@@ -2,6 +2,7 @@
 //! holds the raw-XY stream, the button edges and gestures that follow, and
 //! which held wheel-hold button the raw wheel belongs to.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU8;
 
 use openlogi_core::binding::{ButtonId, GestureDirection, SwipeAccumulator};
@@ -30,13 +31,13 @@ enum HoldState {
         /// Mid-swipe travel accumulated over this hold.
         swipe: SwipeAccumulator,
         /// A second armed source is held alongside the holder. Overlap motion
-        /// could belong to either control — dropped until the overlap ends.
+        /// could belong to either control - dropped until the overlap ends.
         overlap: bool,
         /// The hold's next raw-XY sample must be dropped: the first sample of
         /// a fresh hold is not travel made during it. It carries whatever the
-        /// sensor accumulated since the previous raw-XY report — on an
+        /// sensor accumulated since the previous raw-XY report - on an
         /// MX Master 3S, the hand's return stroke since the last gesture,
-        /// thousands of units pointing the wrong way — and on the haptic
+        /// thousands of units pointing the wrong way - and on the haptic
         /// panel a contact jump (see
         /// [`crate::reprog_controls::HAPTIC_PANEL_CID`]).
         skip_first_raw_xy: bool,
@@ -66,7 +67,7 @@ pub(super) struct CaptureAccum {
     /// a source not previously held that becomes the holder is a fresh touch
     /// (its first raw-XY sample is then stale and discarded).
     gestures_down: Vec<u16>,
-    /// Whether any DPI/ModeShift control was held in the last event — for
+    /// Whether any DPI/ModeShift control was held in the last event - for
     /// rising-edge press detection.
     dpi_down: bool,
     /// Diverted standard-button and wheel-hold CIDs held in the last event,
@@ -87,7 +88,7 @@ impl CaptureAccum {
 
 /// The [`ButtonId`] a gesture-source CID dispatches as, per
 /// [`GESTURE_SOURCE_BUTTONS`]; `None` for a CID that is not a gesture source.
-/// A spec listing an unknown CID therefore never begins a hold — the press is
+/// A spec listing an unknown CID therefore never begins a hold - the press is
 /// dropped rather than misattributed.
 fn gesture_source_button(cid: u16) -> Option<ButtonId> {
     GESTURE_SOURCE_BUTTONS
@@ -106,9 +107,9 @@ fn captured_gesture_button(cid: u16, gesture_button_cids: &[(u16, ButtonId)]) ->
 }
 
 impl CaptureAccum {
-    /// Update the accumulator and emit on a decoded `0x1b04` event: preserve
-    /// physical button edges, and commit a gesture swipe the instant it
-    /// crosses the threshold (mid-swipe, like Options+) rather than on release.
+    /// Update the accumulator and emit on a decoded `0x1b04` event with discrete
+    /// gesture steps.
+    #[cfg(test)]
     pub(super) fn on_event(
         &mut self,
         event: RawControlEvent,
@@ -118,6 +119,34 @@ impl CaptureAccum {
         button_cids: &[(u16, ButtonId)],
         sink: &mpsc::UnboundedSender<CapturedInput>,
     ) {
+        self.on_event_with_steps(
+            event,
+            gesture_cids,
+            dpi_cids,
+            gesture_button_cids,
+            button_cids,
+            &BTreeMap::new(),
+            sink,
+        );
+    }
+
+    /// Update the accumulator and emit on a decoded `0x1b04` event: preserve
+    /// physical button edges, and commit a gesture swipe the instant it
+    /// crosses the threshold (mid-swipe, like Options+) rather than on release.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal accumulator entry point forwarding armed control sets and gesture step map"
+    )]
+    pub(super) fn on_event_with_steps(
+        &mut self,
+        event: RawControlEvent,
+        gesture_cids: &[u16],
+        dpi_cids: &[u16],
+        gesture_button_cids: &[(u16, ButtonId)],
+        button_cids: &[(u16, ButtonId)],
+        gesture_steps: &BTreeMap<(ButtonId, GestureDirection), i32>,
+        sink: &mpsc::UnboundedSender<CapturedInput>,
+    ) {
         match event {
             RawControlEvent::DivertedButtons(cids) => {
                 // The swipe accumulator belongs to the gesture-mode diverts:
@@ -125,7 +154,7 @@ impl CaptureAccum {
                 // never move and so always end as a click.
                 // When a gesture-source control is instead diverted as a plain
                 // button (a single binding, not gesture mode), its press must flow
-                // through the `button_cids` loop only — not also emit a click.
+                // through the `button_cids` loop only - not also emit a click.
                 let held: Vec<(u16, ButtonId)> = gesture_cids
                     .iter()
                     .filter(|cid| cids.contains(cid))
@@ -221,12 +250,18 @@ impl CaptureAccum {
                 }
             }
             RawControlEvent::RawXy { dx, dy } => {
-                self.on_raw_xy(dx, dy, sink);
+                self.on_raw_xy(dx, dy, gesture_steps, sink);
             }
         }
     }
 
-    fn on_raw_xy(&mut self, dx: i16, dy: i16, sink: &mpsc::UnboundedSender<CapturedInput>) {
+    fn on_raw_xy(
+        &mut self,
+        dx: i16,
+        dy: i16,
+        gesture_steps: &BTreeMap<(ButtonId, GestureDirection), i32>,
+        sink: &mpsc::UnboundedSender<CapturedInput>,
+    ) {
         // Motion is attributed to the holding source; outside a hold the report
         // is stray and dropped.
         let HoldState::Holding {
@@ -248,16 +283,22 @@ impl CaptureAccum {
             return;
         }
         // While two armed sources are held the report could belong to either
-        // control — drop it rather than miscommit a swipe through the holder's map.
+        // control - drop it rather than miscommit a swipe through the holder's map.
         if *overlap {
             return;
         }
         // Commit the instant a clean direction emerges (mid-swipe, repeatable per hold);
-        // the accumulator gates on hold duration internally and drops travel that
-        // arrives outside a hold.
-        if let Some(direction) = swipe.accumulate(i32::from(dx), i32::from(dy)) {
-            debug!(?direction, %button, "gesture committed");
-            let _ = sink.send(CapturedInput::Gesture(*button, direction));
+        // proportional step bindings emit multiple ticks per delta for smooth scrubbing.
+        let held_button = *button;
+        if let Some((direction, count)) =
+            swipe.accumulate_proportional(i32::from(dx), i32::from(dy), |dir| {
+                gesture_steps.get(&(held_button, dir)).copied()
+            })
+        {
+            debug!(?direction, count, %held_button, "gesture committed");
+            for _ in 0..count {
+                let _ = sink.send(CapturedInput::Gesture(held_button, direction));
+            }
         }
     }
 
@@ -285,7 +326,7 @@ impl CaptureAccum {
         }) else {
             trace!(
                 delta = event.delta,
-                "raw wheel with no wheel-hold button held — dropped"
+                "raw wheel with no wheel-hold button held - dropped"
             );
             return;
         };
@@ -293,7 +334,7 @@ impl CaptureAccum {
             RawWheelResolution::Low => NonZeroU8::MIN,
             RawWheelResolution::High => {
                 let Some(per_notch) = hires_per_notch else {
-                    debug!(%button, "high-resolution raw wheel without a known multiplier — dropped");
+                    debug!(%button, "high-resolution raw wheel without a known multiplier - dropped");
                     return;
                 };
                 per_notch

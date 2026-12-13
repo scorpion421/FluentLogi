@@ -239,7 +239,7 @@ fn missing_enhanced_triggers_fallback() {
 
 #[test]
 fn missing_legacy_does_not_trigger_fallback() {
-    // A device missing 0x2110 must NOT loop back — it genuinely has no
+    // A device missing 0x2110 must NOT loop back - it genuinely has no
     // SmartShift.
     assert!(!is_missing_enhanced(&WriteError::FeatureUnsupported {
         feature_hex: 0x2110,
@@ -396,6 +396,9 @@ async fn shared_read_and_lighting_apis_use_the_supplied_channel() -> Result<(), 
             nb_levels: 8,
             power_save: false,
             duration: None,
+            powered_duration: None,
+            effect: openlogi_core::hid::BacklightEffect::default(),
+            supported_effects: openlogi_core::hid::BacklightEffects::default(),
             controls: BacklightControls::default(),
         }
     );
@@ -436,7 +439,7 @@ fn stepped_dpi_ranges_expand_onto_their_step_grid() {
 #[test]
 fn a_stepped_range_always_offers_its_high_endpoint() {
     // 1000 is not an exact multiple of 300 from 100, but the spec makes the
-    // high endpoint selectable regardless — dropping it would put a device's
+    // high endpoint selectable regardless - dropping it would put a device's
     // maximum DPI out of reach.
     assert_eq!(
         expand_dpi_ranges(&[DpiRange::Stepped {
@@ -509,7 +512,7 @@ fn a_single_value_range_yields_just_that_value() {
 #[tokio::test]
 async fn dpi_reads_and_writes_work_on_a_device_with_only_extended_dpi() -> Result<(), WriteError> {
     // `Capabilities::from_feature_ids` turns the DPI panel on for 0x2201 *or*
-    // 0x2202, so a mouse that only speaks 0x2202 has to be drivable — it used
+    // 0x2202, so a mouse that only speaks 0x2202 has to be drivable - it used
     // to get a panel that failed every read and write.
     let dpi_x = std::sync::Mutex::new(800);
     let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
@@ -554,7 +557,7 @@ async fn dpi_reads_and_writes_work_on_a_device_with_only_extended_dpi() -> Resul
     // the host send 0.
     assert_eq!(u16::from_be_bytes([write[7], write[8]]), 0);
     // It does advertise lift-off control, so the LOD is read back and
-    // rewritten unchanged — the packet has no "leave alone" encoding.
+    // rewritten unchanged - the packet has no "leave alone" encoding.
     assert_eq!(write[9], u8::from(Lod::Medium));
     Ok(())
 }
@@ -618,15 +621,15 @@ fn zone_presence_pages_are_offset_by_their_base() {
 #[test]
 fn zone_presence_skips_sentinels_and_padding_past_255() {
     // The last page covers only 224..=255, so the rest of its 112 bits are
-    // padding — decoding them would wrap back onto low zone ids. Ids 0 and
+    // padding - decoding them would wrap back onto low zone ids. Ids 0 and
     // 0xff are the feature's own end-of-list sentinels.
     let mut zones = Vec::new();
     collect_present_zones(0, &[0b0000_0001; 14], &mut zones);
     assert!(!zones.contains(&0), "zone 0 is an end-of-list sentinel");
 
     let mut last_page = [0u8; 14];
-    last_page[3] = 0b1000_0000; // id 255 — the other sentinel
-    last_page[5] = 0b0000_0001; // id 264 — past the addressable range
+    last_page[3] = 0b1000_0000; // id 255 - the other sentinel
+    last_page[5] = 0b0000_0001; // id 264 - past the addressable range
     let mut zones = Vec::new();
     collect_present_zones(224, &last_page, &mut zones);
     assert!(zones.is_empty(), "got {zones:?}");
@@ -658,7 +661,7 @@ async fn a_keyboard_with_only_per_key_v2_can_be_coloured() -> Result<(), WriteEr
             .collect::<Vec<_>>()
     };
 
-    // One setRgbZonesSingleValue carrying the colour and every present zone —
+    // One setRgbZonesSingleValue carrying the colour and every present zone -
     // four zones fit in a single request.
     let paints = long_on(0x06);
     assert_eq!(paints.len(), 1);
@@ -671,7 +674,7 @@ async fn a_keyboard_with_only_per_key_v2_can_be_coloured() -> Result<(), WriteEr
     assert_eq!(commits.len(), 1);
     assert_eq!(commits[0][4], u8::from(FramePersistence::Volatile));
 
-    // The raw 0x8080 stream must not have run — this device has no 0x8080.
+    // The raw 0x8080 stream must not have run - this device has no 0x8080.
     assert!(written.iter().all(|report| report.first() != Some(&0x12)));
     Ok(())
 }
@@ -869,6 +872,7 @@ fn scripted_response(request: &[u8]) -> Option<Vec<u8>> {
             ]);
             true
         }
+        (0x08, 0x03) => false,
         // 0x8080 frameEnd is acknowledged like any HID++2.0 request.
         (0x07, 0x05) => true,
         // Anything else gets no reply. The 0x12 per-key frames never reach
@@ -885,7 +889,7 @@ fn scripted_response(request: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// A mouse that exposes `0x2202 ExtendedAdjustableDpi` and **no**
-/// `0x2201 AdjustableDpi` — the shape `Capabilities::from_feature_ids` lights
+/// `0x2201 AdjustableDpi` - the shape `Capabilities::from_feature_ids` lights
 /// the DPI panel up for but the write path could not drive. `dpi_x` is the
 /// sensor's live X-axis DPI, which a write changes.
 fn extended_dpi_scripted_response(
@@ -961,8 +965,8 @@ struct DrowsyDpiState {
     set_writes: u8,
 }
 
-/// A `0x2201`-only mouse whose first `setSensorDpi` is ACKed but dropped —
-/// firmware drowsy from a link re-establishment — while the second is honored.
+/// A `0x2201`-only mouse whose first `setSensorDpi` is ACKed but dropped -
+/// firmware drowsy from a link re-establishment - while the second is honored.
 fn adjustable_dpi_drowsy_response(
     request: &[u8],
     state: &std::sync::Mutex<DrowsyDpiState>,
@@ -1018,7 +1022,7 @@ fn adjustable_dpi_drowsy_response(
 }
 
 /// A keyboard that exposes `0x8081 PerKeyLighting2` and neither `0x8070`
-/// ColorLedEffects nor `0x8080` PerKeyLighting — the shape that had no way to
+/// ColorLedEffects nor `0x8080` PerKeyLighting - the shape that had no way to
 /// set a colour at all, since nothing ever drove 0x8081.
 fn per_key_v2_scripted_response(request: &[u8]) -> Option<Vec<u8>> {
     if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
@@ -1111,7 +1115,7 @@ fn g502_plus_two_failing_entities(request: &[u8]) -> Option<Vec<u8>> {
                 1 => payload[..11].copy_from_slice(&[
                     0x00, b'M', b'P', b'M', 0x17, 0x00, 0x00, 0x08, 0x01, 0xc0, 0x8d,
                 ]),
-                // Softdevice whose build reads 0x00a9 — binary, not packed
+                // Softdevice whose build reads 0x00a9 - binary, not packed
                 // BCD. It decodes as build 169, as Options+ reads it.
                 2 => payload[..11].copy_from_slice(&[
                     0x05, b'R', b'Q', b'M', 0x00, 0x00, 0x00, 0xa9, 0x00, 0x00, 0x00,
@@ -1562,7 +1566,7 @@ async fn fn_lock_on_a_legacy_keyboard_uses_0x40a0_and_reads_back_its_writes() {
 }
 
 /// A single-host keyboard (`0x40a2` only) whose firmware echoes inversion ON
-/// no matter what is written — the keyboard did not take the write.
+/// no matter what is written - the keyboard did not take the write.
 fn stubborn_single_host_keyboard_response(request: &[u8]) -> Option<Vec<u8>> {
     if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
         return None;

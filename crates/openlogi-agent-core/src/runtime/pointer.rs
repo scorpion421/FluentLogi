@@ -130,7 +130,7 @@ impl ActionDispatchTarget {
         let current = current();
         let press = PointerPress { target, focus };
         let Some(route) = pointer_route(action, press, current, || is_focused(target)) else {
-            debug!(action = %action.label(), captured = ?target, ?current, ?focus, "mouse action target unavailable, moved, or not focused — skipped");
+            debug!(action = %action.label(), captured = ?target, ?current, ?focus, "mouse action target unavailable, moved, or not focused - skipped");
             return None;
         };
         Some(match (route, target) {
@@ -194,6 +194,8 @@ fn needs_focus(action: &Action) -> bool {
         Effect::AgentSide => action.held_modifier().is_some(),
         Effect::None
         | Effect::Click(_)
+        | Effect::MultiClick { .. }
+        | Effect::ModifiedClick(_)
         | Effect::Scroll { .. }
         | Effect::Media(_)
         | Effect::Native(_) => false,

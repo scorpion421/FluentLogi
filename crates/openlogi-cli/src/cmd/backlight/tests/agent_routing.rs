@@ -75,6 +75,9 @@ fn state() -> BacklightState {
         nb_levels: 8,
         power_save: true,
         duration: None,
+        powered_duration: None,
+        effect: openlogi_core::hid::BacklightEffect::default(),
+        supported_effects: openlogi_core::hid::BacklightEffects::default(),
         controls: BacklightControls::AUTOMATIC
             | BacklightControls::LEVEL
             | BacklightControls::POWER_SAVE,
@@ -140,7 +143,7 @@ fn failure(result: Result<()>, out: &str, message: &str) {
         error.contains(message),
         "{error:?} does not contain {message:?}"
     );
-    assert!(!out.contains('✓'), "failure printed success: {out}");
+    assert!(!out.contains("[OK]"), "failure printed success: {out}");
     assert!(
         !out.contains("read-back:"),
         "failure printed a confirmed state: {out}"
@@ -186,7 +189,7 @@ async fn bare_and_status_read_exact_agent_routes_without_writing_or_arming() {
             assert!(out.contains(&format!("device: Test keyboard ({expected})")));
             assert!(out.contains("level=2/7 battery-saving=true"));
             assert!(out.contains("offers: on/off, auto, level, battery-saving"));
-            assert!(!out.contains('✓'));
+            assert!(!out.contains("[OK]"));
         }
     }
 }
@@ -256,7 +259,7 @@ async fn every_write_sends_one_exact_change_and_prints_the_agents_confirmed_stat
             .find(|line| line.contains("read-back:"))
             .unwrap();
         assert!(readback.contains(&format!("level={reported_level}/7")));
-        assert!(out.contains(&format!("✓ {change}")));
+        assert!(out.contains(&format!("[OK] {change}")));
     }
 }
 

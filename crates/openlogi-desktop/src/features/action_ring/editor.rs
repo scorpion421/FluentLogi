@@ -1,8 +1,10 @@
 //! Categorized action, shortcut, path, and icon editor for one ring slot.
 
+use std::rc::Rc;
+
 use gpui::{
-    Entity, InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle,
-    StatefulInteractiveElement as _, Styled, div, linear_color_stop, linear_gradient,
+    App, Entity, InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled, Window, div, linear_color_stop, linear_gradient,
     prelude::FluentBuilder as _, px, rgb, svg,
 };
 use gpui_kit::component::{
@@ -11,36 +13,56 @@ use gpui_kit::component::{
 };
 use openlogi_core::binding::{
     Action, ActionRingEntry, ActionRingIcon, ActionRingSlot, ApplicationTarget, Category, KeyCombo,
-    RingAction,
+    RingAction, WorkflowStep,
 };
 
 use super::action_icons::action_icon_path;
 use crate::features::binding_editor::editor_section;
 use crate::features::keyboard::editors::PowerUserKind;
+use crate::features::workflow_editor::{
+    WorkflowDraft, WorkflowEditorCallbacks, render_workflow_editor,
+};
 use crate::state::AppState;
 use crate::ui::action::localized_action_label;
-use crate::ui::components::{MenuRow, control_input};
+use crate::ui::components::{MenuRow, Pill, control_input};
 use crate::ui::theme::{self, Palette, Typography as _};
 
 /// Height of the fade over the library's bottom edge. The library ends with
 /// as much padding, so its last row can scroll clear of the fade.
 const LIBRARY_FADE_H: f32 = 24.;
 
-/// The three single-field Power User inputs the ring's slot editor exposes.
-/// [`PowerUserKind::Workflow`] needs a multi-step list editor this panel
-/// doesn't have yet, so it stays keyboard-only for now.
+/// Single-field Power User and custom icon inputs exposed by the slot editor.
 pub(super) struct PowerUserInputs {
     pub(super) type_text: Entity<InputState>,
     pub(super) applescript: Entity<InputState>,
     pub(super) shell_command: Entity<InputState>,
+    pub(super) custom_icon_path: Entity<InputState>,
 }
 
+pub(super) type ToggleCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Inline Smart Actions (`Action::Workflow`) editor state for the slot editor.
+pub(super) struct WorkflowSlotProps<'a> {
+    pub(super) open: bool,
+    pub(super) steps: &'a [WorkflowStep],
+    pub(super) draft: &'a WorkflowDraft,
+    pub(super) input: &'a Entity<InputState>,
+    pub(super) on_toggle: ToggleCallback,
+    pub(super) callbacks: WorkflowEditorCallbacks,
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "slot editor aggregates the slot entry, power-user inputs, sub-ring list, and inline workflow editor"
+)]
 pub(super) fn action_library(
     slot: ActionRingSlot,
     current: Option<&ActionRingEntry>,
     application_input: &Entity<InputState>,
     shortcut_input: &Entity<InputState>,
     power_user: &PowerUserInputs,
+    sub_ring_ids: &[String],
+    workflow: Option<WorkflowSlotProps<'_>>,
     library_scroll: &ScrollHandle,
     pal: Palette,
 ) -> impl IntoElement {
@@ -95,6 +117,19 @@ pub(super) fn action_library(
                         slot,
                         action,
                         current.and_then(ActionRingEntry::custom_icon),
+                        current.and_then(ActionRingEntry::custom_icon_path),
+                        &power_user.custom_icon_path,
+                        pal,
+                    ))
+                })
+                .when_some(workflow, |library, wf| {
+                    library.child(workflow_slot_section(wf, pal))
+                })
+                .when(!sub_ring_ids.is_empty(), |library| {
+                    library.child(sub_ring_action_section(
+                        slot,
+                        current_action.as_ref(),
+                        sub_ring_ids,
                         pal,
                     ))
                 })
@@ -107,7 +142,7 @@ pub(super) fn action_library(
                 ))
                 // RunAppleScript has no execution path outside macOS
                 // (`openlogi-inject`'s Linux/Windows backends only log a
-                // warning and do nothing) — hide the editor there instead of
+                // warning and do nothing): hide the editor there instead of
                 // letting a binding be saved that silently never fires.
                 .when(cfg!(target_os = "macos"), |library| {
                     library.child(text_action_editor(
@@ -138,6 +173,71 @@ pub(super) fn action_library(
                 .pb_2()
                 .child(shortcut_editor(slot, shortcut_input, pal)),
         )
+}
+
+fn workflow_slot_section(wf: WorkflowSlotProps<'_>, pal: Palette) -> impl IntoElement {
+    let on_toggle = wf.on_toggle;
+    v_flex()
+        .gap_1p5()
+        .child(editor_section(tr!("actions.smart_actions"), pal))
+        .child(
+            h_flex().items_center().gap_2().child(
+                Pill::new("ring-smart-actions-toggle", tr!("actions.smart_actions"))
+                    .selected(wf.open)
+                    .on_click(move |_, window, cx| on_toggle(window, cx)),
+            ),
+        )
+        .when(wf.open, |section| {
+            section.child(render_workflow_editor(
+                "ring-wf",
+                wf.steps,
+                wf.draft,
+                wf.input,
+                wf.callbacks,
+                pal,
+            ))
+        })
+}
+
+fn sub_ring_action_section(
+    slot: ActionRingSlot,
+    current: Option<&Action>,
+    sub_ring_ids: &[String],
+    pal: Palette,
+) -> impl IntoElement {
+    v_flex()
+        .child(editor_section(tr!("action_ring.sub_rings"), pal))
+        .children(sub_ring_ids.iter().enumerate().map(|(index, sub_id)| {
+            let action = Action::OpenSubRing(sub_id.clone());
+            let selected = current == Some(&action);
+            let label = tr!("action_ring.open_sub_ring", name => sub_id.as_str());
+            let action_to_commit = action;
+            MenuRow::new(("ring-open-sub-ring", index))
+                .role(Role::MenuItem)
+                .aria_label(label.clone())
+                .selected(selected)
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Icon::new(IconName::Folder)
+                                .size_4()
+                                .text_color(pal.text_muted),
+                        )
+                        .child(label),
+                )
+                .when(selected, |row| {
+                    row.child(
+                        Icon::new(IconName::Check)
+                            .size_3()
+                            .text_color(rgb(theme::ACCENT_BLUE)),
+                    )
+                })
+                .on_click(move |_, _, cx| {
+                    commit_action(slot, action_to_commit.clone(), cx);
+                })
+        }))
 }
 
 /// The card title: the ring position being edited.
@@ -194,6 +294,8 @@ fn icon_editor(
     slot: ActionRingSlot,
     action: &Action,
     current: Option<ActionRingIcon>,
+    current_custom_path: Option<&str>,
+    custom_path_input: &Entity<InputState>,
     pal: Palette,
 ) -> impl IntoElement {
     let default_path = action_icon_path(action);
@@ -201,13 +303,19 @@ fn icon_editor(
         "ring-default-icon",
         default_path,
         tr!("action_ring.use_action_icon"),
-        current.is_none(),
+        current.is_none() && current_custom_path.is_none(),
         pal,
     )
-    .on_click(move |_, _, cx| commit_icon(slot, None, cx));
+    .on_click(move |_, _, cx| {
+        commit_icon(slot, None, cx);
+        commit_custom_icon_path(slot, None, cx);
+    });
+    let save_input = custom_path_input.clone();
+    let clear_input = custom_path_input.clone();
+    let custom_caption = current_custom_path.map(|path| SharedString::from(path.to_owned()));
 
     v_flex()
-        .gap_1()
+        .gap_1p5()
         .child(editor_section(tr!("action_ring.icon"), pal))
         .child(
             h_flex().flex_wrap().gap_1().child(default).children(
@@ -219,12 +327,67 @@ fn icon_editor(
                             ("ring-custom-icon", index),
                             icon.asset_path(),
                             rust_i18n::t!(icon.translation_key()),
-                            current == Some(icon),
+                            current == Some(icon) && current_custom_path.is_none(),
                             pal,
                         )
-                        .on_click(move |_, _, cx| commit_icon(slot, Some(icon), cx))
+                        .on_click(move |_, _, cx| {
+                            commit_custom_icon_path(slot, None, cx);
+                            commit_icon(slot, Some(icon), cx);
+                        })
                     }),
             ),
+        )
+        .child(
+            v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(tr!("action_ring.custom_icon_file")),
+                )
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(control_input(custom_path_input).cleanable(true)),
+                        )
+                        .child(
+                            Button::new("ring-save-custom-icon-path")
+                                .compact()
+                                .label(tr!("common.save"))
+                                .on_click(move |_, _, cx| {
+                                    let path = save_input.read(cx).value().trim().to_string();
+                                    let value = (!path.is_empty()).then_some(path);
+                                    commit_custom_icon_path(slot, value, cx);
+                                }),
+                        )
+                        .when(current_custom_path.is_some(), |row| {
+                            row.child(
+                                Button::new("ring-clear-custom-icon-path")
+                                    .compact()
+                                    .label(tr!("common.clear"))
+                                    .on_click(move |_, window, cx| {
+                                        clear_input.update(cx, |input, cx| {
+                                            input.set_value("", window, cx);
+                                        });
+                                        commit_custom_icon_path(slot, None, cx);
+                                    }),
+                            )
+                        }),
+                )
+                .when_some(custom_caption, |col, path| {
+                    col.child(
+                        div()
+                            .text_caption()
+                            .text_color(pal.text_muted)
+                            .truncate()
+                            .child(path),
+                    )
+                }),
         )
 }
 
@@ -308,7 +471,7 @@ fn path_editor(slot: ActionRingSlot, input: &Entity<InputState>, pal: Palette) -
 }
 
 /// Single-field Power User editor shared by TypeText, RunAppleScript and
-/// RunShellCommand — each is one text field committed as its own [`Action`]
+/// RunShellCommand - each is one text field committed as its own [`Action`]
 /// variant, the same shape as [`shortcut_editor`]/[`path_editor`].
 fn text_action_editor(
     slot: ActionRingSlot,
@@ -445,6 +608,12 @@ fn commit_icon(slot: ActionRingSlot, icon: Option<ActionRingIcon>, cx: &mut gpui
     AppState::apply(cx, |state| state.commit_action_ring_icon(slot, icon));
 }
 
+fn commit_custom_icon_path(slot: ActionRingSlot, path: Option<String>, cx: &mut gpui::App) {
+    AppState::apply(cx, |state| {
+        state.commit_action_ring_custom_icon_path(slot, path)
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::{
@@ -472,6 +641,8 @@ mod tests {
                 &self.application,
                 &self.shortcut,
                 &self.power_user,
+                &[],
+                None,
                 &self.library_scroll,
                 theme::palette(cx),
             ))
@@ -598,6 +769,7 @@ mod tests {
                         type_text: input(),
                         applescript: input(),
                         shell_command: input(),
+                        custom_icon_path: input(),
                     },
                     library_scroll,
                 }

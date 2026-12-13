@@ -20,24 +20,25 @@ use super::function_row::{
     EditorOutcome, EditorState, EditorTransition, FunctionRowView, KeyTarget, bound_action,
     commit_key_action,
 };
-use crate::features::binding_editor::{
-    PickFn, application_editor, compact_panel, divider, editor_scroll_list, title,
+use crate::features::binding_editor::{PickFn, application_editor, compact_panel, divider, title};
+use crate::features::workflow_editor::{
+    WorkflowDraft, WorkflowEditorCallbacks, render_workflow_editor,
 };
 use crate::state::AppState;
-use crate::ui::components::{MenuRow, control_input};
-use crate::ui::theme::{self, Palette, Typography as _};
+use crate::ui::components::control_input;
+use crate::ui::theme::{Palette, Typography as _};
 use gpui::{
-    App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
-    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, svg,
+    App, Entity, InteractiveElement as _, IntoElement, ParentElement, Styled, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
-    Icon, IconName,
     button::{Button, ButtonVariants},
     h_flex,
     input::InputState,
+    scroll::ScrollableElement as _,
     v_flex,
 };
-use openlogi_core::binding::{Action, KeyCombo, WorkflowStep};
+use openlogi_core::binding::{Action, WorkflowStep};
 
 /// Which power-user editor is showing for the selected key.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -107,9 +108,19 @@ pub(super) fn editor_card(
         EditorState::Closed => compact_panel(pal)
             .w(px(300.))
             .child(title(tr!("keyboard.editor_unavailable"), pal)),
-        EditorState::Workflow { steps, .. } => {
-            workflow_editor_card(target, steps.clone(), view, pal)
-        }
+        EditorState::Workflow {
+            steps,
+            draft,
+            input,
+            ..
+        } => match input.clone() {
+            Some(input_state) => {
+                workflow_editor_card(target, steps, draft, &input_state, view, pal)
+            }
+            None => compact_panel(pal)
+                .w(px(320.))
+                .child(title(tr!("keyboard.editor_unavailable"), pal)),
+        },
         EditorState::Application { input, invalid, .. } => match input.clone() {
             Some(state) => application_editor_card(target, state, *invalid, view, pal),
             None => compact_panel(pal)
@@ -314,191 +325,132 @@ fn editor_action_row(target: KeyTarget, view: &Entity<FunctionRowView>) -> impl 
         )
 }
 
-/// The Workflow editor: a list of steps with add/remove.
+fn build_workflow_callbacks(
+    target: KeyTarget,
+    view: &Entity<FunctionRowView>,
+) -> WorkflowEditorCallbacks {
+    WorkflowEditorCallbacks {
+        on_select_kind: Rc::new({
+            let v = view.clone();
+            move |kind, window, cx| {
+                v.update(cx, |v, vcx| v.set_workflow_kind(kind, window, vcx));
+            }
+        }),
+        on_select_mouse: Rc::new({
+            let v = view.clone();
+            move |button, _, cx| {
+                v.update(cx, |v, vcx| v.set_workflow_mouse_button(button, vcx));
+            }
+        }),
+        on_select_delay: Rc::new({
+            let v = view.clone();
+            move |ms, window, cx| {
+                v.update(cx, |v, vcx| v.set_workflow_delay(ms, window, vcx));
+            }
+        }),
+        on_edit_step: Rc::new({
+            let v = view.clone();
+            move |idx, window, cx| {
+                v.update(cx, |v, vcx| v.edit_workflow_step(idx, window, vcx));
+            }
+        }),
+        on_move_up: Rc::new({
+            let v = view.clone();
+            move |idx, _, cx| {
+                v.update(cx, |v, vcx| v.move_workflow_step_up(idx, vcx));
+            }
+        }),
+        on_move_down: Rc::new({
+            let v = view.clone();
+            move |idx, _, cx| {
+                v.update(cx, |v, vcx| v.move_workflow_step_down(idx, vcx));
+            }
+        }),
+        on_remove_step: Rc::new({
+            let v = view.clone();
+            move |idx, _, cx| {
+                v.update(cx, |v, vcx| v.remove_workflow_step(idx, vcx));
+            }
+        }),
+        on_submit_step: Rc::new({
+            let v = view.clone();
+            move |window, cx| {
+                v.update(cx, |v, vcx| v.submit_workflow_step(window, vcx));
+            }
+        }),
+        on_cancel_edit: Rc::new({
+            let v = view.clone();
+            move |window, cx| {
+                v.update(cx, |v, vcx| v.cancel_workflow_step_edit(window, vcx));
+            }
+        }),
+        on_save: Rc::new({
+            let v = view.clone();
+            move |_, cx| {
+                let outcome = v.update(cx, |v, vcx| {
+                    let out = v.transition_editor(EditorTransition::CommitWorkflow {
+                        expected_target: &target,
+                    });
+                    vcx.notify();
+                    out
+                });
+                if let EditorOutcome::Commit {
+                    target: committed,
+                    action,
+                } = outcome
+                {
+                    AppState::apply(cx, |state| {
+                        commit_key_action(state, &committed, Some(action))
+                    });
+                }
+            }
+        }),
+        on_cancel: Some(Rc::new({
+            let v = view.clone();
+            move |_, cx| {
+                v.update(cx, |v, vcx| v.close_editor(vcx));
+            }
+        })),
+    }
+}
+
+/// The Smart Actions (Workflow) editor backed by the shared Fluent 2 inline editor.
 fn workflow_editor_card(
     target: KeyTarget,
-    steps: Vec<WorkflowStep>,
+    steps: &[WorkflowStep],
+    draft: &WorkflowDraft,
+    input: &Entity<InputState>,
     view: &Entity<FunctionRowView>,
     pal: Palette,
 ) -> gpui::Div {
     let key_name = target.label();
-
-    let rows = steps
-        .into_iter()
-        .enumerate()
-        .map(|(idx, step)| WorkflowStepRow {
-            idx,
-            step,
-            view: view.clone(),
-        });
+    let callbacks = build_workflow_callbacks(target, view);
 
     compact_panel(pal)
         .w(px(320.))
+        .max_h_full()
         .child(title(
             tr!("actions.workflow_key_summary", key => key_name),
             pal,
         ))
         .child(divider(pal))
-        .child(editor_scroll_list("workflow-steps", rows))
         .child(
-            h_flex()
+            div()
+                .id("key-wf-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scrollbar()
                 .p_2()
-                .gap_2()
-                .justify_between()
-                .child(
-                    Button::new("wf-add-step")
-                        .ghost()
-                        .label(tr!("actions.add_workflow_step"))
-                        .on_click({
-                            let v = view.clone();
-                            move |_e, _w, cx| {
-                                v.update(cx, |v, vcx| {
-                                    v.push_workflow_step(
-                                        WorkflowStep::TypeText(String::new()),
-                                        vcx,
-                                    );
-                                });
-                            }
-                        }),
-                )
-                .child(
-                    Button::new("wf-save")
-                        .primary()
-                        .label(tr!("actions.save_workflow"))
-                        .on_click({
-                            let v = view.clone();
-                            move |_e, _window, cx| {
-                                let outcome = v.update(cx, |v, vcx| {
-                                    let out =
-                                        v.transition_editor(EditorTransition::CommitWorkflow {
-                                            expected_target: &target,
-                                        });
-                                    vcx.notify();
-                                    out
-                                });
-                                if let EditorOutcome::Commit {
-                                    target: committed,
-                                    action,
-                                } = outcome
-                                {
-                                    AppState::apply(cx, |state| {
-                                        commit_key_action(state, &committed, Some(action))
-                                    });
-                                }
-                            }
-                        }),
-                ),
+                .child(render_workflow_editor(
+                    "key-wf", steps, draft, input, callbacks, pal,
+                )),
         )
-}
-
-/// One Workflow step row: type chip + payload preview + remove button.
-#[derive(IntoElement)]
-struct WorkflowStepRow {
-    idx: usize,
-    step: WorkflowStep,
-    view: Entity<FunctionRowView>,
-}
-
-impl RenderOnce for WorkflowStepRow {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (type_label, glyph): (gpui::SharedString, &'static str) = match &self.step {
-            WorkflowStep::TypeText(_) => (
-                tr!("actions.workflow_step_type_text"),
-                "action-icons/keyboard.svg",
-            ),
-            WorkflowStep::PressKey(_) => (
-                tr!("actions.workflow_step_press_key"),
-                "action-icons/keyboard.svg",
-            ),
-            WorkflowStep::Delay { .. } => (
-                tr!("actions.workflow_step_delay"),
-                "action-icons/chevrons-right.svg",
-            ),
-            WorkflowStep::RunAppleScript(_) => (
-                tr!("actions.workflow_step_applescript"),
-                "action-icons/terminal.svg",
-            ),
-            WorkflowStep::RunShellCommand(_) => (
-                tr!("actions.workflow_step_shell"),
-                "action-icons/terminal.svg",
-            ),
-        };
-        let pal = theme::palette(cx);
-        let view_remove = self.view;
-        let aria_label = format!("{type_label}: {}", step_preview_text(&self.step));
-
-        MenuRow::new(("wf-step", self.idx))
-            .aria_label(aria_label)
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        svg()
-                            .path(glyph)
-                            .size_4()
-                            .flex_none()
-                            .text_color(pal.text_muted),
-                    )
-                    .child(
-                        div()
-                            .text_caption()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(pal.text_muted)
-                            .child(type_label),
-                    )
-                    .child(div().flex_1().child(step_preview(&self.step, pal))),
-            )
-            .child(
-                Icon::new(IconName::Close)
-                    .size_3()
-                    .text_color(pal.text_muted),
-            )
-            .on_click(move |_e, _w, cx| {
-                view_remove.update(cx, |v, vcx| v.remove_workflow_step(self.idx, vcx));
-            })
-    }
-}
-
-/// The step's visible/announced payload preview - a text step's content, a
-/// key combo's rendered label, or a delay's duration. Shared by
-/// [`step_preview`] (sighted) and [`WorkflowStepRow`]'s accessible name
-/// (screen readers), so both stay in sync.
-fn step_preview_text(step: &WorkflowStep) -> String {
-    match step {
-        WorkflowStep::TypeText(s) => {
-            if s.is_empty() {
-                "…".to_string()
-            } else {
-                format!("“{s}”")
-            }
-        }
-        WorkflowStep::PressKey(k) => key_combo_preview(k),
-        WorkflowStep::Delay { millis } => format!("{millis} ms"),
-        WorkflowStep::RunAppleScript(s) | WorkflowStep::RunShellCommand(s) => {
-            if s.is_empty() {
-                "…".to_string()
-            } else {
-                s.clone()
-            }
-        }
-    }
-}
-
-fn step_preview(step: &WorkflowStep, pal: Palette) -> impl IntoElement {
-    div()
-        .text_caption()
-        .text_color(pal.text_primary)
-        .child(step_preview_text(step))
-}
-
-fn key_combo_preview(combo: &KeyCombo) -> String {
-    combo.rendered_label()
 }
 
 #[cfg(test)]
 mod tests {
+    use openlogi_core::binding::KeyCombo;
+
     use super::*;
 
     #[test]

@@ -15,7 +15,9 @@ use gpui_kit::component::{
     input::{InputEvent, InputState},
     v_flex,
 };
-use openlogi_core::binding::{Action, ButtonId, GamingLayout, GestureDirection};
+use openlogi_core::binding::{
+    Action, ButtonId, GamingLayout, GestureDirection, MouseButton, WorkflowStep,
+};
 
 use super::editor_mode::{EditorMode, PickerDrafts};
 use super::force_sensing::{ForceSensingFacts, ForceSensingSlider, PressForce};
@@ -25,7 +27,7 @@ use super::geometry::{
 };
 use super::hotspots::{Hotspot, MOUSE_MODEL_SIZE, MouseControlId};
 use super::inspector::{
-    ActionPickerContext, BindingInspectorData, ShortcutError, binding_inspector,
+    ActionPickerContext, BindingInspectorData, ExpandedPowerTool, ShortcutError, binding_inspector,
 };
 use super::leader_lines::{Geometry as LeaderGeometry, Label, paint as paint_leader_lines};
 use super::thumbwheel::ThumbwheelDirection;
@@ -33,6 +35,9 @@ use crate::app::{glow_canvas, keyboard_glow};
 use crate::features::binding_editor::{Recording, RecordsShortcut, ShortcutRecorder};
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
 use crate::features::profiles::{profile_canvas_status, profile_name};
+use crate::features::workflow_editor::{
+    WorkflowDraft, WorkflowStepKind, move_step_down, move_step_up, remove_step, upsert_step,
+};
 use crate::services::assets::{GlowGeometry, ResolvedAsset};
 use crate::state::{AppState, BindingLayer, DeviceKey, DeviceRecord, StateEvent};
 use crate::ui::theme::{self, ACCENT_BLUE};
@@ -188,12 +193,17 @@ impl<'a> MouseWorkspaceData<'a> {
 pub struct MouseModelView {
     focus_handle: FocusHandle,
     current_device_key: Option<DeviceKey>,
+    current_binding_scope: Option<(Option<String>, crate::state::BindingLayer)>,
     hovered: Option<MouseControlId>,
     mode: EditorMode,
     action_search: Entity<InputState>,
     pub(super) custom_shortcut_input: Entity<InputState>,
     pub(super) custom_application_input: Entity<InputState>,
     pub(super) custom_command_input: Entity<InputState>,
+    pub(super) custom_type_text_input: Entity<InputState>,
+    pub(super) workflow_step_input: Entity<InputState>,
+    pub(super) workflow_steps: Vec<WorkflowStep>,
+    pub(super) workflow_draft: WorkflowDraft,
     /// The Record button's area; a recording lasts while focus stays in it.
     shortcut_record_focus: FocusHandle,
     /// The canvas area as last laid out, which the model and its cards fit
@@ -249,6 +259,30 @@ impl MouseModelView {
             }
         })
         .detach();
+        let custom_type_text_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(text_editor_placeholder(PowerUserKind::TypeText))
+        });
+        cx.subscribe(
+            &custom_type_text_input,
+            |view, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    view.edit_picker_drafts(|drafts| drafts.invalid.type_text = false);
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        let workflow_step_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(WorkflowStepKind::default().placeholder())
+        });
+        cx.subscribe(&workflow_step_input, |view, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                view.workflow_draft.invalid = false;
+                cx.notify();
+            }
+        })
+        .detach();
         let state_obs = AppState::repaint_on(cx, |event| {
             matches!(
                 event,
@@ -261,12 +295,17 @@ impl MouseModelView {
         Self {
             focus_handle: cx.focus_handle(),
             current_device_key: None,
+            current_binding_scope: None,
             hovered: None,
             mode: EditorMode::Idle,
             action_search,
             custom_shortcut_input,
             custom_application_input,
             custom_command_input,
+            custom_type_text_input,
+            workflow_step_input,
+            workflow_steps: Vec::new(),
+            workflow_draft: WorkflowDraft::default(),
             shortcut_record_focus: cx.focus_handle(),
             canvas_room: None,
             _state_obs: state_obs,
@@ -294,9 +333,13 @@ impl MouseModelView {
             &self.custom_shortcut_input,
             &self.custom_application_input,
             &self.custom_command_input,
+            &self.custom_type_text_input,
+            &self.workflow_step_input,
         ] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
+        self.workflow_steps.clear();
+        self.workflow_draft = WorkflowDraft::default();
         self.mode = mem::take(&mut self.mode).open_picker();
     }
 
@@ -363,6 +406,174 @@ impl MouseModelView {
         }
     }
 
+    pub(super) fn toggle_power_tool(
+        &mut self,
+        tool: ExpandedPowerTool,
+        current: Option<&Action>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut opening = false;
+        if let Some(drafts) = self.mode.drafts_mut() {
+            if drafts.expanded_tool == Some(tool) {
+                drafts.expanded_tool = None;
+            } else {
+                drafts.expanded_tool = Some(tool);
+                opening = true;
+            }
+            drafts.invalid.type_text = false;
+            drafts.invalid.modified_click = false;
+        }
+        if opening && tool == ExpandedPowerTool::Workflow {
+            if let Some(Action::Workflow(steps)) = current
+                && self.workflow_steps.is_empty()
+            {
+                self.workflow_steps.clone_from(steps);
+            }
+            self.workflow_draft.clear_edit();
+            let placeholder = self.workflow_draft.kind.placeholder();
+            self.workflow_step_input.update(cx, |input, cx| {
+                input.set_placeholder(placeholder, window, cx);
+            });
+        }
+        if opening
+            && tool == ExpandedPowerTool::TypeText
+            && let Some(Action::TypeText(text)) = current
+            && self.custom_type_text_input.read(cx).value().is_empty()
+        {
+            self.custom_type_text_input.update(cx, |input, cx| {
+                input.set_value(text.clone(), window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub(super) fn set_workflow_kind(
+        &mut self,
+        kind: WorkflowStepKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.workflow_draft.kind = kind;
+        self.workflow_draft.invalid = false;
+        let next_value = if kind == WorkflowStepKind::Delay {
+            self.workflow_draft.delay_ms.to_string()
+        } else {
+            String::new()
+        };
+        self.workflow_step_input.update(cx, |input, cx| {
+            input.set_value(next_value, window, cx);
+            input.set_placeholder(kind.placeholder(), window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(super) fn set_workflow_mouse_button(
+        &mut self,
+        button: MouseButton,
+        cx: &mut Context<Self>,
+    ) {
+        self.workflow_draft.mouse_button = button;
+        self.workflow_draft.invalid = false;
+        cx.notify();
+    }
+
+    pub(super) fn set_workflow_delay(
+        &mut self,
+        millis: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.workflow_draft.delay_ms = millis;
+        self.workflow_draft.invalid = false;
+        self.workflow_step_input.update(cx, |input, cx| {
+            input.set_value(millis.to_string(), window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(super) fn edit_workflow_step(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(step) = self.workflow_steps.get(idx).cloned() else {
+            return;
+        };
+        let seeded = self.workflow_draft.load_step(idx, &step);
+        let placeholder = self.workflow_draft.kind.placeholder();
+        self.workflow_step_input.update(cx, |input, cx| {
+            input.set_value(seeded, window, cx);
+            input.set_placeholder(placeholder, window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(super) fn move_workflow_step_up(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if move_step_up(
+            &mut self.workflow_steps,
+            idx,
+            &mut self.workflow_draft.editing_index,
+        ) {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn move_workflow_step_down(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if move_step_down(
+            &mut self.workflow_steps,
+            idx,
+            &mut self.workflow_draft.editing_index,
+        ) {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn remove_workflow_step(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if remove_step(
+            &mut self.workflow_steps,
+            idx,
+            &mut self.workflow_draft.editing_index,
+        ) {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn cancel_workflow_step_edit(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.workflow_draft.clear_edit();
+        self.workflow_step_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    }
+
+    pub(super) fn submit_workflow_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.workflow_step_input.read(cx).value().to_string();
+        let Some(step) = self.workflow_draft.build_step(&raw) else {
+            self.workflow_draft.invalid = true;
+            cx.notify();
+            return;
+        };
+        self.workflow_draft.invalid = false;
+        upsert_step(
+            &mut self.workflow_steps,
+            &mut self.workflow_draft.editing_index,
+            step,
+        );
+        let reset = if self.workflow_draft.kind == WorkflowStepKind::Delay {
+            self.workflow_draft.delay_ms.to_string()
+        } else {
+            String::new()
+        };
+        self.workflow_step_input
+            .update(cx, |input, cx| input.set_value(reset, window, cx));
+        cx.notify();
+    }
+
     /// The press-force slider, while the haptic panel's inspector shows it.
     pub(super) fn press_force(&self) -> Option<&ForceSensingSlider> {
         self.mode.press_force()
@@ -374,6 +585,8 @@ impl MouseModelView {
         let PickerDrafts {
             shortcut_mode,
             wheel_direction,
+            expanded_tool,
+            modified_click,
             invalid,
         } = drafts.unwrap_or_default();
         ActionPickerContext {
@@ -382,8 +595,14 @@ impl MouseModelView {
             shortcut_input: &self.custom_shortcut_input,
             application_input: &self.custom_application_input,
             command_input: &self.custom_command_input,
+            type_text_input: &self.custom_type_text_input,
+            workflow_step_input: &self.workflow_step_input,
+            workflow_steps: &self.workflow_steps,
+            workflow_draft: &self.workflow_draft,
             shortcut_mode,
             wheel_direction,
+            expanded_tool,
+            modified_click,
             shortcut_recording: self.mode.is_recording(),
             shortcut_record_focus: &self.shortcut_record_focus,
             invalid,
@@ -392,13 +611,25 @@ impl MouseModelView {
         }
     }
 
-    fn reset_for_device(&mut self, device_key: Option<DeviceKey>) {
-        if self.current_device_key == device_key {
+    fn reset_for_device(
+        &mut self,
+        device_key: Option<DeviceKey>,
+        binding_scope: (Option<String>, crate::state::BindingLayer),
+    ) {
+        if self.current_device_key != device_key {
+            self.current_device_key = device_key;
+            self.current_binding_scope = Some(binding_scope);
+            self.hovered = None;
+            self.mode = EditorMode::Idle;
+            self.workflow_steps.clear();
+            self.workflow_draft = WorkflowDraft::default();
             return;
         }
-        self.current_device_key = device_key;
-        self.hovered = None;
-        self.mode = EditorMode::Idle;
+        if self.current_binding_scope.as_ref() != Some(&binding_scope) {
+            self.current_binding_scope = Some(binding_scope);
+            self.workflow_steps.clear();
+            self.workflow_draft = WorkflowDraft::default();
+        }
     }
 
     /// Keep the canvas area measured in the last frame, and lay the model out
@@ -489,6 +720,18 @@ impl MouseModelView {
             window,
             cx,
         );
+        crate::ui::components::localize_placeholder(
+            &self.custom_type_text_input,
+            tr!("actions.type_text_placeholder"),
+            window,
+            cx,
+        );
+        crate::ui::components::localize_placeholder(
+            &self.workflow_step_input,
+            self.workflow_draft.kind.placeholder(),
+            window,
+            cx,
+        );
     }
 
     /// Follow a device change, then keep a selected haptic panel's
@@ -500,11 +743,19 @@ impl MouseModelView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<ForceSensingFacts> {
-        self.reset_for_device(
-            AppState::try_read(cx)
-                .and_then(AppState::current_record)
-                .map(DeviceRecord::device_key),
+        let (device_key, scope) = AppState::try_read(cx).map_or(
+            (None, (None, crate::state::BindingLayer::Normal)),
+            |state| {
+                (
+                    state.current_record().map(DeviceRecord::device_key),
+                    (
+                        state.editing_app().map(str::to_owned),
+                        state.binding_layer(),
+                    ),
+                )
+            },
         );
+        self.reset_for_device(device_key, scope);
         let press_force = self.mode.press_force_mut()?;
         let facts = ForceSensingFacts::current(cx);
         ForceSensingSlider::sync(press_force, facts.as_ref(), window, cx);
@@ -818,7 +1069,7 @@ fn label_columns(content_w: f32, needed_w: f32) -> (LabelDistribution, f32) {
 }
 
 /// The cards `card_w` wide, with as many value lines as the longest value
-/// needs at that width — up to [`MAX_VALUE_LINES`] — as long as `count`
+/// needs at that width - up to [`MAX_VALUE_LINES`] - as long as `count`
 /// cards that tall still fit `room_h` with their gaps. Past that a value
 /// keeps the lines that fit and ends in an ellipsis.
 fn card_size(
@@ -954,7 +1205,7 @@ fn breathing_art(
         .w(px(mouse_w))
         .h(px(mouse_h))
         // Paint the keyboard's RGB *behind* the render so the opaque keys occlude
-        // it and the colour only reads through the inter-key gaps — light from
+        // it and the colour only reads through the inter-key gaps - light from
         // behind, not specks on top. Same effect as the home gallery, scaled to
         // this render with no pre-baked PNG (#272).
         .when_some(glow, |this, (geom, color)| {
@@ -1000,8 +1251,8 @@ fn hotspots_layer(
 
 /// Shape-based silhouette used when no asset is cached for the device.
 ///
-/// Its `rounded_*` values are illustration proportions — the body shell and the
-/// two drawn side buttons — not UI chrome, so they stay fixed rather than
+/// Its `rounded_*` values are illustration proportions - the body shell and the
+/// two drawn side buttons - not UI chrome, so they stay fixed rather than
 /// tracking the `Palette` radius tokens the way real cards and controls do.
 #[derive(IntoElement)]
 struct Silhouette {

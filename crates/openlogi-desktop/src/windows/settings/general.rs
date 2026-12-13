@@ -3,22 +3,19 @@
 #[cfg(target_os = "windows")]
 use super::ElevatedAutostartState;
 use super::{
-    App, AppState, Entity, FluentBuilder, IconName, InteractiveElement, ParentElement,
-    SettingField, SettingGroup, SettingItem, SettingPage, SettingsView, SharedString, Slider,
-    SliderState, Styled, ThumbwheelSensitivity, VerticalScrollSensitivity, theme,
+    App, AppState, Entity, FluentBuilder, IconName, InputState, InteractiveElement, ParentElement,
+    ProfileBanner, ProfileBannerTarget, SettingField, SettingGroup, SettingItem, SettingPage,
+    SettingsView, SharedString, Slider, SliderState, Styled, ThumbwheelSensitivity,
+    VerticalScrollSensitivity, h_flex, theme, v_flex,
 };
 use crate::ui::commit_slider::SliderUnit;
-#[cfg(target_os = "windows")]
-use crate::ui::components::Toggle;
-use crate::ui::components::control_button;
+use crate::ui::components::{Pill, Toggle, control_button, control_input, info_bar};
 use crate::ui::slider_row::SliderRow;
 use crate::ui::theme::Typography as _;
-use gpui_kit::component::Sizable as _;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::radio::{Radio, RadioGroup};
-#[cfg(target_os = "windows")]
-use gpui_kit::component::{Disableable as _, Selectable as _};
-use openlogi_core::config::MouseProfileTarget;
+use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
+use openlogi_core::config::{MouseProfileTarget, starter_templates};
 
 use crate::features::pointer::momentum::MomentumPanel;
 use crate::features::pointer::smooth_policy::SmoothPolicyEditor;
@@ -31,11 +28,20 @@ pub(super) struct SensitivitySliders {
     pub(super) thumbwheel: Entity<SliderState>,
 }
 
+/// State for the starter templates and profile bundle export/import groups.
+pub(super) struct ProfileManagementProps {
+    pub(super) path_input: Entity<InputState>,
+    pub(super) json_format: bool,
+    pub(super) overwrite: bool,
+    pub(super) banner: Option<ProfileBanner>,
+}
+
 pub(super) fn general_page(
-    #[cfg_attr(not(target_os = "windows"), allow(unused_variables))] view: Entity<SettingsView>,
+    view: &Entity<SettingsView>,
     sliders: SensitivitySliders,
     smooth_policy: Entity<SmoothPolicyEditor>,
     momentum: Entity<MomentumPanel>,
+    profiles: ProfileManagementProps,
     registration_status: ServiceStatus,
     #[cfg(target_os = "windows")] elevated_autostart: ElevatedAutostartState,
 ) -> SettingPage {
@@ -110,8 +116,263 @@ pub(super) fn general_page(
         .resettable(false)
         .group(group);
     #[cfg(target_os = "windows")]
-    let page = page.group(windows_privileges_group(view, elevated_autostart));
+    let page = page.group(windows_privileges_group(view.clone(), elevated_autostart));
+    let templates_banner = profiles
+        .banner
+        .clone()
+        .filter(|banner| banner.target == ProfileBannerTarget::Templates);
+    let io_banner = profiles
+        .banner
+        .filter(|banner| banner.target == ProfileBannerTarget::Io);
     page.group(momentum_group(momentum))
+        .group(starter_templates_group(view, templates_banner))
+        .group(profile_io_group(
+            view,
+            profiles.path_input,
+            profiles.json_format,
+            profiles.overwrite,
+            io_banner,
+        ))
+}
+
+fn localized_starter_template(
+    id: &str,
+    fallback_name: &'static str,
+    fallback_desc: &'static str,
+) -> (SharedString, SharedString) {
+    match id {
+        "web-browsers" => (
+            tr!("presets.template_web_browsers_name"),
+            tr!("presets.template_web_browsers_desc"),
+        ),
+        "code-editors" => (
+            tr!("presets.template_code_editors_name"),
+            tr!("presets.template_code_editors_desc"),
+        ),
+        "spreadsheets" => (
+            tr!("presets.template_spreadsheets_name"),
+            tr!("presets.template_spreadsheets_desc"),
+        ),
+        "creative-design" => (
+            tr!("presets.template_creative_design_name"),
+            tr!("presets.template_creative_design_desc"),
+        ),
+        "video-editing" => (
+            tr!("presets.template_video_editing_name"),
+            tr!("presets.template_video_editing_desc"),
+        ),
+        "meetings" => (
+            tr!("presets.template_meetings_name"),
+            tr!("presets.template_meetings_desc"),
+        ),
+        _ => (
+            SharedString::from(fallback_name),
+            SharedString::from(fallback_desc),
+        ),
+    }
+}
+
+fn starter_templates_group(
+    view: &Entity<SettingsView>,
+    banner: Option<ProfileBanner>,
+) -> SettingGroup {
+    let mut group = SettingGroup::new()
+        .title(tr!("profiles.starter_templates"))
+        .description(tr!("presets.starter_templates_description"));
+    for template in starter_templates() {
+        let view = view.clone();
+        let template_id = template.id;
+        let (template_name, template_desc) =
+            localized_starter_template(template.id, template.name, template.description);
+        let apply_label_name = template_name.clone();
+        let keyword_name = template_name.clone();
+        group = group.item(
+            SettingItem::new(
+                template_name,
+                SettingField::render(move |_, _, cx| {
+                    let view = view.clone();
+                    let apply_name = apply_label_name.clone();
+                    let has_device = AppState::try_read(cx)
+                        .is_some_and(|state| state.target_profile_device().is_some());
+                    control_button(SharedString::from(format!(
+                        "apply-starter-template-{template_id}"
+                    )))
+                    .debug_selector(move || format!("apply-starter-template-{template_id}"))
+                    .outline()
+                    .disabled(!has_device)
+                    .label(tr!("profiles.apply_template"))
+                    .on_click(move |_, _, cx| {
+                        let apply_name = apply_name.clone();
+                        view.update(cx, |this, cx| {
+                            this.apply_starter_template(template_id, &apply_name, cx);
+                        });
+                    })
+                }),
+            )
+            .description(template_desc)
+            .keywords([
+                tr!("profiles.starter_templates"),
+                tr!("profiles.apply_template"),
+                keyword_name,
+            ]),
+        );
+    }
+    if let Some(banner) = banner {
+        let view = view.clone();
+        group = group.item(SettingItem::render(move |_, _, cx| {
+            let pal = theme::palette(cx);
+            let dismiss_confirm = view.clone();
+            let dismiss_close = view.clone();
+            info_bar(
+                "starter-template-info-bar",
+                pal,
+                banner.title.clone(),
+                banner.message.clone(),
+                tr!("common.done"),
+                move |_, _, cx| {
+                    dismiss_confirm.update(cx, SettingsView::dismiss_profile_banner);
+                },
+                move |_, _, cx| {
+                    dismiss_close.update(cx, SettingsView::dismiss_profile_banner);
+                },
+            )
+        }));
+    }
+    group
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "profile import/export card lays out path input, format selector, overwrite toggle, actions, and status banner inline"
+)]
+fn profile_io_group(
+    view: &Entity<SettingsView>,
+    path_input: Entity<InputState>,
+    json_format: bool,
+    overwrite: bool,
+    banner: Option<ProfileBanner>,
+) -> SettingGroup {
+    let title = SharedString::from(format!(
+        "{} / {}",
+        tr!("profiles.export_profiles"),
+        tr!("profiles.import_profiles")
+    ));
+    let mut group = SettingGroup::new()
+        .title(title)
+        .description(tr!("presets.profile_io_description"));
+
+    let path_view = view.clone();
+    group = group.item(
+        SettingItem::render(move |_, _, cx| {
+            let pal = theme::palette(cx);
+            let toml_view = path_view.clone();
+            let json_view = path_view.clone();
+            let overwrite_view = path_view.clone();
+            let export_view = path_view.clone();
+            let import_view = path_view.clone();
+
+            v_flex()
+                .w_full()
+                .gap_3()
+                .child(control_input(&path_input).w_full())
+                .child(
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Pill::new("profile-io-toml", "TOML")
+                                        .selected(!json_format)
+                                        .on_click(move |_, window, cx| {
+                                            toml_view.update(cx, |this, cx| {
+                                                this.set_profile_io_json(false, window, cx);
+                                            });
+                                        }),
+                                )
+                                .child(
+                                    Pill::new("profile-io-json", "JSON")
+                                        .selected(json_format)
+                                        .on_click(move |_, window, cx| {
+                                            json_view.update(cx, |this, cx| {
+                                                this.set_profile_io_json(true, window, cx);
+                                            });
+                                        }),
+                                )
+                                .child(
+                                    Toggle::new("profile-io-overwrite")
+                                        .selected(overwrite)
+                                        .label(Some(tr!("presets.overwrite_existing")))
+                                        .accessibility_label(tr!("presets.overwrite_existing_a11y"))
+                                        .on_change(move |enabled, _, cx| {
+                                            let enabled = *enabled;
+                                            overwrite_view.update(cx, |this, cx| {
+                                                this.set_profile_io_overwrite(enabled, cx);
+                                            });
+                                        }),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    control_button("profile-io-export")
+                                        .debug_selector(|| "profile-io-export".into())
+                                        .outline()
+                                        .label(tr!("profiles.export_profiles"))
+                                        .on_click(move |_, _, cx| {
+                                            export_view.update(cx, |this, cx| {
+                                                this.export_profiles(cx);
+                                            });
+                                        }),
+                                )
+                                .child(
+                                    control_button("profile-io-import")
+                                        .debug_selector(|| "profile-io-import".into())
+                                        .primary()
+                                        .label(tr!("profiles.import_profiles"))
+                                        .on_click(move |_, _, cx| {
+                                            import_view.update(cx, |this, cx| {
+                                                this.import_profiles(cx);
+                                            });
+                                        }),
+                                ),
+                        ),
+                )
+                .when_some(banner.clone(), |col, banner| {
+                    let dismiss_confirm = path_view.clone();
+                    let dismiss_close = path_view.clone();
+                    col.child(info_bar(
+                        "profile-io-info-bar",
+                        pal,
+                        banner.title,
+                        banner.message,
+                        tr!("common.done"),
+                        move |_, _, cx| {
+                            dismiss_confirm.update(cx, SettingsView::dismiss_profile_banner);
+                        },
+                        move |_, _, cx| {
+                            dismiss_close.update(cx, SettingsView::dismiss_profile_banner);
+                        },
+                    ))
+                })
+        })
+        .keywords([
+            tr!("profiles.export_profiles"),
+            tr!("profiles.import_profiles"),
+            SharedString::from("TOML"),
+            SharedString::from("JSON"),
+        ]),
+    );
+    group
 }
 
 #[cfg(target_os = "windows")]

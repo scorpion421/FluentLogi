@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use openlogi_core::app::SmoothVerdict;
 use openlogi_core::config::{MomentumParams, VerticalScrollSensitivity};
 use openlogi_core::scroll::ScrollDelta;
 use tracing::warn;
@@ -133,6 +134,10 @@ enum ScrollOutputMode {
         /// `None` while momentum scrolling is off for it.
         momentum: Option<MomentumParams>,
     },
+    /// Eased `0x2150` thumbwheel scroll using the dedicated `THUMBWHEEL` preset.
+    ThumbwheelSmooth {
+        at: Instant,
+    },
     Direct,
 }
 
@@ -182,6 +187,9 @@ impl ScrollInput {
                 is_hires,
                 momentum,
             },
+            (ScrollOutputMode::ThumbwheelSmooth { at }, _) => {
+                ScrollOutputMode::ThumbwheelSmooth { at }
+            }
             (
                 ScrollOutputMode::Smooth { at } | ScrollOutputMode::Phased { at },
                 ScrollSource::Hidpp(..),
@@ -200,6 +208,8 @@ enum ScrollCommand {
     Input(ScrollInput),
     /// Cancel only the main wheel of a HID++ capture session.
     CancelMainWheel(HidppSessionId),
+    /// Cancel only the thumbwheel of a HID++ capture session.
+    CancelThumbwheel(HidppSessionId),
     /// Cancel both wheels of a HID++ capture session.
     CancelSession(HidppSessionId),
     Wake,
@@ -212,6 +222,11 @@ struct ShutdownRequest {
 /// Lossless fallback for overflow cancellation and graceful shutdown.
 enum ScrollControl {
     CancelOverflowMainWheel {
+        session: HidppSessionId,
+        generation: u64,
+        sequence: u64,
+    },
+    CancelOverflowThumbwheel {
         session: HidppSessionId,
         generation: u64,
         sequence: u64,
@@ -230,6 +245,7 @@ struct OverflowCancellations {
     generation: u64,
     sessions: HashMap<String, u64>,
     main_wheels: HashMap<HidppSessionId, u64>,
+    thumbwheels: HashMap<HidppSessionId, u64>,
 }
 
 impl OverflowCancellations {
@@ -238,6 +254,7 @@ impl OverflowCancellations {
             generation,
             sessions: HashMap::new(),
             main_wheels: HashMap::new(),
+            thumbwheels: HashMap::new(),
         }
     }
 
@@ -250,6 +267,7 @@ impl OverflowCancellations {
             .and_modify(|epoch| *epoch = (*epoch).max(session.epoch()))
             .or_insert_with(|| session.epoch());
         self.main_wheels.remove(session);
+        self.thumbwheels.remove(session);
         true
     }
 
@@ -269,6 +287,22 @@ impl OverflowCancellations {
         true
     }
 
+    fn cancel_thumbwheel(
+        &mut self,
+        session: &HidppSessionId,
+        generation: u64,
+        sequence: u64,
+    ) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        self.thumbwheels
+            .entry(session.clone())
+            .and_modify(|cutoff| *cutoff = (*cutoff).max(sequence))
+            .or_insert(sequence);
+        true
+    }
+
     fn advance_to(&mut self, generation: u64) -> bool {
         if generation == self.generation {
             return false;
@@ -276,6 +310,7 @@ impl OverflowCancellations {
         self.generation = generation;
         self.sessions.clear();
         self.main_wheels.clear();
+        self.thumbwheels.clear();
         true
     }
 
@@ -293,7 +328,12 @@ impl OverflowCancellations {
                             .main_wheels
                             .get(session)
                             .is_none_or(|cutoff| input.sequence > *cutoff);
-                    session_ok && main_wheel_ok
+                    let thumb_ok = *wheel != HidppWheel::Thumb
+                        || self
+                            .thumbwheels
+                            .get(session)
+                            .is_none_or(|cutoff| input.sequence > *cutoff);
+                    session_ok && main_wheel_ok && thumb_ok
                 }
             }
     }
@@ -371,6 +411,37 @@ impl ScrollInputHandle {
             ScrollSource::Hidpp(session.clone(), HidppWheel::Thumb),
             impulse,
             output,
+        )
+    }
+
+    /// Route one diverted `0x2150` thumbwheel scroll impulse according to its
+    /// resolved smooth verdict.
+    ///
+    /// When `SmoothVerdict::SmoothHiDpi`, smooths via `LogiVsyncWorker` using
+    /// `LogiSmoothParams::THUMBWHEEL` on Windows (or `ScrollEngine` elsewhere).
+    /// When `SmoothVerdict::Standard120`, posts quantized direct wheel scroll
+    /// immediately without entering `ScrollOutputMode::Phased`.
+    #[must_use]
+    pub(crate) fn try_hidpp_thumbwheel_scroll(
+        &self,
+        session: &HidppSessionId,
+        delta: ScrollDelta,
+        verdict: SmoothVerdict,
+    ) -> bool {
+        if !self.accepting.load(Ordering::Acquire) {
+            return false;
+        }
+        if verdict == SmoothVerdict::Standard120 {
+            openlogi_inject::post_scroll(delta);
+            return true;
+        }
+        let Ok(impulse) = WheelDelta::try_from(delta) else {
+            return false;
+        };
+        self.try_enqueue(
+            ScrollSource::Hidpp(session.clone(), HidppWheel::Thumb),
+            impulse,
+            ScrollOutputMode::ThumbwheelSmooth { at: Instant::now() },
         )
     }
 
@@ -481,6 +552,32 @@ impl ScrollInputHandle {
                 if self
                     .controls
                     .send(ScrollControl::CancelOverflowMainWheel {
+                        session: session.clone(),
+                        generation,
+                        sequence,
+                    })
+                    .is_ok()
+                {
+                    self.wake();
+                }
+            }
+        }
+    }
+
+    /// Cancel active smooth/glide output for only the thumbwheel of `session`
+    /// without affecting its main wheel.
+    pub(crate) fn cancel_hidpp_thumbwheel(&self, session: &HidppSessionId) {
+        let generation = self.generation.load(Ordering::Acquire);
+        let sequence = self.sequence.load(Ordering::Acquire);
+        match self
+            .commands
+            .try_send(ScrollCommand::CancelThumbwheel(session.clone()))
+        {
+            Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => {}
+            Err(mpsc::TrySendError::Full(_)) => {
+                if self
+                    .controls
+                    .send(ScrollControl::CancelOverflowThumbwheel {
                         session: session.clone(),
                         generation,
                         sequence,
@@ -692,6 +789,30 @@ fn drain_controls(
                     openlogi_inject::reset_scroll_quantizer();
                 }
             }
+            ScrollControl::CancelOverflowThumbwheel {
+                session,
+                generation: cancelled_generation,
+                sequence,
+            } => {
+                if cancelled_generation > cancellations.generation
+                    && cancellations.advance_to(shared_generation.load(Ordering::Acquire))
+                {
+                    engine.cancel_all(emit_smooth);
+                    #[cfg(target_os = "windows")]
+                    if let Some(vsync) = vsync {
+                        vsync.reset_all();
+                    }
+                }
+                if cancellations.cancel_thumbwheel(&session, cancelled_generation, sequence) {
+                    let source = ScrollSource::Hidpp(session, HidppWheel::Thumb);
+                    engine.cancel_source(&source, emit_smooth);
+                    #[cfg(target_os = "windows")]
+                    if let Some(vsync) = vsync {
+                        vsync.reset_horizontal();
+                    }
+                    openlogi_inject::reset_scroll_quantizer();
+                }
+            }
             ScrollControl::CancelOverflowSession {
                 session,
                 generation: cancelled_generation,
@@ -811,6 +932,17 @@ fn dispatch_worker_input(
                 emit_smooth,
             );
         }
+        ScrollOutputMode::ThumbwheelSmooth { at } => {
+            #[cfg(target_os = "windows")]
+            if let Some(vsync) = vsync {
+                vsync.enqueue_thumbwheel(
+                    input.impulse.x * WHEEL_DELTA,
+                    input.impulse.y * WHEEL_DELTA,
+                );
+                return;
+            }
+            engine.impulse(input.source, input.impulse, at, emit_smooth);
+        }
         ScrollOutputMode::Phased { at } => {
             engine.phased_impulse(input.source, input.impulse, at, emit_smooth);
         }
@@ -902,6 +1034,15 @@ fn run_worker_with_vsync(
                 #[cfg(target_os = "windows")]
                 if let Some(vsync) = vsync {
                     vsync.reset_vertical();
+                }
+                openlogi_inject::reset_scroll_quantizer();
+            }
+            Ok(ScrollCommand::CancelThumbwheel(session)) => {
+                let source = ScrollSource::Hidpp(session, HidppWheel::Thumb);
+                engine.cancel_source(&source, emit_smooth);
+                #[cfg(target_os = "windows")]
+                if let Some(vsync) = vsync {
+                    vsync.reset_horizontal();
                 }
                 openlogi_inject::reset_scroll_quantizer();
             }

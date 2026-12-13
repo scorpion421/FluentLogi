@@ -45,6 +45,21 @@ pub(super) fn execute(action: &Action) {
         // Extra mouse buttons: BTN_SIDE/BTN_EXTRA are the evdev side
         // buttons ("back"/"forward") browsers handle natively.
         Effect::Click(button) => click(mouse_button_code(button)),
+        Effect::MultiClick { button, count } => {
+            let code = mouse_button_code(button);
+            for _ in 0..count {
+                click(code);
+            }
+        }
+        Effect::ModifiedClick(spec) => {
+            let mods = super::held_keys_for_modifiers(spec.modifiers.modifiers());
+            super::with_held_output(|held| {
+                let free: Vec<HeldKey> = mods.into_iter().filter(|k| !held.owns(*k)).collect();
+                hold_keys(&free, KeyPhase::Down);
+                click(mouse_button_code(spec.button));
+                hold_keys(&free, KeyPhase::Up);
+            });
+        }
         Effect::Shortcut(shortcut) => press_combo(&combo(shortcut)),
         Effect::Key(combo) | Effect::HeldKey(combo) => press_combo(combo),
         Effect::Scroll { dx, dy } => dispatch_scroll(dx, dy),
@@ -59,6 +74,10 @@ pub(super) fn execute(action: &Action) {
             );
         }
     }
+}
+
+pub(super) fn click_button(button: MouseButton) {
+    click(mouse_button_code(button));
 }
 
 fn mouse_button_code(button: MouseButton) -> KeyCode {
@@ -97,6 +116,11 @@ fn combo(shortcut: Shortcut) -> KeyCombo {
         Shortcut::NextTab => "Ctrl+Tab",
         Shortcut::PrevTab => "Ctrl+Shift+Tab",
         Shortcut::ReloadPage => "Ctrl+R",
+        Shortcut::ZoomIn => "Ctrl+=",
+        Shortcut::ZoomOut => "Ctrl+-",
+        Shortcut::ZoomReset => "Ctrl+0",
+        Shortcut::BrushSizeUp => "]",
+        Shortcut::BrushSizeDown => "[",
     };
     super::parse_shortcut(text)
 }
@@ -227,14 +251,60 @@ fn dispatch_generic_linux_native(action: &Action, native: NativeAction) {
         }
         // logind Suspend() via the system bus.
         NativeAction::Sleep => sleep_system(),
+        NativeAction::BrightnessUp => press_key(&[], KeyCode::KEY_BRIGHTNESSUP),
+        NativeAction::BrightnessDown => press_key(&[], KeyCode::KEY_BRIGHTNESSDOWN),
+        NativeAction::CloseWindow => press_key(&[KeyCode::KEY_LEFTALT], KeyCode::KEY_F4),
+        NativeAction::MaximizeWindow => press_key(&[KeyCode::KEY_LEFTMETA], KeyCode::KEY_UP),
+        NativeAction::MinimizeWindow => press_key(&[KeyCode::KEY_LEFTMETA], KeyCode::KEY_DOWN),
+        NativeAction::SnapWindowLeft => press_key(&[KeyCode::KEY_LEFTMETA], KeyCode::KEY_LEFT),
+        NativeAction::SnapWindowRight => press_key(&[KeyCode::KEY_LEFTMETA], KeyCode::KEY_RIGHT),
+        NativeAction::MoveWindowNextMonitor => press_key(
+            &[KeyCode::KEY_LEFTMETA, KeyCode::KEY_LEFTSHIFT],
+            KeyCode::KEY_RIGHT,
+        ),
+        NativeAction::SwitchApplications => press_key(&[KeyCode::KEY_LEFTALT], KeyCode::KEY_TAB),
+        NativeAction::EmojiPicker => press_key(&[KeyCode::KEY_LEFTMETA], KeyCode::KEY_DOT),
+        NativeAction::SwitchInputLanguage => {
+            press_key(&[KeyCode::KEY_LEFTMETA], KeyCode::KEY_SPACE);
+        }
+        NativeAction::OpenCalculator => press_key(&[], KeyCode::KEY_CALC),
+        NativeAction::OpenFileExplorer => press_key(&[KeyCode::KEY_LEFTMETA], KeyCode::KEY_E),
+        NativeAction::VoiceTyping
+        | NativeAction::NotificationCenter
+        | NativeAction::WindowsSearch
+        | NativeAction::OpenWindowsSettings => skip_unsupported_native(action),
     }
 }
 
 fn dispatch_hyprland_native(action: &Action, native: NativeAction) {
     match native {
-        NativeAction::MissionControl | NativeAction::AppExpose | NativeAction::ShowDesktop => {
+        NativeAction::MissionControl
+        | NativeAction::AppExpose
+        | NativeAction::ShowDesktop
+        | NativeAction::VoiceTyping
+        | NativeAction::NotificationCenter
+        | NativeAction::WindowsSearch
+        | NativeAction::OpenWindowsSettings => {
             skip_unsupported_native(action);
         }
+        NativeAction::BrightnessUp => press_key(&[], KeyCode::KEY_BRIGHTNESSUP),
+        NativeAction::BrightnessDown => press_key(&[], KeyCode::KEY_BRIGHTNESSDOWN),
+        NativeAction::CloseWindow => press_key(&[KeyCode::KEY_LEFTALT], KeyCode::KEY_F4),
+        NativeAction::MaximizeWindow => press_key(&[KeyCode::KEY_LEFTMETA], KeyCode::KEY_UP),
+        NativeAction::MinimizeWindow => press_key(&[KeyCode::KEY_LEFTMETA], KeyCode::KEY_DOWN),
+        NativeAction::SnapWindowLeft => press_key(&[KeyCode::KEY_LEFTMETA], KeyCode::KEY_LEFT),
+        NativeAction::SnapWindowRight => press_key(&[KeyCode::KEY_LEFTMETA], KeyCode::KEY_RIGHT),
+        NativeAction::MoveWindowNextMonitor => press_key(
+            &[KeyCode::KEY_LEFTMETA, KeyCode::KEY_LEFTSHIFT],
+            KeyCode::KEY_RIGHT,
+        ),
+        NativeAction::SwitchApplications => press_key(&[KeyCode::KEY_LEFTALT], KeyCode::KEY_TAB),
+        NativeAction::EmojiPicker => press_key(&[KeyCode::KEY_LEFTMETA], KeyCode::KEY_DOT),
+        NativeAction::SwitchInputLanguage => {
+            press_key(&[KeyCode::KEY_LEFTMETA], KeyCode::KEY_SPACE);
+        }
+        NativeAction::OpenCalculator => press_key(&[], KeyCode::KEY_CALC),
+        NativeAction::OpenFileExplorer => press_key(&[KeyCode::KEY_LEFTMETA], KeyCode::KEY_E),
         NativeAction::LaunchpadShow | NativeAction::PreviousDesktop | NativeAction::NextDesktop => {
             if let Some((helper, fallback)) = hyprland_helper(native) {
                 run_helper_or_chord(helper, fallback);
@@ -576,6 +646,7 @@ const KEY_CAPABILITIES: &[KeyCode] = &[
     // Multimedia
     KeyCode::KEY_PLAYPAUSE, KeyCode::KEY_NEXTSONG, KeyCode::KEY_PREVIOUSSONG,
     KeyCode::KEY_VOLUMEUP,  KeyCode::KEY_VOLUMEDOWN, KeyCode::KEY_MUTE,
+    KeyCode::KEY_BRIGHTNESSUP, KeyCode::KEY_BRIGHTNESSDOWN, KeyCode::KEY_CALC,
     // Mouse buttons (injected as EV_KEY with BTN_* codes). The side pair
     // must be registered here or the kernel silently drops their events.
     KeyCode::BTN_LEFT, KeyCode::BTN_RIGHT, KeyCode::BTN_MIDDLE,

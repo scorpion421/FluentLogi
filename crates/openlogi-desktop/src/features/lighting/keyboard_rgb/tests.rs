@@ -674,4 +674,42 @@ mod picker {
     fn a_draft_is_not_written_when_dismissed_on_another_devices_page(cx: &mut TestAppContext) {
         typed_color_device_switch(cx, |_, cx| click_outside(cx));
     }
+
+    #[gpui::test]
+    fn dragging_brightness_slider_previews_live_and_zero_turns_lighting_off(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        let (panel, mut receiver, cx) = panel(cx);
+        lighting_writes(&mut receiver);
+        let slider = cx.read(|cx| panel.read(cx).brightness.slider().clone());
+
+        cx.update(|window, cx| {
+            slider.update(cx, |s, cx| {
+                s.set_value(0.0, window, cx);
+                cx.emit(SliderEvent::Change(0.0.into()));
+            });
+        });
+        cx.run_until_parked();
+
+        let previewed: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok())
+            .filter_map(|cmd| match cmd {
+                Command::SetLighting(req) => Some((req.lighting.enabled, req.lighting.brightness)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            previewed,
+            vec![(false, 0)],
+            "0% drag previews off immediately"
+        );
+
+        release(&slider, cx);
+        let committed = cx.read(|cx| {
+            let l = AppState::try_read(cx).unwrap().lighting();
+            (l.enabled, l.brightness)
+        });
+        assert_eq!(committed, (false, 0));
+        assert_eq!(lighting_writes(&mut receiver), 1);
+    }
 }

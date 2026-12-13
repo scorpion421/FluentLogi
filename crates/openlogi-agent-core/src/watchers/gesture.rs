@@ -23,7 +23,7 @@
 mod dispatch;
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use openlogi_core::app::SmoothVerdict;
 use openlogi_core::binding::ButtonId;
@@ -32,7 +32,7 @@ use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_core::scroll::ScrollDelta;
 use openlogi_hid::{
     CaptureHost, CaptureSessionOutcome, CaptureSessionStop, CapturedInput, DeviceRoute,
-    PendingCaptureRestore, run_capture_session,
+    PendingCaptureRestore, SharedGestureSteps, run_capture_session_with_steps,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
@@ -118,6 +118,11 @@ impl GestureOutputs {
         openlogi_inject::reset_scroll_quantizer();
     }
 
+    fn flush_thumbwheel_to_standard(&self, session: &HidppSessionId) {
+        self.scroll.cancel_hidpp_thumbwheel(session);
+        openlogi_inject::reset_scroll_quantizer();
+    }
+
     /// Synthesise one discrete `+/-120` `WHEEL_DELTA` whole notch directly,
     /// bypassing `ScrollEngine`.
     #[cfg_attr(
@@ -140,6 +145,22 @@ impl GestureOutputs {
         if !self.scroll.try_hidpp_scroll(session, delta) {
             // HID++ diversion consumed the physical input already, so direct
             // synthesis is this source's fail-open path.
+            openlogi_inject::post_scroll(delta);
+        }
+    }
+
+    /// Post a diverted `0x2150` thumbwheel scroll according to the active
+    /// target window's thumbwheel smooth-scroll verdict.
+    fn post_thumbwheel_scroll(
+        &self,
+        session: &HidppSessionId,
+        delta: ScrollDelta,
+        verdict: SmoothVerdict,
+    ) {
+        if !self
+            .scroll
+            .try_hidpp_thumbwheel_scroll(session, delta, verdict)
+        {
             openlogi_inject::post_scroll(delta);
         }
     }
@@ -208,6 +229,7 @@ enum SessionEvent {
 
 struct GestureManagerState {
     slots: HashMap<PhysicalDeviceKey, GestureSlot>,
+    gesture_steps: HashMap<PhysicalDeviceKey, SharedGestureSteps>,
     input_dispatcher: InputDispatcher,
     lease: std::sync::Weak<SessionReceiverLease>,
 }
@@ -364,6 +386,7 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
         invert_wheel,
         momentum,
         smooth_wheel_verdict: _,
+        smooth_thumbwheel_verdict: _,
         pointer: _,
         shift_bindings,
     } = a;
@@ -380,15 +403,22 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
 fn reconcile_session(
     session: &mut RunningSession,
     wanted: Option<(&CaptureTarget, &DispatchPlan)>,
+    gesture_steps: Option<&SharedGestureSteps>,
     dispatcher: &mut InputDispatcher,
 ) {
     // A swipe that switches desktops moves the pointer onto another window,
     // republishing an otherwise identical plan. Keep the hold so the same
     // press can chain further swipes (#1634).
     let prev_verdict = session.dispatch().smooth_wheel_verdict;
+    let prev_thumb_verdict = session.dispatch().smooth_thumbwheel_verdict;
     let pointer_only = wanted.is_some_and(|(_, plan)| same_bindings(session.dispatch(), plan));
     if session.reconcile_with(wanted, stop_for_target_change) == ReconcileAction::DispatchChanged {
         let next_verdict = session.dispatch().smooth_wheel_verdict;
+        let next_thumb_verdict = session.dispatch().smooth_thumbwheel_verdict;
+        if let Some(shared_steps) = gesture_steps {
+            *shared_steps.write().unwrap_or_else(PoisonError::into_inner) =
+                session.dispatch().gesture_steps();
+        }
         if !pointer_only {
             dispatcher.cancel_session(session.id());
         }
@@ -397,6 +427,13 @@ fn reconcile_session(
             dispatcher.flush_main_wheel_to_standard(session.id());
         } else if prev_verdict != next_verdict {
             dispatcher.reset_main_wheel_notches(session.id());
+        }
+        if prev_thumb_verdict == SmoothVerdict::SmoothHiDpi
+            && next_thumb_verdict == SmoothVerdict::Standard120
+        {
+            dispatcher.flush_thumbwheel_to_standard(session.id());
+        } else if prev_thumb_verdict != next_thumb_verdict {
+            dispatcher.reset_thumbwheel_notches(session.id());
         }
         let config_key = session.dispatch().config_key.clone();
         session.rekey(&config_key);
@@ -423,12 +460,13 @@ fn stop_for_target_change(
 fn reconcile_published_session(
     key: &PhysicalDeviceKey,
     session: &mut RunningSession,
+    gesture_steps: Option<&SharedGestureSteps>,
     receiver_requests: &watch::Receiver<ReceiverRequestState>,
     capture_plans: &SharedCapturePlans,
     dispatcher: &mut InputDispatcher,
 ) {
     if receiver_requests.borrow().any() {
-        reconcile_session(session, None, dispatcher);
+        reconcile_session(session, None, gesture_steps, dispatcher);
     } else {
         let published = capture_plans.borrow();
         let wanted = published
@@ -436,7 +474,7 @@ fn reconcile_published_session(
             .iter()
             .find(|plan| plan.target.physical_key == *key)
             .map(|plan| (&plan.target, &plan.dispatch));
-        reconcile_session(session, wanted, dispatcher);
+        reconcile_session(session, wanted, gesture_steps, dispatcher);
     }
 }
 
@@ -518,6 +556,7 @@ impl GestureManagerState {
     fn new(outputs: GestureOutputs) -> Self {
         Self {
             slots: HashMap::new(),
+            gesture_steps: HashMap::new(),
             input_dispatcher: InputDispatcher::new(outputs),
             lease: std::sync::Weak::new(),
         }
@@ -575,7 +614,12 @@ impl GestureManagerState {
                 .iter()
                 .find(|plan| plan.target.physical_key == *key)
                 .map(|plan| (&plan.target, &plan.dispatch));
-            reconcile_session(session, wanted, &mut self.input_dispatcher);
+            reconcile_session(
+                session,
+                wanted,
+                self.gesture_steps.get(key),
+                &mut self.input_dispatcher,
+            );
         }
         self.slots.retain(|key, slot| {
             let Some(recovery) = slot.recovery_mut() else {
@@ -625,7 +669,16 @@ impl GestureManagerState {
                 continue;
             };
             let id = HidppSessionId::new(&plan.dispatch.config_key);
-            let session = spawn_session(id, plan.clone(), session_lease, channels);
+            let shared_steps: SharedGestureSteps =
+                Arc::new(RwLock::new(plan.dispatch.gesture_steps()));
+            let session = spawn_session(
+                id,
+                plan.clone(),
+                Arc::clone(&shared_steps),
+                session_lease,
+                channels,
+            );
+            self.gesture_steps.insert(key.clone(), shared_steps);
             self.slots
                 .insert(key.clone(), GestureSlot::running(session));
         }
@@ -648,6 +701,7 @@ impl GestureManagerState {
                     reconcile_published_session(
                         key,
                         session,
+                        self.gesture_steps.get(key),
                         receiver_requests,
                         capture_plans,
                         &mut self.input_dispatcher,
@@ -696,6 +750,7 @@ impl GestureManagerState {
                 }
                 if recovery_finished {
                     self.slots.remove(key);
+                    self.gesture_steps.remove(key);
                 }
                 true
             }
@@ -713,12 +768,15 @@ async fn drain_for_shutdown(
     capture_plans: &SharedCapturePlans,
     channels: &SessionChannels,
 ) {
-    for session in state
-        .slots
-        .values_mut()
-        .filter_map(GestureSlot::session_mut)
-    {
-        reconcile_session(session, None, &mut state.input_dispatcher);
+    for (key, slot) in &mut state.slots {
+        if let Some(session) = slot.session_mut() {
+            reconcile_session(
+                session,
+                None,
+                state.gesture_steps.get(key),
+                &mut state.input_dispatcher,
+            );
+        }
     }
     while state.slots.values().any(|slot| slot.session().is_some()) {
         let Some(event) = event_rx.recv().await else {
@@ -871,6 +929,7 @@ async fn manage(context: GestureManagerContext) -> ManagerCompletion {
 fn spawn_session(
     id: HidppSessionId,
     plan: DeviceCapturePlan,
+    gesture_steps: SharedGestureSteps,
     lease: Arc<SessionReceiverLease>,
     channels: &SessionChannels,
 ) -> RunningSession {
@@ -906,9 +965,10 @@ fn spawn_session(
     // still reaches the completion report below (`settle_capture_task`).
     let session_task = tokio::spawn(async move {
         let _lease = lease;
-        match run_capture_session(
+        match run_capture_session_with_steps(
             session_route,
             session_spec,
+            gesture_steps,
             CaptureHost {
                 sink: session_tx,
                 shutdown: stop_rx,

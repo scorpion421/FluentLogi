@@ -1,7 +1,7 @@
 //! The Device tab's backlight card: a keyboard's HID++ `0x1982` backlight.
 //!
-//! Nothing is stored on this computer — the keyboard keeps its backlight in
-//! its own memory and changes it by itself — so every row shows the
+//! Nothing is stored on this computer - the keyboard keeps its backlight in
+//! its own memory and changes it by itself - so every row shows the
 //! keyboard's last reading, and only the controls that reading says it
 //! accepts are offered. Each one goes through [`AppState::commit_backlight`],
 //! which shows the change at once and lets the keyboard's read-back replace
@@ -13,7 +13,8 @@ use gpui::{
 };
 use gpui_kit::component::{Disableable as _, Icon, IconName, Selectable as _, h_flex, v_flex};
 use openlogi_core::hid::{
-    BacklightChange, BacklightControls, BacklightDuration, BacklightState, BacklightStatus,
+    BacklightChange, BacklightControls, BacklightDuration, BacklightEffect, BacklightState,
+    BacklightStatus,
 };
 
 use crate::state::{AppState, BacklightLoad, DeviceKey, DurationSteps};
@@ -109,6 +110,9 @@ fn backlight_rows(state: BacklightState, steps: DurationSteps, pal: Palette) -> 
         .when(state.controls.contains(BacklightControls::LEVEL), |rows| {
             rows.child(level_row(state, pal))
         })
+        .when(state.controls.contains(BacklightControls::EFFECT), |rows| {
+            rows.child(effect_row(state, pal))
+        })
         .when(
             state.controls.contains(BacklightControls::POWER_SAVE),
             |rows| {
@@ -126,6 +130,16 @@ fn backlight_rows(state: BacklightState, steps: DurationSteps, pal: Palette) -> 
         .when(
             state.controls.contains(BacklightControls::DURATION),
             |rows| rows.child(duration_row(state, steps, pal)),
+        )
+        .when(
+            state.controls.contains(BacklightControls::POWERED_DURATION),
+            |rows| rows.child(powered_duration_row(state, steps, pal)),
+        )
+        .when(
+            state
+                .controls
+                .intersects(BacklightControls::DURATION | BacklightControls::POWERED_DURATION),
+            |rows| rows.child(extended_durations_row(steps, pal)),
         )
 }
 
@@ -182,6 +196,35 @@ fn level_row(state: BacklightState, pal: Palette) -> impl IntoElement {
         )
 }
 
+/// Supported keyboard backlight effects as Fluent 2 pills.
+fn effect_row(state: BacklightState, pal: Palette) -> impl IntoElement {
+    let offered = BacklightEffect::ALL
+        .into_iter()
+        .filter(|&eff| state.supported_effects.contains_effect(eff));
+    v_flex()
+        .debug_selector(|| "backlight-effect-row".into())
+        .gap_2()
+        .child(
+            div()
+                .text_body()
+                .text_color(pal.text_primary)
+                .child(tr!("backlight.effect")),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .children(offered.enumerate().map(|(ix, eff)| {
+                    Pill::new(("backlight-effect", ix), tr!(eff.translation_key()))
+                        .selected(eff == state.effect)
+                        .disabled(!state.enabled)
+                        .on_click(move |_event, _window, cx| {
+                            commit(cx, BacklightChange::Effect(eff));
+                        })
+                })),
+        )
+}
+
 /// The timer, 5 through 30 seconds plus the longer steps when extended
 /// durations are on, through the two hours `0x1982` can store. The selected
 /// pill is the keyboard's current timer when it is one of the steps on
@@ -196,38 +239,82 @@ fn duration_row(state: BacklightState, steps: DurationSteps, pal: Palette) -> im
                 .text_color(pal.text_primary)
                 .child(tr!("device.backlight_duration")),
         )
-        .children(
-            steps
-                .steps()
-                .iter()
-                .map(|table| duration_pills(state, table)),
-        )
+        .children(steps.steps().iter().map(|table| {
+            duration_pills(
+                "backlight-duration",
+                state.duration,
+                state.enabled,
+                table,
+                BacklightChange::Duration,
+            )
+        }))
         .child(
             div()
                 .text_caption()
                 .text_color(pal.text_muted)
                 .child(duration_caption(state, steps)),
         )
-        .child(toggle_row(
-            "extended-durations-row",
-            pal,
-            tr!("device.enable_extended_durations"),
-            tr!("device.extended_durations_warning"),
-            Toggle::new("extended-durations-toggle")
-                .selected(steps == DurationSteps::Extended)
-                .on_change(|on, _window, cx| {
-                    AppState::apply(cx, |state| {
-                        state.set_duration_steps(if *on {
-                            DurationSteps::Extended
-                        } else {
-                            DurationSteps::Short
-                        })
-                    });
-                }),
-        ))
 }
 
-fn duration_pills(state: BacklightState, steps: &[u16]) -> impl IntoElement {
+/// Separate inactivity fade-out timer used while the keyboard is USB-powered.
+fn powered_duration_row(
+    state: BacklightState,
+    steps: DurationSteps,
+    pal: Palette,
+) -> impl IntoElement {
+    v_flex()
+        .debug_selector(|| "backlight-powered-duration-row".into())
+        .gap_2()
+        .child(
+            div()
+                .text_body()
+                .text_color(pal.text_primary)
+                .child(tr!("backlight.powered_duration")),
+        )
+        .children(steps.steps().iter().map(|table| {
+            duration_pills(
+                "backlight-powered-duration",
+                state.powered_duration,
+                state.enabled,
+                table,
+                BacklightChange::PoweredDuration,
+            )
+        }))
+        .child(
+            div()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(timer_caption(state.powered_duration, steps)),
+        )
+}
+
+fn extended_durations_row(steps: DurationSteps, pal: Palette) -> impl IntoElement {
+    toggle_row(
+        "extended-durations-row",
+        pal,
+        tr!("device.enable_extended_durations"),
+        tr!("device.extended_durations_warning"),
+        Toggle::new("extended-durations-toggle")
+            .selected(steps == DurationSteps::Extended)
+            .on_change(|on, _window, cx| {
+                AppState::apply(cx, |state| {
+                    state.set_duration_steps(if *on {
+                        DurationSteps::Extended
+                    } else {
+                        DurationSteps::Short
+                    })
+                });
+            }),
+    )
+}
+
+fn duration_pills(
+    id_prefix: &'static str,
+    current: Option<BacklightDuration>,
+    enabled: bool,
+    steps: &[u16],
+    make_change: fn(BacklightDuration) -> BacklightChange,
+) -> impl IntoElement {
     h_flex()
         .gap_2()
         .flex_wrap()
@@ -240,21 +327,18 @@ fn duration_pills(state: BacklightState, steps: &[u16]) -> impl IntoElement {
             )]
             let duration = BacklightDuration::try_from(seconds)
                 .expect("the panel only offers steps the keyboard can store");
-            Pill::new(
-                ("backlight-duration", usize::from(seconds)),
-                duration_label(seconds),
-            )
-            .selected(Some(duration) == state.duration)
-            .disabled(!state.enabled)
-            .on_click(move |_event, _window, cx| {
-                commit(cx, BacklightChange::Duration(duration));
-            })
+            Pill::new((id_prefix, usize::from(seconds)), duration_label(seconds))
+                .selected(Some(duration) == current)
+                .disabled(!enabled)
+                .on_click(move |_event, _window, cx| {
+                    commit(cx, make_change(duration));
+                })
         }))
 }
 
 /// A step label: seconds under a minute, otherwise minutes or hours. Never
 /// built by concatenating a translated unit onto a number the other way
-/// around — each shape is its own catalog string.
+/// around - each shape is its own catalog string.
 fn duration_label(seconds: u16) -> gpui::SharedString {
     if seconds < 60 {
         tr!("device.backlight_duration_seconds", seconds => seconds)
@@ -274,7 +358,11 @@ fn duration_label(seconds: u16) -> gpui::SharedString {
 /// The usual explanation, or the seconds the keyboard actually stored when
 /// they are not one of the steps this row is showing.
 fn duration_caption(state: BacklightState, steps: DurationSteps) -> gpui::SharedString {
-    match state.duration {
+    timer_caption(state.duration, steps)
+}
+
+fn timer_caption(timer: Option<BacklightDuration>, steps: DurationSteps) -> gpui::SharedString {
+    match timer {
         Some(timer) if !steps.contains(timer.seconds()) => tr!(
             "device.backlight_duration_other",
             seconds => timer.seconds()
@@ -327,6 +415,9 @@ mod tests {
             nb_levels: 5,
             power_save: true,
             duration: Some(duration(30)),
+            powered_duration: None,
+            effect: openlogi_core::hid::BacklightEffect::default(),
+            supported_effects: openlogi_core::hid::BacklightEffects::default(),
             controls,
         }
     }
@@ -464,5 +555,39 @@ mod tests {
             duration_caption(max, DurationSteps::Extended),
             tr!("device.backlight_duration_description")
         );
+    }
+
+    #[gpui::test]
+    fn effect_and_powered_duration_rows_render_when_supported(cx: &mut TestAppContext) {
+        use openlogi_core::hid::{BacklightEffect, BacklightEffects};
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        let mut state = reading(
+            BacklightControls::LEVEL
+                | BacklightControls::EFFECT
+                | BacklightControls::DURATION
+                | BacklightControls::POWERED_DURATION,
+        );
+        state.effect = BacklightEffect::Breathing;
+        state.supported_effects =
+            BacklightEffects::STATIC | BacklightEffects::BREATHING | BacklightEffects::WAVES;
+        state.powered_duration = Some(duration(300));
+        let cx = draw(cx, state);
+
+        for selector in [
+            "backlight-effect-row",
+            "backlight-duration-row",
+            "backlight-powered-duration-row",
+            "extended-durations-row",
+        ] {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} should render"));
+            assert!(
+                bounds.size.width <= px(360.),
+                "{selector} {bounds:?} must fit inside 360px card"
+            );
+        }
     }
 }

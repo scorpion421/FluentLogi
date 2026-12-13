@@ -15,7 +15,7 @@ use thiserror::Error as ThisError;
 /// How the firmware decides the backlight brightness level.
 ///
 /// Crosses the agent↔GUI IPC, where serde encodes the variant *index*, so
-/// variant order is wire format — changes require a `PROTOCOL_VERSION` bump
+/// variant order is wire format - changes require a `PROTOCOL_VERSION` bump
 /// (guarded by `openlogi-ipc/tests/wire_format.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BacklightMode {
@@ -33,11 +33,11 @@ pub enum BacklightMode {
 /// Why the backlight is in its current state, as reported by the device.
 ///
 /// Crosses the agent↔GUI IPC, where serde encodes the variant *index*, so
-/// variant order is wire format — changes require a `PROTOCOL_VERSION` bump
+/// variant order is wire format - changes require a `PROTOCOL_VERSION` bump
 /// (guarded by `openlogi-ipc/tests/wire_format.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BacklightStatus {
-    /// Turned off by software — the LEDs stay dark regardless of ambient
+    /// Turned off by software - the LEDs stay dark regardless of ambient
     /// light or hand proximity.
     DisabledBySoftware,
     /// Turned off because the battery is critically low.
@@ -53,10 +53,136 @@ pub enum BacklightStatus {
     PermanentManual,
 }
 
+/// Predefined keyboard backlight effect reported and selected via HID++ `0x1982`.
+///
+/// Crosses the agent-GUI IPC, where serde encodes the variant index, so
+/// variant order is wire format (guarded by `openlogi-ipc/tests/wire_format.rs`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BacklightEffect {
+    /// Steady illumination.
+    #[default]
+    Static,
+    /// Effect disabled.
+    None,
+    /// Smooth breathing pulse.
+    Breathing,
+    /// Alternating key-group contrast lighting.
+    Contrast,
+    /// Keypress-reactive illumination.
+    Reaction,
+    /// Pseudo-random key sparkle.
+    Random,
+    /// Sweeping wave animation.
+    Waves,
+}
+
+impl BacklightEffect {
+    /// Every predefined backlight effect in firmware discriminant order.
+    pub const ALL: [Self; 7] = [
+        Self::Static,
+        Self::None,
+        Self::Breathing,
+        Self::Contrast,
+        Self::Reaction,
+        Self::Random,
+        Self::Waves,
+    ];
+
+    /// Stable localization catalog key for this effect.
+    #[must_use]
+    pub const fn translation_key(self) -> &'static str {
+        match self {
+            Self::Static => "backlight.effect_static",
+            Self::None => "backlight.effect_none",
+            Self::Breathing => "backlight.effect_breathing",
+            Self::Contrast => "backlight.effect_contrast",
+            Self::Reaction => "backlight.effect_reaction",
+            Self::Random => "backlight.effect_random",
+            Self::Waves => "backlight.effect_waves",
+        }
+    }
+
+    /// Corresponding capability flag in [`BacklightEffects`].
+    #[must_use]
+    pub const fn bit(self) -> BacklightEffects {
+        match self {
+            Self::Static => BacklightEffects::STATIC,
+            Self::None => BacklightEffects::NONE,
+            Self::Breathing => BacklightEffects::BREATHING,
+            Self::Contrast => BacklightEffects::CONTRAST,
+            Self::Reaction => BacklightEffects::REACTION,
+            Self::Random => BacklightEffects::RANDOM,
+            Self::Waves => BacklightEffects::WAVES,
+        }
+    }
+}
+
+impl fmt::Display for BacklightEffect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match *self {
+            Self::Static => "static",
+            Self::None => "none",
+            Self::Breathing => "breathing",
+            Self::Contrast => "contrast",
+            Self::Reaction => "reaction",
+            Self::Random => "random",
+            Self::Waves => "waves",
+        };
+        f.write_str(name)
+    }
+}
+
+bitflags::bitflags! {
+    /// Bitmask of predefined [`BacklightEffect`]s supported by a keyboard (`0x1982`).
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    pub struct BacklightEffects: u8 {
+        /// Supports [`BacklightEffect::Static`].
+        const STATIC = 1 << 0;
+        /// Supports [`BacklightEffect::None`].
+        const NONE = 1 << 1;
+        /// Supports [`BacklightEffect::Breathing`].
+        const BREATHING = 1 << 2;
+        /// Supports [`BacklightEffect::Contrast`].
+        const CONTRAST = 1 << 3;
+        /// Supports [`BacklightEffect::Reaction`].
+        const REACTION = 1 << 4;
+        /// Supports [`BacklightEffect::Random`].
+        const RANDOM = 1 << 5;
+        /// Supports [`BacklightEffect::Waves`].
+        const WAVES = 1 << 6;
+    }
+}
+
+impl BacklightEffects {
+    /// Whether `effect` is advertised in this capability bitmask.
+    #[must_use]
+    pub const fn contains_effect(self, effect: BacklightEffect) -> bool {
+        self.contains(effect.bit())
+    }
+}
+
+impl Serialize for BacklightEffects {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        self.bits().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for BacklightEffects {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        u8::deserialize(deserializer).map(Self::from_bits_retain)
+    }
+}
+
 /// Snapshot of a keyboard's backlight, merged from the `0x1982`
 /// `getBacklightConfig` and `getBacklightInfo` responses.
 ///
-/// Crosses the agent↔GUI IPC, so field order is wire format — changes require
+/// Crosses the agent↔GUI IPC, so field order is wire format - changes require
 /// a `PROTOCOL_VERSION` bump (guarded by
 /// `openlogi-ipc/tests/wire_format.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,25 +214,34 @@ pub struct BacklightState {
     /// From the keyboard's hands-out fade-out, which Logi Options+ shows as
     /// the backlight timer. `None` when the keyboard does not offer a
     /// duration or reports none. A value outside the steps the panel is
-    /// showing is still reported as stored — a longer timer stays visible
+    /// showing is still reported as stored - a longer timer stays visible
     /// instead of being snapped to 30 seconds.
     ///
     /// `serde(default)` only keeps recorded JSON fixtures that predate the
     /// field loading; the IPC encoding always carries it.
     #[serde(default)]
     pub duration: Option<BacklightDuration>,
+    /// How long the keys stay lit after typing stops while externally powered.
+    #[serde(default)]
+    pub powered_duration: Option<BacklightDuration>,
+    /// Currently active predefined lighting effect.
+    #[serde(default)]
+    pub effect: BacklightEffect,
+    /// Predefined lighting effects advertised by the keyboard.
+    #[serde(default)]
+    pub supported_effects: BacklightEffects,
 }
 
 bitflags::bitflags! {
     /// What software may change on a keyboard backlight beyond turning it on
     /// or off, derived from the `0x1982` capability bits and feature version.
     ///
-    /// A bit set: the offers are independent — the `0x1982` layout reports
+    /// A bit set: the offers are independent - the `0x1982` layout reports
     /// some without others, and a named-field struct of bools is exactly the
     /// shape `clippy::struct_excessive_bools` hears as an untyped state
     /// machine. Crosses the agent↔GUI IPC inside [`BacklightState`] as a
-    /// single byte — changes to that layout require a `PROTOCOL_VERSION`
-    /// bump (guarded by `openlogi-ipc/tests/wire_format.rs`) — while
+    /// single byte - changes to that layout require a `PROTOCOL_VERSION`
+    /// bump (guarded by `openlogi-ipc/tests/wire_format.rs`) - while
     /// recorded profiles write the released three-field object left as
     /// `automatic`/`level`/`power_save`, plus `duration`, and read that
     /// shape from released builds.
@@ -125,6 +260,10 @@ bitflags::bitflags! {
         /// `0x1982` version 3 or later, which is the layout those durations
         /// are written in.
         const DURATION = 1 << 3;
+        /// Software can set the plugged-in (externally powered) fade-out duration.
+        const POWERED_DURATION = 1 << 4;
+        /// Software can switch between predefined lighting effects.
+        const EFFECT = 1 << 5;
     }
 }
 
@@ -147,14 +286,22 @@ impl BacklightControls {
             BacklightChange::Level(_) => self.contains(Self::LEVEL),
             BacklightChange::PowerSave(_) => self.contains(Self::POWER_SAVE),
             BacklightChange::Duration(_) => self.contains(Self::DURATION),
+            BacklightChange::PoweredDuration(_) => self.contains(Self::POWERED_DURATION),
+            BacklightChange::Effect(_) => self.contains(Self::EFFECT),
         }
     }
 }
 
-/// Field names of the object shape recorded profiles carry: the released
-/// three fields, `duration` new here. Records from released builds have no
-/// `duration` key.
-const CONTROLS_FIELDS: [&str; 4] = ["automatic", "level", "power_save", "duration"];
+/// Field names of the object shape recorded profiles carry. Records from older
+/// builds omit newer keys, which deserialize as `false`.
+const CONTROLS_FIELDS: [&str; 6] = [
+    "automatic",
+    "level",
+    "power_save",
+    "duration",
+    "powered_duration",
+    "effect",
+];
 
 impl Serialize for BacklightControls {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -162,14 +309,13 @@ impl Serialize for BacklightControls {
         S: serde::Serializer,
     {
         if serializer.is_human_readable() {
-            // The released three-field object, written back through this
-            // build's `duration` bit; a re-recorded profile is a release
-            // record plus its `duration` key.
-            let mut object = serializer.serialize_struct("BacklightControls", 4)?;
+            let mut object = serializer.serialize_struct("BacklightControls", 6)?;
             object.serialize_field("automatic", &self.contains(Self::AUTOMATIC))?;
             object.serialize_field("level", &self.contains(Self::LEVEL))?;
             object.serialize_field("power_save", &self.contains(Self::POWER_SAVE))?;
             object.serialize_field("duration", &self.contains(Self::DURATION))?;
+            object.serialize_field("powered_duration", &self.contains(Self::POWERED_DURATION))?;
+            object.serialize_field("effect", &self.contains(Self::EFFECT))?;
             object.end()
         } else {
             // The IPC payload carries the set as one byte.
@@ -191,8 +337,8 @@ impl<'de> Deserialize<'de> for BacklightControls {
     }
 }
 
-/// Reads either recorded profile shape: the released object or — so a future
-/// schema change cannot strand a reader — the set as its bit number.
+/// Reads either recorded profile shape: the released object or - so a future
+/// schema change cannot strand a reader - the set as its bit number.
 #[derive(Default)]
 struct ControlsVisitor {
     controls: BacklightControls,
@@ -221,6 +367,8 @@ impl<'de> Visitor<'de> for ControlsVisitor {
                 "level" => BacklightControls::LEVEL,
                 "power_save" => BacklightControls::POWER_SAVE,
                 "duration" => BacklightControls::DURATION,
+                "powered_duration" => BacklightControls::POWERED_DURATION,
+                "effect" => BacklightControls::EFFECT,
                 other => return Err(de::Error::unknown_field(other, &CONTROLS_FIELDS)),
             };
             if map.next_value()? {
@@ -243,7 +391,7 @@ impl<'de> Visitor<'de> for ControlsVisitor {
 }
 
 /// One keyboard fade-out the `0x1982` timer can store: a positive multiple
-/// of five seconds, at most two hours — one unit through `0x05a0`.
+/// of five seconds, at most two hours - one unit through `0x05a0`.
 ///
 /// Validated rather than a bare `u16`, so no calling layer re-checks the
 /// 5-second rule and [`BacklightChange::Duration`] cannot carry a timer the
@@ -332,7 +480,7 @@ fn validate_fade_out(seconds: &u16) -> Result<(), BacklightDurationError> {
 /// One change to a keyboard backlight, written to the keyboard's own memory.
 ///
 /// Crosses the agent↔GUI IPC, where serde encodes the variant *index*, so
-/// variant order is wire format — changes require a `PROTOCOL_VERSION` bump
+/// variant order is wire format - changes require a `PROTOCOL_VERSION` bump
 /// (guarded by `openlogi-ipc/tests/wire_format.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BacklightChange {
@@ -348,6 +496,10 @@ pub enum BacklightChange {
     PowerSave(bool),
     /// Keep the keys lit this long after typing stops.
     Duration(BacklightDuration),
+    /// Keep the keys lit this long after typing stops while externally powered.
+    PoweredDuration(BacklightDuration),
+    /// Switch to a predefined lighting effect.
+    Effect(BacklightEffect),
 }
 
 impl fmt::Display for BacklightChange {
@@ -359,6 +511,10 @@ impl fmt::Display for BacklightChange {
             Self::Level(level) => write!(f, "backlight level {level}"),
             Self::PowerSave(on) => write!(f, "battery saving {}", on_off(on)),
             Self::Duration(seconds) => write!(f, "backlight duration {}s", seconds.seconds()),
+            Self::PoweredDuration(seconds) => {
+                write!(f, "powered backlight duration {}s", seconds.seconds())
+            }
+            Self::Effect(effect) => write!(f, "backlight effect {effect}"),
         }
     }
 }
@@ -375,15 +531,14 @@ impl BacklightState {
     #[must_use]
     pub fn accepts(self, change: BacklightChange) -> bool {
         self.controls.allow(change)
-            // A duration is valid by construction; only a level needs an
-            // in-range check against this keyboard.
             && match change {
                 BacklightChange::Level(level) => level < self.nb_levels,
+                BacklightChange::Effect(effect) => self.supported_effects.contains_effect(effect),
                 _ => true,
             }
     }
 
-    /// Whether the ambient-light sensor chooses the level — the firmware's
+    /// Whether the ambient-light sensor chooses the level - the firmware's
     /// automatic mode, or the temporary level the backlight keys set on top
     /// of it.
     #[must_use]
@@ -394,7 +549,7 @@ impl BacklightState {
         )
     }
 
-    /// Whether the LEDs are dark right now, for whatever reason — software
+    /// Whether the LEDs are dark right now, for whatever reason - software
     /// disable, critical battery, a saturated ambient-light sensor, or a zero
     /// manual level.
     #[must_use]
@@ -410,12 +565,12 @@ impl BacklightState {
     }
 
     /// The backlight this one becomes once the keyboard keeps `change`, as
-    /// far as the change alone decides — what software can show before the
+    /// far as the change alone decides - what software can show before the
     /// keyboard reads back, and what a keyboard double answers.
     ///
     /// The firmware owns the rest and it is kept: a critical-battery shutoff
-    /// stays in force, and a status the mode did not change — a saturated
-    /// sensor, say — stands. Turning the backlight off always reads
+    /// stays in force, and a status the mode did not change - a saturated
+    /// sensor, say - stands. Turning the backlight off always reads
     /// [`BacklightStatus::DisabledBySoftware`], the status the keyboard
     /// reports for it. `change` is not checked against [`Self::accepts`].
     #[must_use]
@@ -429,9 +584,19 @@ impl BacklightState {
             BacklightChange::Level(level) => {
                 next.mode = BacklightMode::PermanentManual;
                 next.current_level = level;
+                if level > 0
+                    && next.effect == BacklightEffect::None
+                    && next
+                        .supported_effects
+                        .contains_effect(BacklightEffect::Static)
+                {
+                    next.effect = BacklightEffect::Static;
+                }
             }
             BacklightChange::PowerSave(on) => next.power_save = on,
             BacklightChange::Duration(seconds) => next.duration = Some(seconds),
+            BacklightChange::PoweredDuration(seconds) => next.powered_duration = Some(seconds),
+            BacklightChange::Effect(effect) => next.effect = effect,
         }
         next.status = if !next.enabled {
             BacklightStatus::DisabledBySoftware
@@ -477,10 +642,17 @@ mod tests {
             nb_levels: 8,
             power_save: true,
             duration: Some(duration(30)),
+            powered_duration: Some(duration(300)),
+            effect: BacklightEffect::Static,
+            supported_effects: BacklightEffects::STATIC
+                | BacklightEffects::BREATHING
+                | BacklightEffects::WAVES,
             controls: BacklightControls::AUTOMATIC
                 | BacklightControls::LEVEL
                 | BacklightControls::POWER_SAVE
-                | BacklightControls::DURATION,
+                | BacklightControls::DURATION
+                | BacklightControls::POWERED_DURATION
+                | BacklightControls::EFFECT,
         }
     }
 
@@ -496,12 +668,60 @@ mod tests {
             BacklightChange::Level(3),
             BacklightChange::PowerSave(false),
             BacklightChange::Duration(duration(15)),
+            BacklightChange::PoweredDuration(duration(60)),
+            BacklightChange::Effect(BacklightEffect::Breathing),
         ] {
             assert!(all.accepts(change), "{change}");
             assert!(!none.accepts(change), "{change}");
         }
         // On/off is part of every 0x1982 keyboard.
         assert!(none.accepts(BacklightChange::Enabled(false)));
+    }
+
+    #[test]
+    fn effect_and_powered_duration_update_and_validate_supported_effects() {
+        let state = lit();
+        assert!(!state.accepts(BacklightChange::Effect(BacklightEffect::Random)));
+        assert!(state.accepts(BacklightChange::Effect(BacklightEffect::Waves)));
+
+        let updated = state
+            .changed(BacklightChange::Effect(BacklightEffect::Waves))
+            .changed(BacklightChange::PoweredDuration(duration(120)));
+        assert_eq!(updated.effect, BacklightEffect::Waves);
+        assert_eq!(updated.powered_duration, Some(duration(120)));
+        assert_eq!(
+            BacklightChange::Effect(BacklightEffect::Waves).to_string(),
+            "backlight effect waves"
+        );
+        assert_eq!(
+            BacklightChange::PoweredDuration(duration(120)).to_string(),
+            "powered backlight duration 120s"
+        );
+
+        for effect in BacklightEffect::ALL {
+            assert!(effect.translation_key().starts_with("backlight.effect_"));
+        }
+
+        // Legacy human-readable JSON fixtures missing powered_duration/effect default to false/Static/empty.
+        let legacy_json = r#"{
+            "enabled": true,
+            "mode": "Automatic",
+            "status": "AlsAutomatic",
+            "current_level": 4,
+            "nb_levels": 8,
+            "power_save": true,
+            "controls": { "automatic": true, "level": true, "power_save": true, "duration": false }
+        }"#;
+        let parsed: BacklightState = serde_json::from_str(legacy_json).expect("legacy json parses");
+        assert_eq!(parsed.powered_duration, None);
+        assert_eq!(parsed.effect, BacklightEffect::Static);
+        assert_eq!(parsed.supported_effects, BacklightEffects::empty());
+        assert!(
+            !parsed
+                .controls
+                .contains(BacklightControls::POWERED_DURATION)
+        );
+        assert!(!parsed.controls.contains(BacklightControls::EFFECT));
     }
 
     #[test]

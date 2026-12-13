@@ -29,7 +29,7 @@ const INTEGRITY_MEDIUM_RID: u32 = 0x2000;
 /// Cached integrity level RID of the running agent process.
 static SELF_INTEGRITY_RID: OnceLock<u32> = OnceLock::new();
 
-use super::hook::application_for_process;
+use super::hook::application_for_window;
 use crate::{PointerContext, PointerTarget};
 
 /// Set by the native input callbacks when the window under the pointer may
@@ -359,7 +359,7 @@ fn resolve(window: HWND, process_id: Option<i32>) -> Option<PointerContext> {
     let process_id = process_id?;
     let pid_u32 = process_id.cast_unsigned();
     let elevated_above_self = is_process_elevated_above_self(pid_u32);
-    let app = application_for_process(pid_u32);
+    let app = application_for_window(window, pid_u32);
     if app.is_none() && !elevated_above_self {
         return None;
     }

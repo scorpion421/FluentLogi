@@ -1657,6 +1657,22 @@ impl Agent for MockAgent {
     async fn preview_tray_flyout(self, _: Context) {}
 
     async fn set_hotkey_recording(self, _: Context, _recording: bool) {}
+
+    async fn read_mic_mute(self, _: Context) -> Result<Option<bool>, String> {
+        Ok(Some(false))
+    }
+
+    async fn toggle_mic_mute(self, _: Context) -> Result<bool, String> {
+        Ok(true)
+    }
+
+    async fn reset_hardware_remaps(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<(), WriteError> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

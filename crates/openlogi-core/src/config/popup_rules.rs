@@ -39,6 +39,12 @@ pub struct PopupEventSettings {
     /// Show a floating popup when Easy-Switch or Flow switches active hosts.
     #[serde(default)]
     pub host_switch: bool,
+    /// Show a floating popup when system microphone mute state changes.
+    #[serde(default = "default_true")]
+    pub mic_mute: bool,
+    /// Show a floating popup when keyboard Fn-lock state changes.
+    #[serde(default = "default_true")]
+    pub fn_lock: bool,
 }
 
 impl Default for PopupEventSettings {
@@ -51,6 +57,8 @@ impl Default for PopupEventSettings {
             device_connection: false,
             profile_switch: false,
             host_switch: false,
+            mic_mute: true,
+            fn_lock: true,
         }
     }
 }
@@ -88,11 +96,15 @@ pub enum PopupTriggerKind {
     HostOrFlowChanged,
     /// Keypad binding page turned.
     KeypadPageChanged,
+    /// System microphone mute toggled.
+    MicMuteChanged,
+    /// Keyboard Fn-lock toggled.
+    FnLockChanged,
 }
 
 impl PopupTriggerKind {
     /// All supported trigger kinds in Settings display order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::SmoothScrollChanged,
         Self::LockKeyChanged,
         Self::BacklightChanged,
@@ -103,6 +115,8 @@ impl PopupTriggerKind {
         Self::ActiveAppChanged,
         Self::HostOrFlowChanged,
         Self::KeypadPageChanged,
+        Self::MicMuteChanged,
+        Self::FnLockChanged,
     ];
 }
 
@@ -355,5 +369,8 @@ mod tests {
         assert!(!defaults.device_connection);
         assert!(!defaults.profile_switch);
         assert!(!defaults.host_switch);
+        assert!(defaults.mic_mute);
+        assert!(defaults.fn_lock);
+        assert_eq!(PopupTriggerKind::ALL.len(), 12);
     }
 }

@@ -1162,6 +1162,26 @@ impl Request for PreviewTrayFlyout {
     fn deliver(self, _outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {}
 }
 
+/// Reset every HID++ `0x1b04` control on `route` back to its default hardware
+/// mapping.
+pub struct ResetHardwareRemaps {
+    pub route: DeviceRoute,
+}
+
+impl Request for ResetHardwareRemaps {
+    type Answer = Result<(), WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .reset_hardware_remaps(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        log_rejection("reset hardware remaps", outcome);
+    }
+}
+
 /// Suspend or resume the background agent's global OS hotkey while recording a
 /// replacement shortcut in Settings.
 pub struct SetHotkeyRecording {
@@ -1257,6 +1277,7 @@ commands! {
     PreviewCustomToast,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     PreviewTrayFlyout,
+    ResetHardwareRemaps,
     SetHotkeyRecording,
     #[cfg(all(target_os = "macos", debug_assertions))]
     PollEventMonitor,

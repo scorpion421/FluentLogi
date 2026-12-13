@@ -57,6 +57,22 @@ impl ForegroundApp {
     }
 }
 
+fn lookup_overlay_entry<'a, T>(
+    overlays: &'a BTreeMap<String, T>,
+    key: &str,
+) -> Option<(&'a str, &'a T)> {
+    if let Some((k, v)) = overlays.get_key_value(key) {
+        return Some((k.as_str(), v));
+    }
+    if key.starts_with("exe:") {
+        return overlays
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(k, v)| (k.as_str(), v));
+    }
+    None
+}
+
 /// Resolve the most specific per-app entry for a foreground identifier - the
 /// one matcher every per-app map uses, so a selector cannot mean one thing for
 /// button overrides and another for Actions Ring layouts.
@@ -80,7 +96,12 @@ pub fn overlay_for<'a, T>(
     aliases: &AppAliases,
     app: &str,
 ) -> Option<&'a T> {
-    entry_for(|key| overlays.get(key), aliases, AppPlatform::CURRENT, app)
+    entry_for(
+        |key| lookup_overlay_entry(overlays, key).map(|(_, v)| v),
+        aliases,
+        AppPlatform::CURRENT,
+        app,
+    )
 }
 
 /// The key of the entry [`overlay_for`] resolves `app` to, for an editor that
@@ -92,7 +113,7 @@ pub fn profile_key_for<'a, T>(
     app: &str,
 ) -> Option<&'a str> {
     entry_for(
-        |key| overlays.get_key_value(key).map(|(key, _)| key.as_str()),
+        |key| lookup_overlay_entry(overlays, key).map(|(k, _)| k),
         aliases,
         AppPlatform::CURRENT,
         app,
@@ -106,7 +127,11 @@ pub fn profile_key_for<'a, T>(
 #[must_use]
 pub fn profile_applies_to(key: &str, aliases: &AppAliases, app: &str) -> bool {
     entry_for(
-        |selector| (selector == key).then_some(()),
+        |selector| {
+            (selector == key
+                || (selector.starts_with("exe:") && selector.eq_ignore_ascii_case(key)))
+            .then_some(())
+        },
         aliases,
         AppPlatform::CURRENT,
         app,

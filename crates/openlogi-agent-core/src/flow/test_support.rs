@@ -55,6 +55,7 @@ pub(super) fn config_with_key(public_key: FlowPublicKey, devices: Vec<FlowDevice
     FlowConfig::try_from(FlowConfigParts {
         enabled: true,
         require_modifier: false,
+        clipboard_sync: true,
         peers: vec![FlowPeer {
             name: peer(),
             public_key,

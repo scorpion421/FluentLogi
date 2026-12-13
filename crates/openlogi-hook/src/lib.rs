@@ -167,6 +167,48 @@ pub fn scroll_hook_passthrough() -> bool {
     SCROLL_HOOK_PASSTHROUGH.load(Ordering::Relaxed)
 }
 
+/// Whether an OS-hook gesture hold is currently active (enables unclamped raw
+/// mouse delta accumulation on Windows `WM_INPUT`).
+static GESTURE_HOLD_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Whether an OS-hook gesture hold has committed and should lock the OS cursor
+/// in place while scrubbing (`WM_MOUSEMOVE` returns `1` on Windows).
+static GESTURE_CURSOR_LOCKED: AtomicBool = AtomicBool::new(false);
+
+/// Mark an OS-hook gesture hold as active or inactive.
+///
+/// Clears accumulated raw deltas on transition and releases any cursor lock
+/// when `active` is `false`.
+pub fn set_gesture_hold_active(active: bool) {
+    if active {
+        #[cfg(target_os = "windows")]
+        windows::clear_raw_mouse_deltas();
+        GESTURE_HOLD_ACTIVE.store(true, Ordering::Release);
+    } else {
+        GESTURE_HOLD_ACTIVE.store(false, Ordering::Release);
+        GESTURE_CURSOR_LOCKED.store(false, Ordering::Release);
+        #[cfg(target_os = "windows")]
+        windows::clear_raw_mouse_deltas();
+    }
+}
+
+/// Whether an OS-hook gesture hold is currently active.
+#[must_use]
+pub fn gesture_hold_active() -> bool {
+    GESTURE_HOLD_ACTIVE.load(Ordering::Acquire)
+}
+
+/// Lock or unlock the OS cursor during an active OS-hook gesture hold.
+pub fn set_gesture_cursor_locked(locked: bool) {
+    GESTURE_CURSOR_LOCKED.store(locked, Ordering::Release);
+}
+
+/// Whether the OS cursor is currently locked for a committed gesture hold.
+#[must_use]
+pub fn gesture_cursor_locked() -> bool {
+    GESTURE_CURSOR_LOCKED.load(Ordering::Acquire)
+}
+
 /// Flip the vertical delta of a scroll [`MouseEvent`], leaving every other
 /// variant untouched.
 ///

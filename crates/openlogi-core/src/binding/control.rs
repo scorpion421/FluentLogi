@@ -2,17 +2,17 @@
 //!
 //! A Logitech keyboard's media and shortcut keys are not F-keys to the host:
 //! each is a *control* the firmware identifies by a 16-bit control ID (CID),
-//! reports in its `0x1b04` table with `divertable` and friends, and — once
-//! diverted — delivers as a HID++ notification instead of a keystroke. The
+//! reports in its `0x1b04` table with `divertable` and friends, and - once
+//! diverted - delivers as a HID++ notification instead of a keystroke. The
 //! CID is therefore the key's real identity, on the wire, in Options+'s own
 //! slot names (`c266` is `0x010A`), and here.
 //!
-//! [`Cid`] carries that identity — the codebase's own name for a `0x1b04`
+//! [`Cid`] carries that identity - the codebase's own name for a `0x1b04`
 //! control ID. The [`KNOWN_CONTROLS`] catalog gives
 //! the controls OpenLogi has met a stable config name, an English label and a
 //! locale key; a control outside the catalog is still a first-class
-//! [`ButtonId`](super::ButtonId) — it is written as `control:0x0141` and shown
-//! by its number — so a keyboard OpenLogi has never seen is bindable the day it
+//! [`ButtonId`](super::ButtonId) - it is written as `control:0x0141` and shown
+//! by its number - so a keyboard OpenLogi has never seen is bindable the day it
 //! ships, and adding a catalog row is a data change, not a new enum variant.
 
 use std::borrow::Cow;
@@ -31,7 +31,7 @@ impl Cid {
     pub const LEFT_PAGING: Self = Self(0x01a1);
     /// The MX Creative Keypad's right paging button.
     pub const RIGHT_PAGING: Self = Self(0x01a2);
-    /// Both paging buttons, left to right — the keypad's only `0x1b04`
+    /// Both paging buttons, left to right - the keypad's only `0x1b04`
     /// controls, drawn under its grid and seeded with the page actions on a
     /// keypad that has more than one page.
     pub const PAGING: [Self; 2] = [Self::LEFT_PAGING, Self::RIGHT_PAGING];
@@ -74,7 +74,7 @@ impl Cid {
     }
 
     /// The name this control is written with in `config.toml`: its catalog
-    /// name when it has one, else `control:0x…`. Stable — a control that later
+    /// name when it has one, else `control:0x…`. Stable - a control that later
     /// gains a catalog row keeps loading under its numeric name.
     #[must_use]
     pub fn config_name(self) -> Cow<'static, str> {
@@ -85,7 +85,7 @@ impl Cid {
     }
 
     /// English label for logs and non-localized contexts. An uncataloged
-    /// control is named by number — `Control 0x01f3`, deliberately not the
+    /// control is named by number - `Control 0x01f3`, deliberately not the
     /// `control:0x01f3` config form, so a label pasted into `config.toml`
     /// fails to parse instead of half-working.
     #[must_use]
@@ -125,7 +125,7 @@ const CONFIG_PREFIX: &str = "control:";
 
 /// Locale key for a control with no catalog row: the plain word "Control",
 /// to which the GUI appends [`Cid::hex`]. Deliberately not an interpolating
-/// message — every caller resolves button keys with a bare `tr!`.
+/// message - every caller resolves button keys with a bare `tr!`.
 pub const UNKNOWN_CONTROL_TRANSLATION_KEY: &str = "keyboard.control_key";
 
 /// A control OpenLogi knows by name.
@@ -387,6 +387,96 @@ pub const KNOWN_CONTROLS: &[KnownControl] = &[
         "Right Paging Button",
         "keyboard.right_paging_key",
     ),
+    // MX Mechanical (2b366) and Logitech full-keyboard divertable CIDs.
+    known(0x00de, "KeyFnLock", "Fn Lock Key", "keyboard.fn_lock_key"),
+    known(
+        0x00f7,
+        "KeyBacklightEffect",
+        "Backlight Effect Key",
+        "keyboard.backlight_effect_key",
+    ),
+    known(
+        0x010b,
+        "KeyGraveAccent",
+        "Grave Accent Key",
+        "keyboard.grave_accent_key",
+    ),
+    known(0x010c, "KeyTab", "Tab Key", "keyboard.tab_key"),
+    known(
+        0x010d,
+        "KeyCapsLock",
+        "Caps Lock Key",
+        "keyboard.caps_lock_key",
+    ),
+    known(
+        0x010e,
+        "KeyLeftShift",
+        "Left Shift Key",
+        "keyboard.left_shift_key",
+    ),
+    known(
+        0x010f,
+        "KeyLeftControl",
+        "Left Control Key",
+        "keyboard.left_control_key",
+    ),
+    known(
+        0x0110,
+        "KeyLeftStart",
+        "Left Start Key",
+        "keyboard.left_start_key",
+    ),
+    known(
+        0x0111,
+        "KeyLeftAlt",
+        "Left Alt Key",
+        "keyboard.left_alt_key",
+    ),
+    known(
+        0x0112,
+        "KeyRightAlt",
+        "Right Alt Key",
+        "keyboard.right_alt_key",
+    ),
+    known(
+        0x0113,
+        "KeyRightStart",
+        "Right Start Key",
+        "keyboard.right_start_key",
+    ),
+    known(
+        0x0114,
+        "KeyRightControl",
+        "Right Control Key",
+        "keyboard.right_control_key",
+    ),
+    known(
+        0x0115,
+        "KeyRightShift",
+        "Right Shift Key",
+        "keyboard.right_shift_key",
+    ),
+    known(0x0116, "KeyInsert", "Insert Key", "keyboard.insert_key"),
+    known(0x0117, "KeyDelete", "Delete Key", "keyboard.delete_key"),
+    known(
+        0x011e,
+        "KeyBackslash",
+        "Backslash Key",
+        "keyboard.backslash_key",
+    ),
+    known(0x011f, "KeyRefresh", "Refresh Key", "keyboard.refresh_key"),
+    known(
+        0x0120,
+        "KeyCloseTab",
+        "Close Tab Key",
+        "keyboard.close_tab_key",
+    ),
+    known(
+        0x0121,
+        "KeyInputLanguage",
+        "Input Language Key",
+        "keyboard.input_language_key",
+    ),
 ];
 
 #[cfg(test)]
@@ -424,7 +514,7 @@ mod tests {
         assert_eq!(raw.config_name(), "control:0x01f3");
         assert_eq!(Cid::from_config_name("control:0x01f3"), Some(raw));
         assert_eq!(Cid::from_config_name("control:0x1F3"), Some(raw));
-        // The numeric form names a catalogued control too — a file written
+        // The numeric form names a catalogued control too - a file written
         // before the row existed keeps loading.
         assert_eq!(
             Cid::from_config_name("control:0x010a"),

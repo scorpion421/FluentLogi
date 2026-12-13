@@ -198,6 +198,10 @@ impl LinkOverrides {
 /// `gesture_bindings` - fold into the unified [`Self::bindings`] map. Only
 /// `bindings` is ever serialized, so a migrated file is rewritten to the v2
 /// shape on its next save.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "TOML device settings schema carries independent opt-in feature flags"
+)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(from = "RawDeviceConfig")]
 pub struct DeviceConfig {
@@ -417,6 +421,18 @@ pub struct DeviceConfig {
     /// keyboard.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub g_key_profile_names: BTreeMap<GKeyProfile, String>,
+    /// Whether thumbwheel input uses sub-step eased smooth horizontal scrolling.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub smooth_thumbwheel: bool,
+    /// Whether persistent HID++ hardware remapping is enabled where supported.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub hardware_remap: bool,
+    /// Per-application sensor DPI overrides, keyed by application selector.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_app_dpi: BTreeMap<String, Dpi>,
+    /// Per-application SmartShift wheel overrides, keyed by application selector.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_app_smartshift: BTreeMap<String, SmartShift>,
 }
 
 impl DeviceConfig {
@@ -463,6 +479,38 @@ impl DeviceConfig {
         self.link_overrides(route_key)
             .and_then(|overrides| overrides.smartshift)
             .or(self.smartshift)
+    }
+
+    /// Pointer resolution on `route_key` for foreground application `app_id`:
+    /// a matching [`Self::per_app_dpi`] override takes precedence over link
+    /// and device DPI.
+    #[must_use]
+    pub fn effective_dpi_for_app(
+        &self,
+        aliases: &crate::app::AppAliases,
+        route_key: &str,
+        app_id: Option<&str>,
+    ) -> Option<Dpi> {
+        app_id
+            .and_then(|app| crate::app::overlay_for(&self.per_app_dpi, aliases, app).copied())
+            .or_else(|| self.effective_dpi(route_key))
+    }
+
+    /// SmartShift on `route_key` for foreground application `app_id`: a
+    /// matching [`Self::per_app_smartshift`] override takes precedence over
+    /// link and device SmartShift.
+    #[must_use]
+    pub fn effective_smartshift_for_app(
+        &self,
+        aliases: &crate::app::AppAliases,
+        route_key: &str,
+        app_id: Option<&str>,
+    ) -> Option<SmartShift> {
+        app_id
+            .and_then(|app| {
+                crate::app::overlay_for(&self.per_app_smartshift, aliases, app).copied()
+            })
+            .or_else(|| self.effective_smartshift(route_key))
     }
 
     /// Effective smooth-wheel policy for this device, resolving legacy
@@ -546,6 +594,10 @@ impl Default for DeviceConfig {
             g_key_owner: GKeyOwner::Keyboard,
             gaming_key_mode: GamingKeyMode::Profiles,
             g_key_profile_names: BTreeMap::new(),
+            smooth_thumbwheel: true,
+            hardware_remap: true,
+            per_app_dpi: BTreeMap::new(),
+            per_app_smartshift: BTreeMap::new(),
         }
     }
 }
@@ -640,6 +692,10 @@ where
 /// `gesture_bindings` fields into [`DeviceConfig::bindings`]. Never serialized
 /// (only [`DeviceConfig`] is), so reading a legacy file and saving rewrites it
 /// in the v2 shape.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "deserialization shim mirrors independent TOML boolean settings in DeviceConfig"
+)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawDeviceConfig {
@@ -728,6 +784,14 @@ struct RawDeviceConfig {
     enabled: bool,
     #[serde(default)]
     custom_name: Option<String>,
+    #[serde(default = "default_true")]
+    smooth_thumbwheel: bool,
+    #[serde(default = "default_true")]
+    hardware_remap: bool,
+    #[serde(default)]
+    per_app_dpi: BTreeMap<String, Dpi>,
+    #[serde(default)]
+    per_app_smartshift: BTreeMap<String, SmartShift>,
 }
 
 impl From<RawDeviceConfig> for DeviceConfig {
@@ -799,6 +863,10 @@ impl From<RawDeviceConfig> for DeviceConfig {
             g_key_owner: raw.g_key_owner,
             gaming_key_mode: raw.gaming_key_mode,
             g_key_profile_names: raw.g_key_profile_names,
+            smooth_thumbwheel: raw.smooth_thumbwheel,
+            hardware_remap: raw.hardware_remap,
+            per_app_dpi: raw.per_app_dpi,
+            per_app_smartshift: raw.per_app_smartshift,
         }
     }
 }

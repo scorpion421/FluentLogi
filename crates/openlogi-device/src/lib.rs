@@ -1,14 +1,14 @@
 //! OpenLogi's HID++ device layer: everything that knows Logitech's protocol
 //! and nothing about a host.
 //!
-//! [`backend::HidBackend`] is the seam. Above it sits this crate — enumeration
+//! [`backend::HidBackend`] is the seam. Above it sits this crate - enumeration
 //! and probing, the write layer, capture sessions, pairing. Below it sits one
 //! implementation per host HID API: `openlogi-hid` over `async-hid`, a
 //! scripted device tree in tests, WebHID under wasm if that is ever built.
 //!
 //! Nothing here opens a device by itself; everything that needs one is handed
 //! a backend. That is what makes the layer reusable, and it is checked rather
-//! than trusted — CI's `wasm (portable crates)` job builds this crate for a
+//! than trusted - CI's `wasm (portable crates)` job builds this crate for a
 //! target with no OS underneath it, so a dependency that assumes one fails
 //! there and nowhere else.
 
@@ -60,7 +60,8 @@ pub use pairing::{
 };
 pub use session::gesture::{
     CaptureChannelSlot, CaptureError, CaptureHost, CaptureSessionFailure, CaptureSessionOutcome,
-    CaptureSessionStop, CapturedInput, PendingCaptureRestore, run_capture_session,
+    CaptureSessionStop, CapturedInput, PendingCaptureRestore, SharedGestureSteps,
+    run_capture_session, run_capture_session_with_steps,
 };
 pub use session::host_switch::{
     FollowerLink, FollowerRelease, HELD_KEY_RELEASE_TIMEOUT, HostSwitchError, HostSwitchFollowUp,
@@ -93,15 +94,16 @@ pub use write::{
     get_sidetone_on, get_smartshift_status, get_smartshift_status_on, get_unit_id_on,
     keep_os_layout_on, key_display_for, litra_model_for_route, matches_litra, play_haptic,
     play_haptic_on, raw_feature_calls, read_battery_raw, read_litra_state, rename_easy_switch_host,
-    rename_easy_switch_host_on, restore_haptics_on, set_disable_keys, set_disable_keys_on,
-    set_disable_keys_write_through_on, set_dpi, set_dpi_led_on, set_dpi_on, set_dpi_target_on,
-    set_fn_lock, set_fn_lock_on, set_force_sensing_on, set_keyboard_color, set_keyboard_color_on,
-    set_keyboard_color_with, set_keyboard_color_with_on, set_pointer_speed_on, set_report_rate,
-    set_report_rate_on, set_scroll_inversion, set_scroll_inversion_on, set_scroll_resolution,
-    set_scroll_resolution_on, set_scroll_wheel_mode, set_scroll_wheel_mode_on, set_sidetone,
-    set_sidetone_on, set_smartshift, set_smartshift_on, set_smartshift_sensitivity,
-    set_smartshift_torque, toggle_smartshift, toggle_smartshift_on, update_backlight,
-    update_backlight_on, watch_button_spy, watch_litra, write_key_image_on,
+    rename_easy_switch_host_on, reset_hardware_remaps, reset_hardware_remaps_on,
+    restore_haptics_on, set_disable_keys, set_disable_keys_on, set_disable_keys_write_through_on,
+    set_dpi, set_dpi_led_on, set_dpi_on, set_dpi_target_on, set_fn_lock, set_fn_lock_on,
+    set_force_sensing_on, set_keyboard_color, set_keyboard_color_on, set_keyboard_color_with,
+    set_keyboard_color_with_on, set_pointer_speed_on, set_report_rate, set_report_rate_on,
+    set_scroll_inversion, set_scroll_inversion_on, set_scroll_resolution, set_scroll_resolution_on,
+    set_scroll_wheel_mode, set_scroll_wheel_mode_on, set_sidetone, set_sidetone_on, set_smartshift,
+    set_smartshift_on, set_smartshift_sensitivity, set_smartshift_torque, toggle_smartshift,
+    toggle_smartshift_on, update_backlight, update_backlight_on, watch_button_spy, watch_litra,
+    write_key_image_on,
 };
 
 /// Scripted transport helpers for tests in higher layers.

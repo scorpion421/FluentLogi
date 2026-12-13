@@ -116,6 +116,19 @@ pub(super) fn execute(action: &Action) {
         // MiddleClick). A button left on its own native click never reaches
         // this - the hook passes it straight through to the OS.
         Effect::Click(button) => dispatch_click(button),
+        Effect::MultiClick { button, count } => {
+            for _ in 0..count {
+                dispatch_click(button);
+            }
+        }
+        Effect::ModifiedClick(spec) => {
+            let mods = super::held_keys_for_modifiers(spec.modifiers.modifiers());
+            super::with_held_modifiers(|held| {
+                let current = hold_keys(&mods, KeyPhase::Down, held);
+                dispatch_click(spec.button);
+                let _ = hold_keys(&mods, KeyPhase::Up, current);
+            });
+        }
         Effect::Shortcut(shortcut) if MENU_SHORTCUTS.contains(&shortcut) => {
             press_menu_shortcut(&combo(shortcut));
         }
@@ -137,6 +150,10 @@ pub(super) fn execute(action: &Action) {
             );
         }
     }
+}
+
+pub(super) fn click_button(button: MouseButton) {
+    dispatch_click(button);
 }
 
 /// Synthesise a click for `button` at the cursor location. Extra buttons
@@ -252,6 +269,11 @@ fn combo(shortcut: Shortcut) -> KeyCombo {
         Shortcut::NextTab => "Ctrl+Tab",
         Shortcut::PrevTab => "Ctrl+Shift+Tab",
         Shortcut::ReloadPage => "Cmd+R",
+        Shortcut::ZoomIn => "Cmd+=",
+        Shortcut::ZoomOut => "Cmd+-",
+        Shortcut::ZoomReset => "Cmd+0",
+        Shortcut::BrushSizeUp => "]",
+        Shortcut::BrushSizeDown => "[",
     };
     super::parse_shortcut(text)
 }
@@ -281,6 +303,25 @@ fn dispatch_native(native: NativeAction) {
         // synthesised power key), so ask powermanagement directly. `pmset
         // sleepnow` works for the console user without privileges.
         NativeAction::Sleep => sleep_system(),
+        NativeAction::CloseWindow => press_combo(&super::parse_shortcut("Cmd+W")),
+        NativeAction::MinimizeWindow => press_combo(&super::parse_shortcut("Cmd+M")),
+        NativeAction::SwitchApplications => press_combo(&super::parse_shortcut("Cmd+Tab")),
+        NativeAction::EmojiPicker => press_combo(&super::parse_shortcut("Cmd+Ctrl+Space")),
+        NativeAction::WindowsSearch => press_combo(&super::parse_shortcut("Cmd+Space")),
+        NativeAction::SwitchInputLanguage => press_combo(&super::parse_shortcut("Ctrl+Space")),
+        NativeAction::BrightnessUp
+        | NativeAction::BrightnessDown
+        | NativeAction::MaximizeWindow
+        | NativeAction::SnapWindowLeft
+        | NativeAction::SnapWindowRight
+        | NativeAction::MoveWindowNextMonitor
+        | NativeAction::VoiceTyping
+        | NativeAction::NotificationCenter
+        | NativeAction::OpenCalculator
+        | NativeAction::OpenFileExplorer
+        | NativeAction::OpenWindowsSettings => {
+            tracing::debug!(?native, "native action has no macOS synthesis path");
+        }
     }
 }
 

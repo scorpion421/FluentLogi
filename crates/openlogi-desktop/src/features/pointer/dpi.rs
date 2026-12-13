@@ -10,7 +10,7 @@
 
 use gpui::{
     AnyElement, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Window,
-    div,
+    div, prelude::FluentBuilder as _,
 };
 use gpui_kit::component::{
     Icon, IconName, Selectable as _, Sizable as _,
@@ -24,9 +24,10 @@ use tracing::debug;
 
 use super::pointer_speed::{PointerSpeedFacts, PointerSpeedSlider, pointer_speed_section};
 use super::report_rate::{ReportRateFacts, report_rate_section};
+use crate::features::profiles::profile_name;
 use crate::state::{AppState, DeviceKey, DpiLoad, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
-use crate::ui::components::PresetChip;
+use crate::ui::components::{Pill, PresetChip};
 use crate::ui::slider_row::SliderRow;
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{self, Palette, Typography as _};
@@ -64,6 +65,10 @@ struct DpiPanelSnapshot {
     /// device sits in `Unknown` forever (discovery can't start without a
     /// route), so the UI must say "offline" rather than "reading…".
     reachable: bool,
+    /// Display name of the open per-application profile, if any.
+    editing_app: Option<String>,
+    /// Active per-application DPI override when editing an app profile.
+    app_override: Option<Dpi>,
 }
 
 impl DpiPanel {
@@ -76,6 +81,7 @@ impl DpiPanel {
             matches!(
                 event,
                 StateEvent::DpiChanged(_)
+                    | StateEvent::BindingsChanged(_)
                     | StateEvent::ReportRateChanged(_)
                     | StateEvent::PointerSpeedChanged(_)
             )
@@ -173,6 +179,10 @@ impl Render for DpiPanel {
 
 impl DpiPanel {
     /// The DPI value, slider, range and presets.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "DPI section lays out per-app profile scope, slider, and presets inline"
+    )]
     fn dpi_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let snapshot = dpi_panel_snapshot(cx);
         let pal = theme::palette(cx);
@@ -214,9 +224,55 @@ impl DpiPanel {
             _ => snapshot.dpi,
         };
 
+        let override_banner = snapshot.editing_app.as_ref().map(|_app| {
+            let has_override = snapshot.app_override.is_some();
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    div()
+                        .px_2()
+                        .py_0p5()
+                        .rounded(pal.control_radius)
+                        .border_1()
+                        .border_color(if has_override { pal.accent } else { pal.border })
+                        .bg(if has_override {
+                            theme::accent_tint_for(pal.accent)
+                        } else {
+                            pal.muted
+                        })
+                        .text_caption()
+                        .text_color(if has_override {
+                            pal.text_primary
+                        } else {
+                            pal.text_muted
+                        })
+                        .child(if has_override {
+                            tr!("profiles.dpi_override")
+                        } else {
+                            tr!("profiles.inherited_from_default")
+                        }),
+                )
+                .when(has_override, |row| {
+                    row.child(
+                        Pill::new(
+                            "dpi-use-default-profile",
+                            tr!("profiles.use_the_default_profile"),
+                        )
+                        .on_click(|_, _, cx| {
+                            AppState::apply(cx, AppState::clear_app_dpi);
+                        }),
+                    )
+                })
+        });
+
         v_flex()
             .gap_3()
             .w_full()
+            .children(override_banner)
             .child(
                 SliderRow::new(tr!("pointer.dpi"), slider)
                     .value(snapshot.dpi.to_string(), [widest.to_string()])
@@ -261,6 +317,8 @@ fn dpi_panel_snapshot(cx: &mut Context<DpiPanel>) -> DpiPanelSnapshot {
                 dpi: s.dpi(),
                 presets: s.dpi_presets(),
                 reachable: record.route.is_some(),
+                editing_app: s.editing_app().map(|app| profile_name(s, app)),
+                app_override: s.editing_app_dpi_override(),
             })
         })
         .unwrap_or_else(|| DpiPanelSnapshot {
@@ -269,6 +327,8 @@ fn dpi_panel_snapshot(cx: &mut Context<DpiPanel>) -> DpiPanelSnapshot {
             presets: Vec::new(),
             status: DpiLoad::Unsupported(tr!("device.no_active_device").to_string()),
             reachable: false,
+            editing_app: None,
+            app_override: None,
         })
 }
 

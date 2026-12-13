@@ -323,6 +323,10 @@ struct Running {
 impl Armed {
     /// Start the watcher fleets, then drain every control-plane source until
     /// told to leave (low-frequency by contract - [`startup::WatcherEvent`]).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "top-level select! dispatch loop coordinating all agent control-plane sources"
+    )]
     async fn run(self) {
         let Self { mut running } = self;
         #[cfg(target_os = "macos")]
@@ -409,6 +413,33 @@ impl Armed {
                             .await
                             .announce_wheel_mode(&route, ratchet);
                     }
+                    ActionRequest::CycleBacklightEffect { device_key } => {
+                        running
+                            .orchestrator
+                            .lock()
+                            .await
+                            .cycle_backlight_effect_for_action(device_key.as_deref());
+                    }
+                    ActionRequest::BacklightLevelStep { device_key, up } => {
+                        running
+                            .orchestrator
+                            .lock()
+                            .await
+                            .step_backlight_level_for_action(device_key.as_deref(), up);
+                    }
+                    ActionRequest::ToggleFnLock { device_key } => {
+                        running
+                            .orchestrator
+                            .lock()
+                            .await
+                            .toggle_fn_lock_for_action(device_key.as_deref());
+                    }
+                    ActionRequest::ToggleMicMute => {
+                        running.toggle_mic_mute().await;
+                    }
+                    ActionRequest::SetMicMute(muted) => {
+                        running.set_mic_mute(muted).await;
+                    }
                 },
                 Ok(()) = ring.changed() => {
                     running.apply_held_pointer().await;
@@ -428,6 +459,54 @@ impl Armed {
 }
 
 impl Running {
+    /// Toggle the global microphone mute state and flash a status toast.
+    async fn toggle_mic_mute(&self) {
+        #[cfg(target_os = "windows")]
+        {
+            match tokio::task::spawn_blocking(crate::mic_windows::toggle_mic_mute).await {
+                Ok(Ok(muted)) => {
+                    crate::tray_windows::set_cached_mic_mute(Some(muted));
+                    info!(muted, "toggled global microphone mute");
+                    self.orchestrator
+                        .lock()
+                        .await
+                        .announce_mic_mute_changed(muted);
+                }
+                Ok(Err(error)) => warn!(%error, "microphone mute toggle failed"),
+                Err(error) => warn!(%error, "microphone mute toggle task panicked"),
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            debug!("microphone mute toggle is only supported on Windows");
+        }
+    }
+
+    /// Explicitly mute or unmute the global microphone and flash a status toast.
+    async fn set_mic_mute(&self, muted: bool) {
+        #[cfg(target_os = "windows")]
+        {
+            match tokio::task::spawn_blocking(move || crate::mic_windows::set_mic_mute(muted)).await
+            {
+                Ok(Ok(applied)) => {
+                    crate::tray_windows::set_cached_mic_mute(Some(applied));
+                    info!(muted = applied, "updated global microphone mute");
+                    self.orchestrator
+                        .lock()
+                        .await
+                        .announce_mic_mute_changed(applied);
+                }
+                Ok(Err(error)) => warn!(%error, muted, "microphone mute update failed"),
+                Err(error) => warn!(%error, muted, "microphone mute update task panicked"),
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = muted;
+            debug!("microphone mute control is only supported on Windows");
+        }
+    }
+
     /// Toggle global smooth scrolling between `Selective` and `Off`, persist
     /// `config.toml`, reload live state, and flash the floating status popup.
     async fn toggle_smooth_scroll(&self) {
@@ -646,14 +725,23 @@ impl Running {
             InventoryEvent::LockKeyChanged(change) => {
                 self.orchestrator.lock().await.announce_lock_key(change);
             }
-            // A device broadcast its own reconnection (`0x1d4b`): reconfigure
-            // it on the next snapshot even if no reconciliation ever saw it
-            // offline.
+            InventoryEvent::FnLockChanged {
+                device_index: _,
+                fn_lock,
+            } => {
+                self.orchestrator
+                    .lock()
+                    .await
+                    .announce_fn_lock_changed(fn_lock);
+            }
+            // A device broadcast its own reconnection (`0x1d4b`): immediately
+            // reapply volatile settings (< 50 ms fast wake) while keeping the
+            // settled snapshot's forced reapply armed.
             InventoryEvent::DeviceWake => {
                 self.orchestrator
                     .lock()
                     .await
-                    .reapply_reconnected_on_next_refresh();
+                    .fast_reapply_online_wireless();
             }
         }
     }

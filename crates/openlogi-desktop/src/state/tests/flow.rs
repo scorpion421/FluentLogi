@@ -46,6 +46,7 @@ fn config(devices: Vec<FlowDevice>) -> FlowConfig {
     FlowConfig::try_from(FlowConfigParts {
         enabled: true,
         require_modifier: false,
+        clipboard_sync: true,
         peers: ["work", "lab", "den"]
             .into_iter()
             .zip(1u8..)
@@ -443,6 +444,7 @@ fn a_computer_the_agent_paired_is_adopted_before_the_next_save() {
     saved.flow = FlowConfig::try_from(FlowConfigParts {
         enabled: false,
         require_modifier: false,
+        clipboard_sync: true,
         peers: vec![FlowPeer {
             name: name("devbox"),
             public_key: FlowPublicKey::from_bytes([9; 32]),

@@ -14,7 +14,7 @@
 
 use gpui::{
     AnyElement, App, Context, IntoElement, ParentElement, Render, SharedString, Styled,
-    Subscription, Window,
+    Subscription, Window, div, prelude::FluentBuilder as _,
 };
 use gpui_kit::component::{Disableable as _, Selectable as _, h_flex, slider::Slider, v_flex};
 use openlogi_core::config::{
@@ -33,11 +33,11 @@ use crate::ui::components::{Pill, Toggle, toggle_row};
 use crate::ui::section::section_label;
 use crate::ui::slider_row::{SliderRow, disabled_track};
 use crate::ui::status::{retry_line, status_line};
-use crate::ui::theme::{self, Palette};
+use crate::ui::theme::{self, Palette, Typography as _};
 
 /// Friendly slider range for the `autoDisengage` threshold. The wire field is
-/// `0x01`–`0xFE` (0.25 turn/s steps); the slider exposes the usable band
-/// [`SMARTSHIFT_MIN_AUTO_DISENGAGE`]–`50` (≈2–12.5 turn/s, default ~16).
+/// `0x01`-`0xFE` (0.25 turn/s steps); the slider exposes the usable band
+/// [`SMARTSHIFT_MIN_AUTO_DISENGAGE`]-`50` (≈2-12.5 turn/s, default ~16).
 /// Thresholds below the floor free-spin on everyday scrolling (#317), so the
 /// floor and default are shared with the `openlogi-core` config contract. A device
 /// reporting a value outside the band is normalised for display by
@@ -73,7 +73,7 @@ impl SmartShiftPanel {
             DEFAULT_THRESHOLD,
             cx,
             |_, threshold, cx| {
-                let status = AppState::try_read(cx).and_then(AppState::current_smartshift_ready);
+                let status = AppState::try_read(cx).and_then(AppState::current_editing_smartshift);
                 if let Some(status) = status {
                     AppState::update_smartshift(
                         cx,
@@ -91,7 +91,7 @@ impl SmartShiftPanel {
             TunableTorque::DEFAULT,
             cx,
             |_, torque, cx| {
-                let status = AppState::try_read(cx).and_then(AppState::current_smartshift_ready);
+                let status = AppState::try_read(cx).and_then(AppState::current_editing_smartshift);
                 if let Some(status) = status {
                     AppState::update_smartshift(
                         cx,
@@ -121,7 +121,9 @@ impl SmartShiftPanel {
         let state_obs = AppState::repaint_on(cx, |event| {
             matches!(
                 event,
-                StateEvent::SmartShiftChanged(_) | StateEvent::DeviceConfigChanged(_)
+                StateEvent::SmartShiftChanged(_)
+                    | StateEvent::BindingsChanged(_)
+                    | StateEvent::DeviceConfigChanged(_)
             )
         });
         Self {
@@ -277,21 +279,75 @@ impl Render for SmartShiftPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = theme::palette(cx);
 
-        let (key, status) = AppState::try_read(cx)
+        let (key, status, editing_app, app_override, effective_status) = AppState::try_read(cx)
             .and_then(|state| {
                 let key = state.current_record()?.device_key();
-                Some((Some(key.clone()), state.smartshift_load_for(&key)))
+                Some((
+                    Some(key.clone()),
+                    state.smartshift_load_for(&key),
+                    state.editing_app().is_some(),
+                    state.editing_app_smartshift_override(),
+                    state.current_editing_smartshift(),
+                ))
             })
-            .unwrap_or((None, SmartShiftLoad::Unknown));
-        let write_status =
-            AppState::try_read(cx).and_then(AppState::current_smartshift_write_status);
+            .unwrap_or((None, SmartShiftLoad::Unknown, false, None, None));
+        let write_status = (!editing_app)
+            .then(|| AppState::try_read(cx).and_then(AppState::current_smartshift_write_status))
+            .flatten();
         let reachable = AppState::try_read(cx)
             .and_then(AppState::current_record)
             .is_some_and(|r| r.route.is_some());
 
         let show_write_status = matches!(status, SmartShiftLoad::Ready(_));
+        let override_banner = editing_app.then(|| {
+            let has_override = app_override.is_some();
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    div()
+                        .px_2()
+                        .py_0p5()
+                        .rounded(pal.control_radius)
+                        .border_1()
+                        .border_color(if has_override { pal.accent } else { pal.border })
+                        .bg(if has_override {
+                            theme::accent_tint_for(pal.accent)
+                        } else {
+                            pal.muted
+                        })
+                        .text_caption()
+                        .text_color(if has_override {
+                            pal.text_primary
+                        } else {
+                            pal.text_muted
+                        })
+                        .child(if has_override {
+                            tr!("profiles.smartshift_override")
+                        } else {
+                            tr!("profiles.inherited_from_default")
+                        }),
+                )
+                .when(has_override, |row| {
+                    row.child(
+                        Pill::new(
+                            "smartshift-use-default-profile",
+                            tr!("profiles.use_the_default_profile"),
+                        )
+                        .on_click(|_, _, cx| {
+                            AppState::apply(cx, AppState::clear_app_smartshift);
+                        }),
+                    )
+                })
+        });
+
         let content: AnyElement = match status {
-            SmartShiftLoad::Ready(s) => self.ready_body(*s, window, cx).into_any_element(),
+            SmartShiftLoad::Ready(s) => self
+                .ready_body(effective_status.unwrap_or(*s), window, cx)
+                .into_any_element(),
             SmartShiftLoad::Loading | SmartShiftLoad::Unknown if !reachable => {
                 status_line(tr!("pointer.device_offline_smartshift_is_unavailable"), pal)
                     .into_any_element()
@@ -314,7 +370,12 @@ impl Render for SmartShiftPanel {
         let feedback = show_write_status
             .then(|| smartshift_write_feedback(write_status, key, pal))
             .flatten();
-        v_flex().gap_3().w_full().child(content).children(feedback)
+        v_flex()
+            .gap_3()
+            .w_full()
+            .children(override_banner)
+            .child(content)
+            .children(feedback)
     }
 }
 

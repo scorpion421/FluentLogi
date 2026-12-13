@@ -13,7 +13,9 @@ use std::time::{Instant, SystemTime};
 
 use futures_lite::StreamExt as _;
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
-use openlogi_hid::inventory::events::{BacklightUpdate, HidppEventSource, LockKeyUpdate};
+use openlogi_hid::inventory::events::{
+    BacklightUpdate, FnLockUpdate, HidppEventSource, LockKeyUpdate,
+};
 use openlogi_hid::{ChannelRegistry, DeviceIoGate};
 use openlogi_ipc::LockKeyChange;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -80,6 +82,9 @@ pub enum InventoryEvent {
     /// A keyboard's `LockKeyState` feature (`0x4220`) reported a lock key
     /// turning on or off.
     LockKeyChanged(LockKeyChange),
+    /// A keyboard's `FnInversion` feature (`0x40a3` / `0x40a2`) broadcast a
+    /// hardware Fn-lock toggle (for example, the user pressed `Fn+Esc`).
+    FnLockChanged { device_index: u8, fn_lock: bool },
     /// A device reconnected without any reconciliation observing it offline:
     /// its `WirelessDeviceStatus` feature (`0x1d4b`) broadcast a reconnection
     /// (the firmware explicitly asking the host to reconfigure it after a
@@ -394,6 +399,7 @@ async fn run_watcher(
     let (event_notifier, mut hid_events) = openlogi_hid::inventory::events::event_channel();
     let backlight_events = hid_events.backlights();
     let lock_key_events = hid_events.take_lock_keys();
+    let fn_lock_events = hid_events.take_fn_locks();
     let mut enumerator = hardware.enumerator().with_event_notifier(event_notifier);
     if let Some(registry) = registry {
         enumerator = enumerator.with_registry(registry);
@@ -414,6 +420,8 @@ async fn run_watcher(
     let backlight_tx = events.clone();
     let lock_key_io = device_io.clone();
     let lock_key_tx = events.clone();
+    let fn_lock_io = device_io.clone();
+    let fn_lock_tx = events.clone();
     let mut worker = InventoryWorker {
         events,
         refresh_requests,
@@ -435,6 +443,7 @@ async fn run_watcher(
         () = worker.run() => {}
         () = forward_backlights(backlight_events, backlight_tx, backlight_io) => {}
         () = forward_lock_keys(lock_key_events, lock_key_tx, lock_key_io) => {}
+        () = forward_fn_locks(fn_lock_events, fn_lock_tx, fn_lock_io) => {}
     }
 }
 
@@ -466,6 +475,36 @@ async fn forward_lock_keys(
             key = ?update.key,
             engaged = update.engaged,
             "lock key event forwarded"
+        );
+    }
+}
+
+/// Forward each hardware Fn-lock broadcast (`Fn+Esc`) in order.
+async fn forward_fn_locks(
+    fn_locks: Option<mpsc::Receiver<FnLockUpdate>>,
+    events: mpsc::UnboundedSender<InventoryEvent>,
+    device_io: DeviceIoGate,
+) {
+    let Some(mut fn_locks) = fn_locks else {
+        return pending().await;
+    };
+    while let Some(update) = fn_locks.recv().await {
+        if !device_io.allows_io() {
+            continue;
+        }
+        if events
+            .send(InventoryEvent::FnLockChanged {
+                device_index: update.device_index,
+                fn_lock: update.fn_lock,
+            })
+            .is_err()
+        {
+            return;
+        }
+        debug!(
+            device_index = update.device_index,
+            fn_lock = update.fn_lock,
+            "Fn-lock event forwarded"
         );
     }
 }
@@ -555,16 +594,30 @@ impl InventoryWorker {
             }
             ReconcileTrigger::HidEvent(source) => {
                 debug!(?source, "HID++ lifecycle event - reconciling inventory");
+                // Emit `DeviceWake` immediately (0 ms, before `HID_EVENT_SETTLE`)
+                // on `0x1d4b` WirelessDeviceStatus so the orchestrator can
+                // reapply volatile mouse/keyboard settings in < 50 ms while the
+                // settled inventory snapshot still runs after the settle window.
+                let mut emitted_wake = false;
+                if source == HidppEventSource::WirelessDeviceStatus {
+                    if self.events.send(InventoryEvent::DeviceWake).is_err() {
+                        return false;
+                    }
+                    emitted_wake = true;
+                }
                 tokio::time::sleep(HID_EVENT_SETTLE).await;
                 // The settle drain coalesces a burst into one reconciliation,
-                // but a `0x1d4b` reconnect broadcast anywhere in the burst
+                // but a `0x1d4b` reconnect broadcast arriving during the burst
                 // still means a device asked to be reconfigured - that intent
                 // must survive the drain.
-                let mut device_wake = source == HidppEventSource::WirelessDeviceStatus;
+                let mut device_wake = false;
                 while let Ok(drained) = self.hid_events.try_recv() {
                     device_wake |= drained == HidppEventSource::WirelessDeviceStatus;
                 }
-                if device_wake && self.events.send(InventoryEvent::DeviceWake).is_err() {
+                if !emitted_wake
+                    && device_wake
+                    && self.events.send(InventoryEvent::DeviceWake).is_err()
+                {
                     return false;
                 }
             }

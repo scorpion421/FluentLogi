@@ -2,8 +2,8 @@
 //! time.
 //!
 //! Unlike the report rate there is no setting in `config.toml`. The keyboard
-//! keeps its backlight in its own memory and changes it by itself — the
-//! backlight keys, the light sensor, a low battery — so the swr-backed device
+//! keeps its backlight in its own memory and changes it by itself - the
+//! backlight keys, the light sensor, a low battery - so the swr-backed device
 //! query the device-read service owns is the only record, and the panel only
 //! offers the changes that reading says the keyboard accepts.
 //!
@@ -26,7 +26,7 @@ use super::events::StateEvents;
 use super::load::BacklightLoad;
 use super::{AppState, StateEvent};
 
-/// Which timer steps the Device tab's backlight card shows — a disclosure,
+/// Which timer steps the Device tab's backlight card shows - a disclosure,
 /// not a keyboard setting: the keyboard keeps whatever duration was last
 /// written, and switching shows or hides steps without writing anything.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -106,9 +106,9 @@ impl AppState {
     /// shows the changed backlight at once; the keyboard's read-back arrives
     /// as [`Self::apply_backlight_written`]. No-op when no device is selected,
     /// it reports no backlight control, or [`change_target`] finds no reading
-    /// that accepts `change` or that `change` would alter — the panel only
+    /// that accepts `change` or that `change` would alter - the panel only
     /// offers accepted changes, so those are clicks from before the reading
-    /// moved on — or the reading is still the keyboard's previous connection.
+    /// moved on - or the reading is still the keyboard's previous connection.
     pub fn commit_backlight(&mut self, change: BacklightChange) -> StateEvents {
         let events = self.for_current_device(StateEvent::BacklightChanged);
         if !self.current_backlight_supported() {
@@ -116,7 +116,7 @@ impl AppState {
         }
         let load = self.current_backlight_load();
         let Some(next) = change_target(&load, change) else {
-            debug!(%change, "the keyboard's last reading does not take this change — ignoring it");
+            debug!(%change, "the keyboard's last reading does not take this change - ignoring it");
             return events;
         };
         let Some((device_key, route)) = self
@@ -130,7 +130,7 @@ impl AppState {
                 .reads
                 .begin_backlight_write(&device_key, &route, change, next)
         else {
-            debug!(%change, "the backlight reading is not on the keyboard's connection yet — ignoring the change");
+            debug!(%change, "the backlight reading is not on the keyboard's connection yet - ignoring the change");
             return events;
         };
         self.send_ipc(crate::services::ipc::SetBacklight {
@@ -144,7 +144,7 @@ impl AppState {
 
     /// The keyboard's answer to the [`Self::commit_backlight`] write numbered
     /// `write`: show the read-back, with any change made since still applied,
-    /// or — when the keyboard refused or could not be reached — ask it again
+    /// or - when the keyboard refused or could not be reached - ask it again
     /// so the predicted value does not stand in for its own.
     ///
     /// `route` is the connection the write went out on. Only a read still
@@ -167,11 +167,11 @@ impl AppState {
             .reads
             .finish_backlight_write(key, route, write, read_back)
         {
-            debug!(key = %key, write, "backlight answer superseded, or for a connection no read is on — dropping it");
+            debug!(key = %key, write, "backlight answer superseded, or for a connection no read is on - dropping it");
             return StateEvents::none();
         }
         if let Some(error) = refusal {
-            warn!(%error, key = %key, "backlight write did not land — re-reading the keyboard");
+            warn!(%error, key = %key, "backlight write did not land - re-reading the keyboard");
         }
         StateEvent::BacklightChanged(key.clone()).into()
     }
@@ -188,7 +188,7 @@ impl AppState {
         self.for_current_device(StateEvent::BacklightChanged)
     }
 
-    /// Re-run `key`'s exhausted backlight read — the "click to retry"
+    /// Re-run `key`'s exhausted backlight read - the "click to retry"
     /// affordance on a [`BacklightLoad::Failed`] keyboard.
     pub(crate) fn retry_backlight_read(&mut self, key: &DeviceKey) -> StateEvents {
         self.pointer.reads.retry_backlight(key);
@@ -215,14 +215,20 @@ impl AppState {
 
 /// The backlight a `change` is shown as while it is written: the keyboard's
 /// last read-back with `change` applied, when there is a read-back, it
-/// accepts `change`, and `change` alters it.
+/// accepts `change`, and `change` alters it (or explicitly previews a level or
+/// lighting effect on the physical keyboard).
 pub(super) fn change_target(
     load: &BacklightLoad,
     change: BacklightChange,
 ) -> Option<BacklightState> {
     match load {
         BacklightLoad::Ready(state) if state.accepts(change) => {
-            Some(state.changed(change)).filter(|next| next != &**state)
+            let next = state.changed(change);
+            (matches!(
+                change,
+                BacklightChange::Level(_) | BacklightChange::Effect(_)
+            ) || next != **state)
+                .then_some(next)
         }
         BacklightLoad::Ready(_)
         | BacklightLoad::Unknown

@@ -13,6 +13,7 @@ pub mod fixture;
 mod input_monitoring;
 pub mod light;
 pub mod list;
+pub mod profile;
 pub mod snapshot;
 
 #[derive(Debug, Subcommand)]
@@ -39,6 +40,9 @@ pub enum Command {
     /// Inspect and control standalone Logitech lights.
     #[command(subcommand)]
     Light(light::LightCmd),
+    /// Export and import portable per-application profile bundles.
+    #[command(subcommand)]
+    Profile(profile::ProfileCmd),
 }
 
 impl Command {
@@ -51,15 +55,16 @@ impl Command {
             Self::Api(command) => return api::run(command).await,
             Self::List(args) => return list::run(args).await,
             Self::Backlight(args) => backlight::run(args).await?,
-            // Camera capture is blocking AVFoundation — no need for the async runtime.
+            // Camera capture is blocking AVFoundation - no need for the async runtime.
             Self::Snapshot(args) => snapshot::run(args)?,
-            // UVC control transfers are blocking IOKit — no async runtime needed.
+            // UVC control transfers are blocking IOKit - no async runtime needed.
             Self::Camera(args) => camera::run(args)?,
-            // `assets sync` is blocking HTTP — no need for the async runtime.
+            // `assets sync` is blocking HTTP - no need for the async runtime.
             Self::Assets(cmd) => cmd.run()?,
             Self::Diag(cmd) => cmd.run().await?,
             Self::Fixture(cmd) => cmd.run().await?,
             Self::Light(cmd) => cmd.run().await?,
+            Self::Profile(cmd) => cmd.run().await?,
         }
         Ok(ExitCode::SUCCESS)
     }

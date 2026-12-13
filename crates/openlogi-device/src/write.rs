@@ -1,4 +1,4 @@
-//! HID++ reads and writes per feature — DPI, SmartShift, wheel modes,
+//! HID++ reads and writes per feature - DPI, SmartShift, wheel modes,
 //! lighting, backlight, and diagnostics.
 //!
 //! Each entry point takes a [`DeviceRoute`] and resolves it to an open channel
@@ -30,6 +30,7 @@ mod error;
 mod fn_lock;
 mod force_sensing;
 mod haptic;
+mod hardware_remap;
 mod hires_wheel;
 mod key_display;
 mod lighting;
@@ -70,6 +71,7 @@ pub use haptic::{
     HapticRestore, HapticRestoreOutcome, ensure_haptics_armed_on, play_haptic, play_haptic_on,
     restore_haptics_on,
 };
+pub use hardware_remap::{reset_hardware_remaps, reset_hardware_remaps_on};
 pub use hidpp::feature::haptic_feedback::HapticWaveform;
 pub use hidpp::feature::multi_platform::OsMask;
 pub use hires_wheel::{
@@ -192,7 +194,7 @@ where
 }
 
 /// Write `report` whole through `channel`'s raw-report path, for the report
-/// widths an HID++ message cannot carry — the per-key lighting frame and the
+/// widths an HID++ message cannot carry - the per-key lighting frame and the
 /// keypad's image write.
 ///
 /// A transport timeout is `operation`'s [`WriteError::RequestTimedOut`]. A

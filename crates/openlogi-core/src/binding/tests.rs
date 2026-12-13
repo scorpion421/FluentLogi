@@ -316,7 +316,7 @@ fn wheel_hold_clicks_with_its_click_action_and_has_no_directions() {
 /// [`GestureDirection`] name must deserialize as [`Binding::Gesture`], never
 /// [`Binding::Single`]. If a future [`Action`] payload variant is ever named
 /// `Up`/`Down`/`Left`/`Right`/`Click`, the table would parse as `Single`
-/// first and this test fails — catching the silent mis-route at CI time.
+/// first and this test fails - catching the silent mis-route at CI time.
 #[test]
 fn binding_direction_keyed_table_routes_to_gesture() {
     for dir in GestureDirection::ALL {
@@ -403,6 +403,10 @@ fn persisted_name(action: Action) -> String {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive snapshot table of every persisted Action variant name"
+)]
 fn persisted_action_variant_names_are_stable() {
     let mut actions = Action::catalog();
     actions.extend([
@@ -430,23 +434,38 @@ fn persisted_action_variant_names_are_stable() {
                 .unwrap_or_else(|error| panic!("valid shortcut failed: {error}")),
         ),
         Action::HoldModifier("Ctrl".parse().expect("valid modifier")),
+        Action::ModifiedClick(ModifiedClick::new(
+            "Ctrl".parse().expect("valid modifier"),
+            MouseButton::Left,
+        )),
+        Action::OpenSubRing("media".into()),
     ]);
     let mut actual: Vec<String> = actions.into_iter().map(persisted_name).collect();
     actual.sort();
     let mut expected = [
         "AppExpose",
+        "BacklightLevelDown",
+        "BacklightLevelUp",
+        "BrightnessDown",
+        "BrightnessUp",
         "BrowserBack",
         "BrowserForward",
+        "BrushSizeDown",
+        "BrushSizeUp",
         "CaptureRegion",
         "CloseTab",
+        "CloseWindow",
         "Copy",
         "CustomShortcut",
         "Cut",
+        "CycleBacklightEffect",
         "CycleDpiPresets",
+        "DoubleClick",
         "DpiShift",
         "EasySwitchChannel1",
         "EasySwitchChannel2",
         "EasySwitchChannel3",
+        "EmojiPicker",
         "Find",
         "HorizontalScrollLeft",
         "HorizontalScrollRight",
@@ -455,10 +474,15 @@ fn persisted_action_variant_names_are_stable() {
         "LaunchpadShow",
         "LeftClick",
         "LockScreen",
+        "MaximizeWindow",
         "MiddleClick",
+        "MinimizeWindow",
         "MissionControl",
+        "ModifiedClick",
         "MouseBack",
         "MouseForward",
+        "MoveWindowNextMonitor",
+        "MuteMic",
         "MuteVolume",
         "NewTab",
         "NextDesktop",
@@ -467,7 +491,12 @@ fn persisted_action_variant_names_are_stable() {
         "NextTab",
         "NextTrack",
         "None",
+        "NotificationCenter",
         "OpenApplication",
+        "OpenCalculator",
+        "OpenFileExplorer",
+        "OpenSubRing",
+        "OpenWindowsSettings",
         "Paste",
         "PlayPause",
         "PrevTab",
@@ -490,15 +519,28 @@ fn persisted_action_variant_names_are_stable() {
         "ShowActionsRing",
         "ShowDesktop",
         "Sleep",
+        "SnapWindowLeft",
+        "SnapWindowRight",
+        "SwitchApplications",
+        "SwitchInputLanguage",
         "TapKeyHoldingModifiers",
+        "ToggleFnLock",
+        "ToggleMicMute",
         "TogglePrecisionMode",
         "ToggleSmartShift",
         "ToggleSmoothScroll",
+        "TripleClick",
         "TypeText",
         "Undo",
+        "UnmuteMic",
+        "VoiceTyping",
         "VolumeDown",
         "VolumeUp",
+        "WindowsSearch",
         "Workflow",
+        "ZoomIn",
+        "ZoomOut",
+        "ZoomReset",
     ];
     expected.sort_unstable();
     assert_eq!(actual, expected);
@@ -729,7 +771,7 @@ fn thumbwheel_defaults_match_normalised_native_direction() {
 //
 // `Action::effect()` is the platform-neutral IR `openlogi-inject`'s three
 // backends dispatch on instead of matching `Action` directly. These tests
-// don't re-derive the match (that would be tautological) — they assert the
+// don't re-derive the match (that would be tautological) - they assert the
 // one property every caller actually depends on: every pickable action
 // lowers to *some* real effect, and only `Action::None` is `Effect::None`.
 
@@ -840,7 +882,7 @@ fn button_ids_persist_as_their_config_names() {
 }
 
 /// Grid keys persist by position name, and that table must be the same mapping
-/// the device layer reads the wire index through — both directions are locked.
+/// the device layer reads the wire index through - both directions are locked.
 #[test]
 fn grid_keys_persist_by_position_name() {
     let mut bindings = BTreeMap::new();
@@ -969,7 +1011,7 @@ fn grid_key_positions_are_the_row_major_grid_the_device_reports() {
 
 #[test]
 fn the_original_key_names_still_load_as_controls() {
-    // Files written by 0.7–0.8.9 name keyboard keys with these variants; the
+    // Files written by 0.7-0.8.9 name keyboard keys with these variants; the
     // catalog keeps every name so those files load unchanged.
     let parsed: BindingWrapper = toml::from_str(
         r#"
@@ -1041,4 +1083,43 @@ fn a_key_shows_its_press_action_or_nothing_when_unbound() {
     for (binding, shown) in cases {
         assert_eq!(binding.key_action(), shown, "{binding:?}");
     }
+}
+
+#[test]
+fn v060_actions_and_workflow_steps_roundtrip_and_classify() {
+    let mod_click = Action::ModifiedClick(ModifiedClick::new(
+        "Ctrl+Shift".parse().expect("valid modifiers"),
+        MouseButton::Left,
+    ));
+    assert_eq!(mod_click.label(), "Ctrl+Shift+Left Click");
+    assert_eq!(mod_click.category(), Category::Mouse);
+    assert_eq!(
+        ActionRingIcon::for_action(&mod_click),
+        ActionRingIcon::Pointer
+    );
+    assert_eq!(roundtrip(&mod_click), mod_click);
+
+    let sub_ring = Action::OpenSubRing("editing".into());
+    assert_eq!(sub_ring.label(), "Sub-Ring: editing");
+    assert_eq!(sub_ring.category(), Category::System);
+    assert_eq!(ActionRingIcon::for_action(&sub_ring), ActionRingIcon::Grid);
+    assert_eq!(sub_ring.effect(), Effect::AgentSide);
+    assert_eq!(roundtrip(&sub_ring), sub_ring);
+
+    let target = ApplicationTarget::new("C:/Windows/notepad.exe", "Notepad")
+        .expect("valid application target");
+    let wf = Action::Workflow(vec![
+        WorkflowStep::ClickMouse(MouseButton::Right),
+        WorkflowStep::OpenApplication(target),
+    ]);
+    assert_eq!(roundtrip(&wf), wf);
+
+    assert_eq!(Action::VolumeUp.continuous_gesture_step(), Some(45));
+    assert_eq!(Action::BrushSizeDown.continuous_gesture_step(), Some(45));
+    assert_eq!(Action::ZoomIn.continuous_gesture_step(), Some(110));
+    assert_eq!(
+        Action::BacklightLevelUp.continuous_gesture_step(),
+        Some(110)
+    );
+    assert_eq!(Action::Copy.continuous_gesture_step(), None);
 }

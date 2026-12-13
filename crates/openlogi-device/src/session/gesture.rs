@@ -12,11 +12,11 @@
 //! `session::capture`'s, shared with the keyboard session; this module owns
 //! what is armed (`arm`) and what its reports mean (`accum`).
 //!
-//! The session is transport-only — it has no opinion on what an input *does*.
+//! The session is transport-only - it has no opinion on what an input *does*.
 //! The GUI maps each [`CapturedInput`] to the user's bound action and dispatches
 //! it, mirroring how the CGEventTap hook handles the side buttons. The thumb
 //! wheel is special: diverting it stops native horizontal scroll, so the GUI
-//! re-synthesises scroll from the [`CapturedInput::Scroll`] deltas — the wheel
+//! re-synthesises scroll from the [`CapturedInput::Scroll`] deltas - the wheel
 //! is therefore only diverted when the user's thumbwheel config leaves its
 //! defaults (click bound, rotation rebound, or sensitivity changed).
 //! The main wheel (`0x2121`) is diverted the same way, but only when the
@@ -28,12 +28,13 @@ mod arm;
 pub(super) mod main_wheel;
 mod spy;
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU8;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use hidpp::feature::hires_wheel::{self, HiResWheelEvent};
 use hidpp::protocol::v20;
-use openlogi_core::binding::{ButtonId, GestureDirection};
+use openlogi_core::binding::{ButtonId, GestureDirection, MouseButton};
 use tokio::sync::mpsc;
 use tracing::{debug, info};
 
@@ -41,7 +42,7 @@ use crate::SharedChannel;
 use crate::channel::route::DeviceRoute;
 
 pub use super::capture::CaptureHost;
-use super::capture::{ArmedCapture, Liveness, ReportingChangeStream, run_capture};
+use super::capture::{ArmedCapture, Liveness, RearmOutcome, ReportingChangeStream, run_capture};
 use accum::CaptureAccum;
 pub(crate) use arm::enumerate_controls;
 use arm::{ArmedControls, ArmedThumb, ArmedThumbwheel, arm_controls};
@@ -134,7 +135,7 @@ pub enum CapturedInput {
 ///
 /// The two wheel-tilt CIDs are the classic "Left/Right Scroll" controls that
 /// MX-line mice with a tilting main wheel (MX Anywhere 2S and friends) expose
-/// as divertable — the same mechanism Options+ uses to rebind a tilt. Arming
+/// as divertable - the same mechanism Options+ uses to rebind a tilt. Arming
 /// only ever diverts what a device's own `getCtrlIdInfo` reports, so listing
 /// them here is inert on a mouse whose wheel does not tilt.
 pub const DIVERTABLE_STANDARD_BUTTONS: [(u16, ButtonId); 9] = {
@@ -161,7 +162,7 @@ pub const DIVERTABLE_STANDARD_BUTTONS: [(u16, ButtonId); 9] = {
 };
 
 /// HID++ gesture sources: the `0x1b04` control ID and the [`ButtonId`] it
-/// delivers — the dedicated gesture button on most MX mice (and its
+/// delivers - the dedicated gesture button on most MX mice (and its
 /// multiplatform CID on the M720 Triathlon), and the Haptic
 /// Sense Panel on MX Master 4 (two distinct physical controls). Each source in
 /// gesture mode is diverted with raw-XY, or plainly for its click alone when
@@ -183,7 +184,7 @@ pub struct CaptureSpec {
     /// device without it (rotation rebind / sensitivity / click bound).
     pub capture_thumbwheel: bool,
     /// Gesture-source CIDs ([`GESTURE_SOURCE_BUTTONS`] members) to divert
-    /// with raw-XY — one per source in gesture mode; empty when no HID++
+    /// with raw-XY - one per source in gesture mode; empty when no HID++
     /// control gestures. A control without raw XY is diverted plainly and
     /// delivers only its click.
     pub divert_gesture_sources: Vec<u16>,
@@ -205,7 +206,18 @@ pub struct CaptureSpec {
     pub divert_main_wheel: Option<MainWheelDivert>,
     /// G-series host mode or onboard profile.
     pub onboard: Option<OnboardTarget>,
+    /// Persistent `0x1b04` CID-to-CID hardware remaps: source button remapped
+    /// in firmware to a physical mouse button target instead of software diversion.
+    pub hardware_remaps: BTreeMap<ButtonId, MouseButton>,
+    /// When `true`, restore factory self-mapping on mouse controls that carry a
+    /// stale non-self hardware remap not requested in `hardware_remaps`.
+    pub manage_hardware_remaps: bool,
 }
+
+/// Shared continuous proportional gesture step distances (in raw-XY units) per
+/// `(ButtonId, GestureDirection)`, hot-updated when dispatch bindings change
+/// without re-arming HID++ firmware diversions.
+pub type SharedGestureSteps = Arc<RwLock<BTreeMap<(ButtonId, GestureDirection), i32>>>;
 
 /// Capture the controls selected by `spec` on `route` until `host.shutdown`
 /// resolves, forwarding each event to `host.sink`.
@@ -213,7 +225,7 @@ pub struct CaptureSpec {
 /// Each gesture source in `spec.divert_gesture_sources` is diverted with
 /// raw-XY, or plainly when the control reports no raw XY: it then cannot
 /// swipe, but its click still replaces the firmware action. A source not in
-/// gesture mode keeps its native behavior — unless a non-default single
+/// gesture mode keeps its native behavior - unless a non-default single
 /// binding puts it in `spec.divert_buttons`, in which case it is diverted as
 /// a plain button (the OS hook never sees a gesture-source CID, so this is
 /// the binding's only delivery path). The DPI/ModeShift capture and the
@@ -234,6 +246,18 @@ pub async fn run_capture_session(
     spec: CaptureSpec,
     host: CaptureHost<'_>,
 ) -> Result<CaptureSessionOutcome, CaptureSessionFailure> {
+    run_capture_session_with_steps(route, spec, Arc::new(RwLock::new(BTreeMap::new())), host).await
+}
+
+/// Variant of [`run_capture_session`] taking a hot-updatable
+/// [`SharedGestureSteps`] map so per-app or binding edits switch between
+/// discrete and continuous analog gesture steps without re-arming firmware.
+pub async fn run_capture_session_with_steps(
+    route: DeviceRoute,
+    spec: CaptureSpec,
+    gesture_steps: SharedGestureSteps,
+    host: CaptureHost<'_>,
+) -> Result<CaptureSessionOutcome, CaptureSessionFailure> {
     let shared = host.channel_for(&route)?;
     let armed = arm_controls(&shared, &spec, host.registry).await?;
     for button in armed.diverted_buttons() {
@@ -242,13 +266,20 @@ pub async fn run_capture_session(
     if armed.onboard.as_ref().is_some_and(ArmedOnboard::is_host) {
         let _ = host.sink.send(CapturedInput::HostModeEntered);
     }
-    Ok(run_capture(shared, GestureCapture::new(armed), host).await)
+    Ok(run_capture(
+        shared,
+        GestureCapture::with_gesture_steps(armed, gesture_steps),
+        host,
+    )
+    .await)
 }
 
 /// Gesture capture as [`run_capture`] drives it: the armed controls, and the
 /// accumulator their reports feed.
 struct GestureCapture {
     armed: ArmedControls,
+    /// Continuous proportional step sizes keyed by `(ButtonId, GestureDirection)`.
+    gesture_steps: SharedGestureSteps,
     /// Behind a `Mutex` because the channel's read thread invokes the report
     /// handler by shared reference.
     accum: Arc<Mutex<CaptureAccum>>,
@@ -259,9 +290,15 @@ struct GestureCapture {
 }
 
 impl GestureCapture {
+    #[cfg(test)]
     fn new(armed: ArmedControls) -> Self {
+        Self::with_gesture_steps(armed, Arc::new(RwLock::new(BTreeMap::new())))
+    }
+
+    fn with_gesture_steps(armed: ArmedControls, gesture_steps: SharedGestureSteps) -> Self {
         Self {
             armed,
+            gesture_steps,
             accum: Arc::default(),
             thumb_status: Arc::new(Mutex::new(RotationStatus::Inactive)),
             spy_edges: Arc::default(),
@@ -301,6 +338,7 @@ impl ArmedCapture for GestureCapture {
     ) -> impl Fn(&v20::Message) + Send + Sync + 'static {
         let armed = &self.armed;
         let accum = Arc::clone(&self.accum);
+        let gesture_steps = Arc::clone(&self.gesture_steps);
         let thumb_status = Arc::clone(&self.thumb_status);
         let reprog_index = armed.reprog.as_ref().map(ReprogControlsV4::feature_index);
         let gesture_cids = armed.gesture_cids.clone();
@@ -344,15 +382,17 @@ impl ArmedCapture for GestureCapture {
             if let Some(idx) = reprog_index
                 && let Some(event) = reprog_controls::decode_event(msg, device_index, idx)
             {
-                // Recover the guard even if a prior holder panicked — the
+                // Recover the guard even if a prior holder panicked - the
                 // critical section is panic-free, so the data is consistent.
+                let steps = gesture_steps.read().unwrap_or_else(PoisonError::into_inner);
                 let mut acc = accum.lock().unwrap_or_else(PoisonError::into_inner);
-                acc.on_event(
+                acc.on_event_with_steps(
                     event,
                     &gesture_cids,
                     &dpi_set,
                     &gesture_button_set,
                     &button_set,
+                    &steps,
                     &sink,
                 );
                 return;
@@ -422,6 +462,10 @@ impl ArmedCapture for GestureCapture {
         self.armed.rearm().await
     }
 
+    async fn rearm_after_wake(&self) -> RearmOutcome {
+        self.armed.rearm_checked().await
+    }
+
     fn armed_reporting(&self) -> Option<(&ReprogControlsV4, &[ArmedReporting])> {
         self.armed.armed_reporting()
     }
@@ -441,7 +485,7 @@ impl ArmedCapture for GestureCapture {
 /// wheel's touch sensor sets `single_tap` for the finger that turned the
 /// wheel, so every report from `Start` through `Stop` carries a tap bit that
 /// belongs to the roll rather than to the user. `Stop` is the one that needs
-/// the status field — it is the release, so it reports no rotation of its own
+/// the status field - it is the release, so it reports no rotation of its own
 /// and is otherwise indistinguishable from a tap on a settled wheel.
 ///
 /// A report's own rotation is checked alongside the status rather than

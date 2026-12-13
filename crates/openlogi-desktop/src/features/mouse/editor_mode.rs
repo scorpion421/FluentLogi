@@ -6,7 +6,7 @@ use openlogi_core::binding::{ButtonId, GestureDirection};
 
 use super::force_sensing::ForceSensingSlider;
 use super::hotspots::MouseControlId;
-use super::inspector::{InvalidDrafts, ShortcutMode};
+use super::inspector::{ExpandedPowerTool, InvalidDrafts, ModifiedClickDraft, ShortcutMode};
 use super::thumbwheel::ThumbwheelDirection;
 use crate::features::binding_editor::ShortcutRecorder;
 
@@ -413,6 +413,8 @@ impl Selection {
 pub(super) struct PickerDrafts {
     pub shortcut_mode: ShortcutMode,
     pub wheel_direction: ThumbwheelDirection,
+    pub expanded_tool: Option<ExpandedPowerTool>,
+    pub modified_click: ModifiedClickDraft,
     pub invalid: InvalidDrafts,
 }
 

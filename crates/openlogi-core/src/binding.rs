@@ -1,6 +1,6 @@
 //! Logical mouse button identifiers and the action vocabulary each one can
 //! bind to. Lives in `openlogi-core` because the [`config`](crate::config)
-//! schema serializes these directly — the GUI re-exports them.
+//! schema serializes these directly - the GUI re-exports them.
 //!
 //! When [`Action`] gains new variants, keep the existing variant names stable:
 //! the TOML config keys/values use the enum variant identifiers verbatim, so
@@ -28,7 +28,7 @@ mod value;
 #[cfg(test)]
 mod tests;
 
-pub use action::{Action, HeldKeys, WorkflowStep};
+pub use action::{Action, HeldKeys, ModifiedClick, WorkflowStep};
 pub use action_ring::{
     ActionRingConfig, ActionRingEntry, ActionRingIcon, ActionRingLayout, ActionRingSize,
     ActionRingSlot, RingAction, RingActionError,

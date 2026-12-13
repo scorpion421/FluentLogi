@@ -254,9 +254,10 @@ fn toolbar(model: &FlowModel, pal: Palette, cx: &Context<FlowView>) -> impl Into
         )
 }
 
-/// The readiness summary and the trigger choice, under the arrangement.
+/// The readiness summary, trigger choice, and clipboard sync toggle under the arrangement.
 fn footer(model: &FlowModel, pal: Palette) -> impl IntoElement {
     let require_modifier = model.config.require_modifier;
+    let clipboard_sync = model.config.clipboard_sync;
     v_flex()
         .flex_none()
         .px(theme::SCREEN_PAD.rems())
@@ -270,33 +271,55 @@ fn footer(model: &FlowModel, pal: Palette) -> impl IntoElement {
         })
         .child(
             h_flex()
+                .flex_wrap()
                 .gap_4()
                 .items_center()
+                .justify_between()
                 .child(
-                    div()
-                        .text_caption()
-                        .text_color(pal.text_muted)
-                        .child(tr!("flow.trigger")),
+                    h_flex()
+                        .flex_wrap()
+                        .gap_4()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_caption()
+                                .text_color(pal.text_muted)
+                                .child(tr!("flow.trigger")),
+                        )
+                        .child(
+                            RadioGroup::horizontal("flow-trigger")
+                                .child(
+                                    Radio::new("flow-trigger-edge")
+                                        .label(tr!("flow.trigger_edge"))
+                                        .debug_selector(|| "flow-trigger-edge".into()),
+                                )
+                                .child(
+                                    Radio::new("flow-trigger-modifier")
+                                        .label(tr!("flow.trigger_modifier"))
+                                        .debug_selector(|| "flow-trigger-modifier".into()),
+                                )
+                                .selected_index(Some(usize::from(require_modifier)))
+                                .on_change(|index, _, cx| {
+                                    let required = *index == 1;
+                                    AppState::apply(cx, |state| {
+                                        state.commit_flow_require_modifier(required)
+                                    });
+                                }),
+                        ),
                 )
                 .child(
-                    RadioGroup::horizontal("flow-trigger")
-                        .child(
-                            Radio::new("flow-trigger-edge")
-                                .label(tr!("flow.trigger_edge"))
-                                .debug_selector(|| "flow-trigger-edge".into()),
-                        )
-                        .child(
-                            Radio::new("flow-trigger-modifier")
-                                .label(tr!("flow.trigger_modifier"))
-                                .debug_selector(|| "flow-trigger-modifier".into()),
-                        )
-                        .selected_index(Some(usize::from(require_modifier)))
-                        .on_change(|index, _, cx| {
-                            let required = *index == 1;
-                            AppState::apply(cx, |state| {
-                                state.commit_flow_require_modifier(required)
-                            });
-                        }),
+                    div().debug_selector(|| "flow-clipboard-sync".into()).child(
+                        Toggle::new("flow-clipboard-sync")
+                            .selected(clipboard_sync)
+                            .label(tr!("flow.clipboard_sync"))
+                            .accessibility_label(tr!("flow.clipboard_sync"))
+                            .on_change(|enabled, _, cx| {
+                                let enabled = *enabled;
+                                AppState::apply(cx, |state| {
+                                    state.commit_flow_clipboard_sync(enabled)
+                                });
+                            }),
+                    ),
                 ),
         )
 }

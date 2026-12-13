@@ -4,15 +4,24 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use openlogi_core::config::{FlowConfig, FlowEdge, FlowPeer, FlowPeerName, FlowPublicKey};
+use openlogi_flow::clipboard::{
+    ClipboardError, ClipboardProvider, ClipboardSnapshot, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_FILES,
+    MIME_FILE_LIST, MIME_IMAGE_BMP, MIME_IMAGE_PNG, MIME_OCTET_STREAM, MIME_TEXT_UTF8,
+    RemoteClipboardFile, RemoteClipboardPayload, decode_file_list, encode_bulk_frames,
+    fetch_bulk_bytes,
+};
 use openlogi_flow::frame::{Envelope, FrameKind, InboundRole};
 use openlogi_flow::generated as proto;
+use openlogi_flow::negotiation::Capability;
 use openlogi_flow::sas::PublicKey;
 use openlogi_flow::session::{LinkState, PeerSessionHandle, SessionManager, TrustedInitialState};
-use openlogi_flow::transport::{IncomingRpc, TransportError, error_envelope, message_envelope};
+use openlogi_flow::transport::{
+    FlowConnection, IncomingRpc, TransportError, error_envelope, message_envelope,
+};
 use openlogi_ipc::{FlowLinkState, FlowPeerStatus};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
-use tokio::time::Instant;
+use tokio::time::{Instant, MissedTickBehavior};
 use tracing::{debug, info, warn};
 
 use super::link::NOTIFY_TIMEOUT;
@@ -35,6 +44,9 @@ pub(super) struct ActorPeer {
     frames: mpsc::Sender<Envelope>,
     /// Set by [`Actor::attach`] once the sessions run.
     handle: Option<PeerSessionHandle>,
+    /// Highest `ClipboardAnnounce.sequence` accepted from this peer on its
+    /// current connection.
+    last_clipboard_seq: u64,
 }
 
 impl ActorPeer {
@@ -46,12 +58,20 @@ impl ActorPeer {
             link: LinkState::Lost,
             frames,
             handle: None,
+            last_clipboard_seq: 0,
         }
     }
 }
 
 /// How long a stopping actor waits for its outgoing transfer.
 const SENDER_GRACE: Duration = Duration::from_secs(3);
+/// How often the actor polls the zero-lock OS clipboard sequence counter when
+/// clipboard sync is enabled and at least one clipboard-capable peer is live.
+const CLIPBOARD_POLL_INTERVAL: Duration = Duration::from_millis(200);
+/// Maximum wall time for serving or downloading one bulk clipboard transfer.
+const CLIPBOARD_BULK_TIMEOUT: Duration = Duration::from_secs(30);
+/// Maximum concurrent incoming bulk clipboard/file serve tasks.
+const MAX_CONCURRENT_CLIPBOARD_SERVES: usize = 8;
 
 /// The channels the actor reads, and the sender its transfer tasks report on.
 pub(super) struct ActorInputs {
@@ -81,6 +101,13 @@ pub(super) struct Actor {
     pointer: PointerThread,
     observable: Arc<ObservableState>,
     hardware: FlowHardware,
+    clipboard: Arc<dyn ClipboardProvider>,
+    local_clipboard_seq: u64,
+    local_clipboard: Option<Arc<ClipboardSnapshot>>,
+    clipboard_poll_inflight: bool,
+    remote_generation: u64,
+    remote_clipboard_task: Option<JoinHandle<()>>,
+    bulk_serve_permits: Arc<tokio::sync::Semaphore>,
     outgoing: Option<Outgoing>,
     events: mpsc::Receiver<Event>,
     events_tx: mpsc::Sender<Event>,
@@ -105,6 +132,7 @@ impl Actor {
         pointer: PointerThread,
         observable: Arc<ObservableState>,
         hardware: FlowHardware,
+        clipboard: Arc<dyn ClipboardProvider>,
         inputs: ActorInputs,
     ) -> Self {
         let ActorInputs {
@@ -125,6 +153,15 @@ impl Actor {
             pointer,
             observable,
             hardware,
+            clipboard,
+            local_clipboard_seq: 0,
+            local_clipboard: None,
+            clipboard_poll_inflight: false,
+            remote_generation: 0,
+            remote_clipboard_task: None,
+            bulk_serve_permits: Arc::new(tokio::sync::Semaphore::new(
+                MAX_CONCURRENT_CLIPBOARD_SERVES,
+            )),
             outgoing: None,
             events,
             events_tx,
@@ -147,8 +184,13 @@ impl Actor {
     }
 
     pub(super) async fn run(mut self) {
+        let mut clipboard_tick = tokio::time::interval(CLIPBOARD_POLL_INTERVAL);
+        clipboard_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             let deadline = self.ledger.deadline();
+            let poll_clipboard = self.config.clipboard_sync
+                && !self.clipboard_poll_inflight
+                && self.has_clipboard_peer();
             tokio::select! {
                 biased;
                 _ = self.stop.changed() => break,
@@ -163,6 +205,7 @@ impl Actor {
                     self.inventory_changed();
                 }
                 () = sleep_until(deadline) => self.expire(),
+                _ = clipboard_tick.tick(), if poll_clipboard => self.spawn_clipboard_poll(),
                 crossing = self.crossings.recv(), if self.crossings_open => {
                     if let Some(crossing) = crossing {
                         self.crossed(&crossing);
@@ -200,6 +243,7 @@ impl Actor {
                 transfer_id,
                 report,
             } => self.sent(transfer_id, &report),
+            Event::ClipboardPollDone(snapshot) => self.clipboard_poll_done(snapshot),
         }
     }
 
@@ -210,8 +254,82 @@ impl Actor {
         if peer.link != state {
             info!(peer = %peer.name, ?state, "Flow peer link changed");
             peer.link = state;
+            if state == LinkState::Lost {
+                peer.last_clipboard_seq = 0;
+            }
             self.publish_status();
             self.arm_pointer();
+        }
+    }
+
+    fn has_clipboard_peer(&self) -> bool {
+        self.peers.iter().any(|peer| {
+            peer.link == LinkState::Connected
+                && peer
+                    .handle
+                    .as_ref()
+                    .and_then(PeerSessionHandle::connection)
+                    .is_some_and(|conn| {
+                        conn.negotiated()
+                            .capabilities
+                            .contains(&Capability::ClipboardText)
+                    })
+        })
+    }
+
+    fn spawn_clipboard_poll(&mut self) {
+        self.clipboard_poll_inflight = true;
+        let clipboard = Arc::clone(&self.clipboard);
+        let events = self.events_tx.clone();
+        tokio::spawn(async move {
+            let polled =
+                match tokio::task::spawn_blocking(move || clipboard.poll_local_change()).await {
+                    Ok(Ok(snapshot)) => snapshot,
+                    Ok(Err(error)) => {
+                        debug!(%error, "Flow local clipboard poll failed");
+                        None
+                    }
+                    Err(error) => {
+                        debug!(%error, "Flow local clipboard poll task failed");
+                        None
+                    }
+                };
+            let _ = events.send(Event::ClipboardPollDone(polled)).await;
+        });
+    }
+
+    fn clipboard_poll_done(&mut self, snapshot: Option<ClipboardSnapshot>) {
+        self.clipboard_poll_inflight = false;
+        let Some(snapshot) = snapshot else {
+            return;
+        };
+        if !self.config.clipboard_sync {
+            return;
+        }
+        self.local_clipboard_seq = self.local_clipboard_seq.saturating_add(1);
+        let sequence = self.local_clipboard_seq;
+        let snapshot = Arc::new(snapshot);
+        self.local_clipboard = Some(Arc::clone(&snapshot));
+
+        for peer in &self.peers {
+            if peer.link != LinkState::Connected {
+                continue;
+            }
+            let Some(connection) = peer.handle.as_ref().and_then(PeerSessionHandle::connection)
+            else {
+                continue;
+            };
+            let caps = &connection.negotiated().capabilities;
+            if !caps.contains(&Capability::ClipboardText) {
+                continue;
+            }
+            let allow_files = caps.contains(&Capability::ClipboardFiles);
+            if let Some(announce) = snapshot.announce(sequence, allow_files) {
+                self.send(
+                    peer.key,
+                    message_envelope(FrameKind::ClipboardAnnounce, &announce),
+                );
+            }
         }
     }
 
@@ -318,33 +436,145 @@ impl Actor {
 
     fn request(&mut self, peer: PublicKey, rpc: IncomingRpc) {
         let request = rpc.request();
-        let encoded = if request.kind == FrameKind::HandoffRequest {
-            match request.decode::<proto::HandoffRequest>(InboundRole::Request) {
-                Ok(request) => self.handoff_request(peer, &request),
-                Err(_) => error_envelope(proto::ErrorCode::Invalid, "malformed handoff request"),
+        match request.kind {
+            FrameKind::HandoffRequest => {
+                let encoded = match request.decode::<proto::HandoffRequest>(InboundRole::Request) {
+                    Ok(request) => self.handoff_request(peer, &request),
+                    Err(_) => {
+                        error_envelope(proto::ErrorCode::Invalid, "malformed handoff request")
+                    }
+                };
+                respond_once(rpc, encoded);
             }
-        } else {
-            error_envelope(proto::ErrorCode::UnsupportedKind, "unsupported request")
-        };
-        let response = match encoded {
-            Ok(response) => response,
-            Err(error) => {
-                // Dropping the stream resets it; the sender's deadline ends
-                // the transfer.
-                warn!(%error, "could not encode a Flow response");
-                return;
+            FrameKind::ClipboardFetch => self.handle_clipboard_fetch(peer, rpc),
+            FrameKind::FileFetch => self.handle_file_fetch(peer, rpc),
+            _ => {
+                respond_once(
+                    rpc,
+                    error_envelope(proto::ErrorCode::UnsupportedKind, "unsupported request"),
+                );
             }
+        }
+    }
+
+    fn handle_clipboard_fetch(&self, peer: PublicKey, rpc: IncomingRpc) {
+        if !self.config.clipboard_sync {
+            respond_once(
+                rpc,
+                error_envelope(proto::ErrorCode::Disabled, "clipboard sync disabled"),
+            );
+            return;
+        }
+        let Ok(fetch) = rpc
+            .request()
+            .decode::<proto::ClipboardFetch>(InboundRole::Request)
+        else {
+            respond_once(
+                rpc,
+                error_envelope(proto::ErrorCode::Invalid, "malformed clipboard fetch"),
+            );
+            return;
         };
-        // Responding runs on its own, under a deadline. A failed response does
-        // not disarm the transfer: the accept may have reached the sender, so
-        // the transfer runs to its deadline.
+        let Some(snapshot) = self
+            .local_clipboard
+            .as_ref()
+            .filter(|_| fetch.sequence == self.local_clipboard_seq)
+            .cloned()
+        else {
+            respond_once(
+                rpc,
+                error_envelope(proto::ErrorCode::Invalid, "clipboard generation expired"),
+            );
+            return;
+        };
+        let allow_files = self.peer_allows_files(peer);
+        let permits = Arc::clone(&self.bulk_serve_permits);
         tokio::spawn(async move {
-            match tokio::time::timeout(NOTIFY_TIMEOUT, rpc.respond(response)).await {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => debug!(%error, "Flow response not delivered"),
-                Err(_) => debug!("Flow response timed out"),
-            }
+            let Ok(_permit) = permits.acquire_owned().await else {
+                return;
+            };
+            let outcome = snapshot.representation_slice(&fetch.mime, fetch.offset, allow_files);
+            respond_bulk_outcome(rpc, fetch.sequence, &fetch.mime, outcome).await;
         });
+    }
+
+    fn handle_file_fetch(&self, peer: PublicKey, rpc: IncomingRpc) {
+        if !self.config.clipboard_sync {
+            respond_once(
+                rpc,
+                error_envelope(proto::ErrorCode::Disabled, "clipboard sync disabled"),
+            );
+            return;
+        }
+        if !self.peer_allows_files(peer) {
+            respond_once(
+                rpc,
+                error_envelope(
+                    proto::ErrorCode::UnsupportedKind,
+                    "clipboard files capability not negotiated",
+                ),
+            );
+            return;
+        }
+        let Ok(fetch) = rpc
+            .request()
+            .decode::<proto::FileFetch>(InboundRole::Request)
+        else {
+            respond_once(
+                rpc,
+                error_envelope(proto::ErrorCode::Invalid, "malformed file fetch"),
+            );
+            return;
+        };
+        let Some(snapshot) = self
+            .local_clipboard
+            .as_ref()
+            .filter(|_| fetch.sequence == self.local_clipboard_seq)
+            .cloned()
+        else {
+            respond_once(
+                rpc,
+                error_envelope(proto::ErrorCode::Invalid, "clipboard generation expired"),
+            );
+            return;
+        };
+        let Ok(file_index) = usize::try_from(fetch.file_index) else {
+            respond_once(
+                rpc,
+                error_envelope(proto::ErrorCode::Invalid, "file index out of range"),
+            );
+            return;
+        };
+        let permits = Arc::clone(&self.bulk_serve_permits);
+        tokio::spawn(async move {
+            let Ok(_permit) = permits.acquire_owned().await else {
+                return;
+            };
+            let outcome = match tokio::task::spawn_blocking(move || {
+                snapshot.file_slice(file_index, fetch.offset)
+            })
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => Err(ClipboardError::Access(
+                    "clipboard file reader task failed".to_owned(),
+                )),
+            };
+            respond_bulk_outcome(rpc, fetch.sequence, MIME_OCTET_STREAM, outcome).await;
+        });
+    }
+
+    fn peer_allows_files(&self, key: PublicKey) -> bool {
+        self.peers
+            .iter()
+            .find(|peer| peer.key == key)
+            .and_then(|peer| peer.handle.as_ref())
+            .and_then(PeerSessionHandle::connection)
+            .is_some_and(|conn| {
+                conn.negotiated()
+                    .capabilities
+                    .contains(&Capability::ClipboardFiles)
+            })
     }
 
     fn handoff_request(
@@ -415,8 +645,44 @@ impl Actor {
                     let _ = waiting.send(result);
                 }
             }
+            FrameKind::ClipboardAnnounce => {
+                self.handle_clipboard_announce(peer, envelope);
+            }
             kind => debug!(?kind, "Flow notification ignored"),
         }
+    }
+
+    fn handle_clipboard_announce(&mut self, peer_key: PublicKey, envelope: &Envelope) {
+        if !self.config.clipboard_sync {
+            return;
+        }
+        let Ok(announce) = envelope.decode::<proto::ClipboardAnnounce>(InboundRole::Notification)
+        else {
+            debug!("malformed Flow clipboard announce");
+            return;
+        };
+        if announce.sequence == 0 {
+            return;
+        }
+        let Some(peer) = self.peers.iter_mut().find(|peer| peer.key == peer_key) else {
+            return;
+        };
+        if announce.sequence <= peer.last_clipboard_seq {
+            return;
+        }
+        let Some(connection) = peer.handle.as_ref().and_then(PeerSessionHandle::connection) else {
+            return;
+        };
+        peer.last_clipboard_seq = announce.sequence;
+        self.remote_generation = self.remote_generation.saturating_add(1);
+        let generation = self.remote_generation;
+        if let Some(previous_task) = self.remote_clipboard_task.take() {
+            previous_task.abort();
+        }
+        let clipboard = Arc::clone(&self.clipboard);
+        self.remote_clipboard_task = Some(tokio::spawn(async move {
+            fetch_and_apply_remote_clipboard(connection, announce, generation, clipboard).await;
+        }));
     }
 
     fn inventory_changed(&mut self) {
@@ -522,5 +788,278 @@ async fn sleep_until(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => std::future::pending().await,
+    }
+}
+
+fn respond_once(rpc: IncomingRpc, encoded: Result<Envelope, TransportError>) {
+    let response = match encoded {
+        Ok(response) => response,
+        Err(error) => {
+            warn!(%error, "could not encode a Flow response");
+            return;
+        }
+    };
+    tokio::spawn(async move {
+        match tokio::time::timeout(NOTIFY_TIMEOUT, rpc.respond(response)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => debug!(%error, "Flow response not delivered"),
+            Err(_) => debug!("Flow response timed out"),
+        }
+    });
+}
+
+async fn respond_bulk_outcome(
+    rpc: IncomingRpc,
+    sequence: u64,
+    mime: &str,
+    outcome: Result<(u64, Vec<u8>), ClipboardError>,
+) {
+    match outcome {
+        Ok((total_size, tail)) => match encode_bulk_frames(sequence, mime, total_size, &tail) {
+            Ok((head, chunks, end)) => {
+                match tokio::time::timeout(
+                    CLIPBOARD_BULK_TIMEOUT,
+                    rpc.respond_bulk(head, chunks, end),
+                )
+                .await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => debug!(%error, "Flow clipboard bulk response failed"),
+                    Err(_) => debug!("Flow clipboard bulk response timed out"),
+                }
+            }
+            Err(error) => {
+                warn!(%error, "could not encode Flow clipboard bulk frames");
+            }
+        },
+        Err(error) => {
+            let code = match error {
+                ClipboardError::TooLarge { .. } | ClipboardError::TooManyFiles { .. } => {
+                    proto::ErrorCode::TooLarge
+                }
+                ClipboardError::InvalidFormat(_)
+                | ClipboardError::InvalidRelativePath(_)
+                | ClipboardError::IntegrityMismatch => proto::ErrorCode::Invalid,
+                ClipboardError::Access(_) | ClipboardError::Io(_) => proto::ErrorCode::Internal,
+            };
+            if let Ok(err_frame) = error_envelope(code, error.to_string()) {
+                let _ = tokio::time::timeout(NOTIFY_TIMEOUT, rpc.respond(err_frame)).await;
+            }
+        }
+    }
+}
+
+async fn fetch_and_apply_remote_clipboard(
+    connection: Arc<FlowConnection>,
+    announce: proto::ClipboardAnnounce,
+    generation: u64,
+    clipboard: Arc<dyn ClipboardProvider>,
+) {
+    let Ok(payload) = tokio::time::timeout(
+        CLIPBOARD_BULK_TIMEOUT,
+        download_remote_payload(&connection, &announce),
+    )
+    .await
+    else {
+        debug!(
+            sequence = announce.sequence,
+            "Flow remote clipboard fetch timed out"
+        );
+        return;
+    };
+
+    let Some(payload) = payload else {
+        return;
+    };
+    if payload.is_empty() {
+        return;
+    }
+
+    match tokio::task::spawn_blocking(move || clipboard.write_remote(generation, &payload)).await {
+        Ok(Ok(())) => {
+            debug!(
+                sequence = announce.sequence,
+                generation, "Flow remote clipboard committed"
+            );
+        }
+        Ok(Err(error)) => debug!(%error, "Flow remote clipboard write failed"),
+        Err(error) => debug!(%error, "Flow remote clipboard writer task failed"),
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "fetches announced text, image, and file-list representations under one cumulative byte budget"
+)]
+async fn download_remote_payload(
+    connection: &FlowConnection,
+    announce: &proto::ClipboardAnnounce,
+) -> Option<RemoteClipboardPayload> {
+    let allow_files = connection
+        .negotiated()
+        .capabilities
+        .contains(&Capability::ClipboardFiles);
+    let mut remaining = MAX_CLIPBOARD_BYTES;
+    let mut payload = RemoteClipboardPayload::default();
+
+    let find_format = |mime: &str| announce.formats.iter().find(|fmt| fmt.mime == mime);
+
+    if let Some(fmt) = find_format(MIME_TEXT_UTF8)
+        && fmt.size_bytes <= remaining
+        && let Some(bytes) =
+            fetch_announced_format(connection, announce.sequence, fmt, remaining).await
+        && let Ok(text) = String::from_utf8(bytes)
+    {
+        let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
+        remaining = remaining.saturating_sub(len);
+        payload.text = Some(text);
+    }
+
+    if let Some(fmt) = find_format(MIME_IMAGE_PNG)
+        && fmt.size_bytes <= remaining
+        && let Some(bytes) =
+            fetch_announced_format(connection, announce.sequence, fmt, remaining).await
+    {
+        let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        remaining = remaining.saturating_sub(len);
+        payload.image_png = Some(bytes);
+    }
+
+    if payload.image_png.is_none()
+        && let Some(fmt) = find_format(MIME_IMAGE_BMP)
+        && fmt.size_bytes <= remaining
+        && let Some(bytes) =
+            fetch_announced_format(connection, announce.sequence, fmt, remaining).await
+    {
+        let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        remaining = remaining.saturating_sub(len);
+        payload.image_bmp = Some(bytes);
+    }
+
+    if allow_files
+        && let Some(fmt) = find_format(MIME_FILE_LIST)
+        && fmt.size_bytes <= remaining
+        && let Some(list_bytes) =
+            fetch_announced_format(connection, announce.sequence, fmt, remaining).await
+        && let Ok(file_list) = decode_file_list(&list_bytes)
+        && !file_list.files.is_empty()
+        && file_list.files.len() <= MAX_CLIPBOARD_FILES
+    {
+        let list_len = u64::try_from(list_bytes.len()).unwrap_or(u64::MAX);
+        remaining = remaining.saturating_sub(list_len);
+        let mut seen_paths = std::collections::HashSet::with_capacity(file_list.files.len());
+        let mut files = Vec::with_capacity(file_list.files.len());
+        let mut failed = false;
+        for (idx, entry) in file_list.files.iter().enumerate() {
+            let trimmed = entry.relative_path.trim();
+            if trimmed.is_empty()
+                || trimmed.starts_with('/')
+                || trimmed.starts_with('\\')
+                || trimmed.contains(':')
+                || trimmed
+                    .split(['/', '\\'])
+                    .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+                || !seen_paths.insert(trimmed.to_ascii_lowercase())
+            {
+                debug!(
+                    file = %entry.relative_path,
+                    "Flow rejected unsafe or duplicate clipboard relative path"
+                );
+                failed = true;
+                break;
+            }
+            if entry.size_bytes > remaining {
+                failed = true;
+                break;
+            }
+            let Ok(file_index) = u32::try_from(idx) else {
+                failed = true;
+                break;
+            };
+            let Ok(request) = message_envelope(
+                FrameKind::FileFetch,
+                &proto::FileFetch {
+                    sequence: announce.sequence,
+                    file_index,
+                    offset: 0,
+                    ..Default::default()
+                },
+            ) else {
+                failed = true;
+                break;
+            };
+            match fetch_bulk_bytes(
+                connection,
+                request,
+                announce.sequence,
+                MIME_OCTET_STREAM,
+                remaining,
+                None,
+            )
+            .await
+            {
+                Ok(data) if u64::try_from(data.len()).unwrap_or(u64::MAX) == entry.size_bytes => {
+                    remaining = remaining.saturating_sub(entry.size_bytes);
+                    files.push(RemoteClipboardFile {
+                        relative_path: entry.relative_path.clone(),
+                        modified_at_ms: entry.modified_at_ms,
+                        data,
+                    });
+                }
+                Ok(_) => {
+                    debug!(
+                        file = %entry.relative_path,
+                        "Flow fetched file size did not match announced FileEntry"
+                    );
+                    failed = true;
+                    break;
+                }
+                Err(error) => {
+                    debug!(%error, file = %entry.relative_path, "Flow remote file fetch failed");
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if failed {
+            return None;
+        }
+        payload.files = files;
+    }
+
+    (!payload.is_empty()).then_some(payload)
+}
+
+async fn fetch_announced_format(
+    connection: &FlowConnection,
+    sequence: u64,
+    format: &proto::ClipboardFormat,
+    max_bytes: u64,
+) -> Option<Vec<u8>> {
+    let request = message_envelope(
+        FrameKind::ClipboardFetch,
+        &proto::ClipboardFetch {
+            sequence,
+            mime: format.mime.clone(),
+            offset: 0,
+            ..Default::default()
+        },
+    )
+    .ok()?;
+    match fetch_bulk_bytes(
+        connection,
+        request,
+        sequence,
+        &format.mime,
+        max_bytes,
+        format.sha256.as_deref(),
+    )
+    .await
+    {
+        Ok(bytes) => Some(bytes),
+        Err(error) => {
+            debug!(%error, mime = %format.mime, "Flow clipboard format fetch failed");
+            None
+        }
     }
 }

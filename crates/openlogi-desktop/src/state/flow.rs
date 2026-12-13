@@ -458,6 +458,15 @@ impl AppState {
         })
     }
 
+    /// Sync clipboard content across paired Flow computers, or keep it local.
+    pub(crate) fn commit_flow_clipboard_sync(&mut self, enabled: bool) -> StateEvents {
+        self.commit_flow("Flow clipboard sync", |flow| {
+            let mut flow = flow.clone();
+            flow.clipboard_sync = enabled;
+            Ok(flow)
+        })
+    }
+
     /// Put `peer` beyond `edge` of this computer's screen.
     pub(crate) fn commit_flow_edge(&mut self, peer: &FlowPeerName, edge: FlowEdge) -> StateEvents {
         self.commit_flow("Flow arrangement", |flow| placed(flow, peer, edge))

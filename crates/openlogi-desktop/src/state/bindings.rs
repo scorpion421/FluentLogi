@@ -210,7 +210,7 @@ impl AppState {
     }
 
     /// Open, in the button and the Actions Ring editors, the profile the
-    /// active device runs the foreground application `app` under — matched as
+    /// active device runs the foreground application `app` under - matched as
     /// the agent matches it, so an `exe:` or alias profile that already covers
     /// `app` opens rather than a new draft keyed by `app` itself.
     pub fn open_app_profile(&mut self, app: &str) -> StateEvents {
@@ -260,7 +260,12 @@ impl AppState {
         let layout = self.current_gaming_layout();
         self.bindings
             .set_layer(&self.config, key.as_deref(), layout, layer);
+        self.pointer.dpi = self
+            .editing_app_dpi_override()
+            .unwrap_or_else(|| self.dpi_for_current());
         self.for_current_device(StateEvent::BindingsChanged)
+            .and(self.for_current_device(StateEvent::DpiChanged))
+            .and(self.for_current_device(StateEvent::SmartShiftChanged))
     }
 
     /// The hotspot most recently armed in the mouse editor.
@@ -295,7 +300,7 @@ impl AppState {
         &self.bindings.keyboard_bindings
     }
 
-    /// The last of the selected device's keypad binding pages — its page
+    /// The last of the selected device's keypad binding pages - its page
     /// count; one for any device that never had more.
     #[must_use]
     pub fn current_keypad_pages(&self) -> KeypadPage {
@@ -305,7 +310,7 @@ impl AppState {
     }
 
     /// What each of the selected keypad's grid keys shows in the open
-    /// profile ([`Binding::key_action`]) — the face the agent paints on its
+    /// profile ([`Binding::key_action`]) - the face the agent paints on its
     /// LCD. A key that does nothing is absent.
     ///
     /// Unlike [`Self::button_bindings`], a long press with only its long arm
@@ -322,7 +327,7 @@ impl AppState {
             .collect()
     }
 
-    /// Whether the selected keypad binds any key on `page` in any profile —
+    /// Whether the selected keypad binds any key on `page` in any profile -
     /// what removing that page would drop.
     #[must_use]
     pub fn current_keypad_page_binds(&self, page: KeypadPage) -> bool {
@@ -342,7 +347,7 @@ impl AppState {
             .and_then(DeviceRecord::persistent_config_key)
             .map(str::to_string)
         else {
-            debug!("no persistent device key — keypad pages not stored");
+            debug!("no persistent device key - keypad pages not stored");
             return StateEvents::default();
         };
         self.config
@@ -372,7 +377,7 @@ impl AppState {
     }
 
     /// Update a single binding in memory, on disk, and in the shared hook
-    /// map for the currently selected device — in whichever profile
+    /// map for the currently selected device - in whichever profile
     /// [`AppState::editing_app`] has open.
     ///
     /// In the global profile a long-press button keeps its long action and a
@@ -392,7 +397,7 @@ impl AppState {
         else {
             debug!(
                 ?button,
-                "no persistent device key — binding kept in memory only"
+                "no persistent device key - binding kept in memory only"
             );
             return events;
         };
@@ -400,7 +405,7 @@ impl AppState {
         let gshift = self.binding_layer() == BindingLayer::GShift;
         self.config.edit(|config| {
             // A per-app entry is `Action`-valued, so an override always
-            // replaces the whole button — which is exactly what picking one
+            // replaces the whole button - which is exactly what picking one
             // action means, and why gesture mode is not offered in this scope.
             if let Some(app) = app {
                 config.set_per_app_binding(&key, &app, button, Some(action));
@@ -582,7 +587,7 @@ impl AppState {
             )
         });
         if !changed {
-            debug!("no persistent device key — thumb-wheel pair kept in memory only");
+            debug!("no persistent device key - thumb-wheel pair kept in memory only");
             return events;
         }
         self.persist_and_reload("thumb-wheel binding");
@@ -590,7 +595,7 @@ impl AppState {
     }
     /// Records (or, with `action = None`, clears) the F-key `trigger` binding
     /// in the global `[keyboard]` map. Mirrors [`Self::commit_binding`] minus
-    /// the device key — keyboard bindings are device-agnostic, so the write
+    /// the device key - keyboard bindings are device-agnostic, so the write
     /// happens with or without a selected device; only the event it reports is
     /// addressed to the selected device, as every binding change's is. The
     /// agent's `rebuild()` republishes its shared keyboard map on
@@ -616,7 +621,7 @@ impl AppState {
         self.for_current_device(StateEvent::BindingsChanged)
     }
     /// Per-direction maps for every gesture-mode button of the current device,
-    /// keyed by button — what the runtime dispatches for it. HID++ sources come
+    /// keyed by button - what the runtime dispatches for it. HID++ sources come
     /// fully seeded (matching the gesture watcher's projection); OS-hook
     /// buttons show their raw stored map (matching the OS hook's dispatch).
     /// Empty when no device is selected.
@@ -660,7 +665,7 @@ impl AppState {
         self.device_gesture_maps()
     }
 
-    /// Turn gesture mode on or off for one button of the current device —
+    /// Turn gesture mode on or off for one button of the current device -
     /// independently of every other button. Persists, tells the agent to
     /// rebuild, and refreshes the projected maps the UI reads.
     pub fn commit_gesture_mode(&mut self, button: ButtonId, enabled: bool) -> StateEvents {
@@ -686,7 +691,7 @@ impl AppState {
         else {
             return events;
         };
-        // Gesture mode is a property of the device's global bindings — a
+        // Gesture mode is a property of the device's global bindings - a
         // per-app entry holds one `Action` and has no per-direction shape to
         // promote into. The picker hides the entry point in a per-app profile;
         // this is the backstop, because writing it here would silently change
@@ -769,7 +774,7 @@ impl AppState {
             debug!(
                 ?button,
                 ?direction,
-                "no persistent device key — gesture binding edit ignored"
+                "no persistent device key - gesture binding edit ignored"
             );
             return events;
         };
@@ -797,7 +802,7 @@ impl AppState {
             debug!(
                 ?button,
                 ?direction,
-                "button is not in gesture mode — ignoring gesture binding edit"
+                "button is not in gesture mode - ignoring gesture binding edit"
             );
             return events;
         }
@@ -810,6 +815,37 @@ impl AppState {
             .edit(|config| config.set_gesture_direction(&key, button, direction, action));
         // The agent owns the gesture watcher; have it rebuild from config.
         self.persist_and_reload("gesture binding");
+        events
+    }
+
+    /// Apply all four directional actions of a gesture preset onto `button` in
+    /// one atomic config edit and reload.
+    pub fn commit_gesture_preset(
+        &mut self,
+        button: ButtonId,
+        directions: [(GestureDirection, Action); 4],
+    ) -> StateEvents {
+        let events = self.for_current_device(StateEvent::BindingsChanged);
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            return events;
+        };
+        if self.editing_app().is_some() || !self.config.is_gesture_mode(&key, button) {
+            return events;
+        }
+        let map = self.bindings.gesture_bindings.entry(button).or_default();
+        for (direction, action) in &directions {
+            map.insert(*direction, action.clone());
+        }
+        self.config.edit(|config| {
+            for (direction, action) in directions {
+                config.set_gesture_direction(&key, button, direction, action);
+            }
+        });
+        self.persist_and_reload("gesture preset");
         events
     }
 }

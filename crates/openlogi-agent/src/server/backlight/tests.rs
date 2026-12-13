@@ -95,6 +95,7 @@ impl Keyboard {
                         payload[1] = 2;
                         true
                     }
+                    (8, 3) => false,
                     _ => return None,
                 };
                 let mut response = vec![0; if long { 20 } else { 7 }];

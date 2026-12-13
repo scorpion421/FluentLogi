@@ -69,6 +69,8 @@ mod permissions;
 mod receivers;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod tray_menu;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod tray_tooltip;
 mod updates;
 
 pub(super) use kit::{SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, Settings};
@@ -162,7 +164,27 @@ impl ElevatedAutostartState {
     }
 }
 
+/// Which General-page section displays the latest inline profile `InfoBar`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProfileBannerTarget {
+    Templates,
+    Io,
+}
+
+/// Non-blocking Fluent 2 inline confirmation or error shown after applying a
+/// starter template or exporting/importing a profile bundle.
+#[derive(Clone)]
+pub(super) struct ProfileBanner {
+    pub(super) target: ProfileBannerTarget,
+    pub(super) title: SharedString,
+    pub(super) message: SharedString,
+}
+
 /// Settings root view, rendered inline inside `AppView` (or standalone in tests).
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "SettingsView holds independent UI toggle states across separate Settings pages"
+)]
 pub struct SettingsView {
     focus_handle: FocusHandle,
     inline: bool,
@@ -196,9 +218,20 @@ pub struct SettingsView {
     smooth_policy_panel: Entity<SmoothPolicyEditor>,
     /// The Popups page's Advanced Mode custom popup rules editor.
     custom_popup_editor: Entity<hud_popups::CustomPopupRulesEditor>,
+    /// The Tray menu page's interactive mouseover tooltip customizer.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    tray_tooltip_editor: Entity<tray_tooltip::TrayTooltipEditor>,
     /// The Tray menu page's interactive structure editor and live preview.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     tray_menu_editor: Entity<tray_menu::TrayMenuEditor>,
+    /// File path for profile bundle export and import on the General page.
+    profile_io_path: Entity<InputState>,
+    /// Export bundle format on the General page (`false` = TOML, `true` = JSON).
+    profile_io_json: bool,
+    /// Whether profile bundle import overwrites colliding per-app profiles.
+    profile_io_overwrite: bool,
+    /// Latest inline confirmation or error for templates or profile export/import.
+    profile_banner: Option<ProfileBanner>,
     /// Shared app-wide updater, surfaced on the Updates page. A launch-time
     /// check result is already visible when the window opens.
     updater: Entity<Updater>,
@@ -303,7 +336,24 @@ impl SettingsView {
             cx.new(|cx| SmoothPolicyEditor::new(SmoothPolicyScope::General, icons, window, cx));
         let custom_popup_editor = cx.new(|cx| hud_popups::CustomPopupRulesEditor::new(window, cx));
         #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let tray_tooltip_editor = cx.new(|cx| tray_tooltip::TrayTooltipEditor::new(window, cx));
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         let tray_menu_editor = cx.new(|cx| tray_menu::TrayMenuEditor::new(window, cx));
+        let default_profile_path = openlogi_core::paths::config_path()
+            .ok()
+            .and_then(|path| {
+                path.parent()
+                    .map(|dir| dir.join("fluentlogi-profiles.toml"))
+            })
+            .map_or_else(
+                || "fluentlogi-profiles.toml".to_owned(),
+                |path| path.display().to_string(),
+            );
+        let profile_io_path = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("fluentlogi-profiles.toml");
+            input.set_value(default_profile_path, window, cx);
+            input
+        });
 
         #[cfg(all(target_os = "macos", debug_assertions))]
         let monitor_task = Self::spawn_event_monitor(cx);
@@ -330,7 +380,13 @@ impl SettingsView {
             smooth_policy_panel,
             custom_popup_editor,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
+            tray_tooltip_editor,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             tray_menu_editor,
+            profile_io_path,
+            profile_io_json: false,
+            profile_io_overwrite: false,
+            profile_banner: None,
             updater,
             updater_obs,
             copied: false,
@@ -684,6 +740,217 @@ impl SettingsView {
             assets::send_asset_command(cx, AssetCommand::Refresh);
         }
     }
+
+    pub(super) fn apply_starter_template(
+        &mut self,
+        template_id: &'static str,
+        template_name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let mut outcome: Option<Result<String, String>> = None;
+        AppState::apply(cx, |state| {
+            match state.commit_apply_starter_template(template_id) {
+                Ok((device_name, events)) => {
+                    outcome = Some(Ok(device_name));
+                    events
+                }
+                Err(error) => {
+                    outcome = Some(Err(error));
+                    crate::state::StateEvents::none()
+                }
+            }
+        });
+        let (title, message) = match outcome {
+            Some(Ok(device_name)) => (
+                tr!("profiles.starter_templates"),
+                tr!(
+                    "presets.template_applied",
+                    template => template_name,
+                    device => device_name
+                ),
+            ),
+            Some(Err(error)) => (tr!("profiles.starter_templates"), SharedString::from(error)),
+            None => (
+                tr!("profiles.starter_templates"),
+                tr!("presets.state_not_ready"),
+            ),
+        };
+        self.profile_banner = Some(ProfileBanner {
+            target: ProfileBannerTarget::Templates,
+            title,
+            message,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn set_profile_io_json(
+        &mut self,
+        json: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.profile_io_json = json;
+        let current = self.profile_io_path.read(cx).value().to_string();
+        let trimmed = current.trim();
+        let path = std::path::Path::new(trimmed);
+        let next = if json
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+        {
+            Some(format!("{}.json", &trimmed[..trimmed.len() - 5]))
+        } else if !json
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        {
+            Some(format!("{}.toml", &trimmed[..trimmed.len() - 5]))
+        } else {
+            None
+        };
+        if let Some(next_path) = next {
+            self.profile_io_path
+                .update(cx, |input, cx| input.set_value(next_path, window, cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn set_profile_io_overwrite(&mut self, overwrite: bool, cx: &mut Context<Self>) {
+        self.profile_io_overwrite = overwrite;
+        cx.notify();
+    }
+
+    pub(super) fn export_profiles(&mut self, cx: &mut Context<Self>) {
+        let raw_path = self.profile_io_path.read(cx).value().trim().to_string();
+        if raw_path.is_empty() {
+            self.profile_banner = Some(ProfileBanner {
+                target: ProfileBannerTarget::Io,
+                title: tr!("profiles.export_profiles"),
+                message: tr!("presets.enter_export_path"),
+            });
+            cx.notify();
+            return;
+        }
+        let Some(bundle) = AppState::try_read(cx).map(|state| state.export_profile_bundle(None))
+        else {
+            return;
+        };
+        let device_count = bundle.devices.len();
+        let serialized = if self.profile_io_json {
+            bundle.to_json()
+        } else {
+            bundle.to_toml()
+        };
+        let message = match serialized {
+            Ok(content) => {
+                let path = std::path::PathBuf::from(&raw_path);
+                let parent_ok = path
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                    .map_or(Ok(()), std::fs::create_dir_all);
+                match parent_ok.and_then(|()| std::fs::write(&path, content)) {
+                    Ok(()) => tr!(
+                        "presets.exported_profiles",
+                        count => device_count,
+                        path => raw_path
+                    ),
+                    Err(error) => tr!(
+                        "presets.write_failed",
+                        path => raw_path,
+                        error => error.to_string()
+                    ),
+                }
+            }
+            Err(error) => tr!(
+                "presets.serialize_failed",
+                error => error.to_string()
+            ),
+        };
+        self.profile_banner = Some(ProfileBanner {
+            target: ProfileBannerTarget::Io,
+            title: tr!("profiles.export_profiles"),
+            message,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn import_profiles(&mut self, cx: &mut Context<Self>) {
+        let raw_path = self.profile_io_path.read(cx).value().trim().to_string();
+        if raw_path.is_empty() {
+            self.profile_banner = Some(ProfileBanner {
+                target: ProfileBannerTarget::Io,
+                title: tr!("profiles.import_profiles"),
+                message: tr!("presets.enter_import_path"),
+            });
+            cx.notify();
+            return;
+        }
+        let raw = match std::fs::read_to_string(&raw_path) {
+            Ok(raw) => raw,
+            Err(error) => {
+                self.profile_banner = Some(ProfileBanner {
+                    target: ProfileBannerTarget::Io,
+                    title: tr!("profiles.import_profiles"),
+                    message: tr!(
+                        "presets.read_failed",
+                        path => raw_path,
+                        error => error.to_string()
+                    ),
+                });
+                cx.notify();
+                return;
+            }
+        };
+        let bundle = match openlogi_core::config::ProfileBundle::parse_auto(&raw) {
+            Ok(bundle) => bundle,
+            Err(error) => {
+                self.profile_banner = Some(ProfileBanner {
+                    target: ProfileBannerTarget::Io,
+                    title: tr!("profiles.import_profiles"),
+                    message: tr!(
+                        "presets.invalid_bundle",
+                        error => error.to_string()
+                    ),
+                });
+                cx.notify();
+                return;
+            }
+        };
+        let overwrite = self.profile_io_overwrite;
+        let mut outcome: Option<Result<usize, String>> = None;
+        AppState::apply(cx, |state| {
+            match state.commit_import_profile_bundle(&bundle, overwrite) {
+                Ok((count, events)) => {
+                    outcome = Some(Ok(count));
+                    events
+                }
+                Err(error) => {
+                    outcome = Some(Err(error));
+                    crate::state::StateEvents::none()
+                }
+            }
+        });
+        let message = match outcome {
+            Some(Ok(count)) => tr!(
+                "presets.imported_profiles",
+                count => count,
+                path => raw_path
+            ),
+            Some(Err(error)) => SharedString::from(error),
+            None => tr!("presets.state_not_ready"),
+        };
+        self.profile_banner = Some(ProfileBanner {
+            target: ProfileBannerTarget::Io,
+            title: tr!("profiles.import_profiles"),
+            message,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn dismiss_profile_banner(&mut self, cx: &mut Context<Self>) {
+        self.profile_banner = None;
+        cx.notify();
+    }
 }
 
 impl AuxWindow for SettingsView {
@@ -783,13 +1050,19 @@ impl SettingsView {
                 group_ix: None,
             })
             .page(general::general_page(
-                view.clone(),
+                &view,
                 general::SensitivitySliders {
                     vertical_scroll: self.vertical_scroll_sensitivity.slider().clone(),
                     thumbwheel: self.thumbwheel_sensitivity.slider().clone(),
                 },
                 self.smooth_policy_panel.clone(),
                 self.momentum_panel.clone(),
+                general::ProfileManagementProps {
+                    path_input: self.profile_io_path.clone(),
+                    json_format: self.profile_io_json,
+                    overwrite: self.profile_io_overwrite,
+                    banner: self.profile_banner.clone(),
+                },
                 self.registration_status,
                 #[cfg(target_os = "windows")]
                 self.elevated_autostart,
@@ -803,7 +1076,10 @@ impl SettingsView {
                 },
             ));
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        let settings = settings.page(tray_menu::tray_menu_page(self.tray_menu_editor.clone()));
+        let settings = settings.page(tray_menu::tray_menu_page(
+            self.tray_tooltip_editor.clone(),
+            self.tray_menu_editor.clone(),
+        ));
         let settings = settings.page(updates::updates_page(self.updater.clone()));
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let settings = settings.page(permissions::permissions_page(view.clone(), has_camera));
@@ -1297,6 +1573,18 @@ mod tests {
         assert!(
             visual.debug_bounds("settings-page-2").is_some(),
             "Tray menu settings page must render at index 2"
+        );
+        assert!(
+            visual.debug_bounds("tray-tooltip-editor").is_some(),
+            "Tray mouseover tooltip editor must render"
+        );
+        assert!(
+            visual.debug_bounds("tray-tooltip-structure-list").is_some(),
+            "Active tray tooltip structure list must render"
+        );
+        assert!(
+            visual.debug_bounds("tray-tooltip-live-preview").is_some(),
+            "Live Windows 11 mouseover tooltip preview card must render"
         );
         assert!(
             visual.debug_bounds("tray-menu-editor").is_some(),

@@ -212,16 +212,18 @@ impl DetailTab {
     /// profiles.
     fn edits_app_profiles(self, state: &AppState) -> bool {
         match self {
-            Self::Buttons | Self::ActionsRing => true,
-            // A keypad's keys all bind per app profile; a keyboard's F-row
-            // binds globally, and a profile selector there would mislead.
-            Self::Keys => state.current_keypad().is_some(),
-            Self::Pointer
-            | Self::Lighting
-            | Self::Camera
-            | Self::Light
-            | Self::Audio
-            | Self::Device => false,
+            Self::Buttons | Self::ActionsRing | Self::Pointer => true,
+            // Persistent keyboards with reprogrammable 0x1b04 controls (and
+            // keypads) bind per-device controls per app profile; markerless
+            // F-row-only keyboards bind globally.
+            Self::Keys => {
+                state.current_keypad().is_some()
+                    || (state.current_device_is_persistent()
+                        && state
+                            .current_record()
+                            .is_some_and(|record| record.capabilities_or_presumed().buttons))
+            }
+            Self::Lighting | Self::Camera | Self::Light | Self::Audio | Self::Device => false,
         }
     }
 
@@ -464,7 +466,11 @@ impl AppView {
                     || (on_device
                         && matches!(
                             self.active_tab,
-                            DetailTab::Buttons | DetailTab::ActionsRing | DetailTab::Device
+                            DetailTab::Buttons
+                                | DetailTab::ActionsRing
+                                | DetailTab::Keys
+                                | DetailTab::Pointer
+                                | DetailTab::Device
                         )
                         && is_current(key))
             }

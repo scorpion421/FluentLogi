@@ -41,6 +41,8 @@ pub(crate) const fn icon_path(icon: StatusToastIcon) -> &'static str {
         StatusToastIcon::LockKey => "action-icons/keyboard.svg",
         StatusToastIcon::Backlight => "action-icons/star.svg",
         StatusToastIcon::Bell => "action-icons/bell.svg",
+        StatusToastIcon::Microphone => "action-icons/volume-2.svg",
+        StatusToastIcon::MicrophoneOff => "action-icons/volume-x.svg",
     }
 }
 
@@ -345,7 +347,7 @@ mod tests {
 
     #[test]
     fn every_status_toast_icon_resolves_to_an_embedded_svg() {
-        const ALL: [StatusToastIcon; 10] = [
+        const ALL: [StatusToastIcon; 12] = [
             StatusToastIcon::SmoothScroll,
             StatusToastIcon::Dpi,
             StatusToastIcon::WheelMode,
@@ -356,6 +358,8 @@ mod tests {
             StatusToastIcon::LockKey,
             StatusToastIcon::Backlight,
             StatusToastIcon::Bell,
+            StatusToastIcon::Microphone,
+            StatusToastIcon::MicrophoneOff,
         ];
         for icon in ALL {
             let path = icon_path(icon);

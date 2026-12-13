@@ -67,7 +67,11 @@ pub(crate) fn gesture_direction_icon(direction: GestureDirection) -> Icon {
 pub(crate) fn action_icon_path(action: &Action) -> &'static str {
     match action {
         Action::None => "action-icons/ban.svg",
-        Action::LeftClick | Action::RightClick => "action-icons/mouse-pointer-click.svg",
+        Action::LeftClick
+        | Action::RightClick
+        | Action::DoubleClick
+        | Action::TripleClick
+        | Action::ModifiedClick(_) => "action-icons/mouse-pointer-click.svg",
         Action::MiddleClick => "action-icons/mouse.svg",
         Action::MouseBack => "action-icons/circle-arrow-left.svg",
         Action::MouseForward => "action-icons/circle-arrow-right.svg",
@@ -77,31 +81,54 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         Action::Undo => "action-icons/undo-2.svg",
         Action::Redo => "action-icons/redo-2.svg",
         Action::SelectAll | Action::Workflow(_) => "action-icons/list-checks.svg",
-        Action::Find => "action-icons/search.svg",
+        Action::Find
+        | Action::ZoomIn
+        | Action::ZoomOut
+        | Action::ZoomReset
+        | Action::WindowsSearch => "action-icons/search.svg",
+        Action::BrushSizeUp | Action::BrushSizeDown => "action-icons/palette.svg",
         Action::Save => "action-icons/save.svg",
         Action::BrowserBack => "action-icons/arrow-left.svg",
         Action::BrowserForward => "action-icons/arrow-right.svg",
         Action::NewTab => "action-icons/square-plus.svg",
-        Action::CloseTab => "action-icons/square-x.svg",
+        Action::CloseTab | Action::CloseWindow => "action-icons/square-x.svg",
         Action::ReopenTab => "action-icons/rotate-ccw.svg",
         Action::NextTab | Action::NextKeypadPage => "action-icons/chevron-right.svg",
         Action::PrevTab | Action::PreviousKeypadPage => "action-icons/chevron-left.svg",
         Action::ReloadPage => "action-icons/rotate-cw.svg",
-        Action::MissionControl | Action::ShowActionsRing => "action-icons/layout-grid.svg",
+        Action::MissionControl | Action::ShowActionsRing | Action::OpenSubRing(_) => {
+            "action-icons/layout-grid.svg"
+        }
         Action::AppExpose | Action::GShift => "action-icons/layers.svg",
-        Action::PreviousDesktop => "action-icons/square-arrow-left.svg",
-        Action::NextDesktop => "action-icons/square-arrow-right.svg",
-        Action::ShowDesktop => "action-icons/monitor.svg",
-        Action::LaunchpadShow | Action::OpenApplication(_) => "action-icons/grid-3x3.svg",
+        Action::PreviousDesktop | Action::SnapWindowLeft => "action-icons/square-arrow-left.svg",
+        Action::NextDesktop | Action::SnapWindowRight => "action-icons/square-arrow-right.svg",
+        Action::ShowDesktop
+        | Action::BrightnessUp
+        | Action::BrightnessDown
+        | Action::MaximizeWindow
+        | Action::MinimizeWindow
+        | Action::MoveWindowNextMonitor => "action-icons/monitor.svg",
+        Action::LaunchpadShow
+        | Action::SwitchApplications
+        | Action::OpenCalculator
+        | Action::OpenApplication(_) => "action-icons/grid-3x3.svg",
         Action::LockScreen => "action-icons/lock.svg",
         Action::Screenshot | Action::CaptureRegion => "action-icons/camera.svg",
         Action::Sleep => "action-icons/moon.svg",
+        Action::CycleBacklightEffect | Action::BacklightLevelUp | Action::BacklightLevelDown => {
+            "action-icons/star.svg"
+        }
+        Action::EmojiPicker => "action-icons/heart.svg",
+        Action::NotificationCenter => "action-icons/bell.svg",
+        Action::SwitchInputLanguage => "action-icons/globe.svg",
+        Action::OpenFileExplorer => "action-icons/folder.svg",
+        Action::OpenWindowsSettings => "action-icons/settings.svg",
         Action::PlayPause => "action-icons/play.svg",
         Action::NextTrack => "action-icons/skip-forward.svg",
         Action::PrevTrack => "action-icons/skip-back.svg",
-        Action::VolumeUp => "action-icons/volume-2.svg",
+        Action::VolumeUp | Action::UnmuteMic | Action::VoiceTyping => "action-icons/volume-2.svg",
         Action::VolumeDown => "action-icons/volume-1.svg",
-        Action::MuteVolume => "action-icons/volume-x.svg",
+        Action::MuteVolume | Action::ToggleMicMute | Action::MuteMic => "action-icons/volume-x.svg",
         Action::CycleDpiPresets
         | Action::SetDpiPreset(_)
         | Action::TogglePrecisionMode
@@ -118,7 +145,8 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         | Action::HoldShortcut(_)
         | Action::TapKeyHoldingModifiers(_)
         | Action::HoldModifier(_)
-        | Action::TypeText(_) => "action-icons/keyboard.svg",
+        | Action::TypeText(_)
+        | Action::ToggleFnLock => "action-icons/keyboard.svg",
         Action::RunAppleScript(_) | Action::RunShellCommand(_) => "action-icons/terminal.svg",
     }
 }
@@ -407,7 +435,7 @@ mod tests {
     }
 
     /// [`action_icon_path`] is exhaustive over [`Action`], so the compiler
-    /// catches a missing arm — but nothing checks that the path an arm names is
+    /// catches a missing arm - but nothing checks that the path an arm names is
     /// actually embedded, and an unembedded path renders as a blank slot with
     /// no error anywhere. [`Action::catalog`] misses the parameterised arms,
     /// which hold the only references to the keyboard and terminal glyphs.
@@ -431,6 +459,11 @@ mod tests {
             Action::OpenApplication(
                 ApplicationTarget::new("/usr/bin/true", "true").expect("non-empty path"),
             ),
+            Action::ModifiedClick(openlogi_core::binding::ModifiedClick::new(
+                "Ctrl".parse().expect("Ctrl is a valid modifier"),
+                openlogi_core::binding::MouseButton::Left,
+            )),
+            Action::OpenSubRing("editing".to_string()),
         ];
         for action in Action::catalog().into_iter().chain(uncataloged) {
             let path = action_icon_path(&action);

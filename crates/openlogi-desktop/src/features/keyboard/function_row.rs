@@ -41,7 +41,7 @@ use gpui_kit::component::{
     Selectable as _, h_flex, input::InputState, scroll::ScrollableElement as _, v_flex,
 };
 use openlogi_core::binding::{
-    Action, ActionRingIcon, ButtonId, GKeyProfile, KeypadPage, WorkflowStep,
+    Action, ActionRingIcon, ButtonId, GKeyProfile, KeypadPage, MouseButton, WorkflowStep,
 };
 use openlogi_core::config::GamingKeyMode;
 
@@ -55,6 +55,9 @@ use crate::features::binding_editor::{
 };
 use crate::features::mouse::geometry::asset_dimensions_for_png;
 use crate::features::profiles::profile_name;
+use crate::features::workflow_editor::{
+    WorkflowDraft, WorkflowStepKind, move_step_down, move_step_up, remove_step, upsert_step,
+};
 use crate::services::assets::{GlowGeometry, ResolvedAsset};
 use crate::state::{AppState, DeviceKey, DeviceRecord, GamingKeys, StateEvent, StateEvents};
 use crate::ui::action::localized_action_label;
@@ -212,6 +215,8 @@ pub(crate) enum EditorState {
         target: EditorTarget,
         steps: Vec<WorkflowStep>,
         seeded: bool,
+        draft: WorkflowDraft,
+        input: Option<Entity<InputState>>,
     },
 }
 
@@ -228,6 +233,7 @@ pub(crate) enum EditorTransition<'a> {
     },
     AttachInput(Entity<InputState>),
     MarkInvalid,
+    #[cfg(test)]
     PushWorkflowStep(WorkflowStep),
     RemoveWorkflowStep(usize),
     CommitText {
@@ -542,11 +548,12 @@ impl FunctionRowView {
             EditorTransition::AttachInput(state) => match &mut self.editor {
                 EditorState::CustomShortcut { input, .. }
                 | EditorState::Text { input, .. }
-                | EditorState::Application { input, .. } => {
+                | EditorState::Application { input, .. }
+                | EditorState::Workflow { input, .. } => {
                     *input = Some(state);
                     EditorOutcome::Applied
                 }
-                EditorState::Closed | EditorState::Workflow { .. } => EditorOutcome::Refused,
+                EditorState::Closed => EditorOutcome::Refused,
             },
             EditorTransition::MarkInvalid => match &mut self.editor {
                 EditorState::CustomShortcut { invalid, .. }
@@ -558,6 +565,7 @@ impl FunctionRowView {
                     EditorOutcome::Refused
                 }
             },
+            #[cfg(test)]
             EditorTransition::PushWorkflowStep(step) => match &mut self.editor {
                 EditorState::Workflow { steps, seeded, .. } => {
                     *seeded = true;
@@ -570,9 +578,12 @@ impl FunctionRowView {
                 | EditorState::Application { .. } => EditorOutcome::Refused,
             },
             EditorTransition::RemoveWorkflowStep(idx) => match &mut self.editor {
-                EditorState::Workflow { steps, .. } if idx < steps.len() => {
-                    steps.remove(idx);
-                    EditorOutcome::Applied
+                EditorState::Workflow { steps, draft, .. } => {
+                    if remove_step(steps, idx, &mut draft.editing_index) {
+                        EditorOutcome::Applied
+                    } else {
+                        EditorOutcome::Refused
+                    }
                 }
                 _ => EditorOutcome::Refused,
             },
@@ -645,6 +656,8 @@ impl FunctionRowView {
                 target,
                 steps: Vec::new(),
                 seeded: false,
+                draft: WorkflowDraft::default(),
+                input: None,
             },
         };
         EditorOutcome::Applied
@@ -684,6 +697,7 @@ impl FunctionRowView {
                 target,
                 steps,
                 seeded,
+                ..
             } => {
                 target.key_target = Some(key_target);
                 if !*seeded {
@@ -853,6 +867,7 @@ impl FunctionRowView {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn push_workflow_step(&mut self, step: WorkflowStep, cx: &mut Context<Self>) {
         if self.transition_editor(EditorTransition::PushWorkflowStep(step))
             == EditorOutcome::Applied
@@ -868,9 +883,165 @@ impl FunctionRowView {
             cx.notify();
         }
     }
+
+    pub(crate) fn set_workflow_kind(
+        &mut self,
+        kind: WorkflowStepKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let EditorState::Workflow { draft, input, .. } = &mut self.editor else {
+            return;
+        };
+        draft.kind = kind;
+        draft.invalid = false;
+        let next_value = if kind == WorkflowStepKind::Delay {
+            draft.delay_ms.to_string()
+        } else {
+            String::new()
+        };
+        if let Some(input) = input.clone() {
+            input.update(cx, |state, cx| {
+                state.set_value(next_value, window, cx);
+                state.set_placeholder(kind.placeholder(), window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_workflow_mouse_button(
+        &mut self,
+        button: MouseButton,
+        cx: &mut Context<Self>,
+    ) {
+        if let EditorState::Workflow { draft, .. } = &mut self.editor {
+            draft.mouse_button = button;
+            draft.invalid = false;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_workflow_delay(
+        &mut self,
+        millis: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let EditorState::Workflow { draft, input, .. } = &mut self.editor else {
+            return;
+        };
+        draft.delay_ms = millis;
+        draft.invalid = false;
+        if let Some(input) = input.clone() {
+            input.update(cx, |state, cx| {
+                state.set_value(millis.to_string(), window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn edit_workflow_step(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let EditorState::Workflow {
+            steps,
+            draft,
+            input,
+            ..
+        } = &mut self.editor
+        else {
+            return;
+        };
+        let Some(step) = steps.get(idx).cloned() else {
+            return;
+        };
+        let seeded = draft.load_step(idx, &step);
+        let placeholder = draft.kind.placeholder();
+        if let Some(input) = input.clone() {
+            input.update(cx, |state, cx| {
+                state.set_value(seeded, window, cx);
+                state.set_placeholder(placeholder, window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn move_workflow_step_up(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let EditorState::Workflow { steps, draft, .. } = &mut self.editor
+            && move_step_up(steps, idx, &mut draft.editing_index)
+        {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn move_workflow_step_down(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let EditorState::Workflow { steps, draft, .. } = &mut self.editor
+            && move_step_down(steps, idx, &mut draft.editing_index)
+        {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn cancel_workflow_step_edit(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let EditorState::Workflow { draft, input, .. } = &mut self.editor else {
+            return;
+        };
+        draft.clear_edit();
+        if let Some(input) = input.clone() {
+            input.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn submit_workflow_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = match &self.editor {
+            EditorState::Workflow { input, .. } => input
+                .as_ref()
+                .map_or_else(String::new, |s| s.read(cx).value().to_string()),
+            _ => return,
+        };
+        let EditorState::Workflow {
+            steps,
+            seeded,
+            draft,
+            input,
+            ..
+        } = &mut self.editor
+        else {
+            return;
+        };
+        let Some(step) = draft.build_step(&raw) else {
+            draft.invalid = true;
+            cx.notify();
+            return;
+        };
+        *seeded = true;
+        draft.invalid = false;
+        upsert_step(steps, &mut draft.editing_index, step);
+        let reset_text = if draft.kind == WorkflowStepKind::Delay {
+            draft.delay_ms.to_string()
+        } else {
+            String::new()
+        };
+        if let Some(input) = input.clone() {
+            input.update(cx, |state, cx| state.set_value(reset_text, window, cx));
+        }
+        cx.notify();
+    }
 }
 
 impl Render for FunctionRowView {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keyboard view composes profile bar, key canvas, and action inspector in one render pass"
+    )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = AppState::try_read(cx);
         let asset = state.and_then(|state| state.current_record()?.asset.as_ref());
@@ -937,9 +1108,25 @@ impl Render for FunctionRowView {
                 key_target: slot.target.clone(),
                 current_action: current_action.as_ref(),
             }) == EditorOutcome::Applied
-                && kind != PowerUserKind::Workflow
             {
-                if let Some(input_state) = self.text_state() {
+                if kind == PowerUserKind::Workflow {
+                    let (existing_input, placeholder) = match &self.editor {
+                        EditorState::Workflow { input, draft, .. } => {
+                            (input.clone(), draft.kind.placeholder())
+                        }
+                        _ => (None, SharedString::new_static("")),
+                    };
+                    if let Some(input_state) = existing_input {
+                        crate::ui::components::localize_placeholder(
+                            &input_state,
+                            placeholder,
+                            window,
+                            cx,
+                        );
+                    } else {
+                        self.new_text_state(String::new(), placeholder, window, cx);
+                    }
+                } else if let Some(input_state) = self.text_state() {
                     crate::ui::components::localize_placeholder(
                         &input_state,
                         text_editor_placeholder(kind),
@@ -2092,7 +2279,7 @@ fn panel_action_rows(
         *pal,
     );
 
-    let power_user_actions: &[(PowerUserKind, SharedString, &'static str)] = &[
+    let mut power_user_actions: Vec<(PowerUserKind, SharedString, &'static str)> = vec![
         (
             PowerUserKind::CustomShortcut,
             tr!("action_ring.custom_shortcut"),
@@ -2108,11 +2295,15 @@ fn panel_action_rows(
             tr!("actions.type_text"),
             "action-icons/keyboard.svg",
         ),
-        (
+    ];
+    if cfg!(target_os = "macos") {
+        power_user_actions.push((
             PowerUserKind::RunAppleScript,
             tr!("actions.run_applescript"),
             "action-icons/terminal.svg",
-        ),
+        ));
+    }
+    power_user_actions.extend([
         (
             PowerUserKind::RunShellCommand,
             tr!("actions.run_shell_command"),
@@ -2123,7 +2314,7 @@ fn panel_action_rows(
             tr!("actions.workflow"),
             "action-icons/list-checks.svg",
         ),
-    ];
+    ]);
 
     children.push(
         v_flex()

@@ -6,14 +6,17 @@
 )]
 
 use std::cell::Cell;
+use std::mem::MaybeUninit;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_INSUFFICIENT_BUFFER, GetLastError, HANDLE, LPARAM, LRESULT, MAX_PATH, POINT,
-    WPARAM,
+    CloseHandle, ERROR_INSUFFICIENT_BUFFER, GetLastError, HANDLE, HWND, LPARAM, LRESULT, MAX_PATH,
+    POINT, WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{
     GetCurrentThreadId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
@@ -22,14 +25,20 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F1, VK_LWIN, VK_MENU, VK_RWIN,
     VK_SHIFT,
 };
+use windows_sys::Win32::UI::Input::{
+    GetRawInputData, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
+    RID_INPUT, RIDEV_INPUTSINK, RIM_TYPEMOUSE, RegisterRawInputDevices,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW,
-    GetWindowThreadProcessId, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG,
-    MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
-    TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER,
-    WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, XBUTTON2,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    EnumChildWindows, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
+    HC_ACTION, HWND_MESSAGE, IsWindowVisible, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG,
+    MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, RegisterClassW,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, UnregisterClassW, WH_KEYBOARD_LL,
+    WH_MOUSE_LL, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
+    XBUTTON1, XBUTTON2,
 };
 
 use openlogi_core::config::FunctionKey;
@@ -47,6 +56,85 @@ const WHEEL_DELTA: f64 = 120.0;
 
 /// UTF-16 units in the longest image path Windows reports (a `\\?\` long path).
 const LONG_PATH_UNITS: usize = 32_768;
+
+/// Unclamped relative mouse deltas accumulated from `WM_INPUT` while an
+/// OS-hook gesture hold is active.
+static RAW_DELTA_X: AtomicI32 = AtomicI32::new(0);
+static RAW_DELTA_Y: AtomicI32 = AtomicI32::new(0);
+/// True once `WM_INPUT` delivered at least one relative (`!MOUSE_MOVE_ABSOLUTE`)
+/// motion sample during the current gesture hold. Sessions that only emit
+/// absolute coordinates (RDP, VM tablets) fall back to `WH_MOUSE_LL` point deltas.
+static RAW_SAW_RELATIVE: AtomicBool = AtomicBool::new(false);
+/// True while the background `WM_INPUT` listener has registered for mouse raw input.
+static RAW_INPUT_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Reset accumulated raw mouse deltas (called when entering or leaving a gesture hold).
+pub(crate) fn clear_raw_mouse_deltas() {
+    RAW_SAW_RELATIVE.store(false, Ordering::Release);
+    RAW_DELTA_X.store(0, Ordering::Release);
+    RAW_DELTA_Y.store(0, Ordering::Release);
+}
+
+/// Returns `true` when `path` ends with `\applicationframehost.exe` (case-insensitive).
+fn is_application_frame_host(path: &str) -> bool {
+    path.to_ascii_lowercase()
+        .ends_with("\\applicationframehost.exe")
+}
+
+struct UwpChildSearch {
+    host_pid: u32,
+    child_pid: Option<u32>,
+}
+
+/// Callback for `EnumChildWindows` that locates the first visible child window
+/// belonging to a process other than `ApplicationFrameHost.exe`.
+unsafe extern "system" fn enum_uwp_child(hwnd: HWND, lparam: LPARAM) -> i32 {
+    if lparam == 0 {
+        return 0;
+    }
+    // SAFETY: `lparam` points to the live `UwpChildSearch` on `find_uwp_child_pid`'s stack.
+    let state = unsafe { &mut *(lparam as *mut UwpChildSearch) };
+    // SAFETY: `hwnd` is a live child window handle supplied by `EnumChildWindows`.
+    if unsafe { IsWindowVisible(hwnd) } == 0 {
+        return 1;
+    }
+    let mut child_pid = 0u32;
+    // SAFETY: `hwnd` is valid; `child_pid` is a valid writable out-pointer.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, &raw mut child_pid);
+    }
+    if child_pid != 0 && child_pid != state.host_pid {
+        state.child_pid = Some(child_pid);
+        return 0;
+    }
+    1
+}
+
+fn find_uwp_child_pid(hwnd: HWND, host_pid: u32) -> Option<u32> {
+    let mut state = UwpChildSearch {
+        host_pid,
+        child_pid: None,
+    };
+    // SAFETY: `hwnd` is a native window handle; `state` lives for the synchronous enumeration.
+    unsafe {
+        EnumChildWindows(hwnd, Some(enum_uwp_child), (&raw mut state) as LPARAM);
+    }
+    state.child_pid
+}
+
+/// Resolve the application identity for `hwnd`, unwrapping UWP apps hosted
+/// inside `ApplicationFrameHost.exe` to their child content process.
+pub(super) fn application_for_window(hwnd: HWND, pid: u32) -> Option<ForegroundApp> {
+    let app = application_for_process(pid)?;
+    if !hwnd.is_null()
+        && is_application_frame_host(&app.id)
+        && let Some(child_pid) = find_uwp_child_pid(hwnd, pid)
+        && let Some(child_app) = application_for_process(child_pid)
+    {
+        return Some(child_app);
+    }
+    Some(app)
+}
 
 /// Shared profile identity for both foreground and pointer-owned processes.
 pub(super) fn application_for_process(pid: u32) -> Option<ForegroundApp> {
@@ -199,7 +287,7 @@ impl HookBackend for Backend {
             return None;
         }
 
-        application_for_process(pid)
+        application_for_window(hwnd, pid)
     }
 
     fn cursor_position() -> Option<CursorPosition> {
@@ -326,9 +414,11 @@ fn hook_thread(
 
     worker.transition(WorkerEvent::Started);
     let _ = ready.send(Ok(thread_id));
+    let raw_input = RawInputListener::start();
     let motion = MotionTracking::start();
     let exit = message_loop(|_| false);
     drop(motion);
+    drop(raw_input);
 
     let failure = match exit {
         MessageLoopExit::Quit => {
@@ -419,6 +509,42 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
     if (wparam == WM_MOUSEWHEEL as WPARAM || wparam == WM_MOUSEHWHEEL as WPARAM)
         && crate::scroll_hook_passthrough()
     {
+        return call_next(code, wparam, lparam);
+    }
+
+    if wparam == WM_MOUSEMOVE as WPARAM && crate::gesture_hold_active() {
+        // SAFETY: `mouse_proc` is only installed as a WH_MOUSE_LL hook and this
+        // is the `code == HC_ACTION` arm, so `lparam` points to `MSLLHOOKSTRUCT`.
+        let Some(data) = (unsafe { hook_data(lparam) }) else {
+            return call_next(code, wparam, lparam);
+        };
+        if data.flags & LLMHF_INJECTED != 0 {
+            return call_next(code, wparam, lparam);
+        }
+        let locked = crate::gesture_cursor_locked();
+        let previous = if locked {
+            LAST_POINT.get()
+        } else {
+            LAST_POINT.replace(Some(data.pt))
+        };
+        let delta = if RAW_INPUT_ACTIVE.load(Ordering::Acquire)
+            && RAW_SAW_RELATIVE.load(Ordering::Acquire)
+        {
+            let rx = RAW_DELTA_X.swap(0, Ordering::AcqRel);
+            let ry = RAW_DELTA_Y.swap(0, Ordering::AcqRel);
+            (rx != 0 || ry != 0).then_some((rx, ry))
+        } else {
+            previous.and_then(|prev| motion_delta(prev, data.pt))
+        };
+        if let Some((delta_x, delta_y)) = delta {
+            let callback = CALLBACK.lock().ok().and_then(|slot| slot.clone());
+            if let Some(cb) = callback.as_ref() {
+                let _ = cb(HookEvent::Mouse(MouseEvent::Moved { delta_x, delta_y }));
+            }
+        }
+        if locked {
+            return 1;
+        }
         return call_next(code, wparam, lparam);
     }
 
@@ -685,6 +811,208 @@ fn last_error(context: &str) -> HookError {
     // SAFETY: GetLastError reads the calling thread's last-error code; no preconditions.
     let code = unsafe { GetLastError() };
     HookError::WindowsHook(format!("{context} failed with GetLastError={code}"))
+}
+
+/// Lightweight hidden `HWND_MESSAGE` thread collecting unclamped `WM_INPUT`
+/// relative `RAWMOUSE` deltas while an OS-hook gesture hold is active.
+struct RawInputListener {
+    thread_id: u32,
+    join: Option<thread::JoinHandle<()>>,
+}
+
+impl RawInputListener {
+    fn start() -> Option<Self> {
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let join = thread::Builder::new()
+            .name("openlogi-windows-raw-input".into())
+            .spawn(move || raw_input_thread(&ready_tx))
+            .ok()?;
+        if let Ok(Some(thread_id)) = ready_rx.recv() {
+            Some(Self {
+                thread_id,
+                join: Some(join),
+            })
+        } else {
+            let _ = join.join();
+            None
+        }
+    }
+}
+
+impl Drop for RawInputListener {
+    fn drop(&mut self) {
+        // SAFETY: `thread_id` was returned by the listener thread after creating its queue.
+        unsafe {
+            PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0);
+        }
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+const RAW_INPUT_CLASS_NAME: &[u16] = &[
+    b'F' as u16,
+    b'l' as u16,
+    b'u' as u16,
+    b'e' as u16,
+    b'n' as u16,
+    b't' as u16,
+    b'L' as u16,
+    b'o' as u16,
+    b'g' as u16,
+    b'i' as u16,
+    b'R' as u16,
+    b'a' as u16,
+    b'w' as u16,
+    b'I' as u16,
+    b'n' as u16,
+    b'p' as u16,
+    b'u' as u16,
+    b't' as u16,
+    0,
+];
+
+fn raw_input_thread(ready: &mpsc::Sender<Option<u32>>) {
+    // SAFETY: GetCurrentThreadId has no preconditions.
+    let thread_id = unsafe { GetCurrentThreadId() };
+    let mut bootstrap_msg = MSG::default();
+    // SAFETY: Creates this thread's message queue before signalling readiness.
+    unsafe {
+        PeekMessageW(
+            &raw mut bootstrap_msg,
+            std::ptr::null_mut(),
+            WM_USER,
+            WM_USER,
+            PM_NOREMOVE,
+        );
+    }
+
+    // SAFETY: Null module name returns the current executable's HMODULE.
+    let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
+    let wnd_class = WNDCLASSW {
+        lpfnWndProc: Some(raw_input_wnd_proc),
+        hInstance: instance,
+        lpszClassName: RAW_INPUT_CLASS_NAME.as_ptr(),
+        ..WNDCLASSW::default()
+    };
+    // SAFETY: `wnd_class` has a static NUL-terminated class name and valid WNDPROC.
+    let atom = unsafe { RegisterClassW(&raw const wnd_class) };
+    // SAFETY: Creates a message-only window owned by this thread.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            RAW_INPUT_CLASS_NAME.as_ptr(),
+            std::ptr::null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
+        )
+    };
+    if hwnd.is_null() {
+        if atom != 0 {
+            // SAFETY: Unregister the class we registered above.
+            unsafe {
+                UnregisterClassW(RAW_INPUT_CLASS_NAME.as_ptr(), instance);
+            }
+        }
+        let _ = ready.send(None);
+        return;
+    }
+
+    let device = RAWINPUTDEVICE {
+        usUsagePage: 0x01,
+        usUsage: 0x02,
+        dwFlags: RIDEV_INPUTSINK,
+        hwndTarget: hwnd,
+    };
+    let rid_size = u32::try_from(std::mem::size_of::<RAWINPUTDEVICE>()).unwrap_or(0);
+    // SAFETY: `device` is a single initialized RAWINPUTDEVICE targeting our live `hwnd`.
+    let registered = unsafe { RegisterRawInputDevices(&raw const device, 1, rid_size) } != 0;
+    if !registered {
+        // SAFETY: Destroy the window we created above before exiting.
+        unsafe {
+            DestroyWindow(hwnd);
+            if atom != 0 {
+                UnregisterClassW(RAW_INPUT_CLASS_NAME.as_ptr(), instance);
+            }
+        }
+        let _ = ready.send(None);
+        return;
+    }
+
+    RAW_INPUT_ACTIVE.store(true, Ordering::Release);
+    let _ = ready.send(Some(thread_id));
+    let _ = message_loop(|_| false);
+    RAW_INPUT_ACTIVE.store(false, Ordering::Release);
+    clear_raw_mouse_deltas();
+
+    // SAFETY: Destroy our message-only window and unregister our class on exit.
+    unsafe {
+        DestroyWindow(hwnd);
+        if atom != 0 {
+            UnregisterClassW(RAW_INPUT_CLASS_NAME.as_ptr(), instance);
+        }
+    }
+}
+
+/// Window procedure for the hidden `HWND_MESSAGE` raw-input listener.
+///
+/// # Safety
+/// Invoked by Win32 `DispatchMessageW` for the `RAW_INPUT_CLASS_NAME` window.
+unsafe extern "system" fn raw_input_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_INPUT && crate::gesture_hold_active() {
+        let mut raw = MaybeUninit::<RAWINPUT>::zeroed();
+        let mut size = u32::try_from(std::mem::size_of::<RAWINPUT>()).unwrap_or(0);
+        let header_size = u32::try_from(std::mem::size_of::<RAWINPUTHEADER>()).unwrap_or(0);
+        // SAFETY: `lparam` is the `HRAWINPUT` handle for `WM_INPUT`; `raw` is
+        // properly aligned and sized for `RAWINPUT`.
+        let copied = unsafe {
+            GetRawInputData(
+                lparam as HRAWINPUT,
+                RID_INPUT,
+                raw.as_mut_ptr().cast(),
+                &raw mut size,
+                header_size,
+            )
+        };
+        let min_mouse_size = header_size.saturating_add(
+            u32::try_from(std::mem::size_of::<windows_sys::Win32::UI::Input::RAWMOUSE>())
+                .unwrap_or(0),
+        );
+        if copied != u32::MAX && copied >= min_mouse_size {
+            // SAFETY: `GetRawInputData` initialized the `RAWINPUT` header and mouse payload.
+            let raw = unsafe { raw.assume_init() };
+            if raw.header.dwType == RIM_TYPEMOUSE {
+                // SAFETY: `dwType == RIM_TYPEMOUSE` selects the `mouse` union field.
+                let mouse = unsafe { raw.data.mouse };
+                let is_absolute = (mouse.usFlags & MOUSE_MOVE_ABSOLUTE) != 0;
+                if !is_absolute {
+                    RAW_SAW_RELATIVE.store(true, Ordering::Release);
+                    if mouse.lLastX != 0 {
+                        RAW_DELTA_X.fetch_add(mouse.lLastX, Ordering::AcqRel);
+                    }
+                    if mouse.lLastY != 0 {
+                        RAW_DELTA_Y.fetch_add(mouse.lLastY, Ordering::AcqRel);
+                    }
+                }
+            }
+        }
+    }
+    // SAFETY: Standard Win32 default window procedure forwarding (also performs
+    // required RIM_INPUT cleanup for WM_INPUT messages).
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
 #[cfg(test)]

@@ -55,7 +55,7 @@ impl ActionRingSlot {
     ];
 
     /// Unit vector from the ring's centre to this slot, with positive Y
-    /// pointing **down** — the screen convention both GPUI frontends draw in,
+    /// pointing **down** - the screen convention both GPUI frontends draw in,
     /// not the mathematical one.
     #[must_use]
     pub fn unit_offset(self) -> (f32, f32) {
@@ -136,6 +136,9 @@ pub enum RingActionError {
     /// A ring cannot recursively open itself.
     #[error("Show Actions Ring cannot be assigned inside an Actions Ring")]
     RecursiveTrigger,
+    /// A sub-ring action must name a non-empty sub-ring identifier.
+    #[error("Sub-ring identifier cannot be empty")]
+    EmptySubRingId,
 }
 
 /// An action that is valid inside an Actions Ring.
@@ -172,6 +175,7 @@ fn validate_ring_action(action: &Action) -> Result<(), RingActionError> {
     match action {
         Action::None => Err(RingActionError::EmptyAction),
         Action::ShowActionsRing => Err(RingActionError::RecursiveTrigger),
+        Action::OpenSubRing(id) if id.trim().is_empty() => Err(RingActionError::EmptySubRingId),
         _ => Ok(()),
     }
 }
@@ -188,6 +192,8 @@ pub struct ActionRingEntry {
     icon: Option<ActionRingIcon>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    custom_icon_path: Option<String>,
 }
 
 impl ActionRingEntry {
@@ -198,6 +204,7 @@ impl ActionRingEntry {
             action,
             icon: None,
             label: None,
+            custom_icon_path: None,
         }
     }
 
@@ -219,6 +226,17 @@ impl ActionRingEntry {
     #[must_use]
     pub fn custom_label(&self) -> Option<&str> {
         self.label.as_deref()
+    }
+
+    /// Optional filesystem path to a custom SVG or PNG icon for this slot.
+    #[must_use]
+    pub fn custom_icon_path(&self) -> Option<&str> {
+        self.custom_icon_path.as_deref()
+    }
+
+    /// Set or clear a custom icon file path on this entry.
+    pub fn set_custom_icon_path(&mut self, path: Option<String>) {
+        self.custom_icon_path = path;
     }
 
     /// Consume the entry into its executable action and presentation
@@ -276,6 +294,13 @@ impl ActionRingLayout {
     pub fn set_label(&mut self, slot: ActionRingSlot, label: Option<String>) {
         if let Some(entry) = self.slots.get_mut(&slot) {
             entry.set_label(label);
+        }
+    }
+
+    /// Set a custom icon file path for a populated slot. Empty slots remain empty.
+    pub fn set_custom_icon_path(&mut self, slot: ActionRingSlot, path: Option<String>) {
+        if let Some(entry) = self.slots.get_mut(&slot) {
+            entry.set_custom_icon_path(path);
         }
     }
 }
@@ -353,6 +378,9 @@ pub struct ActionRingConfig {
     /// Complete layout overrides keyed by foreground application identifier.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_app: BTreeMap<String, ActionRingLayout>,
+    /// Named nested sub-ring layouts reachable via [`Action::OpenSubRing`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sub_rings: BTreeMap<String, ActionRingLayout>,
 }
 
 impl Default for ActionRingConfig {
@@ -363,6 +391,7 @@ impl Default for ActionRingConfig {
             size: ActionRingSize::default(),
             default: ActionRingLayout::default(),
             per_app: BTreeMap::new(),
+            sub_rings: BTreeMap::new(),
         }
     }
 }
@@ -406,6 +435,12 @@ impl ActionRingConfig {
         key.and_then(|key| self.per_app.get(key))
             .cloned()
             .unwrap_or_else(|| self.default.clone())
+    }
+
+    /// Look up a named sub-ring layout by its identifier.
+    #[must_use]
+    pub fn sub_ring_layout(&self, id: &str) -> Option<&ActionRingLayout> {
+        self.sub_rings.get(id)
     }
 }
 
@@ -568,7 +603,7 @@ Bottom = { action = { CustomShortcut = "Cmd+Shift+P" } }
     #[test]
     fn recursive_action_fails_deserialization() {
         // A bare `"ShowActionsRing"` is not a TOML document, so the slot has to
-        // be deserialized the way config.toml stores it — otherwise the parse
+        // be deserialized the way config.toml stores it - otherwise the parse
         // fails on syntax and never reaches the recursion guard.
         let error = match toml::from_str::<ActionRingEntry>("action = \"ShowActionsRing\"") {
             Ok(entry) => panic!("a ring slot must not recursively open the ring, got {entry:?}"),
@@ -682,5 +717,40 @@ Bottom = { action = { CustomShortcut = "Cmd+Shift+P" } }
         assert_eq!(config.profile_layout(Some("exe:sharex.exe")), copy);
         assert_eq!(config.profile_layout(Some("app:sharex")), paste);
         assert_eq!(config.profile_layout(None), config.default);
+    }
+
+    #[test]
+    fn sub_rings_and_custom_icon_paths_roundtrip_and_validate() {
+        assert_eq!(
+            RingAction::new(Action::OpenSubRing("   ".into())),
+            Err(RingActionError::EmptySubRingId)
+        );
+        let open_media =
+            RingAction::new(Action::OpenSubRing("media".into())).expect("valid sub-ring action");
+        let mut main = ActionRingLayout::default();
+        main.set_action(ActionRingSlot::Top, Some(open_media));
+        main.set_custom_icon_path(ActionRingSlot::Top, Some("C:/icons/media.svg".into()));
+
+        let mut config = ActionRingConfig {
+            default: main,
+            ..ActionRingConfig::default()
+        };
+        let mut media_ring = ActionRingLayout {
+            slots: BTreeMap::new(),
+        };
+        media_ring.set_action(
+            ActionRingSlot::Right,
+            Some(RingAction::new(Action::PlayPause).expect("valid action")),
+        );
+        config.sub_rings.insert("media".into(), media_ring.clone());
+
+        let encoded = toml::to_string(&config).expect("serialize ring config");
+        let decoded: ActionRingConfig = toml::from_str(&encoded).expect("deserialize ring config");
+        assert_eq!(decoded, config);
+        assert_eq!(decoded.sub_ring_layout("media"), Some(&media_ring));
+        assert_eq!(
+            decoded.default.slots[&ActionRingSlot::Top].custom_icon_path(),
+            Some("C:/icons/media.svg")
+        );
     }
 }

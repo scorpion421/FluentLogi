@@ -221,6 +221,9 @@ async fn profile_backed_wheel_and_backlight_reads_return_exact_values() {
         duration: Some(
             openlogi_hid::BacklightDuration::try_from(30).expect("30 seconds is a valid timer"),
         ),
+        powered_duration: None,
+        effect: openlogi_core::hid::BacklightEffect::default(),
+        supported_effects: openlogi_core::hid::BacklightEffects::default(),
         controls: openlogi_hid::BacklightControls::AUTOMATIC
             | openlogi_hid::BacklightControls::LEVEL
             | openlogi_hid::BacklightControls::POWER_SAVE
@@ -248,6 +251,9 @@ async fn backlight_changes_are_kept_and_unoffered_ones_refused() {
         nb_levels: 8,
         power_save: true,
         duration: None,
+        powered_duration: None,
+        effect: openlogi_core::hid::BacklightEffect::default(),
+        supported_effects: openlogi_core::hid::BacklightEffects::default(),
         controls: openlogi_hid::BacklightControls::AUTOMATIC
             | openlogi_hid::BacklightControls::POWER_SAVE,
     };

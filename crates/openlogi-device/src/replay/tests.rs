@@ -267,6 +267,9 @@ fn profile_validator_rejects_route_and_setting_inconsistencies() {
         nb_levels: 4,
         power_save: false,
         duration: None,
+        powered_duration: None,
+        effect: openlogi_core::hid::BacklightEffect::default(),
+        supported_effects: openlogi_core::hid::BacklightEffects::default(),
         controls: BacklightControls::default(),
     });
     let error = invalid_backlight

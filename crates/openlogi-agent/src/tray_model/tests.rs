@@ -872,6 +872,9 @@ mod controls {
             power_save: false,
             controls: BacklightControls::AUTOMATIC | BacklightControls::LEVEL,
             duration: None,
+            powered_duration: None,
+            effect: openlogi_core::hid::BacklightEffect::default(),
+            supported_effects: openlogi_core::hid::BacklightEffects::default(),
         }
     }
 

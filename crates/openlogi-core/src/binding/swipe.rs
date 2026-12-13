@@ -35,13 +35,13 @@ pub const GESTURE_REARM_PAUSE: std::time::Duration = std::time::Duration::from_m
 pub const GESTURE_HOLD_FOR_SWIPE: std::time::Duration = std::time::Duration::from_millis(160);
 
 /// Classify the *running* raw-XY travel of a held gesture button into a
-/// directional swipe, the instant it commits — or `None` while it's still too
+/// directional swipe, the instant it commits - or `None` while it's still too
 /// short or too diagonal.
 ///
 /// The dominant axis must pass [`GESTURE_SWIPE_THRESHOLD`] while the cross axis
 /// stays within `max(`[`GESTURE_SWIPE_DEADZONE`]`, 35% of dominant)`. Callers
-/// fire the bound action the moment this returns `Some` — mid-swipe, like
-/// Options+ — rather than waiting for the button release; a press that never
+/// fire the bound action the moment this returns `Some` - mid-swipe, like
+/// Options+ - rather than waiting for the button release; a press that never
 /// commits a direction is treated as [`GestureDirection::Click`] on release.
 ///
 /// Coordinates follow the device's raw-XY convention (`+x` = right, `+y` =
@@ -51,7 +51,7 @@ pub fn detect_swipe(dx: i32, dy: i32) -> Option<GestureDirection> {
     // Saturating throughout: a [`SwipeAccumulator`] hold that never commits (a
     // sustained diagonal) keeps summing travel, so `dx`/`dy` can reach the i32
     // bounds. `i32::MIN.abs()` would panic and a plain `dominant * 35` would
-    // overflow — and a panic in the input-hook callback is exactly the freeze
+    // overflow - and a panic in the input-hook callback is exactly the freeze
     // hazard we must never hit. The clamp is inert in the normal range.
     let (abs_x, abs_y) = (dx.saturating_abs(), dy.saturating_abs());
     let dominant = abs_x.max(abs_y);
@@ -84,8 +84,8 @@ pub fn detect_swipe(dx: i32, dy: i32) -> Option<GestureDirection> {
 /// HID++ gesture sources (`openlogi-hid`'s `0x1b04` raw-XY divert) and the
 /// OS-hook Middle/Back/Forward buttons (`openlogi-agent-core`'s CGEventTap). A gesture
 /// button's hold accumulates travel; the instant the dominant axis commits a
-/// direction — after the button has been held [`GESTURE_HOLD_FOR_SWIPE`], so a
-/// quick click whose cursor drifted doesn't count — [`Self::accumulate`] returns
+/// direction - after the button has been held [`GESTURE_HOLD_FOR_SWIPE`], so a
+/// quick click whose cursor drifted doesn't count - [`Self::accumulate`] returns
 /// that direction exactly once, like Logitech Options+. A hold that never
 /// commits is a plain click, reported by [`Self::end`].
 ///
@@ -118,6 +118,17 @@ pub struct SwipeAccumulator {
     repeat_cross: i32,
     /// When the last motion arrived, to detect the pause that ends a stroke.
     moved_at: Option<Instant>,
+    /// Axis locked for proportional bidirectional scrubbing once a continuous
+    /// gesture action commits during this hold.
+    scrub_axis: Option<ScrubAxis>,
+    /// Residual signed movement along `scrub_axis` carried between reports.
+    scrub_residual: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScrubAxis {
+    Horizontal,
+    Vertical,
 }
 
 impl SwipeAccumulator {
@@ -131,6 +142,8 @@ impl SwipeAccumulator {
         self.repeat = 0;
         self.repeat_cross = 0;
         self.moved_at = None;
+        self.scrub_axis = None;
+        self.scrub_residual = 0;
     }
 
     /// Whether a hold is in progress (between [`Self::begin`] and [`Self::end`]),
@@ -245,18 +258,131 @@ impl SwipeAccumulator {
     }
 
     /// End the current hold. Returns `true` when an in-progress hold ended
-    /// without committing a swipe — the caller should fire the plain `Click`
-    /// action — and `false` when a swipe already fired mid-motion, or when there
+    /// without committing a swipe - the caller should fire the plain `Click`
+    /// action - and `false` when a swipe already fired mid-motion, or when there
     /// was no hold to end (a stray release reports no click).
     pub fn end(&mut self) -> bool {
         let was_click = self.held_since.is_some() && !self.fired;
         self.held_since = None;
+        self.scrub_axis = None;
+        self.scrub_residual = 0;
         was_click
+    }
+
+    /// Feed a pointer-move / raw-XY delta into the current hold with support
+    /// for continuous proportional bidirectional scrubbing.
+    ///
+    /// Once an axis commits after [`GESTURE_HOLD_FOR_SWIPE`] and
+    /// [`GESTURE_SWIPE_THRESHOLD`], if `step_for` returns `Some(step)` (`> 0`)
+    /// for the committed direction, net signed movement along that axis emits
+    /// `(direction, count)` proportionally in both directions without requiring
+    /// [`GESTURE_REPEAT_DISTANCE`] or a rest pause on reversal. When the bound
+    /// direction has `None`, this falls back to discrete [`Self::accumulate`]
+    /// returning `(direction, 1)`.
+    pub fn accumulate_proportional(
+        &mut self,
+        dx: i32,
+        dy: i32,
+        step_for: impl Fn(GestureDirection) -> Option<i32>,
+    ) -> Option<(GestureDirection, u32)> {
+        self.held_since?;
+
+        if let Some(axis) = self.scrub_axis {
+            self.moved_at = Some(Instant::now());
+            let delta = match axis {
+                ScrubAxis::Horizontal => dx,
+                ScrubAxis::Vertical => dy,
+            };
+            let total = self.scrub_residual.saturating_add(delta);
+            if total == 0 {
+                self.scrub_residual = 0;
+                return None;
+            }
+            let dir = match (axis, total > 0) {
+                (ScrubAxis::Horizontal, true) => GestureDirection::Right,
+                (ScrubAxis::Horizontal, false) => GestureDirection::Left,
+                (ScrubAxis::Vertical, true) => GestureDirection::Down,
+                (ScrubAxis::Vertical, false) => GestureDirection::Up,
+            };
+            let mag = total.saturating_abs();
+            if let Some(step) = step_for(dir).filter(|&s| s > 0) {
+                const MAX_PROPORTIONAL_STEPS_PER_EVENT: u32 = 20;
+                if mag < step {
+                    self.scrub_residual = total;
+                    return None;
+                }
+                let count = u32::try_from(mag / step)
+                    .unwrap_or(MAX_PROPORTIONAL_STEPS_PER_EVENT)
+                    .min(MAX_PROPORTIONAL_STEPS_PER_EVENT);
+                let rem = mag % step;
+                self.scrub_residual = if total > 0 { rem } else { -rem };
+                self.last = Some(dir);
+                return (count > 0).then_some((dir, count));
+            }
+            if mag >= GESTURE_SWIPE_THRESHOLD {
+                self.scrub_axis = None;
+                self.scrub_residual = 0;
+                self.last = Some(dir);
+                self.repeat = 0;
+                self.repeat_cross = 0;
+                self.dx = 0;
+                self.dy = 0;
+                return Some((dir, 1));
+            }
+            self.scrub_residual = total;
+            return None;
+        }
+
+        let paused = self
+            .moved_at
+            .is_some_and(|t| Instant::now().saturating_duration_since(t) >= GESTURE_REARM_PAUSE);
+        let (base_x, base_y, previous_last) = if paused {
+            if i64::from(self.dx) * i64::from(dx) + i64::from(self.dy) * i64::from(dy) < 0 {
+                (0, 0, None)
+            } else {
+                (self.dx, self.dy, None)
+            }
+        } else {
+            (self.dx, self.dy, self.last)
+        };
+        let pending_x = base_x.saturating_add(dx);
+        let pending_y = base_y.saturating_add(dy);
+        let dir = self.accumulate(dx, dy)?;
+        if let Some(step) = step_for(dir).filter(|&s| s > 0) {
+            const MAX_PROPORTIONAL_STEPS_PER_EVENT: u32 = 20;
+            let axis = match dir {
+                GestureDirection::Left | GestureDirection::Right => ScrubAxis::Horizontal,
+                GestureDirection::Up | GestureDirection::Down => ScrubAxis::Vertical,
+                GestureDirection::Click => return Some((dir, 1)),
+            };
+            self.scrub_axis = Some(axis);
+            let excess = if Some(dir) == previous_last {
+                0
+            } else {
+                along(dir, pending_x, pending_y)
+                    .saturating_sub(GESTURE_SWIPE_THRESHOLD)
+                    .max(0)
+            };
+            let extra = u32::try_from(excess / step).unwrap_or(MAX_PROPORTIONAL_STEPS_PER_EVENT);
+            let rem = excess % step;
+            self.scrub_residual = match dir {
+                GestureDirection::Right | GestureDirection::Down => rem,
+                GestureDirection::Left | GestureDirection::Up => -rem,
+                GestureDirection::Click => 0,
+            };
+            return Some((
+                dir,
+                1_u32
+                    .saturating_add(extra)
+                    .min(MAX_PROPORTIONAL_STEPS_PER_EVENT),
+            ));
+        }
+        Some((dir, 1))
     }
 
     /// Test-only seam: backdate the current hold so its [`GESTURE_HOLD_FOR_SWIPE`]
     /// gate is already satisfied, letting a test exercise a committed swipe
-    /// without sleeping. Real code never calls this — [`Self::begin`] records the
+    /// without sleeping. Real code never calls this - [`Self::begin`] records the
     /// true start instant. A no-op when not currently holding.
     #[doc(hidden)]
     pub fn backdate_hold_for_test(&mut self) {
@@ -328,7 +454,7 @@ mod tests {
 
     #[test]
     fn detect_swipe_below_threshold_keeps_accumulating() {
-        // Too little travel to commit — caller keeps summing raw-XY.
+        // Too little travel to commit - caller keeps summing raw-XY.
         assert_eq!(detect_swipe(40, 5), None);
         assert_eq!(detect_swipe(0, 0), None);
     }
@@ -370,7 +496,7 @@ mod tests {
     #[test]
     fn detect_swipe_does_not_panic_on_extreme_values() {
         // Saturated accumulator travel can reach the i32 bounds. `i32::MIN.abs()`
-        // panics and `dominant * 35` overflows — both must be clamped, not crash.
+        // panics and `dominant * 35` overflows - both must be clamped, not crash.
         assert_eq!(detect_swipe(i32::MAX, 0), Some(GestureDirection::Right));
         assert_eq!(detect_swipe(i32::MIN, 0), Some(GestureDirection::Left));
         assert_eq!(detect_swipe(0, i32::MAX), Some(GestureDirection::Down));
@@ -695,7 +821,7 @@ mod tests {
     fn accumulator_saturates_instead_of_overflowing() {
         // The doc promises an arbitrarily long hold can't overflow. A perfect
         // diagonal never commits, so travel keeps summing; feed deltas that would
-        // overflow both an i32 sum and a naive cross-band multiply — both must
+        // overflow both an i32 sum and a naive cross-band multiply - both must
         // saturate, not panic (debug builds panic on overflow).
         let mut acc = SwipeAccumulator::default();
         acc.begin();
@@ -730,7 +856,7 @@ mod tests {
             acc.accumulate(-(GESTURE_SWIPE_THRESHOLD + 10), 0),
             Some(GestureDirection::Left)
         );
-        // No end() — a dropped release, then a fresh press.
+        // No end() - a dropped release, then a fresh press.
         acc.begin();
         acc.backdate_hold_for_test();
         // Had `fired` leaked this would be None; had the negative travel leaked it
@@ -743,13 +869,68 @@ mod tests {
 
     #[test]
     fn accumulator_end_without_a_hold_is_not_a_click() {
-        // end() in isolation (no begin) must not claim a click — there was no
-        // hold — so a stray release can't be read as a press.
+        // end() in isolation (no begin) must not claim a click - there was no
+        // hold - so a stray release can't be read as a press.
         let mut acc = SwipeAccumulator::default();
         assert!(!acc.end(), "a release with no hold is not a click");
         // A redundant second release after a real hold already ended is inert too.
         acc.begin();
         assert!(acc.end(), "the held release is a click");
         assert!(!acc.end(), "the redundant second release is not a click");
+    }
+
+    #[test]
+    fn proportional_scrubbing_steps_continuously_and_reverses_without_pause() {
+        let mut acc = SwipeAccumulator::default();
+        acc.begin();
+        acc.backdate_hold_for_test();
+        let step_for = |dir| match dir {
+            GestureDirection::Up | GestureDirection::Down => Some(45),
+            _ => None,
+        };
+
+        // Initial upward commit (55 units: 50 threshold + 5 residual upward).
+        assert_eq!(
+            acc.accumulate_proportional(0, -55, step_for),
+            Some((GestureDirection::Up, 1))
+        );
+        // Another 40 units upward reaches 45 total residual -> 1 step, 0 remainder.
+        assert_eq!(
+            acc.accumulate_proportional(0, -40, step_for),
+            Some((GestureDirection::Up, 1))
+        );
+        // A fast 100-unit upward sweep emits 2 steps and keeps -10 residual.
+        assert_eq!(
+            acc.accumulate_proportional(0, -100, step_for),
+            Some((GestureDirection::Up, 2))
+        );
+        // Immediate reversal downward without pause: +55 cancels -10 and hits +45 -> Down x1.
+        assert_eq!(
+            acc.accumulate_proportional(0, 55, step_for),
+            Some((GestureDirection::Down, 1))
+        );
+        // Sub-step jitter back and forth emits nothing.
+        assert_eq!(acc.accumulate_proportional(0, -20, step_for), None);
+        assert_eq!(acc.accumulate_proportional(0, 20, step_for), None);
+        assert!(!acc.end());
+    }
+
+    #[test]
+    fn proportional_scrubbing_falls_back_to_discrete_for_non_continuous_actions() {
+        let mut acc = SwipeAccumulator::default();
+        acc.begin();
+        acc.backdate_hold_for_test();
+        let discrete = |_| None;
+
+        assert_eq!(
+            acc.accumulate_proportional(GESTURE_SWIPE_THRESHOLD + 10, 0, discrete),
+            Some((GestureDirection::Right, 1))
+        );
+        // Discrete repeat still requires GESTURE_REPEAT_DISTANCE, not 45 units.
+        assert_eq!(acc.accumulate_proportional(100, 0, discrete), None);
+        assert_eq!(
+            acc.accumulate_proportional(GESTURE_REPEAT_DISTANCE, 0, discrete),
+            Some((GestureDirection::Right, 1))
+        );
     }
 }

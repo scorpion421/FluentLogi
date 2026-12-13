@@ -1009,6 +1009,7 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
     reconcile_session(
         &mut session,
         Some((&moved.target, &moved.dispatch)),
+        None,
         &mut dispatcher,
     );
     assert!(
@@ -1025,6 +1026,7 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
     reconcile_session(
         &mut session,
         Some((&rebound.target, &rebound.dispatch)),
+        None,
         &mut dispatcher,
     );
     assert!(!dispatcher.holds_gesture_press(&id, ButtonId::GestureButton));
@@ -1105,6 +1107,7 @@ async fn smooth_to_standard_transition_flushes_main_wheel_without_cancelling_hel
     reconcile_session(
         &mut session,
         Some((&standard_plan.target, &standard_plan.dispatch)),
+        None,
         &mut dispatcher,
     );
 

@@ -6,8 +6,8 @@
 //! events never mutate inventory: they request another authoritative
 //! reconciliation from the enumerator.
 //!
-//! A broadcast that announces a change to a device *setting* — Fn lock
-//! toggled on the keyboard, the DPI changed by a mouse button — also bumps
+//! A broadcast that announces a change to a device *setting* - Fn lock
+//! toggled on the keyboard, the DPI changed by a mouse button - also bumps
 //! that device's settings revision here, which the next reconciliation
 //! publishes as [`PairedDevice::settings_revision`]. A client re-reads the
 //! device's settings when it sees the revision move.
@@ -75,7 +75,7 @@ pub enum HidppEventSource {
     /// or charging state.
     BatteryVoltage,
     /// A device's `AdcMeasurement` feature broadcast a reading or a link
-    /// change — a headset dongle's headset switching on or off.
+    /// change - a headset dongle's headset switching on or off.
     AdcMeasurement,
     /// A keyboard's Fn-inversion feature (`0x40a2` or `0x40a3`) reported its
     /// Fn lock changing on the device, as Fn+Esc does.
@@ -96,7 +96,7 @@ pub enum HidppEventSource {
     /// its report rate changing on the device.
     ExtendedReportRate,
     /// A keyboard's `Backlight` (`0x1982`) feature reported its backlight
-    /// changing on the device — the backlight keys, the ambient-light
+    /// changing on the device - the backlight keys, the ambient-light
     /// sensor, or the battery.
     Backlight,
     /// A mouse's `HiResWheel` (`0x2121`) feature reported its wheel switching
@@ -188,10 +188,23 @@ impl LockKeyUpdate {
     }
 }
 
+/// Fn-lock state reported by a keyboard's unsolicited `0x40a2` or `0x40a3`
+/// broadcast (such as pressing Fn+Esc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FnLockUpdate {
+    /// HID++ device index that emitted the broadcast.
+    pub device_index: u8,
+    /// Whether Fn-lock is now active (F-keys send F1-F12 without holding Fn).
+    pub fn_lock: bool,
+}
+
 /// How many lock-key updates wait for the indicator before new ones are
 /// dropped. A person toggles lock keys far slower than the indicator reads
 /// them, so only a stalled indicator fills it.
 const LOCK_KEY_QUEUE: usize = 8;
+
+/// How many Fn-lock updates wait for the indicator before new ones are dropped.
+const FN_LOCK_QUEUE: usize = 8;
 
 /// The sending half of the HID++ notification channels.
 ///
@@ -200,13 +213,13 @@ const LOCK_KEY_QUEUE: usize = 8;
 /// reconciliation, so a burst has no additional meaning and must not grow
 /// memory while a slow probe is running. Backlight readings keep only their
 /// latest value in a separate channel, so a slow probe never drops one. Lock
-/// keys use a short queue instead, so two keys changing in one broadcast are
-/// both reported.
+/// keys and Fn-lock toggles use short queues so rapid toggles are not dropped.
 #[derive(Clone)]
 pub struct EventNotifier {
     sender: mpsc::Sender<HidppEventSource>,
     backlight: watch::Sender<Option<BacklightUpdate>>,
     lock_keys: mpsc::Sender<LockKeyUpdate>,
+    fn_locks: mpsc::Sender<FnLockUpdate>,
     #[cfg(test)]
     observation: Option<Arc<EventObservation>>,
 }
@@ -230,14 +243,21 @@ impl EventNotifier {
             debug!(?update, "lock-key update dropped: indicator not reading");
         }
     }
+
+    fn notify_fn_lock(&self, update: FnLockUpdate) {
+        if self.fn_locks.try_send(update).is_err() {
+            debug!(?update, "fn-lock update dropped: indicator not reading");
+        }
+    }
 }
 
 /// The receiving half of the reconciliation-request queue, the latest
-/// backlight reading and the lock-key updates.
+/// backlight reading, the lock-key updates, and the Fn-lock updates.
 pub struct EventReceiver {
     lifecycle: mpsc::Receiver<HidppEventSource>,
     backlight: watch::Receiver<Option<BacklightUpdate>>,
     lock_keys: Option<mpsc::Receiver<LockKeyUpdate>>,
+    fn_locks: Option<mpsc::Receiver<FnLockUpdate>>,
 }
 
 impl EventReceiver {
@@ -267,20 +287,28 @@ impl EventReceiver {
     pub fn take_lock_keys(&mut self) -> Option<mpsc::Receiver<LockKeyUpdate>> {
         self.lock_keys.take()
     }
+
+    /// Take the Fn-lock updates, independently of inventory. `None` once
+    /// taken: the updates have a single reader.
+    pub fn take_fn_locks(&mut self) -> Option<mpsc::Receiver<FnLockUpdate>> {
+        self.fn_locks.take()
+    }
 }
 
-/// Build the reconciliation, backlight and lock-key channels used by an
-/// inventory watcher and its enumerator.
+/// Build the reconciliation, backlight, lock-key, and Fn-lock channels used by
+/// an inventory watcher and its enumerator.
 #[must_use]
 pub fn event_channel() -> (EventNotifier, EventReceiver) {
     let (sender, receiver) = mpsc::channel(1);
     let (backlight, backlight_receiver) = watch::channel(None);
     let (lock_keys, lock_key_receiver) = mpsc::channel(LOCK_KEY_QUEUE);
+    let (fn_locks, fn_lock_receiver) = mpsc::channel(FN_LOCK_QUEUE);
     (
         EventNotifier {
             sender,
             backlight,
             lock_keys,
+            fn_locks,
             #[cfg(test)]
             observation: None,
         },
@@ -288,6 +316,7 @@ pub fn event_channel() -> (EventNotifier, EventReceiver) {
             lifecycle: receiver,
             backlight: backlight_receiver,
             lock_keys: Some(lock_key_receiver),
+            fn_locks: Some(fn_lock_receiver),
         },
     )
 }
@@ -323,6 +352,7 @@ pub(crate) fn observed_event_channel() -> (EventNotifier, EventReceiver, EventOb
     let (sender, receiver) = mpsc::channel(1);
     let (backlight, backlight_receiver) = watch::channel(None);
     let (lock_keys, lock_key_receiver) = mpsc::channel(LOCK_KEY_QUEUE);
+    let (fn_locks, fn_lock_receiver) = mpsc::channel(FN_LOCK_QUEUE);
     let observation = Arc::new(EventObservation {
         count: AtomicUsize::new(0),
         changed: Notify::new(),
@@ -332,12 +362,14 @@ pub(crate) fn observed_event_channel() -> (EventNotifier, EventReceiver, EventOb
             sender,
             backlight,
             lock_keys,
+            fn_locks,
             observation: Some(Arc::clone(&observation)),
         },
         EventReceiver {
             lifecycle: receiver,
             backlight: backlight_receiver,
             lock_keys: Some(lock_key_receiver),
+            fn_locks: Some(fn_lock_receiver),
         },
         EventObserver { observation },
     )
@@ -346,9 +378,9 @@ pub(crate) fn observed_event_channel() -> (EventNotifier, EventReceiver, EventOb
 /// Runtime feature indexes whose unsolicited events affect inventory.
 ///
 /// Stored with the immutable feature-table cache because these indexes are
-/// discovered by the same walk. Every battery source the probe reads —
+/// discovered by the same walk. Every battery source the probe reads -
 /// unified `0x1004`, legacy `0x1000`, voltage `0x1001` and `0x1F20` ADC
-/// measurement — broadcasts its changes, so each has an index here. So do the
+/// measurement - broadcasts its changes, so each has an index here. So do the
 /// settings a user can change on the device itself: Fn lock (`0x40a2`,
 /// `0x40a3`), extended DPI (`0x2202`), the keyboard platform (`0x4531`), the
 /// keyboard's disabled keys (`0x4521`), the extended report rate (`0x8061`),
@@ -556,13 +588,18 @@ impl SubscriptionState {
         if self.track_lock_keys(&message) {
             return None;
         }
-        let source = self
+        let (source, features) = self
             .devices
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .find(|device| device.device_index == device_index)
-            .and_then(|device| device.features.recognizes(&message))?;
+            .and_then(|device| {
+                device
+                    .features
+                    .recognizes(&message)
+                    .map(|source| (source, device.features))
+            })?;
         if source == HidppEventSource::WirelessDeviceStatus {
             // A reconnection, which the scans may never see as offline.
             self.update_lock_keys(device_index, LockKeyState::forget);
@@ -590,6 +627,28 @@ impl SubscriptionState {
         {
             self.notifier
                 .notify_backlight(BacklightUpdate::from_info(device_index, info));
+        }
+        if source == HidppEventSource::FnInversion {
+            let feature_index = message.header().feature_index;
+            let payload = message.extend_payload();
+            let raw_state = if features.fn_inversion_multi_host == Some(feature_index) {
+                Some(payload[1])
+            } else if features.fn_inversion == Some(feature_index) {
+                Some(payload[0])
+            } else {
+                None
+            };
+            let fn_lock = match raw_state {
+                Some(0) => Some(true),
+                Some(1) => Some(false),
+                _ => None,
+            };
+            if let Some(fn_lock) = fn_lock {
+                self.notifier.notify_fn_lock(FnLockUpdate {
+                    device_index,
+                    fn_lock,
+                });
+            }
         }
         Some(source)
     }
@@ -1848,5 +1907,68 @@ mod tests {
             Ok(HidppEventSource::ReceiverConnection)
         );
         assert_eq!(receiver.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+    }
+
+    #[test]
+    fn fn_inversion_broadcasts_publish_fn_lock_updates() {
+        let (notifier, mut receiver) = event_channel();
+        let mut fn_locks = receiver.take_fn_locks().expect("fn_lock receiver");
+        let state = Arc::new(SubscriptionState {
+            protocol: Some(ReceiverProtocol::Bolt),
+            devices: RwLock::new(Vec::new()),
+            receiver_snapshot_depth: AtomicUsize::new(0),
+            notifier,
+        });
+        let handle = EventSubscriptionHandle {
+            state: Arc::clone(&state),
+        };
+        handle.register_device(1, EventFeatureIndices::from_feature_ids(&[0x0001, 0x40a3]));
+        handle.register_device(2, EventFeatureIndices::from_feature_ids(&[0x0001, 0x40a2]));
+
+        let mut multi_payload = [0u8; 16];
+        multi_payload[1] = 0; // inversion off => fn_lock true
+        let multi_msg: HidppMessage = v20::Message::Long(
+            v20::MessageHeader {
+                device_index: 1,
+                feature_index: 2,
+                function_id: U4::from_lo(0),
+                software_id: U4::from_lo(0),
+            },
+            multi_payload,
+        )
+        .into();
+        assert_eq!(
+            state.decode(multi_msg, false),
+            Some(HidppEventSource::FnInversion)
+        );
+        assert_eq!(
+            fn_locks.try_recv(),
+            Ok(FnLockUpdate {
+                device_index: 1,
+                fn_lock: true
+            })
+        );
+
+        let single_msg: HidppMessage = v20::Message::Short(
+            v20::MessageHeader {
+                device_index: 2,
+                feature_index: 2,
+                function_id: U4::from_lo(1),
+                software_id: U4::from_lo(0),
+            },
+            [1, 0, 0], // inversion on => fn_lock false
+        )
+        .into();
+        assert_eq!(
+            state.decode(single_msg, false),
+            Some(HidppEventSource::FnInversion)
+        );
+        assert_eq!(
+            fn_locks.try_recv(),
+            Ok(FnLockUpdate {
+                device_index: 2,
+                fn_lock: false
+            })
+        );
     }
 }

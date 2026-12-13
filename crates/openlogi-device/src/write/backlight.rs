@@ -6,8 +6,9 @@ use hidpp::{
     feature::{
         CreatableFeature,
         backlight::{
-            BacklightConfig, BacklightFeature, BacklightInfo, BacklightMode as FirmwareMode,
-            BacklightOptions, BacklightStatus as FirmwareStatus, SetBacklightConfig,
+            BacklightConfig, BacklightEffect as FirmwareEffect, BacklightEffectList,
+            BacklightFeature, BacklightInfo, BacklightMode as FirmwareMode, BacklightOptions,
+            BacklightStatus as FirmwareStatus, SetBacklightConfig,
         },
     },
 };
@@ -16,8 +17,8 @@ use tracing::debug;
 use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::backlight::{
-    BacklightChange, BacklightControls, BacklightDuration, BacklightMode, BacklightState,
-    BacklightStatus,
+    BacklightChange, BacklightControls, BacklightDuration, BacklightEffect, BacklightEffects,
+    BacklightMode, BacklightState, BacklightStatus,
 };
 use crate::channel::route::DeviceRoute;
 
@@ -56,7 +57,7 @@ fn mode_from_firmware(mode: FirmwareMode) -> BacklightMode {
 ///
 /// [`BacklightMode::TemporaryManual`] is the mode the *keyboard* enters when
 /// the user presses its backlight keys; `setBacklightConfig` cannot write it,
-/// so it is sent as [`FirmwareMode::Automatic`] — the firmware's own fallback
+/// so it is sent as [`FirmwareMode::Automatic`] - the firmware's own fallback
 /// once software takes over the level.
 fn mode_to_firmware(mode: BacklightMode) -> FirmwareMode {
     match mode {
@@ -81,8 +82,13 @@ fn status_from_firmware(status: FirmwareStatus) -> BacklightStatus {
 }
 
 /// What software may change, from the `getBacklightConfig` capability bits,
-/// the runtime feature version and the level count.
-fn controls_from(options: BacklightOptions, version: u8, nb_levels: u8) -> BacklightControls {
+/// the runtime feature version, the level count, and the advertised effects.
+fn controls_from(
+    options: BacklightOptions,
+    version: u8,
+    nb_levels: u8,
+    supported_effects: BacklightEffects,
+) -> BacklightControls {
     let manual = options.contains(BacklightOptions::PERM_MANUAL_SUPPORTED);
     let mut controls = BacklightControls::empty();
     // A switch between the sensor and a held level needs both.
@@ -96,7 +102,14 @@ fn controls_from(options: BacklightOptions, version: u8, nb_levels: u8) -> Backl
         controls |= BacklightControls::POWER_SAVE;
     }
     if version >= DURATION_VERSION {
-        controls |= BacklightControls::DURATION;
+        controls |= BacklightControls::DURATION | BacklightControls::POWERED_DURATION;
+    }
+    if (supported_effects - BacklightEffects::NONE)
+        .bits()
+        .count_ones()
+        > 1
+    {
+        controls |= BacklightControls::EFFECT;
     }
     controls
 }
@@ -114,16 +127,80 @@ async fn read_raw(
     Ok((config, info))
 }
 
+fn effect_from_firmware(effect: FirmwareEffect) -> BacklightEffect {
+    match effect {
+        FirmwareEffect::None => BacklightEffect::None,
+        FirmwareEffect::Breathing => BacklightEffect::Breathing,
+        FirmwareEffect::Contrast => BacklightEffect::Contrast,
+        FirmwareEffect::Reaction => BacklightEffect::Reaction,
+        FirmwareEffect::Random => BacklightEffect::Random,
+        FirmwareEffect::Waves => BacklightEffect::Waves,
+        _ => BacklightEffect::Static,
+    }
+}
+
+fn effects_from_firmware(list: BacklightEffectList) -> BacklightEffects {
+    let mut out = BacklightEffects::empty();
+    if list.contains(BacklightEffectList::STATIC) {
+        out |= BacklightEffects::STATIC;
+    }
+    if list.contains(BacklightEffectList::NONE) {
+        out |= BacklightEffects::NONE;
+    }
+    if list.contains(BacklightEffectList::BREATHING) {
+        out |= BacklightEffects::BREATHING;
+    }
+    if list.contains(BacklightEffectList::CONTRAST) {
+        out |= BacklightEffects::CONTRAST;
+    }
+    if list.contains(BacklightEffectList::REACTION) {
+        out |= BacklightEffects::REACTION;
+    }
+    if list.contains(BacklightEffectList::RANDOM) {
+        out |= BacklightEffects::RANDOM;
+    }
+    if list.contains(BacklightEffectList::WAVES) {
+        out |= BacklightEffects::WAVES;
+    }
+    out
+}
+
+fn effect_to_firmware(effect: BacklightEffect) -> FirmwareEffect {
+    match effect {
+        BacklightEffect::Static => FirmwareEffect::Static,
+        BacklightEffect::None => FirmwareEffect::None,
+        BacklightEffect::Breathing => FirmwareEffect::Breathing,
+        BacklightEffect::Contrast => FirmwareEffect::Contrast,
+        BacklightEffect::Reaction => FirmwareEffect::Reaction,
+        BacklightEffect::Random => FirmwareEffect::Random,
+        BacklightEffect::Waves => FirmwareEffect::Waves,
+    }
+}
+
 /// Merge the two replies into a [`BacklightState`].
 fn state_from(config: &BacklightConfig, info: &BacklightInfo, version: u8) -> BacklightState {
+    let supported_effects = effects_from_firmware(config.effect_list);
+    let mode = mode_from_firmware(config.mode);
+    // In `PermanentManual` mode `info.current_level` drops to `0` whenever the
+    // proximity fade-out timer turns the LEDs off while the user's hands are on
+    // the mouse; report the held manual level from `config` so the UI and
+    // subsequent level clicks reflect the configured brightness.
+    let current_level = if mode == BacklightMode::PermanentManual
+        && version >= LEVEL_VERSION
+        && config.current_level < info.nb_levels
+    {
+        config.current_level
+    } else {
+        info.current_level
+    };
     BacklightState {
         enabled: config.enabled,
-        mode: mode_from_firmware(config.mode),
+        mode,
         status: status_from_firmware(info.status),
-        current_level: info.current_level,
+        current_level,
         nb_levels: info.nb_levels,
         power_save: config.options.contains(BacklightOptions::PWR_SAVE),
-        controls: controls_from(config.options, version, info.nb_levels),
+        controls: controls_from(config.options, version, info.nb_levels, supported_effects),
         // The timer Logi Options+ shows is the hands-out fade-out. Below the
         // duration version the bytes are preserved on other writes but not
         // reported as a timer software set.
@@ -132,6 +209,13 @@ fn state_from(config: &BacklightConfig, info: &BacklightInfo, version: u8) -> Ba
         } else {
             None
         },
+        powered_duration: if version >= DURATION_VERSION {
+            BacklightDuration::from_units(config.duration_powered)
+        } else {
+            None
+        },
+        effect: effect_from_firmware(info.effect),
+        supported_effects,
     }
 }
 
@@ -169,6 +253,7 @@ fn held_level(
 /// write; see [`update_backlight`].
 fn request_for(
     config: &BacklightConfig,
+    info: &BacklightInfo,
     change: BacklightChange,
     held: Option<u8>,
 ) -> SetBacklightConfig {
@@ -192,6 +277,12 @@ fn request_for(
             request.mode = FirmwareMode::PermanentManual;
             if let Some(level) = held {
                 request.current_level = level;
+                if matches!(change, BacklightChange::Level(l) if l > 0)
+                    && info.effect == FirmwareEffect::None
+                    && config.effect_list.contains(BacklightEffectList::STATIC)
+                {
+                    request.effect = Some(FirmwareEffect::Static);
+                }
             }
         }
         BacklightChange::PowerSave(on) => request.options.set(BacklightOptions::PWR_SAVE, on),
@@ -203,13 +294,24 @@ fn request_for(
             request.duration_hands_out = units;
             request.duration_hands_in = units;
         }
+        BacklightChange::PoweredDuration(duration) => {
+            request.duration_powered = duration.units();
+        }
+        BacklightChange::Effect(effect) => {
+            request.effect = Some(effect_to_firmware(effect));
+        }
     }
     request
 }
 
 /// Whether the configuration read back after a write carries `change`,
 /// holding `held`.
-fn carries(config: &BacklightConfig, change: BacklightChange, held: Option<u8>) -> bool {
+fn carries(
+    config: &BacklightConfig,
+    info: &BacklightInfo,
+    change: BacklightChange,
+    held: Option<u8>,
+) -> bool {
     let mode = mode_from_firmware(config.mode);
     match change {
         BacklightChange::Enabled(enabled) => config.enabled == enabled,
@@ -228,12 +330,14 @@ fn carries(config: &BacklightConfig, change: BacklightChange, held: Option<u8>) 
             let units = duration.units();
             config.duration_hands_out == units && config.duration_hands_in == units
         }
+        BacklightChange::PoweredDuration(duration) => config.duration_powered == duration.units(),
+        BacklightChange::Effect(effect) => info.effect == effect_to_firmware(effect),
     }
 }
 
 /// Read the current backlight state of the keyboard on `route`.
 ///
-/// `FeatureUnsupported` when the device does not expose HID++ `0x1982` — RGB
+/// `FeatureUnsupported` when the device does not expose HID++ `0x1982` - RGB
 /// keyboards (`0x8070` / `0x8080`) and every mouse fall in that group.
 pub async fn get_backlight(
     backend: &dyn HidBackend,
@@ -269,15 +373,15 @@ async fn get_backlight_on_channel(
 /// A read-modify-write of the whole `setBacklightConfig` into non-volatile
 /// memory, as Logi Options+ does: the change survives reconnects, host
 /// switches and power cycles, so nothing needs to re-apply it. Whatever
-/// `change` does not touch is written back as read — the effect, the level,
-/// the fade-out durations and the other options — so turning the backlight
+/// `change` does not touch is written back as read - the effect, the level,
+/// the fade-out durations and the other options - so turning the backlight
 /// off and on again returns it as it was. A duration is the exception for the
 /// two inactivity fades: both become that timer, while the plugged-in timeout
 /// stays as read. Disabling sets the firmware's own
 /// master switch: the LEDs stay dark whatever the sensors see, and the
 /// keyboard reports [`BacklightStatus::DisabledBySoftware`].
 ///
-/// The mode survives too, except from [`BacklightMode::TemporaryManual`] —
+/// The mode survives too, except from [`BacklightMode::TemporaryManual`] -
 /// the state the keyboard enters on its own when the user presses its
 /// backlight keys. `setBacklightConfig` cannot write that mode, so it lands
 /// in [`BacklightMode::Automatic`] and the level goes back under ambient-light
@@ -288,7 +392,7 @@ async fn get_backlight_on_channel(
 ///
 /// # Errors
 ///
-/// - `FeatureUnsupported` when the device does not expose HID++ `0x1982` —
+/// - `FeatureUnsupported` when the device does not expose HID++ `0x1982` -
 ///   RGB keyboards (`0x8070` / `0x8080`) and every mouse fall in that group.
 /// - `BacklightChangeUnsupported` when a fresh read shows the keyboard does
 ///   not offer `change` (see [`BacklightState::accepts`]); nothing is written.
@@ -329,15 +433,36 @@ async fn update_backlight_on_channel(
         return Err(WriteError::BacklightChangeUnsupported { change });
     }
     let held = held_level(change, &info, before.controls);
-    feature
-        .set_backlight_config(request_for(&config, change, held))
-        .await
-        .map_err(|e| {
-            classify_hidpp_error(e, HidppOperation::WriteBacklight, BacklightFeature::ID)
-        })?;
+    let req = request_for(&config, &info, change, held);
+    feature.set_backlight_config(req).await.map_err(|e| {
+        classify_hidpp_error(e, HidppOperation::WriteBacklight, BacklightFeature::ID)
+    })?;
+    // Trigger HID++ 0x1982 function 3 (`setBacklightEffect`) in RAM so the
+    // physical keyboard wakes immediately and displays the new brightness
+    // level (including 0 = dark) or lighting effect live without waiting for
+    // the user to touch the proximity sensor or press a key.
+    if version >= LEVEL_VERSION
+        && req.enabled
+        && matches!(
+            change,
+            BacklightChange::Enabled(true)
+                | BacklightChange::Automatic(_)
+                | BacklightChange::Level(_)
+                | BacklightChange::Effect(_)
+        )
+    {
+        let live_effect = req.effect.unwrap_or(info.effect);
+        if let Err(err) = feature.set_backlight_effect(live_effect).await {
+            debug!(
+                index,
+                ?err,
+                "live backlight effect preview was not accepted"
+            );
+        }
+    }
     debug!(index, %change, "wrote backlight config");
     let (config, info) = read_raw(&feature).await?;
-    if !carries(&config, change, held) {
+    if !carries(&config, &info, change, held) {
         return Err(WriteError::BacklightNotApplied { change });
     }
     Ok(state_from(&config, &info, version))
@@ -361,12 +486,16 @@ mod tests {
         /// The `getBacklightConfig` payload; `setBacklightConfig` stores into
         /// it as firmware does.
         config: [u8; 16],
+        /// Current effect reported by `getBacklightInfo`.
+        effect: FirmwareEffect,
         /// The feature version the root `getFeature` reports.
         version: u8,
         /// Answer `getBacklightConfig` with a short report.
         short_config_reply: bool,
         /// Acknowledge `setBacklightConfig` but keep the old level.
         ignores_level: bool,
+        /// Acknowledge `setBacklightConfig` but keep the old effect.
+        ignores_effect: bool,
     }
 
     impl Keyboard {
@@ -386,10 +515,19 @@ mod tests {
             config[6..14].copy_from_slice(&[0x01, 0, 0x02, 0, 0x03, 0, 0x05, 0x04]);
             Self {
                 config,
+                effect: FirmwareEffect::Static,
                 version: 3,
                 short_config_reply: false,
                 ignores_level: false,
+                ignores_effect: false,
             }
+        }
+
+        fn effects(mut self, list: BacklightEffectList) -> Self {
+            let [lo, hi] = list.bits().to_le_bytes();
+            self.config[3] = lo;
+            self.config[4] = hi;
+            self
         }
 
         fn mode(mut self, mode: FirmwareMode) -> Self {
@@ -421,7 +559,7 @@ mod tests {
     fn stateful_backlight(
         keyboard: Keyboard,
     ) -> (ScriptedRawHidChannel, crate::replay::ReplayChannelHandle) {
-        let state = Mutex::new(keyboard.config);
+        let state = Mutex::new((keyboard.config, keyboard.effect));
         ScriptedRawHidChannel::with_dynamic_responder(move |request| {
             if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
                 return None;
@@ -440,27 +578,42 @@ mod tests {
                     false
                 }
                 (BACKLIGHT_INDEX, 0x00) => {
-                    payload = *state.lock().expect("backlight state");
+                    payload = state.lock().expect("backlight state").0;
                     !keyboard.short_config_reply
                 }
                 (BACKLIGHT_INDEX, 0x01) => {
                     let mut current = state.lock().expect("backlight state");
-                    current[0] = request[4];
-                    current[1] = request[5];
-                    if !keyboard.ignores_level {
-                        current[5] = request[7];
+                    current.0[0] = request[4];
+                    current.0[1] = request[5];
+                    if !keyboard.ignores_effect
+                        && request[6] != 0xff
+                        && let Ok(effect) = FirmwareEffect::try_from(request[6])
+                    {
+                        current.1 = effect;
                     }
-                    current[6..14].copy_from_slice(&request[8..16]);
+                    if !keyboard.ignores_level {
+                        current.0[5] = request[7];
+                    }
+                    current.0[6..14].copy_from_slice(&request[8..16]);
                     true
                 }
                 (BACKLIGHT_INDEX, 0x02) => {
+                    let effect = state.lock().expect("backlight state").1;
                     payload[..4].copy_from_slice(&[
                         NB_LEVELS,
                         SHOWN_LEVEL,
                         u8::from(FirmwareStatus::AlsAutomatic),
-                        u8::from(hidpp::feature::backlight::BacklightEffect::Static),
+                        u8::from(effect),
                     ]);
                     true
+                }
+                (BACKLIGHT_INDEX, 0x03) => {
+                    if !keyboard.ignores_effect
+                        && let Ok(effect) = FirmwareEffect::try_from(request[4])
+                    {
+                        state.lock().expect("backlight state").1 = effect;
+                    }
+                    false
                 }
                 _ => return None,
             };
@@ -582,7 +735,7 @@ mod tests {
 
     #[tokio::test]
     async fn turning_the_sensor_off_freezes_the_level_shown_now() -> Result<(), WriteError> {
-        // Whatever level is stored — one software set, or a deliberate 0 —
+        // Whatever level is stored - one software set, or a deliberate 0 -
         // the keyboard keeps showing what the sensor chose.
         for stored in [6, 0] {
             let keyboard = Keyboard::v3().level(stored);
@@ -712,19 +865,22 @@ mod tests {
     #[test]
     fn a_level_needs_a_held_level_version_3_and_a_choice() {
         let manual = BacklightOptions::PERM_MANUAL_SUPPORTED;
-        assert!(controls_from(manual, 3, 2).contains(BacklightControls::LEVEL));
-        assert!(!controls_from(manual, 2, 8).contains(BacklightControls::LEVEL));
-        assert!(!controls_from(manual, 3, 1).contains(BacklightControls::LEVEL));
+        let none = BacklightEffects::empty();
+        assert!(controls_from(manual, 3, 2, none).contains(BacklightControls::LEVEL));
+        assert!(!controls_from(manual, 2, 8, none).contains(BacklightControls::LEVEL));
+        assert!(!controls_from(manual, 3, 1, none).contains(BacklightControls::LEVEL));
         assert!(
-            !controls_from(BacklightOptions::AUTO_MODE_SUPPORTED, 3, 8)
+            !controls_from(BacklightOptions::AUTO_MODE_SUPPORTED, 3, 8, none)
                 .contains(BacklightControls::LEVEL)
         );
+        let two_effects = BacklightEffects::STATIC | BacklightEffects::BREATHING;
         let all = controls_from(
             BacklightOptions::AUTO_MODE_SUPPORTED
                 | BacklightOptions::PERM_MANUAL_SUPPORTED
                 | BacklightOptions::PWR_SAVE_SUPPORTED,
             3,
             8,
+            two_effects,
         );
         assert_eq!(
             all,
@@ -732,26 +888,108 @@ mod tests {
                 | BacklightControls::LEVEL
                 | BacklightControls::POWER_SAVE
                 | BacklightControls::DURATION
+                | BacklightControls::POWERED_DURATION
+                | BacklightControls::EFFECT
         );
         assert!(
-            controls_from(BacklightOptions::empty(), 3, 1).contains(BacklightControls::DURATION)
+            controls_from(BacklightOptions::empty(), 3, 1, none)
+                .contains(BacklightControls::DURATION)
+        );
+        assert!(
+            controls_from(BacklightOptions::empty(), 3, 1, none)
+                .contains(BacklightControls::POWERED_DURATION)
+        );
+        // A single advertised effect does not unlock the effect selector.
+        assert!(
+            !controls_from(BacklightOptions::empty(), 3, 1, BacklightEffects::STATIC)
+                .contains(BacklightControls::EFFECT)
         );
         // The automatic switch needs both the sensor and a held level.
         assert!(
-            !controls_from(BacklightOptions::AUTO_MODE_SUPPORTED, 3, 8)
+            !controls_from(BacklightOptions::AUTO_MODE_SUPPORTED, 3, 8, none)
                 .contains(BacklightControls::AUTOMATIC)
         );
-        assert!(!controls_from(manual, 3, 8).contains(BacklightControls::AUTOMATIC));
-        // A version-3 keyboard offers the timer even with no other options.
+        assert!(!controls_from(manual, 3, 8, none).contains(BacklightControls::AUTOMATIC));
+        // A version-3 keyboard offers both timers even with no other options.
         // Before that version it offers nothing.
         assert_eq!(
-            controls_from(BacklightOptions::empty(), 3, 8),
-            BacklightControls::DURATION
+            controls_from(BacklightOptions::empty(), 3, 8, none),
+            BacklightControls::DURATION | BacklightControls::POWERED_DURATION
         );
         assert_eq!(
-            controls_from(BacklightOptions::empty(), 2, 8),
+            controls_from(BacklightOptions::empty(), 2, 8, none),
             BacklightControls::empty()
         );
+    }
+
+    #[tokio::test]
+    async fn powered_duration_and_effect_changes_roundtrip() -> Result<(), WriteError> {
+        let keyboard = Keyboard::v3().effects(
+            BacklightEffectList::STATIC
+                | BacklightEffectList::BREATHING
+                | BacklightEffectList::WAVES,
+        );
+        let (state, writes) =
+            update(keyboard, BacklightChange::PoweredDuration(duration(60))).await;
+        let state = state?;
+        assert_eq!(state.powered_duration, Some(duration(60)));
+        assert!(state.controls.contains(BacklightControls::POWERED_DURATION));
+        assert!(state.controls.contains(BacklightControls::EFFECT));
+        assert_eq!(
+            state.supported_effects,
+            BacklightEffects::STATIC | BacklightEffects::BREATHING | BacklightEffects::WAVES
+        );
+        assert_eq!(
+            writes,
+            vec![vec![
+                1, AUTOMATIC, 0xff, 4, 0x01, 0, 0x02, 0, 0x0c, 0, 0x05, 0x04
+            ]]
+        );
+
+        let (state, writes) =
+            update(keyboard, BacklightChange::Effect(BacklightEffect::Waves)).await;
+        let state = state?;
+        assert_eq!(state.effect, BacklightEffect::Waves);
+        assert_eq!(
+            writes,
+            vec![vec![
+                1,
+                AUTOMATIC,
+                u8::from(FirmwareEffect::Waves),
+                4,
+                0x01,
+                0,
+                0x02,
+                0,
+                0x03,
+                0,
+                0x05,
+                0x04
+            ]]
+        );
+
+        let unsupported = update(keyboard, BacklightChange::Effect(BacklightEffect::Random)).await;
+        assert!(matches!(
+            unsupported.0,
+            Err(WriteError::BacklightChangeUnsupported {
+                change: BacklightChange::Effect(BacklightEffect::Random)
+            })
+        ));
+        assert!(unsupported.1.is_empty());
+
+        let ignored = Keyboard {
+            ignores_effect: true,
+            ..keyboard
+        };
+        let rejected = update(ignored, BacklightChange::Effect(BacklightEffect::Breathing)).await;
+        assert!(matches!(
+            rejected.0,
+            Err(WriteError::BacklightNotApplied {
+                change: BacklightChange::Effect(BacklightEffect::Breathing)
+            })
+        ));
+        assert_eq!(rejected.1.len(), 1);
+        Ok(())
     }
 
     #[test]
@@ -796,5 +1034,73 @@ mod tests {
             status_from_firmware(FirmwareStatus::AlsSaturated),
             BacklightStatus::AlsSaturated
         );
+    }
+
+    fn effect_preview_writes(handle: &crate::replay::ReplayChannelHandle) -> Vec<u8> {
+        handle
+            .written_reports()
+            .into_iter()
+            .filter(|report| {
+                report.len() >= 7 && report[2] == BACKLIGHT_INDEX && report[3] >> 4 == 0x03
+            })
+            .map(|report| report[4])
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn level_and_effect_changes_emit_live_ram_preview_and_report_held_manual_level()
+    -> Result<(), WriteError> {
+        let mut keyboard = Keyboard::v3().effects(
+            BacklightEffectList::STATIC
+                | BacklightEffectList::NONE
+                | BacklightEffectList::BREATHING
+                | BacklightEffectList::WAVES,
+        );
+        keyboard.effect = FirmwareEffect::None;
+
+        // Choosing brightness > 0 while Effect is None restores Static and wakes live.
+        let (raw, handle) = stateful_backlight(keyboard);
+        let channel = scripted_channel(raw).await;
+        let state = update_backlight_on_channel(&channel, 0xff, BacklightChange::Level(6)).await?;
+        assert_eq!(state.mode, BacklightMode::PermanentManual);
+        assert_eq!(state.current_level, 6);
+        assert_eq!(state.effect, BacklightEffect::Static);
+        assert_eq!(
+            effect_preview_writes(&handle),
+            vec![u8::from(FirmwareEffect::Static)]
+        );
+
+        // Choosing an effect triggers function 0x03 live preview immediately.
+        let (raw, handle) = stateful_backlight(Keyboard::v3().effects(
+            BacklightEffectList::STATIC
+                | BacklightEffectList::BREATHING
+                | BacklightEffectList::WAVES,
+        ));
+        let channel = scripted_channel(raw).await;
+        let state = update_backlight_on_channel(
+            &channel,
+            0xff,
+            BacklightChange::Effect(BacklightEffect::Waves),
+        )
+        .await?;
+        assert_eq!(state.effect, BacklightEffect::Waves);
+        assert_eq!(
+            effect_preview_writes(&handle),
+            vec![u8::from(FirmwareEffect::Waves)]
+        );
+
+        // Choosing level 0 (off) holds manual level 0 and refreshes the live controller.
+        let state0 = update_backlight_on_channel(&channel, 0xff, BacklightChange::Level(0)).await?;
+        assert_eq!(state0.mode, BacklightMode::PermanentManual);
+        assert_eq!(state0.current_level, 0);
+        assert_eq!(state0.effect, BacklightEffect::Waves);
+        assert_eq!(
+            effect_preview_writes(&handle),
+            vec![
+                u8::from(FirmwareEffect::Waves),
+                u8::from(FirmwareEffect::Waves),
+            ]
+        );
+        Ok(())
     }
 }

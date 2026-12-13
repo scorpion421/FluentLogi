@@ -153,6 +153,8 @@ pub(super) fn detail_content(
             panels.dpi_panel,
             panels.smartshift_panel,
             panels.momentum_panel,
+            profile_icons,
+            app_catalog,
             cx,
         )
         .into_any_element(),
@@ -434,46 +436,55 @@ fn pointer_tab(
     dpi_panel: &gpui::Entity<DpiPanel>,
     smartshift_panel: &gpui::Entity<SmartShiftPanel>,
     momentum_panel: &gpui::Entity<MomentumPanel>,
+    profile_icons: &ProfileIconCache,
+    app_catalog: &gpui::Entity<AppCatalogPicker>,
     cx: &mut Context<AppView>,
 ) -> impl IntoElement {
     let pal = theme::palette(cx);
-    tab_body(
-        DetailTab::Pointer,
-        ContentWidth::Large,
-        h_flex()
-            .w_full()
-            .items_stretch()
-            .gap_4()
-            .flex_wrap()
-            .child(pointer_grid_card(
-                PanelCard::new(
-                    tr!("device.pointer_tuning"),
-                    Icon::empty().path("action-icons/gauge.svg"),
-                    dpi_panel.clone().into_any_element(),
-                )
-                .fill(),
-            ))
-            .child(pointer_grid_card(
-                PanelCard::new(
-                    tr!("pointer.smartshift"),
-                    Icon::empty().path("action-icons/refresh-cw.svg"),
-                    smartshift_panel.clone().into_any_element(),
-                )
-                .fill(),
-            ))
-            .children(onboard_card(pal, cx).map(pointer_grid_card))
-            .child(div().w_full().child(scrolling_card(pal, cx)))
-            // Full width, so it always starts its own row at the bottom.
-            .child(
-                div().w_full().child(
+    v_flex()
+        .flex_1()
+        .w_full()
+        .min_w_0()
+        .min_h_0()
+        .children(button_profile_scope_bar(profile_icons, app_catalog, cx))
+        .child(tab_body(
+            DetailTab::Pointer,
+            ContentWidth::Large,
+            h_flex()
+                .w_full()
+                .items_stretch()
+                .gap_4()
+                .flex_wrap()
+                .child(pointer_grid_card(
                     PanelCard::new(
-                        tr!("pointer.momentum_title"),
-                        Icon::empty().path("action-icons/mouse.svg"),
-                        momentum_panel.clone().into_any_element(),
+                        tr!("device.pointer_tuning"),
+                        Icon::empty().path("action-icons/gauge.svg"),
+                        dpi_panel.clone().into_any_element(),
+                    )
+                    .fill(),
+                ))
+                .child(pointer_grid_card(
+                    PanelCard::new(
+                        tr!("pointer.smartshift"),
+                        Icon::empty().path("action-icons/refresh-cw.svg"),
+                        smartshift_panel.clone().into_any_element(),
+                    )
+                    .fill(),
+                ))
+                .children(onboard_card(pal, cx).map(pointer_grid_card))
+                .children(hardware_remap_card(pal, cx).map(pointer_grid_card))
+                .child(div().w_full().child(scrolling_card(pal, cx)))
+                // Full width, so it always starts its own row at the bottom.
+                .child(
+                    div().w_full().child(
+                        PanelCard::new(
+                            tr!("pointer.momentum_title"),
+                            Icon::empty().path("action-icons/mouse.svg"),
+                            momentum_panel.clone().into_any_element(),
+                        ),
                     ),
                 ),
-            ),
-    )
+        ))
 }
 
 fn onboard_card(pal: Palette, cx: &mut Context<AppView>) -> Option<impl IntoElement> {
@@ -645,6 +656,10 @@ fn inversion_description(supported: bool, is_software: bool) -> gpui::SharedStri
 /// Scrolling card: per-device inversion, wheel-resolution and smooth-wheel controls.
 /// Pure config - no hardware read - so it is a plain settings block rather than
 /// an `Entity` panel like DPI / SmartShift.
+#[expect(
+    clippy::too_many_lines,
+    reason = "scrolling card assembles inversion, resolution, smooth wheel, and smooth thumbwheel rows inline"
+)]
 fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
     let ScrollingFacts {
         inverted,
@@ -666,6 +681,11 @@ fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
         },
     });
     let smooth_wheel = AppState::try_read(cx).is_some_and(AppState::current_smooth_wheel);
+    let smooth_thumbwheel = AppState::try_read(cx).is_some_and(AppState::current_smooth_thumbwheel);
+    let thumbwheel_supported =
+        AppState::try_read(cx).is_some_and(AppState::current_thumbwheel_supported);
+    let persistent_device =
+        AppState::try_read(cx).is_some_and(AppState::current_device_is_persistent);
     let inversion_description = inversion_description(inversion_supported, inversion_is_software);
     let inversion_row = h_flex()
         .justify_between()
@@ -741,7 +761,97 @@ fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
             .child(inversion_row)
             .child(resolution_row)
             .child(smooth_wheel_row(pal, smooth_wheel, hires, cx))
+            .when(thumbwheel_supported || smooth_thumbwheel, |body| {
+                body.child(smooth_thumbwheel_row(
+                    pal,
+                    smooth_thumbwheel,
+                    persistent_device && (thumbwheel_supported || smooth_thumbwheel),
+                ))
+            })
             .child(smooth_wheel_settings_hint(pal)),
+    )
+}
+
+fn smooth_thumbwheel_row(
+    pal: Palette,
+    smooth_thumbwheel: bool,
+    available: bool,
+) -> impl IntoElement {
+    toggle_row(
+        "smooth-thumbwheel-row",
+        pal,
+        tr!("pointer.smooth_thumbwheel"),
+        tr!("pointer.thumbwheel_sensitivity_description"),
+        Toggle::new("smooth-thumbwheel-toggle")
+            .selected(smooth_thumbwheel)
+            .disabled(!available)
+            .label((!available).then(|| tr!("common.unavailable")))
+            .on_change(|enabled, _window, cx| {
+                AppState::apply(cx, |state| state.commit_smooth_thumbwheel(*enabled));
+            }),
+    )
+}
+
+fn hardware_remap_card(pal: Palette, cx: &mut Context<AppView>) -> Option<impl IntoElement> {
+    let state = AppState::try_read(cx)?;
+    let supported = state.current_hardware_remap_supported();
+    let enabled = state.current_hardware_remap();
+    if !supported && !enabled {
+        return None;
+    }
+    let persistent = state.current_device_is_persistent();
+    let reset_done = state.current_hardware_remap_reset_notice();
+    let reachable = state
+        .current_record()
+        .is_some_and(|record| record.route.is_some());
+    Some(
+        PanelCard::new(
+            tr!("pointer.hardware_remap"),
+            Icon::empty().path("action-icons/mouse-pointer-click.svg"),
+            v_flex()
+                .gap_4()
+                .child(toggle_row(
+                    "hardware-remap-row",
+                    pal,
+                    tr!("pointer.hardware_remap"),
+                    tr!("presets.hardware_remap_description"),
+                    Toggle::new("hardware-remap-toggle")
+                        .selected(enabled)
+                        .disabled(!persistent || (!supported && !enabled))
+                        .on_change(|enabled, _window, cx| {
+                            AppState::apply(cx, |state| state.commit_hardware_remap(*enabled));
+                        }),
+                ))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(if reset_done {
+                            div()
+                                .text_caption()
+                                .text_color(pal.text_muted)
+                                .child(tr!("presets.hardware_remaps_reset_done"))
+                                .into_any_element()
+                        } else {
+                            div().into_any_element()
+                        })
+                        .child(
+                            crate::ui::components::control_button("reset-hardware-remaps")
+                                .debug_selector(|| "reset-hardware-remaps".into())
+                                .outline()
+                                .disabled(!reachable)
+                                .label(tr!("pointer.reset_hardware_remaps"))
+                                .on_click(|_, _, cx| {
+                                    AppState::apply(
+                                        cx,
+                                        AppState::reset_and_disable_current_hardware_remaps,
+                                    );
+                                }),
+                        ),
+                ),
+        )
+        .fill(),
     )
 }
 

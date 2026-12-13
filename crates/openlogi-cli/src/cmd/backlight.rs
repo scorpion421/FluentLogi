@@ -1,4 +1,4 @@
-//! `openlogi backlight` — read and set the HID++ `0x1982` keyboard backlight.
+//! `openlogi backlight` - read and set the HID++ `0x1982` keyboard backlight.
 //!
 //! Unlike `diag`, this is persistent configuration: `setBacklightConfig` writes
 //! to the keyboard's non-volatile memory, so every change here survives
@@ -11,8 +11,8 @@ use clap::{Args, Subcommand};
 use openlogi_core::device::Capabilities;
 use openlogi_core::hid::backlight::max_backlight_level;
 use openlogi_core::hid::{
-    BacklightChange, BacklightControls, BacklightDuration, BacklightMode, BacklightState,
-    BacklightStatus, DeviceRoute,
+    BacklightChange, BacklightControls, BacklightDuration, BacklightEffect, BacklightMode,
+    BacklightState, BacklightStatus, DeviceRoute,
 };
 use openlogi_ipc::client::ConnectError;
 use openlogi_ipc::{AgentClient, AgentSnapshot, InventoryHealth};
@@ -72,10 +72,22 @@ pub enum BacklightAction {
         #[arg(value_name = "SECONDS", value_parser = duration_seconds)]
         duration: BacklightDuration,
     },
+    /// How long the keys stay lit while plugged into USB power, in seconds (5..=7200, multiple of 5).
+    PoweredDuration {
+        /// Seconds, a multiple of 5 from 5 through 7200.
+        #[arg(value_name = "SECONDS", value_parser = duration_seconds)]
+        duration: BacklightDuration,
+    },
+    /// Select the keyboard illumination effect (`static`, `none`, `breathing`,
+    /// `contrast`, `reaction`, `random`, or `waves`).
+    Effect {
+        #[arg(value_name = "EFFECT", value_parser = parse_effect)]
+        effect: BacklightEffect,
+    },
 }
 
 /// Reject a duration that is not one the keyboard can store, so a typo never
-/// reaches the write layer — the validated type makes it unrepresentable
+/// reaches the write layer - the validated type makes it unrepresentable
 /// before `update_backlight` is even called.
 fn duration_seconds(raw: &str) -> Result<BacklightDuration, String> {
     raw.parse::<u16>()
@@ -93,6 +105,22 @@ fn duration_rejected() -> String {
     )
 }
 
+fn parse_effect(raw: &str) -> Result<BacklightEffect, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "static" => Ok(BacklightEffect::Static),
+        "none" | "off" => Ok(BacklightEffect::None),
+        "breathing" => Ok(BacklightEffect::Breathing),
+        "contrast" => Ok(BacklightEffect::Contrast),
+        "reaction" => Ok(BacklightEffect::Reaction),
+        "random" => Ok(BacklightEffect::Random),
+        "waves" => Ok(BacklightEffect::Waves),
+        _ => Err(
+            "effect must be one of: static, none, breathing, contrast, reaction, random, waves"
+                .to_owned(),
+        ),
+    }
+}
+
 impl BacklightAction {
     /// The change this action writes, or `None` for a read.
     fn change(&self) -> Option<BacklightChange> {
@@ -104,6 +132,8 @@ impl BacklightAction {
             Self::Level { level } => Some(BacklightChange::Level(level)),
             Self::BatterySaving { set } => Some(BacklightChange::PowerSave(set.is_on())),
             Self::Duration { duration } => Some(BacklightChange::Duration(duration)),
+            Self::PoweredDuration { duration } => Some(BacklightChange::PoweredDuration(duration)),
+            Self::Effect { effect } => Some(BacklightChange::Effect(effect)),
         }
     }
 }
@@ -144,7 +174,7 @@ async fn execute(
     if before.mode == BacklightMode::TemporaryManual && keeps_the_mode(change) {
         writeln!(
             out,
-            "  note: the level came from the keyboard's backlight keys, a mode software cannot write back — it returns to automatic (ambient-light sensor)"
+            "  note: the level came from the keyboard's backlight keys, a mode software cannot write back - it returns to automatic (ambient-light sensor)"
         )?;
     }
 
@@ -156,7 +186,7 @@ async fn execute(
     print_state(out, "read-back", after)?;
     writeln!(
         out,
-        "✓ {change} — persisted to the keyboard, survives reconnect and power cycle"
+        "[OK] {change} - persisted to the keyboard, survives reconnect and power cycle"
     )?;
     Ok(())
 }
@@ -251,21 +281,35 @@ fn select_device(snapshot: &AgentSnapshot, query: Option<&str>) -> Result<(Devic
 fn keeps_the_mode(change: BacklightChange) -> bool {
     matches!(
         change,
-        BacklightChange::Enabled(_) | BacklightChange::PowerSave(_) | BacklightChange::Duration(_)
+        BacklightChange::Enabled(_)
+            | BacklightChange::PowerSave(_)
+            | BacklightChange::Duration(_)
+            | BacklightChange::PoweredDuration(_)
+            | BacklightChange::Effect(_)
     )
 }
 
 fn print_state(out: &mut impl Write, label: &str, state: BacklightState) -> io::Result<()> {
+    let extra_powered = state.powered_duration.map_or_else(String::new, |t| {
+        format!(" powered-duration={}s", t.seconds())
+    });
+    let extra_effect = if state.controls.contains(BacklightControls::EFFECT) {
+        format!(" effect={}", state.effect)
+    } else {
+        String::new()
+    };
     writeln!(
         out,
-        "  {label}: enabled={} mode={} status={} level={}/{} battery-saving={} duration={}",
+        "  {label}: enabled={} mode={} status={} level={}/{} battery-saving={} duration={}{}{}",
         state.enabled,
         mode_label(state.mode),
         status_label(state.status),
         state.current_level,
         max_backlight_level(state.nb_levels),
         state.power_save,
-        duration_label(state)
+        duration_label(state),
+        extra_powered,
+        extra_effect,
     )
 }
 
@@ -284,6 +328,8 @@ fn offers(controls: BacklightControls) -> String {
         (BacklightControls::LEVEL, "level"),
         (BacklightControls::POWER_SAVE, "battery-saving"),
         (BacklightControls::DURATION, "duration"),
+        (BacklightControls::POWERED_DURATION, "powered-duration"),
+        (BacklightControls::EFFECT, "effect"),
     ]
     .into_iter()
     .filter_map(|(offer, name)| controls.contains(offer).then_some(name))

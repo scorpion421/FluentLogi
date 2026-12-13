@@ -70,10 +70,16 @@ pub(super) fn main_wheel_divert(
     dev: &AgentDevice,
     os_mouse_hook_available: bool,
 ) -> Option<MainWheelDivert> {
+    let needs_windows_software_inversion = !openlogi_hook::SOFTWARE_SCROLL_INVERSION
+        && dev.capabilities.is_some_and(|caps| !caps.scroll_inversion)
+        && config
+            .devices
+            .get(dev.config_key.as_str())
+            .is_some_and(|d| d.effective_invert_scroll(&stable_id(dev).route_key()));
     let wanted = os_mouse_hook_available
         && config.app_settings.capture_mouse_events
         && config.device_enabled(&dev.config_key)
-        && config.smooth_wheel(&dev.config_key)
+        && (config.smooth_wheel(&dev.config_key) || needs_windows_software_inversion)
         && dev.capabilities.is_some_and(|caps| caps.hires_wheel);
     if !wanted {
         return None;
@@ -119,7 +125,7 @@ fn wheel_settings(
 /// Unknown capabilities write and reverse nothing, so nothing is inverted.
 pub(super) fn wheel_inverted(config: &Config, dev: &AgentDevice) -> bool {
     match dev.capabilities {
-        Some(capabilities) if capabilities.scroll_inversion => config
+        Some(caps) if caps.scroll_inversion => config
             .devices
             .get(dev.config_key.as_str())
             .is_some_and(|d| d.effective_invert_scroll(&stable_id(dev).route_key())),
@@ -169,15 +175,22 @@ pub(super) fn changed_force_sensing(
         .collect()
 }
 
-/// How precision mode sets `dev`'s speed, with the value saved for it, or
-/// `None` when OpenLogi does not set its speed. A mouse with sensor DPI is a
-/// DPI mouse; [`Capabilities::pointer_scaling`] is never set on one.
-///
-/// [`Capabilities::pointer_scaling`]: openlogi_core::device::Capabilities::pointer_scaling
+#[cfg(test)]
 pub(super) fn saved_speed(config: &Config, dev: &AgentDevice) -> Option<SavedSpeed> {
+    saved_speed_for_app(config, dev, None)
+}
+
+/// Resolve the saved pointer-speed mode for `dev`, honoring any active
+/// per-application DPI override for `app_id` so reconnect reapply and
+/// precision-mode restore return to the foreground app's effective DPI.
+pub(super) fn saved_speed_for_app(
+    config: &Config,
+    dev: &AgentDevice,
+    app_id: Option<&str>,
+) -> Option<SavedSpeed> {
     let caps = dev.capabilities?;
     if caps.pointer {
-        Some(SavedSpeed::Dpi(configured_dpi(config, dev)))
+        Some(SavedSpeed::Dpi(configured_dpi_for_app(config, dev, app_id)))
     } else if caps.pointer_scaling {
         Some(SavedSpeed::Scaled(config.pointer_speed(&dev.config_key)))
     } else {
@@ -192,6 +205,45 @@ pub(super) fn configured_dpi(config: &Config, dev: &AgentDevice) -> Option<Dpi> 
         .devices
         .get(dev.config_key.as_str())
         .and_then(|device| device.effective_dpi(&stable_id(dev).route_key()))
+}
+
+/// The effective DPI for `dev` on its current link given active foreground
+/// application `app_id` (honoring `per_app_dpi` overrides).
+pub(super) fn configured_dpi_for_app(
+    config: &Config,
+    dev: &AgentDevice,
+    app_id: Option<&str>,
+) -> Option<Dpi> {
+    if !is_hidpp_device(dev)
+        || dev.kind.is_keyboard_family()
+        || dev.capabilities.is_some_and(|caps| !caps.pointer)
+    {
+        return None;
+    }
+    config
+        .devices
+        .get(dev.config_key.as_str())
+        .and_then(|device| {
+            device.effective_dpi_for_app(&config.apps, &stable_id(dev).route_key(), app_id)
+        })
+}
+
+/// The effective SmartShift config for `dev` on its current link given active
+/// foreground application `app_id` (honoring `per_app_smartshift` overrides).
+pub(super) fn configured_smartshift_for_app(
+    config: &Config,
+    dev: &AgentDevice,
+    app_id: Option<&str>,
+) -> Option<openlogi_core::config::SmartShift> {
+    if !is_hidpp_device(dev) || dev.kind.is_keyboard_family() {
+        return None;
+    }
+    config
+        .devices
+        .get(dev.config_key.as_str())
+        .and_then(|device| {
+            device.effective_smartshift_for_app(&config.apps, &stable_id(dev).route_key(), app_id)
+        })
 }
 
 /// Whether the button assignments of the device `key` names differ between

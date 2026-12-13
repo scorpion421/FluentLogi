@@ -7,11 +7,12 @@
 //! `exe:<filename>` key, and then to the `app:<alias>` key of the
 //! [`Config::apps`] alias that lists the application.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::Config;
+use super::{Config, SmartShift};
 use crate::app::{overlay_for, profile_key_for};
 use crate::binding::{Action, Binding, ButtonId};
+use crate::hid::Dpi;
 
 impl Config {
     /// Resolve the effective binding map for `device_key`, overlaying the
@@ -71,13 +72,62 @@ impl Config {
         }
     }
 
+    /// Set or clear a per-application sensor DPI override for `device_key`.
+    pub fn set_per_app_dpi(&mut self, device_key: &str, bundle_id: &str, dpi: Option<Dpi>) {
+        let device = self.devices.entry(device_key.to_string()).or_default();
+        match dpi {
+            Some(dpi) => {
+                device.per_app_dpi.insert(bundle_id.to_string(), dpi);
+            }
+            None => {
+                device.per_app_dpi.remove(bundle_id);
+            }
+        }
+    }
+
+    /// Exact-key lookup for a device's per-application DPI override.
+    #[must_use]
+    pub fn per_app_dpi_override(&self, device_key: &str, app: &str) -> Option<Dpi> {
+        self.devices.get(device_key)?.per_app_dpi.get(app).copied()
+    }
+
+    /// Set or clear a per-application SmartShift override for `device_key`.
+    pub fn set_per_app_smartshift(
+        &mut self,
+        device_key: &str,
+        bundle_id: &str,
+        smartshift: Option<SmartShift>,
+    ) {
+        let device = self.devices.entry(device_key.to_string()).or_default();
+        match smartshift {
+            Some(smartshift) => {
+                device
+                    .per_app_smartshift
+                    .insert(bundle_id.to_string(), smartshift);
+            }
+            None => {
+                device.per_app_smartshift.remove(bundle_id);
+            }
+        }
+    }
+
+    /// Exact-key lookup for a device's per-application SmartShift override.
+    #[must_use]
+    pub fn per_app_smartshift_override(&self, device_key: &str, app: &str) -> Option<SmartShift> {
+        self.devices
+            .get(device_key)?
+            .per_app_smartshift
+            .get(app)
+            .copied()
+    }
+
     /// The overrides `device_key` stores for the application key `app`,
     /// or `None` when it has no profile for it.
     ///
     /// Exact key, deliberately: this answers "what did the user author under
     /// this key", which is what an editor needs to show and to clear. The
-    /// question [`Self::has_app_override`] answers — "will the app in front hit
-    /// a profile" — is the matcher's, and goes through the same `exe:` and
+    /// question [`Self::has_app_override`] answers - "will the app in front hit
+    /// a profile" - is the matcher's, and goes through the same `exe:` and
     /// alias fallbacks the matcher does. The two look interchangeable and are
     /// not.
     #[must_use]
@@ -93,45 +143,55 @@ impl Config {
             .filter(|overrides| !overrides.is_empty())
     }
 
-    /// Every application key `device_key` has a profile for, in key order.
+    /// Every application key `device_key` has a profile for (bindings, DPI, or
+    /// SmartShift), deduplicated in sorted key order.
     pub fn app_profiles(&self, device_key: &str) -> impl Iterator<Item = &str> {
-        self.devices
+        let keys: BTreeSet<&str> = self
+            .devices
             .get(device_key)
             .into_iter()
-            .flat_map(|device| device.per_app_bindings.keys().map(String::as_str))
+            .flat_map(|device| {
+                device
+                    .per_app_bindings
+                    .keys()
+                    .chain(device.per_app_dpi.keys())
+                    .chain(device.per_app_smartshift.keys())
+                    .map(String::as_str)
+            })
+            .collect();
+        keys.into_iter()
     }
 
-    /// Drop `device_key`'s whole profile for `app`. Nothing happens when there
-    /// is none.
+    /// Drop `device_key`'s whole profile (bindings, DPI, and SmartShift) for
+    /// `app`. Nothing happens when there is none.
     pub fn remove_app_profile(&mut self, device_key: &str, app: &str) {
         if let Some(device) = self.devices.get_mut(device_key) {
             device.per_app_bindings.remove(app);
+            device.per_app_dpi.remove(app);
+            device.per_app_smartshift.remove(app);
         }
     }
 
-    /// Whether `device_key` has a non-empty per-app binding overlay for the
-    /// foreground app `app`. Drives the menu-bar popover's "override
-    /// active" badge — when the current app has its own bindings for this
-    /// device, the global bindings are (partly) overridden.
+    /// Whether `device_key` has a non-empty per-app override (bindings, DPI,
+    /// or SmartShift) for the foreground app `app`.
     #[must_use]
     pub fn has_app_override(&self, device_key: &str, app: &str) -> bool {
         self.devices.get(device_key).is_some_and(|d| {
             overlay_for(&d.per_app_bindings, &self.apps, app)
                 .is_some_and(|overlay| !overlay.is_empty())
+                || overlay_for(&d.per_app_dpi, &self.apps, app).is_some()
+                || overlay_for(&d.per_app_smartshift, &self.apps, app).is_some()
         })
     }
 
     /// The key of the profile `device_key` runs the foreground application
-    /// `app` under, matched as [`Self::effective_bindings`] matches it — the
-    /// exact key, an `exe:<filename>` key, or an `app:<alias>` key — or `None`
-    /// when the global bindings apply.
+    /// `app` under, matched across per-app bindings, DPI, and SmartShift.
     #[must_use]
     pub fn app_profile_for(&self, device_key: &str, app: &str) -> Option<&str> {
-        profile_key_for(
-            &self.devices.get(device_key)?.per_app_bindings,
-            &self.apps,
-            app,
-        )
+        let device = self.devices.get(device_key)?;
+        profile_key_for(&device.per_app_bindings, &self.apps, app)
+            .or_else(|| profile_key_for(&device.per_app_dpi, &self.apps, app))
+            .or_else(|| profile_key_for(&device.per_app_smartshift, &self.apps, app))
     }
 
     /// The first per-app profile, by device and then key, whose `app:` key
@@ -144,8 +204,44 @@ impl Config {
                 .per_app_bindings
                 .keys()
                 .chain(device.action_ring.per_app.keys())
+                .chain(device.per_app_dpi.keys())
+                .chain(device.per_app_smartshift.keys())
                 .find(|key| self.apps.is_undefined_reference(key))
                 .map(|key| (device_key.as_str(), key.as_str()))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, WheelMode};
+    use crate::hid::SmartShiftAutoDisengage;
+
+    #[test]
+    fn per_app_dpi_and_smartshift_participate_in_profile_enumeration_lookup_and_deletion() {
+        let mut cfg = Config::default();
+        let dev = "unit:1234";
+        cfg.set_per_app_dpi(dev, "exe:Photoshop.exe", Some(Dpi::new(1600)));
+        let free = SmartShift {
+            mode: WheelMode::Free,
+            auto_disengage: SmartShiftAutoDisengage::Threshold(SMARTSHIFT_AUTO_DISENGAGE_DEFAULT),
+            tunable_torque: None,
+        };
+        cfg.set_per_app_smartshift(dev, "exe:excel.exe", Some(free));
+        cfg.set_per_app_binding(dev, "exe:Photoshop.exe", ButtonId::Back, Some(Action::Undo));
+
+        let profiles: Vec<&str> = cfg.app_profiles(dev).collect();
+        assert_eq!(profiles, ["exe:Photoshop.exe", "exe:excel.exe"]);
+        assert!(cfg.has_app_override(dev, r"c:\office\excel.exe"));
+        assert_eq!(
+            cfg.app_profile_for(dev, r"c:\office\excel.exe"),
+            Some("exe:excel.exe")
+        );
+
+        cfg.remove_app_profile(dev, "exe:Photoshop.exe");
+        assert_eq!(cfg.per_app_dpi_override(dev, "exe:Photoshop.exe"), None);
+        assert_eq!(cfg.per_app_overrides(dev, "exe:Photoshop.exe"), None);
+        assert_eq!(cfg.app_profiles(dev).collect::<Vec<_>>(), ["exe:excel.exe"]);
     }
 }

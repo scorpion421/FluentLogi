@@ -585,6 +585,12 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
                 shortcut_input: &view.custom_shortcut_input,
                 application_input: &view.custom_application_input,
                 command_input: &view.custom_command_input,
+                type_text_input: &view.custom_type_text_input,
+                workflow_step_input: &view.workflow_step_input,
+                workflow_steps: &view.workflow_steps,
+                workflow_draft: &view.workflow_draft,
+                expanded_tool: None,
+                modified_click: crate::features::mouse::inspector::ModifiedClickDraft::default(),
                 shortcut_mode: ShortcutMode::Tap,
                 wheel_direction: ThumbwheelDirection::Up,
                 shortcut_recording: false,
@@ -634,7 +640,7 @@ fn thumbwheel_tap_picker_toggles_independently_of_the_rotation_picker(cx: &mut T
     cx.update(gpui_kit::init);
     install_app_state(cx);
     let (view, cx) = cx.add_window_view(MouseModelView::new);
-    cx.simulate_resize(size(px(1200.), px(4000.)));
+    cx.simulate_resize(size(px(1200.), px(6400.)));
     view.update(cx, |view, _| {
         view.select(MouseControlId::ThumbwheelRotation);
     });
@@ -692,7 +698,7 @@ fn thumbwheel_inspector_renders_a_tap_action_picker_alongside_the_preset_picker(
     cx.update(gpui_kit::init);
     install_app_state(cx);
     let (view, cx) = cx.add_window_view(MouseModelView::new);
-    cx.simulate_resize(size(px(1200.), px(4000.)));
+    cx.simulate_resize(size(px(1200.), px(6400.)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
     view.update(cx, |view, _| {
@@ -765,7 +771,7 @@ fn rotation_preset_editor_records_a_shortcut_without_the_tap_picker(cx: &mut Tes
     cx.update(gpui_kit::init);
     install_app_state(cx);
     let (view, cx) = cx.add_window_view(MouseModelView::new);
-    cx.simulate_resize(size(px(1200.), px(4000.)));
+    cx.simulate_resize(size(px(1200.), px(6400.)));
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
 
@@ -813,10 +819,14 @@ fn reopening_the_picker_clears_every_custom_action_draft(cx: &mut TestAppContext
     let held = PickerDrafts {
         shortcut_mode: ShortcutMode::Hold,
         wheel_direction: ThumbwheelDirection::Down,
+        expanded_tool: Some(crate::features::mouse::inspector::ExpandedPowerTool::TypeText),
+        modified_click: crate::features::mouse::inspector::ModifiedClickDraft::default(),
         invalid: InvalidDrafts {
             shortcut: Some(ShiftedSymbol),
             application: true,
             command: true,
+            type_text: true,
+            modified_click: true,
         },
     };
 
@@ -1260,8 +1270,8 @@ fn english_values_fit_on_one_line_beside_a_model_that_fits_the_room() {
     assert_cards_on_the_canvas(&layout);
 }
 
-/// A value no card is wide enough for — "DPI-Voreinstellungen
-/// durchschalten" in German — wraps onto a second line in the widest card
+/// A value no card is wide enough for - "DPI-Voreinstellungen
+/// durchschalten" in German - wraps onto a second line in the widest card
 /// the room allows, and the taller cards still fit beside the model.
 #[test]
 fn a_value_too_long_for_the_widest_card_wraps_to_two_lines() {

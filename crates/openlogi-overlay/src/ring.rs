@@ -9,15 +9,16 @@
 use gpui::{
     App, AppContext as _, Bounds, BoxShadow, ClickEvent, Context, Div, Entity, Hsla,
     InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, PathBuilder, Pixels, Point,
-    Render, SharedString, Size, StatefulInteractiveElement as _, Styled, Subscription, Window,
-    WindowAppearance, WindowBackgroundAppearance, WindowHandle, WindowId, WindowKind,
-    WindowOptions, canvas, div, linear_color_stop, linear_gradient, point,
+    Render, SharedString, Size, StatefulInteractiveElement as _, Styled, StyledImage as _,
+    Subscription, Window, WindowAppearance, WindowBackgroundAppearance, WindowHandle, WindowId,
+    WindowKind, WindowOptions, canvas, div, img, linear_color_stop, linear_gradient, point,
     prelude::FluentBuilder as _, px, svg,
 };
 use openlogi_core::binding::{Action, ActionRingSize, ActionRingSlot};
 use openlogi_ipc::ActionRingInvocation;
 use openlogi_ui::action_icons::RING_CANCEL_ICON;
 use openlogi_ui::color::{self, neutral};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
@@ -498,6 +499,11 @@ impl RingView {
 
     fn slot_element(&self, slot: ActionRingSlot, colors: RingColors) -> Option<gpui::AnyElement> {
         let presentation = self.invocation.slots.get(&slot)?;
+        let custom_file = presentation
+            .custom_icon_path
+            .as_deref()
+            .filter(|path| Path::new(path).is_file())
+            .map(PathBuf::from);
         let icon_path = presentation.icon.asset_path();
         let selected = self.hovered == Some(slot);
         let geometry = self.geometry();
@@ -512,6 +518,37 @@ impl RingView {
         };
         // A hovered slot grows around the centre it rests on.
         let (left, top) = slot.placement(geometry.window, geometry.radius, size);
+        let fallback_svg = move || {
+            svg()
+                .path(icon_path)
+                .size(px(glyph_size))
+                .text_color(glyph)
+                .into_any_element()
+        };
+        let icon_el = if let Some(file) = custom_file {
+            let is_svg = file
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
+            let non_empty = std::fs::metadata(&file).is_ok_and(|meta| meta.len() > 0);
+            if !non_empty {
+                fallback_svg()
+            } else if is_svg {
+                svg()
+                    .external_path(SharedString::from(file.to_string_lossy().into_owned()))
+                    .debug_selector(move || format!("ring-slot-custom-icon-{}", slot.index()))
+                    .size(px(glyph_size))
+                    .text_color(glyph)
+                    .into_any_element()
+            } else {
+                img(file)
+                    .debug_selector(move || format!("ring-slot-custom-icon-{}", slot.index()))
+                    .size(px(glyph_size))
+                    .with_fallback(fallback_svg)
+                    .into_any_element()
+            }
+        } else {
+            fallback_svg()
+        };
         Some(
             div()
                 .absolute()
@@ -541,7 +578,19 @@ impl RingView {
                         slot.bg(colors.slot)
                     }
                 })
-                .child(svg().path(icon_path).size(px(glyph_size)).text_color(glyph))
+                .child(icon_el)
+                .when(presentation.is_sub_ring, |slot_div| {
+                    slot_div.child(
+                        div()
+                            .debug_selector(move || format!("ring-slot-sub-badge-{}", slot.index()))
+                            .absolute()
+                            .right(px(4.0))
+                            .bottom(px(4.0))
+                            .size(px(6.0))
+                            .rounded_full()
+                            .bg(color::accent_at_lightness(SELECTED_BORDER_L)),
+                    )
+                })
                 .into_any_element(),
         )
     }
@@ -549,6 +598,10 @@ impl RingView {
 
 impl RingView {
     /// The ring's square panel. Both placements anchor this same element.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "ring panel lays out footprint, beam, slots, cancel hub, sub-ring chrome, and label inline"
+    )]
     fn panel(&self, colors: RingColors) -> Div {
         let geometry = self.geometry();
         let window = geometry.window;
@@ -613,6 +666,68 @@ impl RingView {
                             .text_color(colors.cancel_glyph),
                     ),
             )
+            .when_some(self.invocation.sub_ring_title.clone(), |ring, title| {
+                // Place sub-ring title and back hint outside the outer ring
+                // footprint (or constrained above/below the ring perimeter) so
+                // they never overlap diagonal slots on Small or Medium sizes.
+                let hub_w = (footprint - 8.0).clamp(112.0, 168.0);
+                let ring_top = (window - footprint) / 2.0;
+                let ring_bottom = f32::midpoint(window, footprint);
+                let title_top = (ring_top - 22.0).max(2.0);
+                let back_top = (ring_bottom + 4.0).min(window - 20.0);
+                let back_label =
+                    SharedString::from(rust_i18n::t!("action_ring.back_to_main_ring").into_owned());
+                ring.child(
+                    div()
+                        .debug_selector(|| "ring-sub-ring-title".into())
+                        .absolute()
+                        .left(px((window - hub_w) / 2.0))
+                        .top(px(title_top))
+                        .w(px(hub_w))
+                        .flex()
+                        .justify_center()
+                        .child(
+                            fluent::apply_overlay_font(div())
+                                .max_w(px(hub_w))
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded(px(fluent::OVERLAY_RADIUS))
+                                .border_1()
+                                .border_color(colors.label_border)
+                                .bg(colors.label_fill)
+                                .text_xs()
+                                .font_weight(fluent::BODY_WEIGHT)
+                                .text_color(colors.label_text)
+                                .truncate()
+                                .child(SharedString::from(title)),
+                        ),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "ring-sub-ring-back".into())
+                        .absolute()
+                        .left(px((window - hub_w) / 2.0))
+                        .top(px(back_top))
+                        .w(px(hub_w))
+                        .flex()
+                        .justify_center()
+                        .child(
+                            fluent::apply_overlay_font(div())
+                                .max_w(px(hub_w))
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded(px(fluent::OVERLAY_RADIUS))
+                                .border_1()
+                                .border_color(colors.label_border)
+                                .bg(colors.label_fill)
+                                .text_size(px(10.0))
+                                .font_weight(fluent::BODY_WEIGHT)
+                                .text_color(colors.cancel_glyph)
+                                .truncate()
+                                .child(back_label),
+                        ),
+                )
+            })
             .when_some(hovered_label, |ring, (slot, label)| {
                 ring.child(label_element(
                     LabelPlace::of(slot, geometry),
@@ -1110,11 +1225,14 @@ mod tests {
                     label: "Copy".to_string(),
                     literal: true,
                     icon: ActionRingIcon::Copy,
+                    custom_icon_path: None,
+                    is_sub_ring: false,
                 },
             )]
             .into(),
             language: None,
             size,
+            sub_ring_title: None,
         }
     }
 
@@ -1390,6 +1508,46 @@ mod tests {
         assert_eq!(
             clamp_window_origin(desired, Size::new(px(400.0), px(400.0)), display),
             desired
+        );
+    }
+
+    #[gpui::test]
+    fn sub_ring_header_and_custom_icon_file_render_and_center_click_pops_back(
+        cx: &mut TestAppContext,
+    ) {
+        let temp_icon = std::env::temp_dir().join("fluentlogi-ring-test-icon.svg");
+        std::fs::write(
+            &temp_icon,
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\"></svg>",
+        )
+        .unwrap();
+
+        let live = Arc::new(ClickAwaySession::new());
+        let (commands, mut sent) = mpsc::unbounded_channel();
+        let pointer = cx.new(|_| RingPointer::default());
+        let mut inv = invocation();
+        inv.sub_ring_title = Some("Media Controls".to_string());
+        if let Some(slot) = inv.slots.get_mut(&ActionRingSlot::Top) {
+            slot.custom_icon_path = Some(temp_icon.display().to_string());
+            slot.is_sub_ring = true;
+        }
+        let ring = cx.add_window(move |window, cx| {
+            RingView::new(inv, commands, &live, Placement::Window, pointer, window, cx)
+        });
+        let mut ring_cx = VisualTestContext::from_window(ring.into(), cx);
+        ring_cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert!(ring_cx.debug_bounds("ring-sub-ring-title").is_some());
+        assert!(ring_cx.debug_bounds("ring-sub-ring-back").is_some());
+        assert!(ring_cx.debug_bounds("ring-slot-custom-icon-0").is_some());
+        assert!(ring_cx.debug_bounds("ring-slot-sub-badge-0").is_some());
+
+        let centre = MEDIUM.window / 2.0;
+        ring_cx.simulate_click(point(px(centre), px(centre)), Modifiers::default());
+        let _ = std::fs::remove_file(&temp_icon);
+        assert_eq!(
+            sent.try_recv().ok(),
+            Some(OverlayCommand::Cancel { session_id: 7 })
         );
     }
 }

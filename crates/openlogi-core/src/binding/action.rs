@@ -4,8 +4,36 @@ use serde::{Deserialize, Serialize};
 
 use super::application_target::ApplicationTarget;
 use super::category::Category;
+use super::effect::MouseButton;
 use super::key_combo::KeyCombo;
 use super::modifiers::BareModifiers;
+
+/// A mouse button click paired with one or more held keyboard modifiers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ModifiedClick {
+    /// Non-empty set of keyboard modifiers held around the click.
+    pub modifiers: BareModifiers,
+    /// Physical mouse button to click.
+    pub button: MouseButton,
+}
+
+impl ModifiedClick {
+    /// Construct a modified click from `modifiers` and `button`.
+    #[must_use]
+    pub const fn new(modifiers: BareModifiers, button: MouseButton) -> Self {
+        Self { modifiers, button }
+    }
+
+    /// Canonical English display label (for example, `"Ctrl+Left Click"`).
+    #[must_use]
+    pub fn rendered_label(self) -> String {
+        format!(
+            "{}+{}",
+            self.modifiers.rendered_label(),
+            self.button.click_label()
+        )
+    }
+}
 
 /// What pressing a [`ButtonId`](crate::binding::ButtonId) should do.
 ///
@@ -13,7 +41,7 @@ use super::modifiers::BareModifiers;
 /// serialize as a bare string (`"BrowserBack"`) and the tuple variant
 /// serializes as a single-key table (`{ CustomShortcut = "my chord" }`).
 ///
-/// **Stability contract:** existing variant *names* are frozen — they form the
+/// **Stability contract:** existing variant *names* are frozen - they form the
 /// on-disk `config.toml` schema. New variants may be appended freely; removing
 /// or renaming a variant requires a `schema_version` bump and a migration.
 ///
@@ -23,7 +51,7 @@ use super::modifiers::BareModifiers;
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Action {
     // ── System ───────────────────────────────────────────────────────────────
-    /// Suppress the input entirely — the button or wheel direction is captured
+    /// Suppress the input entirely - the button or wheel direction is captured
     /// but no OS event is synthesised, so the physical input does nothing.
     None,
 
@@ -36,7 +64,7 @@ pub enum Action {
     MiddleClick,
     /// Mouse "back" side button (extra button 4). Synthesizes the real mouse
     /// button event, which browsers and most apps interpret as "navigate back"
-    /// natively — unlike [`Action::BrowserBack`], which sends ⌘[ and is ignored
+    /// natively - unlike [`Action::BrowserBack`], which sends ⌘[ and is ignored
     /// by many apps.
     MouseBack,
     /// Mouse "forward" side button (extra button 5). Native counterpart to
@@ -87,7 +115,7 @@ pub enum Action {
     // ── Navigation / Window ───────────────────────────────────────────────────
     /// macOS Mission Control (⌃↑).
     MissionControl,
-    /// macOS App Exposé — all windows for the current app (⌃↓).
+    /// macOS App Exposé - all windows for the current app (⌃↓).
     AppExpose,
     /// Switch to the previous desktop / Space.
     PreviousDesktop,
@@ -158,21 +186,21 @@ pub enum Action {
     // ── System (appended) ────────────────────────────────────────────────────
     /// Put the computer to sleep. Appended after `CustomShortcut` because the
     /// serde variant index is the wire format (see the stability contract
-    /// above) — new variants only ever go at the end.
+    /// above) - new variants only ever go at the end.
     Sleep,
     /// Type an arbitrary string by emitting unicode characters (macOS
     /// `CGEventKeyboardSetUnicodeString`). Used for macro text. Power-user
-    /// escape hatch — excluded from the default catalog.
+    /// escape hatch - excluded from the default catalog.
     TypeText(String),
     /// Run an AppleScript via `osascript -e <source>`. Power-user escape hatch.
     RunAppleScript(String),
     /// Run a shell command via `/bin/sh -c <command>`. Power-user escape hatch.
     RunShellCommand(String),
-    /// Run a timed, ordered sequence of steps — the native, no-code version of
+    /// Run a timed, ordered sequence of steps - the native, no-code version of
     /// "type 'bite me', wait 5s, press Enter, wait 5s, type more, Escape". Each
     /// step is one of the power-user actions or a `Delay`. The sequencer
     /// (`openlogi-inject`) runs them in order, awaiting `Delay`s. Power-user
-    /// escape hatch — excluded from the default catalog.
+    /// escape hatch - excluded from the default catalog.
     Workflow(Vec<WorkflowStep>),
     /// Open the configured Actions Ring at the current pointer position.
     /// The agent handles the ring session rather than the OS injector.
@@ -230,10 +258,10 @@ pub enum Action {
     GShift,
     /// Move the pressing keypad to its previous binding page, wrapping from
     /// page 1 to the last. The agent owns the keypad's current page; on any
-    /// other device this does nothing. Appended — variant order is wire format.
+    /// other device this does nothing. Appended - variant order is wire format.
     PreviousKeypadPage,
     /// Move the pressing keypad to its next binding page, wrapping from the
-    /// last page to page 1. Appended — variant order is wire format.
+    /// last page to page 1. Appended - variant order is wire format.
     NextKeypadPage,
     /// Hold one or more bare modifiers (Ctrl, Shift, Alt, Cmd, Super, or any
     /// combination) for the lifetime of the physical button press, with no
@@ -266,6 +294,72 @@ pub enum Action {
     EasySwitchChannel3,
     /// Toggle global smooth scrolling between `Selective` and `Off`.
     ToggleSmoothScroll,
+    /// Synthesise a primary double-click.
+    DoubleClick,
+    /// Synthesise a primary triple-click.
+    TripleClick,
+    /// Toggle system microphone mute state.
+    ToggleMicMute,
+    /// Mute the system microphone.
+    MuteMic,
+    /// Unmute the system microphone.
+    UnmuteMic,
+    /// Zoom in (`Ctrl+=` / `Cmd+=`).
+    ZoomIn,
+    /// Zoom out (`Ctrl+-` / `Cmd+-`).
+    ZoomOut,
+    /// Reset zoom to 100% (`Ctrl+0` / `Cmd+0`).
+    ZoomReset,
+    /// Increase creative brush or tool size (`]`).
+    BrushSizeUp,
+    /// Decrease creative brush or tool size (`[`).
+    BrushSizeDown,
+    /// Increase display brightness.
+    BrightnessUp,
+    /// Decrease display brightness.
+    BrightnessDown,
+    /// Cycle the keyboard's HID++ `0x1982` backlight effect.
+    CycleBacklightEffect,
+    /// Step the keyboard's HID++ `0x1982` backlight brightness up.
+    BacklightLevelUp,
+    /// Step the keyboard's HID++ `0x1982` backlight brightness down.
+    BacklightLevelDown,
+    /// Toggle the keyboard's Fn-lock state.
+    ToggleFnLock,
+    /// Close the active window (`Alt+F4` / `Cmd+Q`).
+    CloseWindow,
+    /// Maximize the active window (`Win+Up`).
+    MaximizeWindow,
+    /// Minimize the active window (`Win+Down`).
+    MinimizeWindow,
+    /// Snap the active window to the left half of the monitor (`Win+Left`).
+    SnapWindowLeft,
+    /// Snap the active window to the right half of the monitor (`Win+Right`).
+    SnapWindowRight,
+    /// Move the active window to the next monitor (`Win+Shift+Right`).
+    MoveWindowNextMonitor,
+    /// Open the persistent application switcher (`Ctrl+Alt+Tab`).
+    SwitchApplications,
+    /// Open the system emoji picker (`Win+.`).
+    EmojiPicker,
+    /// Start system voice typing (`Win+H`).
+    VoiceTyping,
+    /// Open the system notification center (`Win+N`).
+    NotificationCenter,
+    /// Open system search (`Win+S`).
+    WindowsSearch,
+    /// Switch to the next keyboard input language (`Win+Space`).
+    SwitchInputLanguage,
+    /// Launch the system calculator (`VK_LAUNCH_APP2`).
+    OpenCalculator,
+    /// Launch File Explorer (`Win+E`).
+    OpenFileExplorer,
+    /// Open System Settings (`Win+I`).
+    OpenWindowsSettings,
+    /// Click a mouse button while holding one or more keyboard modifiers.
+    ModifiedClick(ModifiedClick),
+    /// Open a nested Actions Ring sub-ring by its configured identifier.
+    OpenSubRing(String),
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -305,6 +399,10 @@ pub enum WorkflowStep {
     RunAppleScript(String),
     /// Run a shell command (see [`Action::RunShellCommand`]).
     RunShellCommand(String),
+    /// Click a physical mouse button.
+    ClickMouse(MouseButton),
+    /// Open an application, folder, filesystem path, or URL.
+    OpenApplication(ApplicationTarget),
 }
 
 /// X-macro table of every payload-free [`Action`] variant.
@@ -316,13 +414,13 @@ pub enum WorkflowStep {
 /// keep hand-written arms alongside the generated ones instead.
 ///
 /// `macro_rules!` can only emit items into the module it is invoked from, so
-/// this table doesn't generate code itself — it forwards its rows verbatim to
+/// this table doesn't generate code itself - it forwards its rows verbatim to
 /// a `$callback!` macro chosen by the caller. `action.rs` (below) uses it to
 /// derive [`Action::label`], [`Action::category`], and [`Action::catalog`];
 /// `action_ring::icon` uses it to derive [`ActionRingIcon::for_action`](
 /// super::action_ring::ActionRingIcon::for_action). Row order is
 /// [`Action::catalog`]'s output order, grouped by category to match the
-/// popover section layout — edit rows here only, never in a callback's match.
+/// popover section layout - edit rows here only, never in a callback's match.
 macro_rules! for_each_unit_action {
     ($callback:ident) => {
         $callback! {
@@ -332,6 +430,8 @@ macro_rules! for_each_unit_action {
             MiddleClick "Middle Click" "actions.middle_click" Mouse Mouse,
             MouseBack "Back (Button 4)" "actions.back_button_4" Mouse MouseBack,
             MouseForward "Forward (Button 5)" "actions.forward_button_5" Mouse MouseForward,
+            DoubleClick "Double Click" "actions.double_click" Mouse Pointer,
+            TripleClick "Triple Click" "actions.triple_click" Mouse Pointer,
             GShift "G-Shift (Hold)" "actions.g_shift_hold" Mouse Layers not_pickable,
             // Editing
             Copy "Copy" "common.copy" Editing Copy,
@@ -342,6 +442,11 @@ macro_rules! for_each_unit_action {
             SelectAll "Select All" "common.select_all" Editing SelectAll,
             Find "Find" "actions.find" Editing Search,
             Save "Save" "common.save" Editing Save,
+            ZoomIn "Zoom In" "actions.zoom_in" Editing Search,
+            ZoomOut "Zoom Out" "actions.zoom_out" Editing Search,
+            ZoomReset "Reset Zoom" "actions.zoom_reset" Editing Search,
+            BrushSizeUp "Increase Brush Size" "actions.brush_size_up" Editing Palette,
+            BrushSizeDown "Decrease Brush Size" "actions.brush_size_down" Editing Palette,
             // Browser
             BrowserBack "Browser Back" "actions.browser_back" Browser ArrowLeft,
             BrowserForward "Browser Forward" "actions.browser_forward" Browser ArrowRight,
@@ -358,12 +463,33 @@ macro_rules! for_each_unit_action {
             NextDesktop "Next Desktop" "actions.next_desktop" Navigation NextDesktop,
             ShowDesktop "Show Desktop" "actions.show_desktop" Navigation Monitor,
             LaunchpadShow "Launchpad" "actions.launchpad" Navigation Applications,
+            CloseWindow "Close Window" "actions.close_window" Navigation CloseTab,
+            MaximizeWindow "Maximize Window" "actions.maximize_window" Navigation Monitor,
+            MinimizeWindow "Minimize Window" "actions.minimize_window" Navigation Monitor,
+            SnapWindowLeft "Snap Window Left" "actions.snap_window_left" Navigation PreviousDesktop,
+            SnapWindowRight "Snap Window Right" "actions.snap_window_right" Navigation NextDesktop,
+            MoveWindowNextMonitor "Move Window to Next Monitor" "actions.move_window_next_monitor" Navigation Monitor,
+            SwitchApplications "Switch Applications" "actions.switch_applications" Navigation Applications,
             // System
             None "Do Nothing" "pointer.do_nothing" System Ban,
             LockScreen "Lock Screen" "actions.lock_screen" System Lock,
             Screenshot "Screenshot" "actions.screenshot" System Camera,
             CaptureRegion "Capture Region" "actions.capture_region" System Camera,
             Sleep "Sleep" "actions.sleep" System Monitor,
+            BrightnessUp "Brightness Up" "actions.brightness_up" System Monitor,
+            BrightnessDown "Brightness Down" "actions.brightness_down" System Monitor,
+            CycleBacklightEffect "Cycle Backlight Effect" "actions.cycle_backlight_effect" System Star,
+            BacklightLevelUp "Backlight Brightness Up" "actions.backlight_level_up" System Star,
+            BacklightLevelDown "Backlight Brightness Down" "actions.backlight_level_down" System Star,
+            ToggleFnLock "Toggle Fn Lock" "actions.toggle_fn_lock" System Keyboard,
+            EmojiPicker "Emoji Picker" "actions.emoji_picker" System Heart,
+            VoiceTyping "Voice Typing" "actions.voice_typing" System Volume,
+            NotificationCenter "Notification Center" "actions.notification_center" System Bell,
+            WindowsSearch "System Search" "actions.system_search" System Search,
+            SwitchInputLanguage "Switch Input Language" "actions.switch_input_language" System Globe,
+            OpenCalculator "Open Calculator" "actions.open_calculator" System Applications,
+            OpenFileExplorer "Open File Explorer" "actions.open_file_explorer" System Folder,
+            OpenWindowsSettings "Open System Settings" "actions.open_system_settings" System Settings,
             ShowActionsRing "Actions Ring" "action_ring.actions_ring" System Grid,
             PreviousKeypadPage "Previous Keypad Page" "actions.previous_keypad_page" System PreviousTab,
             NextKeypadPage "Next Keypad Page" "actions.next_keypad_page" System NextTab,
@@ -377,6 +503,9 @@ macro_rules! for_each_unit_action {
             VolumeUp "Volume Up" "actions.volume_up" Media Volume,
             VolumeDown "Volume Down" "actions.volume_down" Media VolumeDown,
             MuteVolume "Mute" "actions.mute" Media Mute,
+            ToggleMicMute "Toggle Microphone Mute" "actions.toggle_mic_mute" Media Mute,
+            MuteMic "Mute Microphone" "actions.mute_mic" Media Mute,
+            UnmuteMic "Unmute Microphone" "actions.unmute_mic" Media Volume,
             // DPI
             CycleDpiPresets "Cycle DPI Presets" "pointer.cycle_dpi_presets" Dpi Gauge,
             NextDpiPreset "Next DPI Preset" "pointer.next_dpi_preset" Dpi ArrowUp,
@@ -426,6 +555,8 @@ macro_rules! derive_action_core {
                         None => format!("Tap {}", combo.rendered_key()),
                     },
                     Action::HoldModifier(mods) => format!("Hold {}", mods.rendered_label()),
+                    Action::ModifiedClick(spec) => spec.rendered_label(),
+                    Action::OpenSubRing(id) => format!("Sub-Ring: {id}"),
                 }
             }
 
@@ -447,7 +578,9 @@ macro_rules! derive_action_core {
                     | Action::OpenApplication(_)
                     | Action::HoldShortcut(_)
                     | Action::TapKeyHoldingModifiers(_)
-                    | Action::HoldModifier(_) => None,
+                    | Action::HoldModifier(_)
+                    | Action::ModifiedClick(_)
+                    | Action::OpenSubRing(_) => None,
                 }
             }
 
@@ -480,13 +613,14 @@ macro_rules! derive_action_core {
                     | Action::TapKeyHoldingModifiers(_)
                     | Action::HoldModifier(_) => Category::Editing,
                     Action::SetDpiPreset(_) => Category::Dpi,
-                    Action::OpenApplication(_) => Category::System,
+                    Action::ModifiedClick(_) => Category::Mouse,
+                    Action::OpenApplication(_) | Action::OpenSubRing(_) => Category::System,
                 }
             }
 
             /// All pickable actions in a deterministic order.
             ///
-            /// [`Action::CustomShortcut`] is intentionally excluded — it is opened via
+            /// [`Action::CustomShortcut`] is intentionally excluded - it is opened via
             /// "Record shortcut…" (P1.3), not selected from the catalog. Table rows
             /// tagged `not_pickable` are excluded from the catalog the same way.
             #[must_use]
@@ -522,8 +656,8 @@ impl Action {
     }
 
     /// Whether this action acts on the device that fired it, so a trigger
-    /// that cannot name its device — a global function-key binding, which
-    /// any keyboard may send — must not bind it: the selected device would
+    /// that cannot name its device - a global function-key binding, which
+    /// any keyboard may send - must not bind it: the selected device would
     /// stand in for the keyboard that was pressed.
     #[must_use]
     pub fn needs_firing_device(&self) -> bool {
@@ -531,11 +665,42 @@ impl Action {
     }
 
     /// Every action [`Self::needs_firing_device`] holds for.
-    pub const NEEDS_FIRING_DEVICE: [Self; 3] = [
+    pub const NEEDS_FIRING_DEVICE: [Self; 7] = [
         Self::EasySwitchChannel1,
         Self::EasySwitchChannel2,
         Self::EasySwitchChannel3,
+        Self::CycleBacklightEffect,
+        Self::BacklightLevelUp,
+        Self::BacklightLevelDown,
+        Self::ToggleFnLock,
     ];
+
+    /// Raw-XY step distance (in device travel units) for continuous proportional
+    /// gesture scrubbing, or `None` when the action uses discrete swipe steps.
+    #[must_use]
+    pub const fn continuous_gesture_step(&self) -> Option<i32> {
+        match self {
+            Self::VolumeUp
+            | Self::VolumeDown
+            | Self::BrightnessUp
+            | Self::BrightnessDown
+            | Self::ScrollUp
+            | Self::ScrollDown
+            | Self::HorizontalScrollLeft
+            | Self::HorizontalScrollRight
+            | Self::BrushSizeUp
+            | Self::BrushSizeDown => Some(45),
+            Self::ZoomIn
+            | Self::ZoomOut
+            | Self::PrevTab
+            | Self::NextTab
+            | Self::Undo
+            | Self::Redo
+            | Self::BacklightLevelUp
+            | Self::BacklightLevelDown => Some(110),
+            _ => None,
+        }
+    }
 
     /// The chord whose output must remain down until the originating press
     /// ends, together with which of its keys stay down. `None` for an

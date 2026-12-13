@@ -102,9 +102,14 @@
             "automatic": true,
             "level": true,
             "power_save": true,
-            "duration": true
+            "duration": true,
+            "powered_duration": true,
+            "effect": false
           },
-          "duration": 15
+          "duration": 15,
+          "powered_duration": 300,
+          "effect": "Static",
+          "supported_effects": 3
         }
       },
       "fn_lock": {

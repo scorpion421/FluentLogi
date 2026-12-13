@@ -1,7 +1,7 @@
 # FluentLogi
 
-![Version](https://img.shields.io/badge/version-0.5.1-0078D4?style=flat)
-![Tests](https://img.shields.io/badge/tests-4%2C855%20passing-107C10?style=flat)
+![Version](https://img.shields.io/badge/version-0.6.0-0078D4?style=flat)
+![Tests](https://img.shields.io/badge/tests-4%2C900%20passing-107C10?style=flat)
 ![Stack](https://img.shields.io/badge/stack-Rust%201.99%20%2B%20GPUI%20%2B%20Fluent%202-B7410E?style=flat)
 ![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-5C2D91?style=flat)
 
@@ -21,9 +21,11 @@ FluentLogi is a lightweight, local-first Windows 11 companion for Logitech HID++
 | Capability | Summary |
 | --- | --- |
 | Windows 11 Fluent 2 design | Native `DWM` Mica backdrop, system accent synchronization, WinUI `NavigationView` shell, strict two-size (`14 px` / `12 px`) typography, uniform `32 px` / `24 px` control heights on a unified `20 px` alignment grid, `InfoBar` status banners, and customizable floating status popups. |
-| Selective smooth scrolling | From-scratch pure-Rust reimplementation of Logitech Options+'s Windows smooth-scrolling dynamics (two-stage velocity-adaptive filter, sub-notch residual accumulation, and `DwmFlush` VSync pacing), gated by a four-tier per-application policy (`disabled_apps` -> built-in browsers -> `enabled_apps` -> discrete `120` `WHEEL_DELTA` fallback). |
-| Windows tray quick controls | Native Windows 11 Fluent 2 system tray flyout with in-card device submenus (battery, DPI presets, SmartShift mode), global smooth-scrolling toggle, configurable left-click action, and a full **Settings -> Tray menu** customizer (add, remove, reorder, toggle, separators, labels, and custom commands). |
-| CLI automation | Scriptable `fluentlogi` CLI with JSON envelopes for device diagnostics, DPI, SmartShift, backlight, and `api scroll-policy` inspection, updates, and rule evaluation. |
+| Selective smooth scrolling | From-scratch pure-Rust reimplementation of Logitech Options+'s Windows smooth-scrolling dynamics for both the main wheel (`0x2121`) and horizontal thumbwheel (`0x2150`) with `DwmFlush` VSync pacing, software scroll inversion, and a four-tier per-application gate (`disabled_apps` -> built-in browsers -> `enabled_apps` -> discrete `120` `WHEEL_DELTA` fallback). |
+| Smart Actions, gestures, and hardware control | Inline multi-step Smart Actions workflow builder, Windows Unicode text typing, continuous analog hold-and-drag gestures (`WM_INPUT` raw deltas), opt-in persistent `0x1b04` hardware remaps, MX Mechanical 6-effect backlighting with instant live hardware brightness and effect preview, CoreAudio global microphone mute, and sub-50 ms wake plus Modern Standby recovery. |
+| Profiles, Actions Ring, and encrypted Flow | Per-app profiles for mouse buttons, keyboard keys, DPI, and SmartShift with UWP app unwrapping, curated Windows 11 starter templates, TOML/JSON profile import and export, nested Actions Ring sub-rings with custom local SVG/PNG icons, and mTLS QUIC Flow clipboard and file sync across mixed-DPI displays. |
+| Windows tray quick controls | Native Windows 11 Fluent 2 system tray flyout with in-card device submenus (battery, DPI presets, SmartShift mode), customizable live multi-line mouseover tooltip (connected devices, battery status, transport, DPI, wheel mode, active profile, scroll and Flow status, and custom text), global smooth-scrolling and microphone-mute toggles, configurable left-click action, and a full **Settings -> Tray menu** customizer. |
+| CLI automation | Scriptable `fluentlogi` CLI with JSON envelopes for device diagnostics, DPI, SmartShift, backlight, `profile export` / `import`, and `api scroll-policy` inspection, updates, and rule evaluation. |
 | Local-first privacy | Zero cloud accounts, zero telemetry, native Windows `%APPDATA%\FluentLogi\config.toml` storage (self-contained in the executable directory for portable copies), open editable `locales\*.toml` catalogs, and plain-text TOML config. |
 | Full Logitech peripheral coverage | Supports Logi Bolt, Unifying, Lightspeed, native in-app Windows Bluetooth pairing and unpairing, and wired USB devices, per-app button and gesture remapping, Actions Ring, Easy-Switch, Flow, and UVC webcams. |
 
@@ -38,7 +40,7 @@ FluentLogi builds on the Rust HID++ and GPUI foundation of [AprilNEA/OpenLogi](h
 | Administrator apps (Windows UIPI) | Standard-user execution only; synthetic wheel events stop working over elevated Administrator windows due to Windows UIPI. | Automatic UIPI detection falls back seamlessly to native hardware scrolling over elevated windows, plus built-in Settings options to restart as Administrator, always launch FluentLogi elevated, or start the agent elevated at login. |
 | Bluetooth pairing and device removal | Pairs devices to Logi Bolt and Unifying USB receivers in-app; Bluetooth pairing relies on OS settings and unpairing is limited to receiver slots. | Native in-app Windows Bluetooth LE and Classic Bluetooth discovery and pairing (including passkey display) directly in **Add Device**, plus one-click **Remove device...** across cards, context menus, and settings to unpair USB receiver slots or Windows Bluetooth and clean up saved settings. |
 | Floating status popups (OSD) | Fixed bottom-center indicators with static position, timing, and opacity. | Dedicated **Settings -> Status popups** page with 9 event toggles (Smooth scrolling, Lock keys, Backlight, DPI/Precision, SmartShift wheel mode, Low battery, Device connection, App profile switch, Easy-Switch/Flow), an **Advanced mode** custom trigger rule builder with live **Test** button, 7 taskbar-aware screen positions, cursor or primary monitor targeting, adjustable opacity (`30%-100%`), edge distance, and display duration. |
-| System tray and CLI automation | Basic background agent tray presence without quick hardware toggles or scroll-policy CLI commands. | Native Windows 11 Fluent 2 tray flyout (in-card drill-down device submenus, battery readouts, DPI presets, SmartShift mode, and global smooth-scrolling toggle), full **Settings -> Tray menu** personalization (custom ordering, separators, labels, custom commands, and left-click action), and scriptable `fluentlogi api scroll-policy` JSON CLI commands. |
+| System tray and CLI automation | Basic background agent tray presence without quick hardware toggles or scroll-policy CLI commands. | Native Windows 11 Fluent 2 tray flyout (in-card drill-down device submenus, battery readouts, DPI presets, SmartShift mode, and global smooth-scrolling toggle), customizable live tray mouseover tooltip (connected devices, battery, link type, DPI, wheel mode, active app profile, and custom lines), full **Settings -> Tray menu** personalization (custom ordering, separators, labels, custom commands, and left-click action), and scriptable `fluentlogi api scroll-policy` JSON CLI commands. |
 | Storage, portable mode, and translations | Stores configuration under `~/.config/openlogi` and compiles translation strings into the binary. | Uses native `%APPDATA%\FluentLogi` for `.msi` installs, provides a 100% self-contained portable `.zip` mode (zero writes outside its folder), and ships all 24 `locales\*.toml` files openly on disk with live in-app **Reload**. |
 | Windows packaging and updates | Source-oriented and macOS Sparkle update pipeline. | Per-user Windows `.msi` installer and portable `.zip` packages with Ed25519 minisign-verified in-app updates from FluentLogi's signed GitHub feed. |
 
@@ -51,8 +53,8 @@ FluentLogi builds on the Rust HID++ and GPUI foundation of [AprilNEA/OpenLogi](h
 
 Release packages are staged under `dist/` with matching checksums in `dist/SHA256SUMS.txt`:
 
-- **Windows installer (`.msi`)**: Run `dist/FluentLogi-0.5.1-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). Settings and data live in `%APPDATA%\FluentLogi`, editable translation catalogs live in `locales\`, license and attribution notices (`LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`) are installed beside the binaries, and `bin\fluentlogi.exe` is added to your user `PATH`.
-- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-0.5.1-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker keeps `config.toml`, `locales\`, `data\`, and `state\` completely self-contained inside the executable directory, and `bin/fluentlogi.exe` provides the CLI.
+- **Windows installer (`.msi`)**: Run `dist/FluentLogi-0.6.0-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). Settings and data live in `%APPDATA%\FluentLogi`, editable translation catalogs live in `locales\`, license and attribution notices (`LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`) are installed beside the binaries, and `bin\fluentlogi.exe` is added to your user `PATH`.
+- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-0.6.0-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker keeps `config.toml`, `locales\`, `data\`, and `state\` completely self-contained inside the executable directory, and `bin/fluentlogi.exe` provides the CLI.
 
 ### Building from source
 
@@ -72,7 +74,7 @@ cargo test --workspace
 cargo build --release -p openlogi -p openlogi-desktop -p openlogi-agent -p openlogi-overlay
 
 # Package signed portable ZIP, MSI installer, .minisig signatures, and SHA256SUMS.txt into dist/
-pwsh -File scripts/package-windows.ps1 -Version 0.5.1
+pwsh -File scripts/package-windows.ps1 -Version 0.6.0
 ```
 
 ## Usage and commands
@@ -90,7 +92,7 @@ Launch `FluentLogi.exe` to open the Fluent 2 `NavigationView` window. On first s
 
 ### Windows tray quick controls
 
-`fluentlogi-agent.exe` places a FluentLogi icon in the Windows notification area backed by a native Windows 11 Fluent 2 flyout popup. Right-click the tray icon to inspect connected device battery levels, drill into device DPI presets and SmartShift wheel modes, toggle smooth scrolling globally, jump directly to settings, or quit cleanly. Open **Settings -> Tray menu** to customize the left-click action, add/remove/reorder menu entries, insert separators or section labels, add custom commands or URLs, and preview the menu live.
+`fluentlogi-agent.exe` places a FluentLogi icon in the Windows notification area backed by a native Windows 11 Fluent 2 flyout popup and a live-updating multi-line mouseover tooltip. Hover over the tray icon to see connected devices, battery percentages, transport types, active DPI, and status lines at a glance, or right-click to drill into device DPI presets and SmartShift wheel modes, toggle smooth scrolling globally, jump directly to settings, or quit cleanly. Open **Settings -> Tray menu** to customize the mouseover tooltip lines and per-device details, pick the left-click action, add/remove/reorder menu entries, insert separators or section labels, add custom commands or URLs, and preview both the hover tooltip and menu live.
 
 ### CLI automation
 
@@ -117,6 +119,11 @@ fluentlogi api scroll-policy remove vivaldi.exe
 fluentlogi api scroll-policy eval vivaldi.exe
 fluentlogi api scroll-policy eval firefox.exe
 fluentlogi api scroll-policy eval game.exe
+
+# Export or import portable per-app profiles (TOML or JSON)
+fluentlogi profile export --output profiles.toml
+fluentlogi profile export --app code.exe --json --output vscode-profile.json
+fluentlogi profile import profiles.toml --overwrite
 ```
 
 Evaluation order follows four deterministic tiers:
@@ -177,7 +184,7 @@ Logitech Mouse (HID++ 0x2121 HiResWheel diverted reports)
 
 ```text
 FluentLogi/
-|-- Cargo.toml                  Workspace manifest and unified SemVer 0.5.1
+|-- Cargo.toml                  Workspace manifest and unified SemVer 0.6.0
 |-- crates/
 |   |-- openlogi/               `fluentlogi.exe` CLI binary entrypoint
 |   |-- openlogi-cli/           CLI subcommands, diagnostics, and `api scroll-policy`

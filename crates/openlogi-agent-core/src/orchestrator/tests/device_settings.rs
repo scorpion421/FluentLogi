@@ -86,10 +86,28 @@ fn configured_wheel_mode_gates_resolution_and_inversion_independently() {
         scroll_inversion: false,
         ..Capabilities::default()
     });
-    assert_eq!(
-        configured_wheel_mode(&config, &device, true, Some("a")),
-        Some(WheelModeChange::Resolution(ScrollResolution::Low))
-    );
+    if openlogi_hook::SOFTWARE_SCROLL_INVERSION {
+        assert_eq!(
+            configured_wheel_mode(&config, &device, true, Some("a")),
+            Some(WheelModeChange::Resolution(ScrollResolution::Low))
+        );
+    } else {
+        // On Windows without hardware 0x2121 inversion, main_wheel_divert claims
+        // the wheel when invert_scroll is enabled (carrying the configured
+        // resolution), while hookless operation writes Resolution directly.
+        assert_eq!(
+            configured_wheel_mode(&config, &device, true, Some("a")),
+            None
+        );
+        assert_eq!(
+            main_wheel_divert(&config, &device, true).and_then(|d| d.resolution),
+            Some(ScrollResolution::Low)
+        );
+        assert_eq!(
+            configured_wheel_mode(&config, &device, false, Some("a")),
+            Some(WheelModeChange::Resolution(ScrollResolution::Low))
+        );
+    }
 
     device.capabilities = Some(Capabilities {
         hires_wheel: false,

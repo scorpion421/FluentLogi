@@ -17,8 +17,10 @@ use tracing::{debug, info, warn};
 use super::CaptureSpec;
 use super::main_wheel::{self, ArmedMainWheel, MainWheelDivert};
 use super::spy::{self, ArmedOnboard};
-use crate::reprog_controls::{self, ReprogControlsV4};
-use crate::session::capture::{ReportingChangeStream, open_device, subscribe_reporting_changes};
+use crate::reprog_controls::{self, CidReportingChange, ControlId, ReprogControlsV4};
+use crate::session::capture::{
+    RearmOutcome, ReportingChangeStream, open_device, subscribe_reporting_changes,
+};
 use crate::session::capture_restore::{
     ArmedReporting, CaptureError, CaptureSessionFailure, HiResWheelRestore, PendingCaptureRestore,
     PointerDivert, ReprogRestore, ThumbwheelRestore,
@@ -152,7 +154,7 @@ impl ArmedControls {
     /// Every button whose presses this session now reports, each once: the
     /// plain, wheel-hold, and raw-XY button diversions arming actually wrote.
     /// A requested control the device does not expose, or cannot divert, is
-    /// absent — its presses still reach the OS.
+    /// absent - its presses still reach the OS.
     pub(super) fn diverted_buttons(&self) -> BTreeSet<ButtonId> {
         self.button_cids
             .iter()
@@ -205,12 +207,20 @@ impl ArmedControls {
 
     /// Reapply volatile diversion after a wireless reconnect broadcast.
     pub(super) async fn rearm(&self) -> bool {
+        self.rearm_checked().await != RearmOutcome::RestartSession
+    }
+
+    /// Reapply volatile diversion after a wireless reconnect broadcast,
+    /// distinguishing transient write errors from fatal onboard recovery failure.
+    pub(super) async fn rearm_checked(&self) -> RearmOutcome {
+        let mut transient_error = false;
         if let Some(rc) = self.reprog.as_ref() {
             for &reporting in &self.reporting {
                 if let Err(error) = rc
                     .set_cid_reporting_full(reporting.cid, reporting.divert_change())
                     .await
                 {
+                    transient_error = true;
                     warn!(
                         cid = format_args!("{:#06x}", reporting.cid),
                         ?error,
@@ -222,17 +232,25 @@ impl ArmedControls {
         if let Some(thumb) = self.thumb.as_ref()
             && let Err(error) = thumb.divert().await
         {
+            transient_error = true;
             warn!(?error, "thumb-wheel re-divert after wake failed");
         }
         if let Some(wheel) = self.main_wheel.as_ref()
             && let Err(error) = wheel.divert().await
         {
+            transient_error = true;
             warn!(?error, "main-wheel re-divert after wake failed");
         }
         // A half-applied host mode mutes buttons with no spy to replace them.
-        match self.onboard.as_ref() {
-            Some(onboard) => onboard.rearm().await,
-            None => true,
+        if let Some(onboard) = self.onboard.as_ref()
+            && !onboard.rearm().await
+        {
+            return RearmOutcome::RestartSession;
+        }
+        if transient_error {
+            RearmOutcome::TransientError
+        } else {
+            RearmOutcome::Applied
         }
     }
 }
@@ -269,7 +287,7 @@ pub(super) async fn arm_controls(
         && armed.main_wheel.is_none()
         && armed.onboard.is_none()
     {
-        debug!(slot, "no capturable controls — idle session");
+        debug!(slot, "no capturable controls - idle session");
     }
     Ok(armed)
 }
@@ -277,6 +295,10 @@ pub(super) async fn arm_controls(
 /// The fallible arming steps of [`arm_controls`], recording ownership before
 /// each write. A transport failure cannot prove whether firmware applied that
 /// write, so rollback deliberately includes the uncertain current control.
+#[expect(
+    clippy::too_many_lines,
+    reason = "arms all HID++ capture features sequentially with rollback ownership tracking"
+)]
 pub(super) async fn arm_controls_into(
     device: &Device,
     chan: &Arc<HidppChannel>,
@@ -296,9 +318,67 @@ pub(super) async fn arm_controls_into(
         armed.reprog = Some(rc.clone());
         armed.reporting_changes = Some(subscribe_reporting_changes(&rc));
 
+        // Apply persistent 0x1b04 CID-to-CID hardware remaps before diversion
+        // so remapped controls stay native in firmware rather than diverted.
+        let mut hardware_remapped_cids = BTreeSet::new();
+        for (&source_button, &target_button) in &spec.hardware_remaps {
+            let Some(target_cid) =
+                reprog_controls::resolve_mouse_button_cid(target_button, &controls)
+            else {
+                debug!(
+                    ?source_button,
+                    ?target_button,
+                    "hardware remap target CID not present on device"
+                );
+                continue;
+            };
+            for &source_cid in reprog_controls::cids_for_mouse_button_id(source_button) {
+                let Some(control) = controls.iter().find(|c| c.cid == source_cid) else {
+                    continue;
+                };
+                let change = CidReportingChange {
+                    diverted: Some(false),
+                    remap: Some(ControlId(target_cid)),
+                    ..Default::default()
+                };
+                match rc.set_cid_reporting_full(source_cid, change).await {
+                    Ok(_) => {
+                        debug!(
+                            source_cid = format_args!("{source_cid:#06x}"),
+                            target_cid = format_args!("{target_cid:#06x}"),
+                            "applied 0x1b04 hardware remap"
+                        );
+                        hardware_remapped_cids.insert(source_cid);
+                    }
+                    Err(error @ Hidpp20Error::Channel(_)) => return Err(error.into()),
+                    Err(error) => {
+                        warn!(
+                            source_cid = format_args!("{source_cid:#06x}"),
+                            target_cid = format_args!("{target_cid:#06x}"),
+                            ?error,
+                            "0x1b04 hardware remap refused by firmware - falling back to software diversion"
+                        );
+                        if control.is_divertable() {
+                            arm_reprog_control(
+                                &rc,
+                                source_cid,
+                                PointerDivert::Plain,
+                                &mut armed.reporting,
+                            )
+                            .await?;
+                            armed.button_cids.push((source_cid, source_button));
+                        }
+                    }
+                }
+            }
+        }
+
         // Divert each gesture-mode source; a source not listed stays native
         // (an idle HID++ control must not be captured-and-dropped).
         for &cid in &spec.divert_gesture_sources {
+            if hardware_remapped_cids.contains(&cid) {
+                continue;
+            }
             let Some(control) = controls.iter().find(|c| c.cid == cid && c.is_divertable()) else {
                 continue;
             };
@@ -312,7 +392,7 @@ pub(super) async fn arm_controls_into(
             } else {
                 info!(
                     cid = format_args!("{cid:#06x}"),
-                    "gesture source reports no raw XY — armed for its click only"
+                    "gesture source reports no raw XY - armed for its click only"
                 );
                 PointerDivert::Plain
             };
@@ -320,6 +400,9 @@ pub(super) async fn arm_controls_into(
             armed.gesture_cids.push(cid);
         }
         for &(cid, button) in &spec.divert_gesture_buttons {
+            if hardware_remapped_cids.contains(&cid) {
+                continue;
+            }
             if let Some(control) = controls.iter().find(|c| c.cid == cid)
                 && control.is_divertable()
                 && control.supports_raw_xy()
@@ -329,6 +412,9 @@ pub(super) async fn arm_controls_into(
             }
         }
         for &cid in &reprog_controls::DPI_MODE_SHIFT_CIDS {
+            if hardware_remapped_cids.contains(&cid) {
+                continue;
+            }
             let gesture_requested = spec
                 .divert_gesture_buttons
                 .iter()
@@ -346,10 +432,14 @@ pub(super) async fn arm_controls_into(
             }
         }
         for &(cid, button) in &spec.divert_buttons {
-            // The plan never lists a raw-XY-diverted gesture source, but
-            // guard anyway: a plain (divert, no raw-XY) write here would strip
-            // the raw-XY reporting armed above.
-            if armed.gesture_cids.contains(&cid)
+            // The plan never lists a raw-XY-diverted gesture source or
+            // hardware-remapped control, but guard anyway.
+            if hardware_remapped_cids.contains(&cid)
+                || armed.gesture_cids.contains(&cid)
+                || armed
+                    .button_cids
+                    .iter()
+                    .any(|&(button_cid, _)| button_cid == cid)
                 || armed
                     .gesture_button_cids
                     .iter()
@@ -363,6 +453,16 @@ pub(super) async fn arm_controls_into(
             }
         }
         arm_wheel_hold_controls(device, chan, slot, &rc, &controls, spec, armed).await?;
+
+        if spec.manage_hardware_remaps {
+            restore_stale_hardware_remaps(
+                &rc,
+                &controls,
+                &hardware_remapped_cids,
+                &mut armed.reporting,
+            )
+            .await?;
+        }
     }
 
     if spec.capture_thumbwheel
@@ -404,7 +504,7 @@ async fn arm_gesture_thumbwheel(
         Err(error) => {
             warn!(
                 ?error,
-                "gesture thumb wheel descriptor read failed — left native"
+                "gesture thumb wheel descriptor read failed - left native"
             );
             return Ok(());
         }
@@ -434,16 +534,16 @@ async fn arm_thumbwheel(tw: Thumbwheel, armed: &mut ArmedControls) -> Result<(),
         Ok(info) => info,
         Err(error @ Hidpp20Error::Channel(_)) => return Err(error.into()),
         Err(error) => {
-            warn!(?error, "thumb wheel getInfo failed — left native");
+            warn!(?error, "thumb wheel getInfo failed - left native");
             return Ok(());
         }
     };
     // Divert whenever capture was requested: rotation rebinds and the
     // sensitivity multiplier need the diverted event stream even on wheels
-    // that report no single-tap capability (e.g. MX Master 4) — lacking the
+    // that report no single-tap capability (e.g. MX Master 4) - lacking the
     // tap only means a bound click can never fire.
     if !info.supports_single_tap {
-        debug!("thumb wheel reports no single tap — click not capturable");
+        debug!("thumb wheel reports no single tap - click not capturable");
     }
     // Read before the first divert: teardown hands back the reporting
     // state found here (see `ThumbwheelRestore::new`).
@@ -470,7 +570,7 @@ async fn arm_thumbwheel(tw: Thumbwheel, armed: &mut ArmedControls) -> Result<(),
 
 /// Divert the main wheel for smooth scrolling.
 ///
-/// A wheel that refuses — a feature error, or an echo showing another mode —
+/// A wheel that refuses - a feature error, or an echo showing another mode -
 /// is handed back to native reporting and the rest of the session arms
 /// anyway, so only smoothing is lost rather than every capture on the
 /// device. A transport failure still fails arming, which rolls the wheel
@@ -486,7 +586,7 @@ async fn arm_main_wheel(
         Ok(wheel) => wheel,
         Err(error @ Hidpp20Error::Channel(_)) => return Err(error.into()),
         Err(error) => {
-            warn!(?error, "main wheel unreadable — left native");
+            warn!(?error, "main wheel unreadable - left native");
             return Ok(());
         }
     };
@@ -499,7 +599,7 @@ async fn arm_main_wheel(
         Err(error) => {
             // A refused write may still have moved the target, and an echo
             // mismatch says it did something else: hand the wheel back.
-            warn!(?error, "main wheel refused the divert — handing it back");
+            warn!(?error, "main wheel refused the divert - handing it back");
             main_wheel::undivert(&wheel.feature, wheel.restore_resolution).await?;
             armed.main_wheel = None;
             Ok(())
@@ -559,7 +659,7 @@ async fn arm_wheel_hold_controls(
             // click is still the user's: deliver it as a plain press.
             debug!(
                 cid,
-                "control lacks raw-wheel reporting — wheel-hold armed as a click"
+                "control lacks raw-wheel reporting - wheel-hold armed as a click"
             );
             arm_reprog_control(rc, cid, PointerDivert::Plain, &mut armed.reporting).await?;
             armed.button_cids.push((cid, button));
@@ -588,6 +688,90 @@ async fn read_hires_per_notch(
     Ok(NonZeroU8::new(capabilities.multiplier))
 }
 
+/// Restore factory self-mapping on mouse controls that carry a stale non-self
+/// hardware remap not requested by `hardware_remapped_cids`.
+async fn restore_stale_hardware_remaps(
+    rc: &ReprogControlsV4,
+    controls: &[reprog_controls::CtrlIdInfo],
+    hardware_remapped_cids: &BTreeSet<u16>,
+    armed_reporting: &mut [ArmedReporting],
+) -> Result<(), CaptureError> {
+    for rep in armed_reporting.iter_mut() {
+        let cid = rep.cid;
+        if hardware_remapped_cids.contains(&cid) {
+            continue;
+        }
+        if let Some(other) = rep.original.remap
+            && other.0 != cid
+        {
+            rep.original.remap = Some(ControlId(cid));
+            let change = CidReportingChange {
+                remap: Some(ControlId(cid)),
+                ..rep.divert_change()
+            };
+            match rc.set_cid_reporting_full(cid, change).await {
+                Ok(_) => {
+                    debug!(
+                        cid = format_args!("{cid:#06x}"),
+                        previous_remap = format_args!("{:#06x}", other.0),
+                        "cleared stale 0x1b04 hardware remap on diverted control"
+                    );
+                }
+                Err(error @ Hidpp20Error::Channel(_)) => return Err(error.into()),
+                Err(error) => {
+                    warn!(
+                        cid = format_args!("{cid:#06x}"),
+                        ?error,
+                        "failed to clear stale 0x1b04 hardware remap on diverted control"
+                    );
+                }
+            }
+        }
+    }
+
+    for control in controls {
+        let cid = control.cid;
+        if hardware_remapped_cids.contains(&cid) || !control.typed_flags().is_mouse() {
+            continue;
+        }
+        if armed_reporting.iter().any(|r| r.cid == cid) {
+            continue;
+        }
+        let original = match rc.get_cid_reporting(cid).await {
+            Ok(reporting) => reporting,
+            Err(error @ Hidpp20Error::Channel(_)) => return Err(error.into()),
+            Err(_) => continue,
+        };
+        if let Some(other) = original.remap
+            && other.0 != cid
+        {
+            let reset = CidReportingChange {
+                diverted: Some(false),
+                remap: Some(ControlId(cid)),
+                ..Default::default()
+            };
+            match rc.set_cid_reporting_full(cid, reset).await {
+                Ok(_) => {
+                    debug!(
+                        cid = format_args!("{cid:#06x}"),
+                        previous_remap = format_args!("{:#06x}", other.0),
+                        "restored stale 0x1b04 hardware remap to self"
+                    );
+                }
+                Err(error @ Hidpp20Error::Channel(_)) => return Err(error.into()),
+                Err(error) => {
+                    warn!(
+                        cid = format_args!("{cid:#06x}"),
+                        ?error,
+                        "failed to restore stale 0x1b04 hardware remap"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Read the device's full reprogrammable-control table in one pass, so we can
 /// test several CIDs without rescanning per control.
 pub(crate) async fn enumerate_controls(
@@ -599,4 +783,122 @@ pub(crate) async fn enumerate_controls(
         controls.push(rc.get_ctrl_id_info(index).await?);
     }
     Ok(controls)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    use openlogi_core::binding::{ButtonId, MouseButton};
+
+    use super::*;
+    use crate::channel::scripted::{ScriptedRawHidChannel, scripted_channel};
+    use crate::reprog_controls::{BACK_CIDS, FORWARD_CIDS, MIDDLE_CLICK_CID};
+
+    const REPROG_INDEX: u8 = 0x05;
+
+    #[tokio::test]
+    async fn arming_applies_hardware_remaps_and_restores_stale_non_self_remaps() {
+        let cids = [MIDDLE_CLICK_CID, BACK_CIDS[0], FORWARD_CIDS[0]];
+        let remaps = Mutex::new(BTreeMap::from([(FORWARD_CIDS[0], MIDDLE_CLICK_CID)]));
+        let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+            if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
+                return None;
+            }
+            let mut payload = [0u8; 16];
+            let long = match (request[2], request[3] >> 4) {
+                (0x00, 0x01) => {
+                    payload[0] = 4;
+                    false
+                }
+                (0x00, 0x00) => {
+                    if u16::from_be_bytes([request[4], request[5]]) == reprog_controls::FEATURE_ID {
+                        payload[0] = REPROG_INDEX;
+                    }
+                    false
+                }
+                (REPROG_INDEX, 0x00) => {
+                    payload[0] = u8::try_from(cids.len()).unwrap_or(0);
+                    false
+                }
+                (REPROG_INDEX, 0x01) => {
+                    let cid = cids[usize::from(request[4])];
+                    let [hi, lo] = cid.to_be_bytes();
+                    payload[0] = hi;
+                    payload[1] = lo;
+                    payload[4] = 0x31; // MOUSE | REPROGRAMMABLE | DIVERTABLE
+                    true
+                }
+                (REPROG_INDEX, 0x02) => {
+                    let cid = u16::from_be_bytes([request[4], request[5]]);
+                    payload[0..2].copy_from_slice(&cid.to_be_bytes());
+                    let remap = remaps
+                        .lock()
+                        .expect("remaps")
+                        .get(&cid)
+                        .copied()
+                        .unwrap_or(0);
+                    payload[3..5].copy_from_slice(&remap.to_be_bytes());
+                    true
+                }
+                (REPROG_INDEX, 0x03) => {
+                    let cid = u16::from_be_bytes([request[4], request[5]]);
+                    let remap = u16::from_be_bytes([request[7], request[8]]);
+                    if remap != 0 {
+                        let mut map = remaps.lock().expect("remaps");
+                        if remap == cid {
+                            map.remove(&cid);
+                        } else {
+                            map.insert(cid, remap);
+                        }
+                    }
+                    payload[..6].copy_from_slice(&request[4..10]);
+                    true
+                }
+                _ => return None,
+            };
+            let mut response = vec![0u8; if long { 20 } else { 7 }];
+            response[0] = if long { 0x11 } else { 0x10 };
+            response[1..4].copy_from_slice(&request[1..4]);
+            let len = response.len() - 4;
+            response[4..].copy_from_slice(&payload[..len]);
+            Some(response)
+        });
+        let channel = scripted_channel(raw).await;
+        let device = Device::new(Arc::clone(&channel), 0xff)
+            .await
+            .expect("scripted device");
+        let spec = CaptureSpec {
+            hardware_remaps: BTreeMap::from([(ButtonId::Back, MouseButton::Middle)]),
+            manage_hardware_remaps: true,
+            ..CaptureSpec::default()
+        };
+        let mut armed = ArmedControls::default();
+        arm_controls_into(&device, &channel, 0xff, &spec, &mut armed)
+            .await
+            .expect("arm succeeds");
+
+        let writes: Vec<(u16, u8, u16)> = handle
+            .written_reports()
+            .into_iter()
+            .filter(|r| r.len() >= 10 && r[2] == REPROG_INDEX && (r[3] >> 4) == 0x03)
+            .map(|r| {
+                (
+                    u16::from_be_bytes([r[4], r[5]]),
+                    r[6],
+                    u16::from_be_bytes([r[7], r[8]]),
+                )
+            })
+            .collect();
+        // Back remapped to Middle with diverted=false (0x02), and stale Forward remap restored to self with diverted=false (0x02, remap=Forward).
+        assert_eq!(
+            writes,
+            vec![
+                (BACK_CIDS[0], 0x02, MIDDLE_CLICK_CID),
+                (FORWARD_CIDS[0], 0x02, FORWARD_CIDS[0]),
+            ]
+        );
+        assert!(armed.reporting.is_empty());
+    }
 }

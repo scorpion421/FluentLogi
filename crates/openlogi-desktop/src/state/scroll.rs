@@ -49,11 +49,10 @@ impl AppState {
     #[must_use]
     pub fn current_scroll_inversion_available(&self) -> bool {
         self.current_scroll_inversion_supported()
-            || (openlogi_hook::SOFTWARE_SCROLL_INVERSION
+            || ((openlogi_hook::SOFTWARE_SCROLL_INVERSION || cfg!(target_os = "windows"))
                 && self
                     .current_record()
-                    .and_then(|record| record.capabilities)
-                    .is_some())
+                    .is_some_and(|record| record.capabilities.is_some() && !record.hidpp10))
     }
     /// Whether inverting the active device's wheel goes through the capture
     /// layer rather than the firmware - the case the GUI labels as a software
@@ -162,6 +161,140 @@ impl AppState {
         self.current_record()
             .and_then(DeviceRecord::persistent_config_key)
             .is_some_and(|key| self.config.smooth_wheel(key))
+    }
+
+    /// Whether the active device exposes a physical or virtual thumbwheel.
+    #[must_use]
+    pub fn current_thumbwheel_supported(&self) -> bool {
+        self.current_record().is_some_and(|record| {
+            let caps = record.capabilities_or_presumed();
+            caps.thumbwheel || caps.virtual_thumbwheel
+        })
+    }
+
+    /// Whether sub-detent smooth thumbwheel synthesis is enabled for the
+    /// active device.
+    #[must_use]
+    pub fn current_smooth_thumbwheel(&self) -> bool {
+        self.current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .and_then(|key| self.config.devices.get(key))
+            .is_some_and(|device| device.smooth_thumbwheel)
+    }
+
+    /// Persist `smooth_thumbwheel` for the active device and reload the agent.
+    pub fn commit_smooth_thumbwheel(&mut self, enabled: bool) -> StateEvents {
+        let events = self.for_current_device(StateEvent::DeviceConfigChanged);
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            debug!("no persistent device key - smooth-thumbwheel change ignored");
+            return events;
+        };
+        let unchanged = self
+            .config
+            .devices
+            .get(&key)
+            .is_some_and(|device| device.smooth_thumbwheel == enabled)
+            || (!enabled && !self.config.devices.contains_key(&key));
+        if unchanged {
+            return events;
+        }
+        self.config.edit(|config| {
+            config.devices.entry(key).or_default().smooth_thumbwheel = enabled;
+        });
+        self.persist_and_reload("smooth thumbwheel");
+        events
+    }
+
+    /// Whether the active device supports HID++ `0x1b04` hardware remapping.
+    #[must_use]
+    pub fn current_hardware_remap_supported(&self) -> bool {
+        self.current_record()
+            .is_some_and(|record| !record.hidpp10 && record.capabilities_or_presumed().buttons)
+    }
+
+    /// Whether persistent HID++ `0x1b04` hardware button remapping is enabled
+    /// for the active device.
+    #[must_use]
+    pub fn current_hardware_remap(&self) -> bool {
+        self.current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .and_then(|key| self.config.devices.get(key))
+            .is_some_and(|device| device.hardware_remap)
+    }
+
+    /// Whether the active device currently displays an inline factory-reset
+    /// confirmation notice for hardware button remaps.
+    #[must_use]
+    pub fn current_hardware_remap_reset_notice(&self) -> bool {
+        self.current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .is_some_and(|key| self.hardware_remap_reset_notices.contains(key))
+    }
+
+    /// Persist `hardware_remap` for the active device and reload the agent.
+    pub fn commit_hardware_remap(&mut self, enabled: bool) -> StateEvents {
+        let events = self.for_current_device(StateEvent::DeviceConfigChanged);
+        if enabled && !self.current_hardware_remap_supported() {
+            return events;
+        }
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            debug!("no persistent device key - hardware-remap change ignored");
+            return events;
+        };
+        self.hardware_remap_reset_notices.remove(&key);
+        let unchanged = self
+            .config
+            .devices
+            .get(&key)
+            .is_some_and(|device| device.hardware_remap == enabled)
+            || (!enabled && !self.config.devices.contains_key(&key));
+        if unchanged {
+            return events;
+        }
+        self.config.edit(|config| {
+            config.devices.entry(key).or_default().hardware_remap = enabled;
+        });
+        self.persist_and_reload("hardware remap");
+        if !enabled {
+            self.reset_current_hardware_remaps();
+        }
+        events
+    }
+
+    /// Ask the agent to clear every persistent `0x1b04` hardware remap on the
+    /// active device back to factory defaults, turn `hardware_remap` off, and
+    /// surface inline confirmation feedback.
+    pub fn reset_and_disable_current_hardware_remaps(&mut self) -> StateEvents {
+        let events = self.commit_hardware_remap(false);
+        self.reset_current_hardware_remaps();
+        if let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+        {
+            self.hardware_remap_reset_notices.insert(key.to_owned());
+        }
+        events
+    }
+
+    /// Ask the agent to clear every persistent `0x1b04` hardware remap on the
+    /// active device back to factory defaults.
+    pub fn reset_current_hardware_remaps(&self) {
+        let Some(route) = self
+            .current_record()
+            .and_then(|record| record.route.clone())
+        else {
+            debug!("no active device route - reset hardware remaps ignored");
+            return;
+        };
+        self.send_ipc(crate::services::ipc::ResetHardwareRemaps { route });
     }
 
     /// The active device's effective momentum-scrolling settings: its own,

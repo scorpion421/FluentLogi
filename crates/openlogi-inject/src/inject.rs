@@ -12,7 +12,9 @@ use std::rc::Rc;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use std::sync::{LazyLock, Mutex, PoisonError};
 
-use openlogi_core::binding::{Action, BareModifiers, HeldKeys, KeyCombo, MouseButton};
+use openlogi_core::binding::{
+    Action, ApplicationTarget, BareModifiers, HeldKeys, KeyCombo, MouseButton,
+};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use openlogi_core::binding::{KeyboardUsage, Modifiers};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -395,7 +397,27 @@ fn run_workflow(steps: &[WorkflowStep]) {
             }
             WorkflowStep::RunAppleScript(src) => platform::run_apple_script(src),
             WorkflowStep::RunShellCommand(cmd) => platform::run_shell_command(cmd),
+            WorkflowStep::ClickMouse(button) => platform::click_button(*button),
+            WorkflowStep::OpenApplication(target) => open_application_target(target),
         }
+    }
+}
+
+fn open_application_target(target: &ApplicationTarget) {
+    let expanded = shellexpand::tilde(target.path());
+    // On Linux an executable path or a bare command name has to be spawned;
+    // `xdg-open` would only try to open it. Everything the desktop can
+    // genuinely open falls through to the opener below.
+    #[cfg(target_os = "linux")]
+    if linux::launch_program(expanded.as_ref()) {
+        return;
+    }
+    if let Err(error) = opener::open(expanded.as_ref()) {
+        tracing::warn!(
+            %error,
+            path = target.path(),
+            "could not open configured application, folder, or URL"
+        );
     }
 }
 
@@ -459,21 +481,7 @@ fn run_workflow(steps: &[WorkflowStep]) {
 /// fires when the button is pressed (or use the `inject_action` example).
 pub fn execute(action: &Action) {
     if let Action::OpenApplication(target) = action {
-        let expanded = shellexpand::tilde(target.path());
-        // On Linux an executable path or a bare command name has to be
-        // spawned; `xdg-open` would only try to *open* it. Everything the
-        // desktop can genuinely open falls through to the opener below.
-        #[cfg(target_os = "linux")]
-        if linux::launch_program(expanded.as_ref()) {
-            return;
-        }
-        if let Err(error) = opener::open(expanded.as_ref()) {
-            tracing::warn!(
-                %error,
-                path = target.path(),
-                "could not open configured application, folder, or URL"
-            );
-        }
+        open_application_target(target);
         return;
     }
 

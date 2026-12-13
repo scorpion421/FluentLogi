@@ -1,0 +1,748 @@
+//! Shared Fluent 2 inline Smart Actions (`Action::Workflow`) step editor.
+//!
+//! Used across the Keyboard key inspector, Mouse button inspector, and Actions
+//! Ring slot editor so every binding surface edits multi-step workflows with
+//! the same step types, validation, reordering, and inline editing UX.
+
+use std::rc::Rc;
+
+use gpui::{
+    App, Entity, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, Window,
+    div, prelude::FluentBuilder as _, px, svg,
+};
+use gpui_kit::base::Button as BaseButton;
+use gpui_kit::component::{
+    Disableable as _, Icon, IconName, Selectable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::InputState,
+    v_flex,
+};
+use openlogi_core::binding::{ApplicationTarget, KeyCombo, MouseButton, WorkflowStep};
+
+use crate::ui::components::{Pill, control_button, control_input};
+use crate::ui::theme::{self, FocusRingStyle as _, Palette, PressableStyle as _, Typography as _};
+
+/// Quick-pick delay intervals in milliseconds.
+pub(crate) const DELAY_PRESETS_MS: [u64; 5] = [50, 100, 250, 500, 1000];
+
+/// Upper bound for a single workflow pause step (60 seconds).
+const MAX_DELAY_MS: u64 = 60_000;
+
+/// Selectable step kinds exposed by the inline Smart Actions editor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum WorkflowStepKind {
+    #[default]
+    PressKey,
+    TypeText,
+    ClickMouse,
+    Delay,
+    OpenApplication,
+    RunShellCommand,
+}
+
+impl WorkflowStepKind {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::PressKey,
+        Self::TypeText,
+        Self::ClickMouse,
+        Self::Delay,
+        Self::OpenApplication,
+        Self::RunShellCommand,
+    ];
+
+    pub(crate) fn label(self) -> SharedString {
+        match self {
+            Self::PressKey => tr!("actions.workflow_step_press_key"),
+            Self::TypeText => tr!("actions.workflow_step_type_text"),
+            Self::ClickMouse => tr!("actions.click_mouse"),
+            Self::Delay => tr!("actions.workflow_step_delay"),
+            Self::OpenApplication => tr!("actions.workflow_step_open_app"),
+            Self::RunShellCommand => tr!("actions.workflow_step_shell"),
+        }
+    }
+
+    pub(crate) fn placeholder(self) -> SharedString {
+        match self {
+            Self::PressKey => tr!("action_ring.shortcut_e_g_cmd_plus_shift_plus_p"),
+            Self::TypeText => tr!("actions.type_text_placeholder"),
+            Self::ClickMouse => SharedString::new_static(""),
+            Self::Delay => SharedString::new_static("100"),
+            Self::OpenApplication => tr!("action_ring.application_folder_path_or_url"),
+            Self::RunShellCommand => SharedString::new_static("echo hello"),
+        }
+    }
+
+    pub(crate) const fn from_step(step: &WorkflowStep) -> Self {
+        match step {
+            WorkflowStep::PressKey(_) => Self::PressKey,
+            WorkflowStep::TypeText(_) => Self::TypeText,
+            WorkflowStep::ClickMouse(_) => Self::ClickMouse,
+            WorkflowStep::Delay { .. } => Self::Delay,
+            WorkflowStep::OpenApplication(_) => Self::OpenApplication,
+            WorkflowStep::RunShellCommand(_) | WorkflowStep::RunAppleScript(_) => {
+                Self::RunShellCommand
+            }
+        }
+    }
+}
+
+/// Mouse button choices for `WorkflowStep::ClickMouse` and `ModifiedClick`.
+pub(crate) const MOUSE_BUTTONS: [MouseButton; 5] = [
+    MouseButton::Left,
+    MouseButton::Right,
+    MouseButton::Middle,
+    MouseButton::Back,
+    MouseButton::Forward,
+];
+
+/// Compact button label for pill selectors.
+pub(crate) fn mouse_button_short_label(button: MouseButton) -> SharedString {
+    match button {
+        MouseButton::Left => tr!("actions.left_click"),
+        MouseButton::Right => tr!("actions.right_click"),
+        MouseButton::Middle => tr!("actions.middle_click"),
+        MouseButton::Back => tr!("actions.back_button_4"),
+        MouseButton::Forward => tr!("actions.forward_button_5"),
+    }
+}
+
+/// Transient draft state for composing or editing one workflow step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WorkflowDraft {
+    pub kind: WorkflowStepKind,
+    pub mouse_button: MouseButton,
+    pub delay_ms: u64,
+    pub editing_index: Option<usize>,
+    pub invalid: bool,
+    pub is_applescript: bool,
+}
+
+impl Default for WorkflowDraft {
+    fn default() -> Self {
+        Self {
+            kind: WorkflowStepKind::PressKey,
+            mouse_button: MouseButton::Left,
+            delay_ms: 100,
+            editing_index: None,
+            invalid: false,
+            is_applescript: false,
+        }
+    }
+}
+
+impl WorkflowDraft {
+    /// Load `step` at `idx` for inline editing and return the string that
+    /// should seed the shared payload `InputState`.
+    pub(crate) fn load_step(&mut self, idx: usize, step: &WorkflowStep) -> String {
+        self.editing_index = Some(idx);
+        self.invalid = false;
+        self.is_applescript = matches!(step, WorkflowStep::RunAppleScript(_));
+        self.kind = WorkflowStepKind::from_step(step);
+        match step {
+            WorkflowStep::PressKey(combo) => combo.rendered_label(),
+            WorkflowStep::TypeText(text)
+            | WorkflowStep::RunShellCommand(text)
+            | WorkflowStep::RunAppleScript(text) => text.clone(),
+            WorkflowStep::ClickMouse(button) => {
+                self.mouse_button = *button;
+                String::new()
+            }
+            WorkflowStep::Delay { millis } => {
+                self.delay_ms = *millis;
+                millis.to_string()
+            }
+            WorkflowStep::OpenApplication(target) => target.path().to_owned(),
+        }
+    }
+
+    /// Return to appending a new step.
+    pub(crate) fn clear_edit(&mut self) {
+        self.editing_index = None;
+        self.invalid = false;
+        self.is_applescript = false;
+    }
+
+    /// Parse the current draft + `raw_input` into a validated [`WorkflowStep`].
+    #[must_use]
+    pub(crate) fn build_step(&self, raw_input: &str) -> Option<WorkflowStep> {
+        match self.kind {
+            WorkflowStepKind::PressKey => raw_input
+                .trim()
+                .parse::<KeyCombo>()
+                .ok()
+                .map(WorkflowStep::PressKey),
+            WorkflowStepKind::TypeText => {
+                (!raw_input.is_empty()).then(|| WorkflowStep::TypeText(raw_input.to_owned()))
+            }
+            WorkflowStepKind::ClickMouse => Some(WorkflowStep::ClickMouse(self.mouse_button)),
+            WorkflowStepKind::Delay => {
+                let trimmed = raw_input.trim();
+                let millis = if trimmed.is_empty() {
+                    self.delay_ms
+                } else {
+                    trimmed.parse::<u64>().ok()?
+                };
+                (1..=MAX_DELAY_MS)
+                    .contains(&millis)
+                    .then_some(WorkflowStep::Delay { millis })
+            }
+            WorkflowStepKind::OpenApplication => ApplicationTarget::new(raw_input.to_owned(), "")
+                .ok()
+                .map(WorkflowStep::OpenApplication),
+            WorkflowStepKind::RunShellCommand => (!raw_input.trim().is_empty()).then(|| {
+                if self.is_applescript {
+                    WorkflowStep::RunAppleScript(raw_input.to_owned())
+                } else {
+                    WorkflowStep::RunShellCommand(raw_input.to_owned())
+                }
+            }),
+        }
+    }
+}
+
+/// Insert a new step or replace the step currently being edited.
+pub(crate) fn upsert_step(
+    steps: &mut Vec<WorkflowStep>,
+    editing_index: &mut Option<usize>,
+    step: WorkflowStep,
+) {
+    if let Some(idx) = *editing_index
+        && let Some(slot) = steps.get_mut(idx)
+    {
+        *slot = step;
+        *editing_index = None;
+        return;
+    }
+    *editing_index = None;
+    steps.push(step);
+}
+
+/// Move the step at `idx` one position earlier, keeping `editing_index` aligned.
+pub(crate) fn move_step_up(
+    steps: &mut [WorkflowStep],
+    idx: usize,
+    editing_index: &mut Option<usize>,
+) -> bool {
+    if idx == 0 || idx >= steps.len() {
+        return false;
+    }
+    steps.swap(idx - 1, idx);
+    *editing_index = match *editing_index {
+        Some(editing) if editing == idx => Some(idx - 1),
+        Some(editing) if editing == idx - 1 => Some(idx),
+        other => other,
+    };
+    true
+}
+
+/// Move the step at `idx` one position later, keeping `editing_index` aligned.
+pub(crate) fn move_step_down(
+    steps: &mut [WorkflowStep],
+    idx: usize,
+    editing_index: &mut Option<usize>,
+) -> bool {
+    if idx + 1 >= steps.len() {
+        return false;
+    }
+    steps.swap(idx, idx + 1);
+    *editing_index = match *editing_index {
+        Some(editing) if editing == idx => Some(idx + 1),
+        Some(editing) if editing == idx + 1 => Some(idx),
+        other => other,
+    };
+    true
+}
+
+/// Remove the step at `idx`, adjusting or clearing `editing_index`.
+pub(crate) fn remove_step(
+    steps: &mut Vec<WorkflowStep>,
+    idx: usize,
+    editing_index: &mut Option<usize>,
+) -> bool {
+    if idx >= steps.len() {
+        return false;
+    }
+    steps.remove(idx);
+    *editing_index = match *editing_index {
+        Some(editing) if editing == idx => None,
+        Some(editing) if editing > idx => Some(editing - 1),
+        other => other,
+    };
+    true
+}
+
+/// Localized step kind label, icon asset path, and concise payload summary.
+pub(crate) fn step_presentation(step: &WorkflowStep) -> (SharedString, &'static str, String) {
+    match step {
+        WorkflowStep::PressKey(combo) => (
+            tr!("actions.workflow_step_press_key"),
+            "action-icons/keyboard.svg",
+            combo.rendered_label(),
+        ),
+        WorkflowStep::TypeText(text) => (
+            tr!("actions.workflow_step_type_text"),
+            "action-icons/keyboard.svg",
+            if text.is_empty() {
+                "...".to_string()
+            } else {
+                format!("\"{text}\"")
+            },
+        ),
+        WorkflowStep::ClickMouse(button) => (
+            tr!("actions.click_mouse"),
+            "action-icons/mouse-pointer-click.svg",
+            button.click_label().to_string(),
+        ),
+        WorkflowStep::Delay { millis } => (
+            tr!("actions.workflow_step_delay"),
+            "action-icons/chevrons-right.svg",
+            format!("{millis} ms"),
+        ),
+        WorkflowStep::OpenApplication(target) => (
+            tr!("actions.workflow_step_open_app"),
+            "action-icons/grid-3x3.svg",
+            target.display_name().to_string(),
+        ),
+        WorkflowStep::RunShellCommand(command) => (
+            tr!("actions.workflow_step_shell"),
+            "action-icons/terminal.svg",
+            if command.is_empty() {
+                "...".to_string()
+            } else {
+                command.clone()
+            },
+        ),
+        WorkflowStep::RunAppleScript(script) => (
+            tr!("actions.workflow_step_applescript"),
+            "action-icons/terminal.svg",
+            if script.is_empty() {
+                "...".to_string()
+            } else {
+                script.clone()
+            },
+        ),
+    }
+}
+
+pub(crate) type WorkflowAction = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(crate) type WorkflowIndexAction = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+pub(crate) type WorkflowKindAction = Rc<dyn Fn(WorkflowStepKind, &mut Window, &mut App)>;
+pub(crate) type WorkflowMouseAction = Rc<dyn Fn(MouseButton, &mut Window, &mut App)>;
+pub(crate) type WorkflowDelayAction = Rc<dyn Fn(u64, &mut Window, &mut App)>;
+
+/// Event callbacks wired by each host view (Keyboard, Mouse, Actions Ring).
+#[expect(
+    clippy::struct_field_names,
+    reason = "callback struct uses conventional on_* event handler names"
+)]
+pub(crate) struct WorkflowEditorCallbacks {
+    pub on_select_kind: WorkflowKindAction,
+    pub on_select_mouse: WorkflowMouseAction,
+    pub on_select_delay: WorkflowDelayAction,
+    pub on_edit_step: WorkflowIndexAction,
+    pub on_move_up: WorkflowIndexAction,
+    pub on_move_down: WorkflowIndexAction,
+    pub on_remove_step: WorkflowIndexAction,
+    pub on_submit_step: WorkflowAction,
+    pub on_cancel_edit: WorkflowAction,
+    pub on_save: WorkflowAction,
+    pub on_cancel: Option<WorkflowAction>,
+}
+
+/// Render the shared Fluent 2 inline Smart Actions editor.
+#[expect(
+    clippy::too_many_lines,
+    reason = "inline workflow editor assembles its step list, builder, and footer cleanly in one surface"
+)]
+pub(crate) fn render_workflow_editor(
+    id_prefix: &'static str,
+    steps: &[WorkflowStep],
+    draft: &WorkflowDraft,
+    input: &Entity<InputState>,
+    callbacks: WorkflowEditorCallbacks,
+    pal: Palette,
+) -> gpui::Div {
+    let step_count = steps.len();
+    let editing = draft.editing_index;
+
+    let step_rows: Vec<_> = steps
+        .iter()
+        .enumerate()
+        .map(|(idx, step)| {
+            let (kind_label, icon_path, preview) = step_presentation(step);
+            let is_editing = editing == Some(idx);
+            let on_edit = callbacks.on_edit_step.clone();
+            let on_up = callbacks.on_move_up.clone();
+            let on_down = callbacks.on_move_down.clone();
+            let on_remove = callbacks.on_remove_step.clone();
+            let aria_label = format!("{}. {kind_label}: {preview}", idx + 1);
+
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .py_1()
+                .rounded(pal.control_radius)
+                .border_1()
+                .border_color(if is_editing { pal.accent } else { pal.border })
+                .bg(if is_editing {
+                    theme::accent_tint_for(pal.accent)
+                } else {
+                    pal.control
+                })
+                .child(
+                    BaseButton::new(SharedString::from(format!("{id_prefix}-step-edit-{idx}")))
+                        .debug_selector(move || format!("{id_prefix}-step-{idx}"))
+                        .accessibility_label(aria_label)
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap_1p5()
+                        .cursor_pointer()
+                        .rounded(pal.control_radius)
+                        .focus_visible(move |style| style.focus_ring(pal))
+                        .child(
+                            div()
+                                .text_caption()
+                                .text_color(pal.text_muted)
+                                .flex_none()
+                                .child(format!("{}.", idx + 1)),
+                        )
+                        .child(
+                            svg()
+                                .path(icon_path)
+                                .size_3p5()
+                                .flex_none()
+                                .text_color(pal.text_muted),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_caption()
+                                        .text_color(pal.text_muted)
+                                        .truncate()
+                                        .child(kind_label),
+                                )
+                                .child(
+                                    div()
+                                        .text_caption()
+                                        .text_color(pal.text_primary)
+                                        .truncate()
+                                        .child(preview),
+                                ),
+                        )
+                        .on_click(move |_, window, cx| (on_edit)(idx, window, cx)),
+                )
+                .child(step_icon_button(
+                    format!("{id_prefix}-step-up-{idx}"),
+                    IconName::ArrowUp,
+                    tr!("tray.move_up"),
+                    idx == 0,
+                    pal,
+                    move |window, cx| (on_up)(idx, window, cx),
+                ))
+                .child(step_icon_button(
+                    format!("{id_prefix}-step-down-{idx}"),
+                    IconName::ArrowDown,
+                    tr!("tray.move_down"),
+                    idx + 1 >= step_count,
+                    pal,
+                    move |window, cx| (on_down)(idx, window, cx),
+                ))
+                .child(step_icon_button(
+                    format!("{id_prefix}-step-remove-{idx}"),
+                    IconName::Close,
+                    tr!("tray.remove_item"),
+                    false,
+                    pal,
+                    move |window, cx| (on_remove)(idx, window, cx),
+                ))
+        })
+        .collect();
+
+    let kind_pills =
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap_1()
+            .children(WorkflowStepKind::ALL.into_iter().map(|kind| {
+                let on_select = callbacks.on_select_kind.clone();
+                Pill::new(
+                    SharedString::from(format!("{id_prefix}-kind-{kind:?}")),
+                    kind.label(),
+                )
+                .selected(draft.kind == kind)
+                .on_click(move |_, window, cx| (on_select)(kind, window, cx))
+            }));
+
+    let payload_controls = match draft.kind {
+        WorkflowStepKind::ClickMouse => h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap_1()
+            .children(MOUSE_BUTTONS.into_iter().map(|button| {
+                let on_select = callbacks.on_select_mouse.clone();
+                Pill::new(
+                    SharedString::from(format!("{id_prefix}-mouse-{button:?}")),
+                    mouse_button_short_label(button),
+                )
+                .selected(draft.mouse_button == button)
+                .on_click(move |_, window, cx| (on_select)(button, window, cx))
+            }))
+            .into_any_element(),
+        WorkflowStepKind::Delay => v_flex()
+            .w_full()
+            .gap_1p5()
+            .child(h_flex().w_full().flex_wrap().gap_1().children(
+                DELAY_PRESETS_MS.into_iter().map(|ms| {
+                    let on_select = callbacks.on_select_delay.clone();
+                    Pill::new(
+                        SharedString::from(format!("{id_prefix}-delay-{ms}")),
+                        SharedString::from(format!("{ms} ms")),
+                    )
+                    .selected(draft.delay_ms == ms)
+                    .on_click(move |_, window, cx| (on_select)(ms, window, cx))
+                }),
+            ))
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .debug_selector(move || format!("{id_prefix}-step-input"))
+                    .child(control_input(input).cleanable(true)),
+            )
+            .into_any_element(),
+        WorkflowStepKind::PressKey
+        | WorkflowStepKind::TypeText
+        | WorkflowStepKind::OpenApplication
+        | WorkflowStepKind::RunShellCommand => div()
+            .w_full()
+            .min_w_0()
+            .debug_selector(move || format!("{id_prefix}-step-input"))
+            .child(control_input(input).cleanable(true))
+            .into_any_element(),
+    };
+
+    let on_submit = callbacks.on_submit_step;
+    let on_cancel_edit = callbacks.on_cancel_edit;
+    let on_save = callbacks.on_save;
+    let on_cancel = callbacks.on_cancel;
+    let is_editing = editing.is_some();
+
+    v_flex()
+        .w_full()
+        .min_w_0()
+        .gap_2()
+        .debug_selector(move || format!("{id_prefix}-workflow-editor"))
+        .when(!step_rows.is_empty(), |col| {
+            col.child(v_flex().w_full().min_w_0().gap_1().children(step_rows))
+        })
+        .child(
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap_2()
+                .p_2()
+                .rounded(pal.control_radius)
+                .border_1()
+                .border_color(pal.border)
+                .bg(pal.page)
+                .child(kind_pills)
+                .child(payload_controls)
+                .when(draft.invalid, |col| {
+                    col.child(
+                        div()
+                            .debug_selector(move || format!("{id_prefix}-step-error"))
+                            .text_caption()
+                            .text_color(pal.text_danger)
+                            .child(tr!("action_ring.custom_action_invalid_input")),
+                    )
+                })
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap_1p5()
+                        .flex_wrap()
+                        .when(is_editing, |row| {
+                            row.child(
+                                Button::new(SharedString::from(format!(
+                                    "{id_prefix}-step-edit-cancel"
+                                )))
+                                .compact()
+                                .ghost()
+                                .label(tr!("common.cancel"))
+                                .on_click(move |_, window, cx| (on_cancel_edit)(window, cx)),
+                            )
+                        })
+                        .child(
+                            Button::new(SharedString::from(format!("{id_prefix}-step-submit")))
+                                .debug_selector(move || format!("{id_prefix}-step-submit"))
+                                .compact()
+                                .outline()
+                                .label(if is_editing {
+                                    tr!("common.save")
+                                } else {
+                                    tr!("actions.add_workflow_step")
+                                })
+                                .on_click(move |_, window, cx| (on_submit)(window, cx)),
+                        ),
+                ),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .justify_end()
+                .gap_2()
+                .flex_wrap()
+                .when_some(on_cancel, |row, cancel| {
+                    row.child(
+                        control_button(SharedString::from(format!("{id_prefix}-wf-cancel")))
+                            .ghost()
+                            .label(tr!("common.cancel"))
+                            .on_click(move |_, window, cx| (cancel)(window, cx)),
+                    )
+                })
+                .child(
+                    control_button(SharedString::from(format!("{id_prefix}-wf-save")))
+                        .debug_selector(move || format!("{id_prefix}-wf-save"))
+                        .primary()
+                        .disabled(step_count == 0)
+                        .label(tr!("actions.save_workflow"))
+                        .on_click(move |_, window, cx| (on_save)(window, cx)),
+                ),
+        )
+}
+
+fn step_icon_button(
+    id: String,
+    icon: IconName,
+    label: SharedString,
+    disabled: bool,
+    pal: Palette,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    BaseButton::new(SharedString::from(id))
+        .accessibility_label(label)
+        .disabled(disabled)
+        .size(px(theme::COMPACT_CONTROL_H))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(pal.control_radius)
+        .text_color(if disabled {
+            pal.text_muted.opacity(0.4)
+        } else {
+            pal.text_muted
+        })
+        .when(!disabled, |button| {
+            button
+                .cursor_pointer()
+                .pressable_fill(false, pal)
+                .focus_visible(move |style| style.focus_ring(pal))
+                .on_click(move |_, window, cx| on_click(window, cx))
+        })
+        .child(Icon::new(icon).size_3())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workflow_draft_builds_every_step_kind_and_rejects_invalid_payloads() {
+        let mut draft = WorkflowDraft {
+            kind: WorkflowStepKind::PressKey,
+            ..WorkflowDraft::default()
+        };
+        assert!(matches!(
+            draft.build_step("Ctrl+Shift+P"),
+            Some(WorkflowStep::PressKey(_))
+        ));
+        assert_eq!(draft.build_step("not-a-key-chord"), None);
+
+        draft.kind = WorkflowStepKind::TypeText;
+        assert_eq!(
+            draft.build_step("Hello"),
+            Some(WorkflowStep::TypeText("Hello".to_string()))
+        );
+        assert_eq!(draft.build_step(""), None);
+
+        draft.kind = WorkflowStepKind::ClickMouse;
+        draft.mouse_button = MouseButton::Middle;
+        assert_eq!(
+            draft.build_step(""),
+            Some(WorkflowStep::ClickMouse(MouseButton::Middle))
+        );
+
+        draft.kind = WorkflowStepKind::Delay;
+        draft.delay_ms = 250;
+        assert_eq!(
+            draft.build_step(""),
+            Some(WorkflowStep::Delay { millis: 250 })
+        );
+        assert_eq!(
+            draft.build_step("500"),
+            Some(WorkflowStep::Delay { millis: 500 })
+        );
+        assert_eq!(draft.build_step("0"), None);
+        assert_eq!(draft.build_step("abc"), None);
+
+        draft.kind = WorkflowStepKind::OpenApplication;
+        assert!(matches!(
+            draft.build_step("https://example.com"),
+            Some(WorkflowStep::OpenApplication(_))
+        ));
+        assert_eq!(draft.build_step("   "), None);
+
+        draft.kind = WorkflowStepKind::RunShellCommand;
+        assert_eq!(
+            draft.build_step("echo ok"),
+            Some(WorkflowStep::RunShellCommand("echo ok".to_string()))
+        );
+        assert_eq!(draft.build_step("   "), None);
+    }
+
+    #[test]
+    fn workflow_step_upsert_reorder_and_remove_keep_editing_index_consistent() {
+        let mut steps = vec![
+            WorkflowStep::TypeText("one".into()),
+            WorkflowStep::Delay { millis: 100 },
+            WorkflowStep::ClickMouse(MouseButton::Left),
+        ];
+        let mut editing = Some(1);
+
+        assert!(move_step_up(&mut steps, 1, &mut editing));
+        assert_eq!(editing, Some(0));
+        assert_eq!(steps[0], WorkflowStep::Delay { millis: 100 });
+
+        assert!(move_step_down(&mut steps, 0, &mut editing));
+        assert_eq!(editing, Some(1));
+        assert_eq!(steps[1], WorkflowStep::Delay { millis: 100 });
+
+        upsert_step(
+            &mut steps,
+            &mut editing,
+            WorkflowStep::Delay { millis: 500 },
+        );
+        assert_eq!(editing, None);
+        assert_eq!(steps[1], WorkflowStep::Delay { millis: 500 });
+
+        editing = Some(2);
+        assert!(remove_step(&mut steps, 1, &mut editing));
+        assert_eq!(editing, Some(1));
+        assert_eq!(steps.len(), 2);
+
+        assert!(remove_step(&mut steps, 1, &mut editing));
+        assert_eq!(editing, None);
+        assert_eq!(steps.len(), 1);
+    }
+}

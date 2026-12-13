@@ -132,6 +132,40 @@ impl MainWheelNotchAccumulator {
     }
 }
 
+/// Accumulates fractional `0x2150` thumbwheel ticks into whole `+/-1.0`
+/// (`+/-120` `WHEEL_DELTA`) detents for `Standard120` target applications.
+#[derive(Clone, Copy, Debug, Default)]
+struct ThumbwheelNotchAccumulator {
+    rem_x: f64,
+    rem_y: f64,
+}
+
+impl ThumbwheelNotchAccumulator {
+    fn accumulate(&mut self, delta: ScrollDelta) -> (i32, i32) {
+        (
+            Self::step_axis(&mut self.rem_x, delta.x()),
+            Self::step_axis(&mut self.rem_y, delta.y()),
+        )
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "clamped to [-128.0, 128.0] before truncation"
+    )]
+    fn step_axis(rem: &mut f64, delta: f64) -> i32 {
+        if !delta.is_finite() || delta == 0.0 {
+            return 0;
+        }
+        if (*rem > 0.0 && delta < 0.0) || (*rem < 0.0 && delta > 0.0) {
+            *rem = 0.0;
+        }
+        let total = (*rem + delta).clamp(-128.0, 128.0);
+        let notches = total.trunc() as i32;
+        *rem = total - f64::from(notches);
+        notches
+    }
+}
+
 /// Input routing plus the per-session state retained between
 /// captured events. Capture-session lifecycle remains owned by the parent.
 pub(super) struct InputDispatcher {
@@ -139,6 +173,7 @@ pub(super) struct InputDispatcher {
     outputs: GestureOutputs,
     wheels: SessionWheels,
     main_wheel_notches: HashMap<HidppSessionId, MainWheelNotchAccumulator>,
+    thumbwheel_notches: HashMap<HidppSessionId, ThumbwheelNotchAccumulator>,
     held_presses: HeldPresses,
     shift_held: HeldShift,
 }
@@ -151,6 +186,7 @@ impl InputDispatcher {
             outputs,
             wheels: SessionWheels::default(),
             main_wheel_notches: HashMap::new(),
+            thumbwheel_notches: HashMap::new(),
             held_presses: HeldPresses::default(),
             shift_held: HeldShift::default(),
         }
@@ -167,6 +203,7 @@ impl InputDispatcher {
         self.outputs.cancel_session(session);
         self.wheels.cancel_session(session);
         self.main_wheel_notches.remove(session);
+        self.thumbwheel_notches.remove(session);
         self.held_presses.cancel_session(session);
         self.shift_held.0.remove(session);
         self.publish_shift(session);
@@ -182,6 +219,18 @@ impl InputDispatcher {
     /// Clear any partial sub-notch remainder stored for `session`.
     pub(super) fn reset_main_wheel_notches(&mut self, session: &HidppSessionId) {
         self.main_wheel_notches.remove(session);
+    }
+
+    /// Flush active smooth thumbwheel VSync glide and reset sub-notch state
+    /// when `session` transitions from `SmoothHiDpi` to `Standard120`.
+    pub(super) fn flush_thumbwheel_to_standard(&mut self, session: &HidppSessionId) {
+        self.thumbwheel_notches.remove(session);
+        self.outputs.flush_thumbwheel_to_standard(session);
+    }
+
+    /// Clear any partial thumbwheel sub-notch remainder stored for `session`.
+    pub(super) fn reset_thumbwheel_notches(&mut self, session: &HidppSessionId) {
+        self.thumbwheel_notches.remove(session);
     }
 
     /// Tell the OS hook whether `session`'s device has G-Shift held, so its
@@ -449,8 +498,42 @@ impl InputDispatcher {
         ) {
             WheelOutput::Idle => {}
             WheelOutput::Scroll(delta) => {
-                debug!(key, ?button, action = %action.label(), ?delta, "thumb wheel → scroll");
-                self.outputs.post_scroll(session, delta);
+                let delta = if plan.invert_wheel && delta.y() != 0.0 {
+                    ScrollDelta::wheel_ticks(delta.x(), -delta.y())
+                } else {
+                    delta
+                };
+                debug!(key, ?button, action = %action.label(), ?delta, "thumb wheel -> scroll");
+                match plan.smooth_thumbwheel_verdict {
+                    SmoothVerdict::SmoothHiDpi => {
+                        self.outputs.post_thumbwheel_scroll(
+                            session,
+                            delta,
+                            SmoothVerdict::SmoothHiDpi,
+                        );
+                    }
+                    SmoothVerdict::Standard120 => {
+                        let (nx, ny) = self
+                            .thumbwheel_notches
+                            .entry(session.clone())
+                            .or_default()
+                            .accumulate(delta);
+                        if nx != 0 {
+                            let step = if nx > 0 { 1.0 } else { -1.0 };
+                            let tick = ScrollDelta::wheel_ticks(step, 0.0);
+                            for _ in 0..nx.unsigned_abs() {
+                                self.outputs.post_standard_wheel_notch(tick);
+                            }
+                        }
+                        if ny != 0 {
+                            let step = if ny > 0 { 1.0 } else { -1.0 };
+                            let tick = ScrollDelta::wheel_ticks(0.0, step);
+                            for _ in 0..ny.unsigned_abs() {
+                                self.outputs.post_standard_wheel_notch(tick);
+                            }
+                        }
+                    }
+                }
             }
             WheelOutput::FireAction(repeats) => {
                 debug!(key, ?button, action = %action.label(), repeats, "thumb wheel → action");

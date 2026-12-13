@@ -38,6 +38,8 @@ pub(crate) fn localized_action_label(action: &Action) -> SharedString {
         Action::OpenApplication(target) => {
             tr!("actions.open_named_target", name => target.display_name())
         }
+        Action::ModifiedClick(spec) => spec.rendered_label().into(),
+        Action::OpenSubRing(id) => tr!("action_ring.open_sub_ring", name => id.clone()),
         _ => tr!(action
             .translation_key()
             .expect("every payload-free action has a translation key")),

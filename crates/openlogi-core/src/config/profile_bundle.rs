@@ -1,0 +1,438 @@
+//! Portable TOML and JSON export/import bundles for device bindings, Actions
+//! Ring layouts, and per-application profiles (bindings, rings, DPI, and
+//! SmartShift).
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use super::button_map::{deserialize_button_map, deserialize_button_maps_by_app};
+use super::{Config, SmartShift};
+use crate::app::{AppAlias, AppAliasName, AppAliases};
+use crate::binding::{Action, ActionRingLayout, Binding, ButtonId};
+use crate::hid::Dpi;
+
+/// Current schema version for exported [`ProfileBundle`] documents.
+pub const PROFILE_BUNDLE_VERSION: u32 = 1;
+
+const fn default_bundle_version() -> u32 {
+    PROFILE_BUNDLE_VERSION
+}
+
+/// Errors returned while serializing or parsing a [`ProfileBundle`].
+#[derive(Debug, Error)]
+pub enum ProfileBundleError {
+    /// Failed to serialize the bundle as TOML.
+    #[error("could not serialize profile bundle to TOML: {0}")]
+    TomlSerialize(#[from] toml::ser::Error),
+    /// Failed to parse the bundle from TOML.
+    #[error("could not parse profile bundle from TOML: {0}")]
+    TomlDeserialize(#[from] toml::de::Error),
+    /// Failed to serialize the bundle as JSON.
+    #[error("could not serialize profile bundle to JSON: {0}")]
+    JsonSerialize(#[source] serde_json::Error),
+    /// Failed to parse the bundle from JSON.
+    #[error("could not parse profile bundle from JSON: {0}")]
+    JsonDeserialize(#[source] serde_json::Error),
+    /// Bundle carries an unsupported future format version.
+    #[error("unsupported profile bundle version {0}")]
+    UnsupportedVersion(u32),
+}
+
+/// Per-device bindings, Actions Ring layouts, and per-application overrides
+/// carried inside a [`ProfileBundle`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceProfileBundle {
+    /// Global device button and gesture bindings (omitted for single-app exports).
+    #[serde(
+        default,
+        deserialize_with = "deserialize_button_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub bindings: BTreeMap<ButtonId, Binding>,
+    /// Global G-Shift layer bindings (omitted for single-app exports).
+    #[serde(
+        default,
+        deserialize_with = "deserialize_button_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub gshift_bindings: BTreeMap<ButtonId, Action>,
+    /// Default Actions Ring layout when customized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_ring: Option<ActionRingLayout>,
+    /// Named nested sub-ring layouts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sub_rings: BTreeMap<String, ActionRingLayout>,
+    /// Per-application button overrides.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_button_maps_by_app",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub per_app_bindings: BTreeMap<String, BTreeMap<ButtonId, Action>>,
+    /// Per-application Actions Ring layouts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_app_rings: BTreeMap<String, ActionRingLayout>,
+    /// Per-application sensor DPI overrides.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_app_dpi: BTreeMap<String, Dpi>,
+    /// Per-application SmartShift wheel overrides.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_app_smartshift: BTreeMap<String, SmartShift>,
+}
+
+impl DeviceProfileBundle {
+    /// Whether this device slice carries zero bindings, layouts, or overrides.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.bindings.is_empty()
+            && self.gshift_bindings.is_empty()
+            && self.default_ring.is_none()
+            && self.sub_rings.is_empty()
+            && self.per_app_bindings.is_empty()
+            && self.per_app_rings.is_empty()
+            && self.per_app_dpi.is_empty()
+            && self.per_app_smartshift.is_empty()
+    }
+}
+
+/// Shareable export/import document containing either one application profile
+/// or all device bindings, Actions Rings, and per-application overrides.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileBundle {
+    /// Bundle format version (`1`).
+    #[serde(default = "default_bundle_version")]
+    pub bundle_version: u32,
+    /// Application profile key when exported for a single app, or `None` for a
+    /// full profile export.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_filter: Option<String>,
+    /// Referenced cross-platform application aliases.
+    #[serde(default, skip_serializing_if = "AppAliases::is_empty")]
+    pub apps: AppAliases,
+    /// Exported per-device profile slices keyed by device config key.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub devices: BTreeMap<String, DeviceProfileBundle>,
+}
+
+impl Default for ProfileBundle {
+    fn default() -> Self {
+        Self {
+            bundle_version: PROFILE_BUNDLE_VERSION,
+            app_filter: None,
+            apps: AppAliases::default(),
+            devices: BTreeMap::new(),
+        }
+    }
+}
+
+impl ProfileBundle {
+    /// Serialize this bundle to pretty-printed TOML.
+    pub fn to_toml(&self) -> Result<String, ProfileBundleError> {
+        let value = toml::Value::try_from(self)?;
+        Ok(toml::to_string_pretty(&value)?)
+    }
+
+    /// Parse and validate a bundle from TOML text.
+    pub fn from_toml(text: &str) -> Result<Self, ProfileBundleError> {
+        let bundle: Self = toml::from_str(text)?;
+        bundle.validate_version()?;
+        Ok(bundle)
+    }
+
+    /// Serialize this bundle to pretty-printed JSON.
+    pub fn to_json(&self) -> Result<String, ProfileBundleError> {
+        serde_json::to_string_pretty(self).map_err(ProfileBundleError::JsonSerialize)
+    }
+
+    /// Parse and validate a bundle from JSON text.
+    pub fn from_json(text: &str) -> Result<Self, ProfileBundleError> {
+        let bundle: Self =
+            serde_json::from_str(text).map_err(ProfileBundleError::JsonDeserialize)?;
+        bundle.validate_version()?;
+        Ok(bundle)
+    }
+
+    /// Auto-detect JSON (leading `{`) vs TOML and parse the bundle.
+    pub fn parse_auto(text: &str) -> Result<Self, ProfileBundleError> {
+        if text.trim_start().starts_with('{') {
+            Self::from_json(text)
+        } else {
+            Self::from_toml(text)
+        }
+    }
+
+    fn validate_version(&self) -> Result<(), ProfileBundleError> {
+        if self.bundle_version == 0 || self.bundle_version > PROFILE_BUNDLE_VERSION {
+            return Err(ProfileBundleError::UnsupportedVersion(self.bundle_version));
+        }
+        Ok(())
+    }
+}
+
+impl Config {
+    /// Export a [`ProfileBundle`] scoped either to a single application profile
+    /// key (`Some(app_key)`) or to all profiles, device bindings, and Actions
+    /// Rings (`None`).
+    #[must_use]
+    pub fn export_profile_bundle(&self, app_filter: Option<&str>) -> ProfileBundle {
+        let apps = match app_filter {
+            Some(key) => self
+                .apps
+                .for_profile_key(key)
+                .and_then(|(name, alias)| {
+                    AppAliases::try_from(BTreeMap::from([(name.clone(), alias.clone())])).ok()
+                })
+                .unwrap_or_default(),
+            None => self.apps.clone(),
+        };
+
+        let mut devices = BTreeMap::new();
+        for (device_key, device) in &self.devices {
+            let slice = if let Some(filter) = app_filter {
+                let mut per_app_bindings = BTreeMap::new();
+                if let Some(map) = device.per_app_bindings.get(filter)
+                    && !map.is_empty()
+                {
+                    per_app_bindings.insert(filter.to_string(), map.clone());
+                }
+                let mut per_app_rings = BTreeMap::new();
+                let mut sub_rings = BTreeMap::new();
+                if let Some(ring) = device.action_ring.per_app.get(filter) {
+                    for entry in ring.slots.values() {
+                        if let crate::binding::Action::OpenSubRing(sub_id) = entry.action()
+                            && let Some(sub_layout) = device.action_ring.sub_rings.get(sub_id)
+                        {
+                            sub_rings.insert(sub_id.clone(), sub_layout.clone());
+                        }
+                    }
+                    per_app_rings.insert(filter.to_string(), ring.clone());
+                }
+                let mut per_app_dpi = BTreeMap::new();
+                if let Some(&dpi) = device.per_app_dpi.get(filter) {
+                    per_app_dpi.insert(filter.to_string(), dpi);
+                }
+                let mut per_app_smartshift = BTreeMap::new();
+                if let Some(&ss) = device.per_app_smartshift.get(filter) {
+                    per_app_smartshift.insert(filter.to_string(), ss);
+                }
+                DeviceProfileBundle {
+                    bindings: BTreeMap::new(),
+                    gshift_bindings: BTreeMap::new(),
+                    default_ring: None,
+                    sub_rings,
+                    per_app_bindings,
+                    per_app_rings,
+                    per_app_dpi,
+                    per_app_smartshift,
+                }
+            } else {
+                let default_ring = (device.action_ring.default != ActionRingLayout::default())
+                    .then(|| device.action_ring.default.clone());
+                DeviceProfileBundle {
+                    bindings: device.bindings.clone(),
+                    gshift_bindings: device.gshift_bindings.clone(),
+                    default_ring,
+                    sub_rings: device.action_ring.sub_rings.clone(),
+                    per_app_bindings: device.per_app_bindings.clone(),
+                    per_app_rings: device.action_ring.per_app.clone(),
+                    per_app_dpi: device.per_app_dpi.clone(),
+                    per_app_smartshift: device.per_app_smartshift.clone(),
+                }
+            };
+            if !slice.is_empty() {
+                devices.insert(device_key.clone(), slice);
+            }
+        }
+
+        ProfileBundle {
+            bundle_version: PROFILE_BUNDLE_VERSION,
+            app_filter: app_filter.map(str::to_owned),
+            apps,
+            devices,
+        }
+    }
+
+    /// Import `bundle` into this config, returning the number of imported
+    /// entries. When `overwrite` is `false`, existing bindings, layouts, and
+    /// overrides are preserved.
+    pub fn import_profile_bundle(&mut self, bundle: &ProfileBundle, overwrite: bool) -> usize {
+        let mut imported = 0;
+
+        if !bundle.apps.is_empty() {
+            let mut merged: BTreeMap<AppAliasName, AppAlias> = self
+                .apps
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            for (name, alias) in bundle.apps.iter() {
+                if overwrite || !merged.contains_key(name) {
+                    merged.insert(name.clone(), alias.clone());
+                }
+            }
+            if let Ok(valid) = AppAliases::try_from(merged) {
+                self.apps = valid;
+            }
+        }
+
+        for (device_key, slice) in &bundle.devices {
+            let device = self.devices.entry(device_key.clone()).or_default();
+
+            for (button, binding) in &slice.bindings {
+                if overwrite || !device.bindings.contains_key(button) {
+                    device.bindings.insert(*button, binding.clone());
+                    imported += 1;
+                }
+            }
+            for (button, action) in &slice.gshift_bindings {
+                if overwrite || !device.gshift_bindings.contains_key(button) {
+                    device.gshift_bindings.insert(*button, action.clone());
+                    imported += 1;
+                }
+            }
+            if let Some(default_ring) = &slice.default_ring
+                && (overwrite || device.action_ring.default == ActionRingLayout::default())
+            {
+                device.action_ring.default = default_ring.clone();
+                imported += 1;
+            }
+            for (sub_id, layout) in &slice.sub_rings {
+                if overwrite || !device.action_ring.sub_rings.contains_key(sub_id) {
+                    device
+                        .action_ring
+                        .sub_rings
+                        .insert(sub_id.clone(), layout.clone());
+                    imported += 1;
+                }
+            }
+            for (app_key, app_map) in &slice.per_app_bindings {
+                if app_map.is_empty() {
+                    continue;
+                }
+                if overwrite || !device.per_app_bindings.contains_key(app_key) {
+                    device
+                        .per_app_bindings
+                        .insert(app_key.clone(), app_map.clone());
+                    imported += 1;
+                } else if let Some(existing) = device.per_app_bindings.get_mut(app_key) {
+                    let mut added_any = false;
+                    for (btn, act) in app_map {
+                        if !existing.contains_key(btn) {
+                            existing.insert(*btn, act.clone());
+                            added_any = true;
+                        }
+                    }
+                    if added_any {
+                        imported += 1;
+                    }
+                }
+            }
+            for (app_key, ring_layout) in &slice.per_app_rings {
+                if overwrite || !device.action_ring.per_app.contains_key(app_key) {
+                    device
+                        .action_ring
+                        .per_app
+                        .insert(app_key.clone(), ring_layout.clone());
+                    imported += 1;
+                }
+            }
+            for (app_key, &dpi) in &slice.per_app_dpi {
+                if overwrite || !device.per_app_dpi.contains_key(app_key) {
+                    device.per_app_dpi.insert(app_key.clone(), dpi);
+                    imported += 1;
+                }
+            }
+            for (app_key, &ss) in &slice.per_app_smartshift {
+                if overwrite || !device.per_app_smartshift.contains_key(app_key) {
+                    device.per_app_smartshift.insert(app_key.clone(), ss);
+                    imported += 1;
+                }
+            }
+        }
+
+        imported
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, WheelMode};
+    use crate::hid::SmartShiftAutoDisengage;
+
+    #[test]
+    fn profile_bundle_exports_and_imports_single_app_and_full_in_toml_and_json() {
+        let mut source = Config::default();
+        let dev = "unit:6be9d300";
+        source
+            .devices
+            .entry(dev.into())
+            .or_default()
+            .bindings
+            .insert(ButtonId::MiddleClick, Binding::Single(Action::NewTab));
+        source.set_per_app_binding(dev, "exe:Photoshop.exe", ButtonId::Back, Some(Action::Undo));
+        source.set_per_app_dpi(dev, "exe:Photoshop.exe", Some(Dpi::new(1600)));
+        source.set_per_app_smartshift(
+            dev,
+            "exe:excel.exe",
+            Some(SmartShift {
+                mode: WheelMode::Free,
+                auto_disengage: SmartShiftAutoDisengage::Threshold(
+                    SMARTSHIFT_AUTO_DISENGAGE_DEFAULT,
+                ),
+                tunable_torque: None,
+            }),
+        );
+
+        // Single-app export only includes Photoshop overrides.
+        let single = source.export_profile_bundle(Some("exe:Photoshop.exe"));
+        assert_eq!(single.app_filter.as_deref(), Some("exe:Photoshop.exe"));
+        let toml_text = single.to_toml().expect("TOML export succeeds");
+        let parsed_toml = ProfileBundle::parse_auto(&toml_text).expect("TOML import succeeds");
+        assert_eq!(parsed_toml, single);
+
+        let mut dest_single = Config::default();
+        let count_single = dest_single.import_profile_bundle(&parsed_toml, false);
+        assert_eq!(count_single, 2);
+        assert_eq!(
+            dest_single.per_app_dpi_override(dev, "exe:Photoshop.exe"),
+            Some(Dpi::new(1600))
+        );
+        assert_eq!(
+            dest_single.per_app_smartshift_override(dev, "exe:excel.exe"),
+            None
+        );
+
+        // Full export roundtrips through JSON and respects overwrite = false vs true.
+        let full = source.export_profile_bundle(None);
+        let json_text = full.to_json().expect("JSON export succeeds");
+        let parsed_json = ProfileBundle::parse_auto(&json_text).expect("JSON import succeeds");
+        assert_eq!(parsed_json, full);
+
+        let mut dest_full = Config::default();
+        dest_full.set_per_app_dpi(dev, "exe:Photoshop.exe", Some(Dpi::new(800)));
+        let non_overwrite = dest_full.import_profile_bundle(&parsed_json, false);
+        assert!(non_overwrite >= 3);
+        assert_eq!(
+            dest_full.per_app_dpi_override(dev, "exe:Photoshop.exe"),
+            Some(Dpi::new(800)),
+            "existing DPI must not be overwritten when overwrite is false"
+        );
+
+        let overwritten = dest_full.import_profile_bundle(&parsed_json, true);
+        assert!(overwritten >= 4);
+        assert_eq!(
+            dest_full.per_app_dpi_override(dev, "exe:Photoshop.exe"),
+            Some(Dpi::new(1600))
+        );
+        assert_eq!(
+            dest_full
+                .per_app_smartshift_override(dev, "exe:excel.exe")
+                .map(|s| s.mode),
+            Some(WheelMode::Free)
+        );
+    }
+}

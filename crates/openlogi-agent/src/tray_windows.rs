@@ -17,7 +17,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -28,7 +28,7 @@ use openlogi_core::binding::Action;
 use openlogi_core::brand::{self, DeeplinkCommand};
 use openlogi_core::config::{
     Appearance, Config, ConfigEdit, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift, SmoothWheelMode,
-    TrayLeftClickAction, TrayMenuItemKind,
+    TrayLeftClickAction, TrayMenuItemKind, TrayTooltipConfig, TrayTooltipItemKind,
 };
 use openlogi_core::device::DeviceKind;
 use openlogi_core::diagnostics::ConnectionKind;
@@ -59,7 +59,7 @@ use crate::server::AgentServer;
 use crate::shutdown::{self, ShutdownRequestSender};
 use crate::tray_model::{
     Change, DeviceMemory, DeviceRow, DeviceState, Failure, Link, Read, Reading, Reads,
-    RoutedDevice, TrayMenu, battery_text,
+    RoutedDevice, TrayMenu, battery_text, is_charging,
 };
 
 /// Localize a tray string, honoring user-editable external `locales/*.toml`
@@ -94,6 +94,8 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_SET_VISIBLE: u32 = WM_APP + 2;
 /// Full suite quit posted from an overlay flyout activation back to the tray thread.
 const WM_QUIT_SUITE: u32 = WM_APP + 3;
+/// Live mouseover tooltip refresh posted when device, battery, or tray config changes.
+const WM_UPDATE_TOOLTIP: u32 = WM_APP + 4;
 /// Base menu command id assigned to clickable leaf entries in `TrackPopupMenu`.
 const ID_FIRST_ACTION: usize = 100;
 /// Fallback DPI preset stops offered when the user has not saved custom stops.
@@ -114,6 +116,36 @@ static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
 static TRAY_VISIBLE: AtomicBool = AtomicBool::new(false);
 /// Monotonic session counter for Fluent 2 tray flyout invocations.
 static NEXT_FLYOUT_SESSION: AtomicU64 = AtomicU64::new(1);
+/// Cached system microphone mute state (`0` = unknown/none, `1` = active, `2` = muted)
+/// so the Win32 tray UI thread never blocks on CoreAudio COM enumeration.
+static CACHED_MIC_MUTE: AtomicU8 = AtomicU8::new(0);
+
+/// Update the tray's cached microphone mute state after a confirmed CoreAudio read or write.
+pub(crate) fn set_cached_mic_mute(muted: Option<bool>) {
+    let encoded = match muted {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    };
+    CACHED_MIC_MUTE.store(encoded, Ordering::Release);
+    request_tooltip_refresh();
+}
+
+fn cached_mic_mute() -> Option<bool> {
+    match CACHED_MIC_MUTE.load(Ordering::Acquire) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
+fn refresh_mic_mute_async(backend: &Backend) {
+    backend.runtime.spawn_blocking(|| {
+        if let Ok(state) = crate::mic_windows::read_mic_mute() {
+            set_cached_mic_mute(state);
+        }
+    });
+}
 
 /// Armed runtime handles shared from `lifecycle::Wanted::arm`.
 #[derive(Clone)]
@@ -132,6 +164,7 @@ static CONFIG: OnceLock<Mutex<Arc<Config>>> = OnceLock::new();
 static MEMORY: OnceLock<Mutex<HashMap<RoutedDevice, DeviceMemory>>> = OnceLock::new();
 static FLYOUT_SESSION: OnceLock<Mutex<Option<FlyoutSession>>> = OnceLock::new();
 static LAST_FLYOUT_DISMISS: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+static LAST_TOOLTIP: OnceLock<Mutex<String>> = OnceLock::new();
 
 thread_local! {
     /// Where the win32 tray callback hands process termination to the async
@@ -153,6 +186,10 @@ fn flyout_session_store() -> &'static Mutex<Option<(u64, Vec<TrayAction>)>> {
 
 fn last_flyout_dismiss_store() -> &'static Mutex<Option<Instant>> {
     LAST_FLYOUT_DISMISS.get_or_init(|| Mutex::new(None))
+}
+
+fn last_tooltip_store() -> &'static Mutex<String> {
+    LAST_TOOLTIP.get_or_init(|| Mutex::new(String::new()))
 }
 
 fn take_recent_dismiss(slot: &mut Option<Instant>, now: Instant) -> bool {
@@ -182,18 +219,110 @@ pub(crate) fn set_config(config: Arc<Config>) {
     *config_store()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = config;
+    request_tooltip_refresh();
 }
 
 /// Connect the armed [`Backend`] so tray clicks build live device and quick
 /// action menus against the running agent.
 pub(crate) fn set_backend(backend: Backend) {
-    let _ = BACKEND.set(backend);
+    let first_arm = BACKEND.set(backend).is_ok();
     if let Some(backend) = BACKEND.get() {
+        refresh_mic_mute_async(backend);
         let snapshot = backend.observable.snapshot();
         let config = current_config();
         let tray = TrayMenu::new(&snapshot, &config);
         refresh_devices(backend, &tray.devices);
+        request_tooltip_refresh();
+        if first_arm {
+            spawn_tooltip_watcher(backend.clone());
+        }
     }
+}
+
+/// Post a non-blocking mouseover tooltip refresh to the hidden tray HWND
+/// whenever the formatted hover text changed.
+pub(crate) fn request_tooltip_refresh() {
+    if !TRAY_VISIBLE.load(Ordering::Acquire) {
+        return;
+    }
+    let raw = TRAY_HWND.load(Ordering::Acquire);
+    if raw == 0 {
+        return;
+    }
+    let next = current_tooltip_text();
+    let unchanged = {
+        let last = last_tooltip_store()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *last == next
+    };
+    if unchanged {
+        return;
+    }
+    // SAFETY: `raw` is the live hidden tray HWND created on the tray thread.
+    unsafe {
+        PostMessageW(raw as HWND, WM_UPDATE_TOOLTIP, 0, 0);
+    }
+}
+
+fn current_tooltip_text() -> String {
+    let snapshot = BACKEND.get().map(|backend| backend.observable.snapshot());
+    let config = current_config();
+    let memory = memory_snapshot();
+    build_tooltip_text(snapshot.as_ref(), &config, &memory, cached_mic_mute())
+}
+
+fn online_device_revisions(snapshot: &AgentSnapshot) -> HashMap<RoutedDevice, u64> {
+    let mut map = HashMap::new();
+    for inventory in &snapshot.inventory {
+        for device in inventory.paired.iter().filter(|d| d.online) {
+            if let Some(route) = DeviceRoute::for_slot(inventory, device.slot) {
+                let unit = device.model_info.as_ref().map_or([0; 4], |m| m.unit_id);
+                map.insert(RoutedDevice { route, unit }, device.settings_revision);
+            }
+        }
+    }
+    for device in snapshot.standalone.iter().filter(|d| d.online) {
+        map.insert(
+            RoutedDevice {
+                route: device.route(),
+                unit: device.unit_id,
+            },
+            0,
+        );
+    }
+    map
+}
+
+fn spawn_tooltip_watcher(backend: Backend) {
+    let runtime = backend.runtime.clone();
+    let mut rx = backend.observable.subscribe();
+    let mut seen_revisions = online_device_revisions(&backend.observable.snapshot());
+    runtime.spawn(async move {
+        while rx.changed().await.is_ok() {
+            let snapshot = rx.borrow_and_update().snapshot.clone();
+            let current_revisions = online_device_revisions(&snapshot);
+            let needs_device_read = current_revisions
+                .iter()
+                .any(|(routed, rev)| seen_revisions.get(routed) != Some(rev));
+            if needs_device_read {
+                let config = current_config();
+                let tray = TrayMenu::new(&snapshot, &config);
+                let changed_rows: Vec<DeviceRow> = tray
+                    .devices
+                    .into_iter()
+                    .filter(|row| {
+                        row.routed().is_some_and(|routed| {
+                            current_revisions.get(&routed) != seen_revisions.get(&routed)
+                        })
+                    })
+                    .collect();
+                refresh_devices(&backend, &changed_rows);
+            }
+            seen_revisions = current_revisions;
+            request_tooltip_refresh();
+        }
+    });
 }
 
 /// Toggle notification-area icon visibility live without restarting the agent.
@@ -328,6 +457,305 @@ fn info_item(title: String) -> TrayFlyoutNode {
     }
 }
 
+/// Build the multi-line Windows 11 notification-area mouseover tooltip text
+/// from the user's [`TrayTooltipConfig`], live [`AgentSnapshot`], and cached
+/// device readings.
+#[must_use]
+pub(crate) fn build_tooltip_text(
+    snapshot: Option<&AgentSnapshot>,
+    config: &Config,
+    memory: &HashMap<RoutedDevice, DeviceMemory>,
+    mic_muted: Option<bool>,
+) -> String {
+    let tooltip = &config.app_settings.tray_menu.tooltip;
+    let model = snapshot.map(|snap| TrayMenu::new(snap, config));
+    let mut lines = Vec::new();
+
+    for entry in tooltip.items.iter().filter(|entry| entry.enabled) {
+        append_tooltip_item(
+            &entry.item,
+            tooltip,
+            snapshot,
+            model.as_ref(),
+            config,
+            memory,
+            mic_muted,
+            &mut lines,
+        );
+    }
+
+    if lines.is_empty() {
+        "FluentLogi".to_owned()
+    } else {
+        lines.join("\n")
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal formatter threads read-only snapshot, model, config, and cached readings without an intermediate wrapper struct"
+)]
+fn append_tooltip_item(
+    item: &TrayTooltipItemKind,
+    tooltip: &TrayTooltipConfig,
+    snapshot: Option<&AgentSnapshot>,
+    model: Option<&TrayMenu>,
+    config: &Config,
+    memory: &HashMap<RoutedDevice, DeviceMemory>,
+    mic_muted: Option<bool>,
+    lines: &mut Vec<String>,
+) {
+    match item {
+        TrayTooltipItemKind::AppHeader => lines.push("FluentLogi".to_owned()),
+        TrayTooltipItemKind::ConnectedDevices => {
+            append_tooltip_connected_devices(tooltip, model, memory, lines);
+        }
+        TrayTooltipItemKind::BatterySummary => {
+            if let Some(line) = format_tooltip_battery_summary(model) {
+                lines.push(line);
+            }
+        }
+        TrayTooltipItemKind::OfflineDevices => {
+            append_tooltip_offline_devices(tooltip, model, lines);
+        }
+        TrayTooltipItemKind::SmoothScrollStatus => {
+            let on = config.app_settings.effective_smooth_scroll_policy().mode
+                == SmoothWheelMode::Selective;
+            let state = if on {
+                t!("tray.state_on")
+            } else {
+                t!("tray.state_off")
+            };
+            lines.push(format!("{}: {state}", t!("tray.item_toggle_smooth_scroll")));
+        }
+        TrayTooltipItemKind::MomentumStatus => {
+            let on = config.app_settings.momentum_scrolling.enabled;
+            let state = if on {
+                t!("tray.state_on")
+            } else {
+                t!("tray.state_off")
+            };
+            lines.push(format!("{}: {state}", t!("tray.item_toggle_momentum")));
+        }
+        TrayTooltipItemKind::ActiveAppProfile => {
+            let app_name = resolve_active_profile_name(snapshot, model)
+                .unwrap_or_else(|| t!("common.default").into_owned());
+            lines.push(format!("{}: {app_name}", t!("tray.item_active_profile")));
+        }
+        TrayTooltipItemKind::MicMuteStatus => {
+            if let Some(muted) = mic_muted {
+                let state = if muted {
+                    t!("presets.mic_muted")
+                } else {
+                    t!("presets.mic_active")
+                };
+                lines.push(format!("{}: {state}", t!("tray.mic_mute")));
+            }
+        }
+        TrayTooltipItemKind::FlowStatus => {
+            let detail = model.and_then(|m| m.flow.as_ref()).map_or_else(
+                || t!("tray.state_off").into_owned(),
+                crate::tray_model::FlowRow::detail,
+            );
+            lines.push(format!("{}: {detail}", t!("tray.item_flow_status")));
+        }
+        TrayTooltipItemKind::CustomText { text } => {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                lines.push(trimmed.to_owned());
+            }
+        }
+    }
+}
+
+fn append_tooltip_connected_devices(
+    tooltip: &TrayTooltipConfig,
+    model: Option<&TrayMenu>,
+    memory: &HashMap<RoutedDevice, DeviceMemory>,
+    lines: &mut Vec<String>,
+) {
+    let mut any = false;
+    if let Some(model) = model {
+        for row in model
+            .devices
+            .iter()
+            .filter(|row| !matches!(row.state, DeviceState::Offline(_)))
+        {
+            any = true;
+            lines.push(format_tooltip_device_row(row, tooltip, memory));
+        }
+    }
+    if !any {
+        lines.push(t!("tray.tooltip_no_devices").into_owned());
+    }
+}
+
+fn format_tooltip_battery_summary(model: Option<&TrayMenu>) -> Option<String> {
+    let model = model?;
+    let parts: Vec<String> = model
+        .devices
+        .iter()
+        .filter_map(|row| match &row.state {
+            DeviceState::Battery(battery) => {
+                Some(format!("{} {}", row.name, format_tooltip_battery(battery)))
+            }
+            DeviceState::Light(_) | DeviceState::Online | DeviceState::Offline(_) => None,
+        })
+        .collect();
+    (!parts.is_empty()).then(|| format!("{}: {}", t!("device.battery"), parts.join(", ")))
+}
+
+fn append_tooltip_offline_devices(
+    tooltip: &TrayTooltipConfig,
+    model: Option<&TrayMenu>,
+    lines: &mut Vec<String>,
+) {
+    let Some(model) = model else { return };
+    for row in &model.devices {
+        if let DeviceState::Offline(last_battery) = &row.state {
+            if tooltip.show_battery
+                && let Some(battery) = last_battery
+            {
+                lines.push(format!(
+                    "{}: {} ({})",
+                    row.name,
+                    t!("device.offline"),
+                    format_tooltip_battery(battery)
+                ));
+            } else {
+                lines.push(format!("{}: {}", row.name, t!("device.offline")));
+            }
+        }
+    }
+}
+
+fn format_tooltip_device_row(
+    row: &DeviceRow,
+    tooltip: &TrayTooltipConfig,
+    memory: &HashMap<RoutedDevice, DeviceMemory>,
+) -> String {
+    let mut details = Vec::new();
+    if tooltip.show_battery {
+        match &row.state {
+            DeviceState::Battery(battery) => details.push(format_tooltip_battery(battery)),
+            DeviceState::Light(light) => {
+                let text = match (light.on, light.brightness_percent) {
+                    (true, Some(pct)) => format!("{pct}%"),
+                    (true, None) => t!("common.on").into_owned(),
+                    (false, _) => t!("common.off").into_owned(),
+                };
+                details.push(text);
+            }
+            DeviceState::Online | DeviceState::Offline(_) => {}
+        }
+    }
+    if tooltip.show_connection {
+        details.push(format_tooltip_connection(row.link.kind, tooltip.compact));
+    }
+    let mem = row
+        .routed()
+        .and_then(|routed| memory.get(&routed))
+        .copied()
+        .unwrap_or_default();
+    if tooltip.show_dpi
+        && let Some(dpi_ctrl) = &row.controls.dpi
+    {
+        let current = match mem.reading.dpi {
+            Read::Value(dpi) => Some(dpi),
+            Read::Unread | Read::Unsupported | Read::Failed => dpi_ctrl.saved,
+        };
+        if let Some(dpi) = current {
+            details.push(t!("tray.dpi_value", dpi => dpi).into_owned());
+        }
+    }
+    if tooltip.show_wheel_mode && row.controls.wheel && mem.reading.wheel != Read::Unsupported {
+        let known_wheel = match mem.reading.wheel {
+            Read::Value(status) => Some(status),
+            Read::Unread | Read::Unsupported | Read::Failed => row.controls.saved_wheel,
+        };
+        if let Some(status) = known_wheel {
+            details.push(TrayWheelChoice::of(status).title());
+        }
+    }
+    if details.is_empty() {
+        row.name.clone()
+    } else {
+        format!("{}: {}", row.name, details.join(", "))
+    }
+}
+
+fn format_tooltip_battery(battery: &openlogi_core::device::BatteryInfo) -> String {
+    let level = battery_text(battery);
+    if is_charging(battery) && battery.percentage.is_some() {
+        format!("{level} ({})", t!("device.charging"))
+    } else {
+        level
+    }
+}
+
+fn format_tooltip_connection(kind: ConnectionKind, compact: bool) -> String {
+    if !compact {
+        return format_connection_kind(kind);
+    }
+    match kind {
+        ConnectionKind::BoltReceiver => "Bolt".to_owned(),
+        ConnectionKind::UnifyingReceiver => "Unifying".to_owned(),
+        ConnectionKind::NanoReceiver => "Nano".to_owned(),
+        ConnectionKind::LightspeedReceiver => "Lightspeed".to_owned(),
+        ConnectionKind::BluetoothDirect => "BT".to_owned(),
+        ConnectionKind::Wired => "USB".to_owned(),
+        ConnectionKind::Unknown => t!("device.direct_connection").into_owned(),
+    }
+}
+
+fn resolve_active_profile_name(
+    snapshot: Option<&AgentSnapshot>,
+    model: Option<&TrayMenu>,
+) -> Option<String> {
+    model
+        .and_then(|m| m.app.as_ref())
+        .map(|app| app.current.name.clone())
+        .or_else(|| {
+            let fg = snapshot?.foreground.current.as_ref()?;
+            if brand::is_openlogi_foreground_id(&fg.id) {
+                return None;
+            }
+            Some(if fg.display_name.trim().is_empty() {
+                fg.id.clone()
+            } else {
+                fg.display_name.clone()
+            })
+        })
+}
+
+/// Encode `text` into NUL-terminated UTF-16 bounded to Win32's 128-`WCHAR`
+/// `NOTIFYICONDATAW.szTip` buffer (`<= 127` code units plus trailing `0`),
+/// truncating cleanly on scalar boundaries with `"..."` when exceeded.
+#[must_use]
+pub(crate) fn fit_notify_tip_utf16(text: &str) -> Vec<u16> {
+    let max_units = TrayTooltipConfig::MAX_UTF16_UNITS;
+    if text.encode_utf16().count() <= max_units {
+        return wide(text);
+    }
+    let ellipsis = "...";
+    let budget = max_units.saturating_sub(ellipsis.len());
+    let mut prefix = String::new();
+    let mut used = 0usize;
+    for ch in text.chars() {
+        let len = ch.len_utf16();
+        if used + len > budget {
+            break;
+        }
+        prefix.push(ch);
+        used += len;
+    }
+    let trimmed = prefix.trim_end_matches([' ', '\t', '\n', '\r', ',']);
+    let mut fitted = String::with_capacity(trimmed.len() + ellipsis.len());
+    fitted.push_str(trimmed);
+    fitted.push_str(ellipsis);
+    wide(&fitted)
+}
+
 /// Build the personalized Fluent 2 tray flyout node tree and its indexed
 /// executable action table from the current snapshot, config, and cached
 /// device readings.
@@ -429,6 +857,9 @@ fn append_configured_item(
                 TrayAction::OpenGui(DeeplinkCommand::OpenFlow),
                 actions,
             ));
+        }
+        TrayMenuItemKind::MicMuteToggle => {
+            nodes.push(build_mic_mute_item(actions));
         }
         other => append_navigation_or_custom_item(other, nodes, actions),
     }
@@ -568,7 +999,41 @@ fn append_custom_or_structural_item(
         | TrayMenuItemKind::OpenPopupsSettings
         | TrayMenuItemKind::CustomizeTrayMenu
         | TrayMenuItemKind::CheckForUpdates
-        | TrayMenuItemKind::ReloadConfig => {}
+        | TrayMenuItemKind::ReloadConfig
+        | TrayMenuItemKind::MicMuteToggle => {}
+    }
+}
+
+fn build_mic_mute_item(actions: &mut Vec<TrayAction>) -> TrayFlyoutNode {
+    #[cfg(not(test))]
+    let muted = cached_mic_mute();
+    #[cfg(test)]
+    let muted: Option<bool> = None;
+    let (icon, badge, checked) = match muted {
+        Some(true) => (
+            TrayFlyoutIcon::MicrophoneOff,
+            Some(t!("presets.mic_muted").into_owned()),
+            true,
+        ),
+        Some(false) => (
+            TrayFlyoutIcon::Microphone,
+            Some(t!("presets.mic_active").into_owned()),
+            false,
+        ),
+        None => (TrayFlyoutIcon::Microphone, None, false),
+    };
+    TrayFlyoutNode::Item {
+        title: t!("tray.mic_mute").into_owned(),
+        subtitle: None,
+        badge,
+        icon: Some(icon),
+        checked,
+        enabled: true,
+        destructive: false,
+        action_id: Some(push_action(
+            actions,
+            TrayAction::DispatchAction(Action::ToggleMicMute),
+        )),
     }
 }
 
@@ -987,6 +1452,15 @@ unsafe extern "system" fn wnd_proc(
             quit(hwnd);
             0
         }
+        WM_UPDATE_TOOLTIP => {
+            if TRAY_VISIBLE.load(Ordering::Acquire) {
+                // SAFETY: `hwnd` is live on the owning tray thread.
+                unsafe {
+                    update_tray_tooltip_only(hwnd);
+                }
+            }
+            0
+        }
         WM_CLOSE => {
             quit_agent_only(hwnd);
             0
@@ -1082,9 +1556,19 @@ fn notify_data(hwnd: HWND) -> NOTIFYICONDATAW {
     nid.hWnd = hwnd;
     nid.uID = 1;
     nid.uFlags = NIF_TIP;
-    let tip = wide("FluentLogi");
+    let tip_text = current_tooltip_text();
+    let tip = fit_notify_tip_utf16(&tip_text);
     nid.szTip[..tip.len()].copy_from_slice(&tip);
+    *last_tooltip_store()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = tip_text;
     nid
+}
+
+unsafe fn update_tray_tooltip_only(hwnd: HWND) -> bool {
+    let nid = notify_data(hwnd);
+    // SAFETY: `nid` carries `NIF_TIP` only and outlives `Shell_NotifyIconW`.
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &raw const nid) != 0 }
 }
 
 unsafe fn add_tray_icon(hwnd: HWND) -> bool {
@@ -1265,6 +1749,7 @@ unsafe fn open_flyout_or_fallback(hwnd: Option<HWND>, toggle_if_open: bool) {
     let snapshot = BACKEND.get().map(|backend| backend.observable.snapshot());
     let config = current_config();
     if let (Some(backend), Some(snap)) = (BACKEND.get(), snapshot.as_ref()) {
+        refresh_mic_mute_async(backend);
         let model = TrayMenu::new(snap, &config);
         refresh_devices(backend, &model.devices);
     }
@@ -1628,13 +2113,16 @@ fn refresh_devices(backend: &Backend, rows: &[DeviceRow]) {
         let shared = backend.server.shared.clone();
         backend.runtime.spawn(async move {
             let fresh = Box::pin(read_device_dpi_and_wheel(&shared, &device.route, reads)).await;
-            let mut guard = memory_store()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard
-                .entry(device)
-                .or_default()
-                .finish_reading(reads, fresh);
+            {
+                let mut guard = memory_store()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard
+                    .entry(device)
+                    .or_default()
+                    .finish_reading(reads, fresh);
+            }
+            request_tooltip_refresh();
         });
     }
 }
@@ -1688,10 +2176,13 @@ fn dispatch_device_change(device: RoutedDevice, change: Change) {
             }
             _ => {}
         }
-        let mut guard = memory_store()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.entry(device).or_default().changed(outcome);
+        {
+            let mut guard = memory_store()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.entry(device).or_default().changed(outcome);
+        }
+        request_tooltip_refresh();
     });
 }
 
@@ -1870,7 +2361,7 @@ mod tests {
     use openlogi_core::brand::DeeplinkCommand;
     use openlogi_core::config::{
         Config, ConfigRevision, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmoothWheelPolicy,
-        TrayMenuEntry, TrayMenuItemKind,
+        TrayMenuEntry, TrayMenuItemKind, TrayTooltipEntry, TrayTooltipItemKind,
     };
     use openlogi_core::device::{
         BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceInventory, DeviceKind,
@@ -1884,7 +2375,8 @@ mod tests {
 
     use super::{
         FLYOUT_TOGGLE_DEBOUNCE, NotifyArea, Readd, TrayAction, build_flyout_menu,
-        is_gui_process_name, normalize_separators, split_command_line, take_recent_dismiss,
+        build_tooltip_text, fit_notify_tip_utf16, is_gui_process_name, normalize_separators,
+        split_command_line, take_recent_dismiss,
     };
     use crate::tray_model::{Change, DeviceMemory, Read, Reading};
 
@@ -2288,5 +2780,83 @@ mod tests {
             &mut stale,
             t0 + FLYOUT_TOGGLE_DEBOUNCE + std::time::Duration::from_millis(10)
         ));
+    }
+
+    #[test]
+    fn default_and_custom_mouseover_tooltip_formats_connected_devices_battery_and_statuses() {
+        rust_i18n::set_locale("en");
+        let fg = ForegroundApp {
+            id: "exe:code.exe".to_owned(),
+            display_name: "VS Code".to_owned(),
+        };
+        let snapshot = bolt_mouse_snapshot(true, Some(fg));
+        let mut config = Config::default();
+        config
+            .app_settings
+            .store_smooth_scroll_policy(SmoothWheelPolicy::selective_with_defaults());
+
+        let model = crate::tray_model::TrayMenu::new(&snapshot, &config);
+        let routed = model.devices[0].routed().expect("routed mouse");
+        let mut memory = HashMap::new();
+        let mut dev_mem = DeviceMemory::default();
+        dev_mem.reading = Reading {
+            dpi: Read::Value(Dpi::new(8000)),
+            wheel: Read::Value(SmartShiftStatus {
+                mode: SmartShiftMode::Ratchet,
+                auto_disengage: SmartShiftAutoDisengage::Threshold(
+                    SMARTSHIFT_AUTO_DISENGAGE_DEFAULT,
+                ),
+                tunable_torque: None,
+            }),
+            ..Reading::default()
+        };
+        memory.insert(routed, dev_mem);
+
+        let default_tip = build_tooltip_text(Some(&snapshot), &config, &memory, Some(true));
+        assert_eq!(
+            default_tip,
+            "FluentLogi\nMX Master 3S: 85%, Bolt, 8000 DPI\nSmooth scrolling: On"
+        );
+
+        config.app_settings.tray_menu.tooltip.show_wheel_mode = true;
+        config.app_settings.tray_menu.tooltip.items = vec![
+            TrayTooltipEntry::new(TrayTooltipItemKind::ConnectedDevices),
+            TrayTooltipEntry::new(TrayTooltipItemKind::BatterySummary),
+            TrayTooltipEntry::new(TrayTooltipItemKind::ActiveAppProfile),
+            TrayTooltipEntry::new(TrayTooltipItemKind::MicMuteStatus),
+            TrayTooltipEntry::new(TrayTooltipItemKind::CustomText {
+                text: "Desk Setup".to_owned(),
+            }),
+        ];
+        let custom_tip = build_tooltip_text(Some(&snapshot), &config, &memory, Some(true));
+        assert_eq!(
+            custom_tip,
+            "MX Master 3S: 85%, Bolt, 8000 DPI, SmartShift\nBattery: MX Master 3S 85%\nActive app profile: VS Code\nMicrophone mute: Muted\nDesk Setup"
+        );
+    }
+
+    #[test]
+    fn fit_notify_tip_utf16_bounds_length_to_128_wchars_with_nul_and_preserves_surrogates() {
+        let short = fit_notify_tip_utf16("FluentLogi\nMX Master 3S: 85%");
+        assert!(short.len() <= 128);
+        assert_eq!(short.last(), Some(&0));
+
+        // 150 ASCII characters exceed 127 UTF-16 units and must truncate cleanly with "...".
+        let long_ascii = "A".repeat(150);
+        let fitted = fit_notify_tip_utf16(&long_ascii);
+        assert_eq!(fitted.len(), 128);
+        assert_eq!(fitted[127], 0);
+        let decoded = String::from_utf16(&fitted[..127]).expect("valid UTF-16");
+        assert!(decoded.ends_with("..."));
+        assert_eq!(decoded.len(), 127);
+
+        // Multi-unit UTF-16 scalars (2 UTF-16 units each) must never split a surrogate pair.
+        let non_bmp = "\u{1D538}".repeat(70);
+        let fitted_non_bmp = fit_notify_tip_utf16(&non_bmp);
+        assert!(fitted_non_bmp.len() <= 128);
+        assert_eq!(fitted_non_bmp.last(), Some(&0));
+        let decoded_non_bmp =
+            String::from_utf16(&fitted_non_bmp[..fitted_non_bmp.len() - 1]).expect("valid UTF-16");
+        assert!(decoded_non_bmp.ends_with("..."));
     }
 }

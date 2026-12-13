@@ -1,5 +1,5 @@
-//! Backlight: a change writes the keyboard through the agent — only one its
-//! last reading accepts — and nothing is persisted on this computer.
+//! Backlight: a change writes the keyboard through the agent - only one its
+//! last reading accepts - and nothing is persisted on this computer.
 
 mod freshness;
 
@@ -14,7 +14,7 @@ use openlogi_core::hid::{
     BacklightStatus, DeviceRoute,
 };
 
-/// A keyboard lit at level 2 of 0–4 by its light sensor, offering every
+/// A keyboard lit at level 2 of 0-4 by its light sensor, offering every
 /// control.
 /// A test duration; the type guarantees every constructed value is legal.
 fn duration(seconds: u16) -> BacklightDuration {
@@ -31,6 +31,9 @@ fn lit() -> BacklightState {
         nb_levels: 5,
         power_save: true,
         duration: Some(duration(30)),
+        powered_duration: None,
+        effect: openlogi_core::hid::BacklightEffect::default(),
+        supported_effects: openlogi_core::hid::BacklightEffects::default(),
         controls: BacklightControls::AUTOMATIC
             | BacklightControls::LEVEL
             | BacklightControls::POWER_SAVE
@@ -89,7 +92,7 @@ fn answer_backlight_read(
     answered.expect("the state asked the keyboard for its backlight")
 }
 
-/// The backlight writes and config reloads among `commands` — what a change
+/// The backlight writes and config reloads among `commands` - what a change
 /// may send. The fixture device's other reads are retried on their own.
 fn writes(commands: Vec<Command>) -> Vec<Command> {
     commands
@@ -196,6 +199,13 @@ fn a_change_targets_a_reading_that_accepts_it_and_is_altered_by_it() {
     assert_eq!(
         change_target(&reading, BacklightChange::Duration(duration(30))),
         None
+    );
+    // Re-selecting an accepted brightness level or effect still dispatches a
+    // live hardware wake/preview even when the cached level already matches.
+    let manual = Load::Ready(Arc::new(lit().changed(BacklightChange::Level(2))));
+    assert_eq!(
+        change_target(&manual, BacklightChange::Level(2)),
+        Some(lit().changed(BacklightChange::Level(2)))
     );
     assert_eq!(
         change_target(&reading, BacklightChange::Duration(duration(15))),
@@ -421,7 +431,7 @@ fn a_write_answered_after_a_route_change_is_dropped(cx: &mut gpui::TestAppContex
     );
 }
 
-/// The keyboard changes its backlight itself — its keys, the light sensor —
+/// The keyboard changes its backlight itself - its keys, the light sensor -
 /// and says so with a `0x1982` info broadcast, which the agent counts in
 /// `settings_revision`. The panel re-reads instead of showing the old level.
 #[gpui::test]
@@ -538,7 +548,7 @@ fn a_re_read_while_a_change_is_unanswered_keeps_the_change_shown(cx: &mut gpui::
 }
 
 /// The answer to a change is what the keyboard holds, even when that is not
-/// what the change asked for — its battery saving may have dimmed it since.
+/// what the change asked for - its battery saving may have dimmed it since.
 /// An answered change is no longer applied over it.
 #[gpui::test]
 fn the_answer_to_a_change_shows_what_the_keyboard_holds(cx: &mut gpui::TestAppContext) {

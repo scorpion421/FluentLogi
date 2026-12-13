@@ -46,13 +46,14 @@ use openlogi_core::device::{
     LightValueUnit, LockKey, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice,
 };
 use openlogi_core::hid::{
-    BacklightChange, BacklightControls, BacklightDuration, BacklightMode, BacklightState,
-    BacklightStatus, Click, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiCapabilities,
-    DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState, ForceSensingInfo, HidppFeatureErrorKind,
-    HidppOperation, HostConnection, HostOsInfo, HostOsKind, LightCommand, OnboardMode,
-    OnboardProfile, OnboardState, PasskeyMethod, ProfileIndex, ReceiverSelector, ReportRate,
-    ReportRateInfo, ScrollReportingTarget, ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage,
-    SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TunableTorque, WriteError,
+    BacklightChange, BacklightControls, BacklightDuration, BacklightEffect, BacklightEffects,
+    BacklightMode, BacklightState, BacklightStatus, Click, DeviceRoute, DisableKeysMask,
+    DisableKeysState, Dpi, DpiCapabilities, DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState,
+    ForceSensingInfo, HidppFeatureErrorKind, HidppOperation, HostConnection, HostOsInfo,
+    HostOsKind, LightCommand, OnboardMode, OnboardProfile, OnboardState, PasskeyMethod,
+    ProfileIndex, ReceiverSelector, ReportRate, ReportRateInfo, ScrollReportingTarget,
+    ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus,
+    SmartShiftThreshold, TunableTorque, WriteError,
 };
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
@@ -121,7 +122,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 50);
+    assert_eq!(PROTOCOL_VERSION, 51);
 }
 
 #[test]
@@ -549,6 +550,23 @@ fn easy_switch_channel_actions() {
         &AgentRequest::SetHotkeyRecording { recording: false },
         "4200",
     );
+    assert_wire(&AgentRequest::ReadMicMute {}, "43");
+    assert_wire(&AgentRequest::ToggleMicMute {}, "44");
+    assert_wire(
+        &AgentRequest::ResetHardwareRemaps {
+            route: DeviceRoute::Bolt {
+                receiver_uid: "F00DCAFE".into(),
+                slot: 1,
+            },
+        },
+        "450008463030444341464501",
+    );
+    assert_wire(&StatusToastIcon::Microphone, "0a");
+    assert_wire(&StatusToastIcon::MicrophoneOff, "0b");
+    assert_wire(&TrayFlyoutIcon::Microphone, "12");
+    assert_wire(&TrayFlyoutIcon::MicrophoneOff, "13");
+    assert_wire(&Action::DoubleClick, "42");
+    assert_wire(&Action::OpenSubRing("media".into()), "62056d65646961");
     assert_wire(
         &StatusToastObservation {
             generation: 2,
@@ -621,22 +639,25 @@ fn action_ring_types() {
                     label: "Cut".to_string(),
                     literal: false,
                     icon: ActionRingIcon::Keyboard,
+                    custom_icon_path: None,
+                    is_sub_ring: false,
                 },
             )]),
             language: Some("fr".to_string()),
             size: ActionRingSize::Large,
+            sub_ring_title: None,
         },
-        // The size is one trailing byte after the locale.
-        "2a01000343757400070102667202",
+        "2a01000343757400070000010266720200",
     );
-    // The literal flag is one byte between label and icon.
     assert_wire(
         &ActionRingPresentation {
             label: "Cut".to_string(),
             literal: true,
             icon: ActionRingIcon::Keyboard,
+            custom_icon_path: None,
+            is_sub_ring: false,
         },
-        "034375740107",
+        "0343757401070000",
     );
     assert_wire(&ActionRingSize::Small, "00");
     assert_wire(&ActionRingSize::Large, "02");
@@ -1253,14 +1274,14 @@ fn semantic_read_payloads() {
         nb_levels: 8,
         power_save: true,
         duration: BacklightDuration::try_from(30).ok(),
+        powered_duration: BacklightDuration::try_from(60).ok(),
+        effect: BacklightEffect::Breathing,
+        supported_effects: BacklightEffects::STATIC | BacklightEffects::BREATHING,
         controls: BacklightControls::AUTOMATIC
             | BacklightControls::LEVEL
             | BacklightControls::DURATION,
     });
-    // v36 appends `power_save` and `controls`; the timer's `duration` and
-    // `duration` ride v41 as the controls bit set (30 seconds) - the
-    // validated timer now serializes as an `Option` tag plus its seconds.
-    assert_wire(&backlight, "000101020408010b011e");
+    assert_wire(&backlight, "000101020408010b011e013c0205");
 
     let fn_lock: Result<FnLockState, WriteError> = Ok(FnLockState {
         fn_lock: true,
@@ -1466,6 +1487,13 @@ fn backlight_changes_and_errors() {
         &BacklightChange::Duration(BacklightDuration::try_from(15).expect("15 is a listed step")),
         "040f",
     );
+    assert_wire(
+        &BacklightChange::PoweredDuration(
+            BacklightDuration::try_from(60).expect("60 is a valid duration"),
+        ),
+        "053c",
+    );
+    assert_wire(&BacklightChange::Effect(BacklightEffect::Waves), "0606");
     assert_wire(
         &WriteError::BacklightChangeUnsupported {
             change: BacklightChange::Level(8),

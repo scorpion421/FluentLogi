@@ -13,10 +13,12 @@ use std::sync::Arc;
 
 use openlogi_core::app::SmoothVerdict;
 use openlogi_core::binding::{
-    Action, Binding, ButtonId, GamingLayout, GestureDirection, default_binding,
+    Action, Binding, ButtonId, GamingLayout, GestureDirection, MouseButton, default_binding,
 };
 use openlogi_core::bindings::{button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for};
-use openlogi_core::config::{Config, MomentumScrolling, OnboardMemory, ThumbwheelSensitivity};
+use openlogi_core::config::{
+    Config, MomentumScrolling, OnboardMemory, SmoothWheelMode, ThumbwheelSensitivity,
+};
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_hid::DeviceRoute;
 use openlogi_hid::reprog_controls::DPI_MODE_SHIFT_CIDS;
@@ -86,11 +88,35 @@ pub struct DispatchPlan {
     /// Per-target smooth-wheel verdict resolved for this device and the active
     /// mouse-context application.
     pub smooth_wheel_verdict: SmoothVerdict,
+    /// Per-target smooth-thumbwheel verdict resolved for this device and the
+    /// active mouse-context application.
+    pub smooth_thumbwheel_verdict: SmoothVerdict,
     /// Pointer context used to select these mouse bindings; absent for the
     /// explicitly focused policy and keyboard input.
     pub(crate) pointer: Option<PointerSelection>,
     /// Bindings used while G-Shift is held.
     pub shift_bindings: BTreeMap<ButtonId, Binding>,
+}
+
+impl DispatchPlan {
+    /// Continuous proportional gesture step distances (in raw-XY units) per
+    /// `(ButtonId, GestureDirection)` for hold+drag scrubbing actions.
+    #[must_use]
+    pub fn gesture_steps(&self) -> BTreeMap<(ButtonId, GestureDirection), i32> {
+        let mut steps = BTreeMap::new();
+        for (&button, dirs) in self
+            .gesture_bindings
+            .iter()
+            .chain(self.side_gesture_bindings.iter())
+        {
+            for (&dir, action) in dirs {
+                if let Some(step) = action.continuous_gesture_step() {
+                    steps.insert((button, dir), step);
+                }
+            }
+        }
+        steps
+    }
 }
 
 /// One device's independently versioned hardware target and dispatch plan.
@@ -293,6 +319,69 @@ pub(crate) fn buttons_unlike_focus(
         .collect()
 }
 
+/// Standard mouse buttons eligible for persistent `0x1b04` CID-to-CID hardware
+/// remapping when bound globally to another standard mouse click with no
+/// per-app or G-Shift override.
+const HARDWARE_REMAPPABLE_BUTTONS: [ButtonId; 7] = [
+    ButtonId::LeftClick,
+    ButtonId::RightClick,
+    ButtonId::MiddleClick,
+    ButtonId::Back,
+    ButtonId::Forward,
+    ButtonId::WheelTiltLeft,
+    ButtonId::WheelTiltRight,
+];
+
+fn mouse_button_for_action(action: &Action) -> Option<MouseButton> {
+    match action {
+        Action::LeftClick => Some(MouseButton::Left),
+        Action::RightClick => Some(MouseButton::Right),
+        Action::MiddleClick => Some(MouseButton::Middle),
+        Action::MouseBack => Some(MouseButton::Back),
+        Action::MouseForward => Some(MouseButton::Forward),
+        _ => None,
+    }
+}
+
+/// Resolve eligible persistent `0x1b04` hardware CID-to-CID remaps for
+/// `config_key`.
+#[must_use]
+pub(crate) fn hardware_remaps_for(
+    config: &Config,
+    config_key: &str,
+) -> BTreeMap<ButtonId, MouseButton> {
+    let Some(device_cfg) = config.devices.get(config_key) else {
+        return BTreeMap::new();
+    };
+    if !device_cfg.hardware_remap {
+        return BTreeMap::new();
+    }
+    let mut remaps = BTreeMap::new();
+    for button in HARDWARE_REMAPPABLE_BUTTONS {
+        if !config.app_settings.capture_mouse_events && button.is_os_hook_button() {
+            continue;
+        }
+        let has_per_app = device_cfg
+            .per_app_bindings
+            .values()
+            .any(|overrides| overrides.contains_key(&button));
+        let has_gshift = device_cfg.gshift_bindings.contains_key(&button);
+        if has_per_app || has_gshift {
+            continue;
+        }
+        let Some(Binding::Single(action)) = device_cfg.bindings.get(&button) else {
+            continue;
+        };
+        if *action == default_binding(button) {
+            continue;
+        }
+        if let Some(target) = mouse_button_for_action(action) {
+            remaps.insert(button, target);
+        }
+    }
+    remaps
+}
+
 /// `config_key`'s G-Shift layer as bindings.
 pub(crate) fn shift_bindings_for(config: &Config, config_key: &str) -> BTreeMap<ButtonId, Binding> {
     config
@@ -318,6 +407,10 @@ pub struct PlanDevice<'a> {
 
 /// Build one device's plan from the config (per-app effective for `app`).
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "computes full hardware capture spec and per-app dispatch plan in one pass"
+)]
 pub fn plan_for_device(
     config: &Config,
     PlanDevice {
@@ -360,6 +453,11 @@ pub fn plan_for_device(
         } else {
             Vec::new()
         };
+    let hardware_remaps = hardware_remaps_for(config, config_key);
+    let manage_hardware_remaps = config
+        .devices
+        .get(config_key)
+        .is_some_and(|d| d.hardware_remap);
     // The HID++ gesture sources never reach the OS hook, so a non-default
     // single binding on one is deliverable only via a plain HID++ divert - but
     // only while the source is NOT in gesture mode (the raw-XY gesture divert
@@ -376,6 +474,7 @@ pub fn plan_for_device(
         .filter(|(_, button)| {
             config.app_settings.capture_mouse_events || !button.is_os_hook_button()
         })
+        .filter(|(_, button)| !hardware_remaps.contains_key(button))
         .filter(|(_, button)| !oshook.contains_key(button))
         .filter(|entry| !divert_wheel_buttons.contains(entry))
         .filter(|(_, button)| {
@@ -408,13 +507,29 @@ pub fn plan_for_device(
             .is_some_and(|binding| binding.click_action() != default_binding(*button))
     });
     let thumbwheel_sensitivity = config.thumbwheel_sensitivity(config_key);
+    let smooth_policy = config.effective_device_smooth_policy(config_key);
+    let smooth_wheel_verdict = smooth_policy.allows_smooth(app);
+    let smooth_thumbwheel_enabled = config
+        .devices
+        .get(config_key)
+        .is_none_or(|d| d.smooth_thumbwheel);
+    let smooth_thumbwheel_verdict = if smooth_thumbwheel_enabled {
+        smooth_wheel_verdict
+    } else {
+        SmoothVerdict::Standard120
+    };
+    let smooth_thumbwheel_capture = os_mouse_hook_available
+        && config.app_settings.capture_mouse_events
+        && smooth_thumbwheel_enabled
+        && !matches!(smooth_policy.mode, SmoothWheelMode::Off);
     DeviceCapturePlan {
         target: CaptureTarget {
             physical_key,
             route,
             spec: CaptureSpec {
                 capture_thumbwheel: thumbwheel_sensitivity != ThumbwheelSensitivity::DEFAULT
-                    || thumbwheel_bindings_nondefault,
+                    || thumbwheel_bindings_nondefault
+                    || smooth_thumbwheel_capture,
                 divert_gesture_sources: GESTURE_SOURCE_BUTTONS
                     .into_iter()
                     .filter(|(_, button)| gesture_bindings.contains_key(button))
@@ -427,6 +542,8 @@ pub fn plan_for_device(
                 // its current link, so the orchestrator fills it in.
                 divert_main_wheel: None,
                 onboard: None,
+                hardware_remaps,
+                manage_hardware_remaps,
             },
             rearm_generation,
         },
@@ -438,9 +555,8 @@ pub fn plan_for_device(
             thumbwheel_sensitivity,
             invert_wheel: false,
             momentum: config.momentum_scrolling(config_key),
-            smooth_wheel_verdict: config
-                .effective_device_smooth_policy(config_key)
-                .allows_smooth(app),
+            smooth_wheel_verdict,
+            smooth_thumbwheel_verdict,
             pointer: None,
             shift_bindings: shift_bindings_for(config, config_key),
         },

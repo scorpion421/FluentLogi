@@ -61,6 +61,8 @@ pub(crate) const fn flyout_icon_path(icon: TrayFlyoutIcon) -> &'static str {
         TrayFlyoutIcon::TrayMenu => "action-icons/layout-grid.svg",
         TrayFlyoutIcon::Terminal => "action-icons/terminal.svg",
         TrayFlyoutIcon::Quit => "action-icons/x.svg",
+        TrayFlyoutIcon::Microphone => "action-icons/volume-2.svg",
+        TrayFlyoutIcon::MicrophoneOff => "action-icons/volume-x.svg",
     }
 }
 
@@ -870,7 +872,7 @@ mod tests {
 
     #[test]
     fn every_tray_flyout_icon_resolves_to_an_embedded_svg() {
-        const ALL: [TrayFlyoutIcon; 18] = [
+        const ALL: [TrayFlyoutIcon; 20] = [
             TrayFlyoutIcon::DeviceMouse,
             TrayFlyoutIcon::DeviceKeyboard,
             TrayFlyoutIcon::DeviceGeneric,
@@ -889,6 +891,8 @@ mod tests {
             TrayFlyoutIcon::Terminal,
             TrayFlyoutIcon::Shortcut,
             TrayFlyoutIcon::Quit,
+            TrayFlyoutIcon::Microphone,
+            TrayFlyoutIcon::MicrophoneOff,
         ];
         for icon in ALL {
             let path = flyout_icon_path(icon);

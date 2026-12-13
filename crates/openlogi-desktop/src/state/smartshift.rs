@@ -2,9 +2,11 @@
 //! swr-backed queries owned by the device-read service.
 
 use gpui::{App, Context};
-use openlogi_core::config::{SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift};
-use openlogi_core::hid::{DeviceRoute, SmartShiftAutoDisengage, SmartShiftStatus};
+use openlogi_core::config::{SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift, WheelMode};
+use openlogi_core::hid::{DeviceRoute, SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus};
 use tracing::debug;
+
+use crate::state::devices::DeviceRecord;
 
 use super::device_key::DeviceKey;
 use super::events::StateEvents;
@@ -116,7 +118,7 @@ impl AppState {
         }
     }
 
-    /// Re-run `key`'s SmartShift read — the "click to retry" affordance on a
+    /// Re-run `key`'s SmartShift read - the "click to retry" affordance on a
     /// failed read or a failed write confirmation.
     pub(crate) fn retry_smartshift_read(&mut self, key: &DeviceKey) -> StateEvents {
         self.retry_smartshift(key);
@@ -124,14 +126,66 @@ impl AppState {
     }
 
     /// Write `status` to the active device and start the read that confirms
-    /// it. Not an [`AppState::apply`] call because the confirming read is a
-    /// query subscription, which only the entity's own context can open.
+    /// it, or persist a per-app SmartShift override when an app profile is open.
     pub(crate) fn update_smartshift(cx: &mut App, status: SmartShiftStatus) {
         Self::update(cx, |state, cx| {
+            let is_per_app = state.editing_app().is_some();
             let events = state.commit_smartshift(status);
-            state.confirm_current_smartshift(cx);
+            if !is_per_app {
+                state.confirm_current_smartshift(cx);
+            }
             events.emit(cx);
         });
+    }
+
+    /// Per-application SmartShift override for the currently edited app profile.
+    #[must_use]
+    pub fn editing_app_smartshift_override(&self) -> Option<SmartShift> {
+        let key = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)?;
+        let app = self.editing_app()?;
+        self.config.per_app_smartshift_override(key, app)
+    }
+
+    /// Effective SmartShift status for the active editor scope: overlays any
+    /// per-application SmartShift override onto the device's live reading.
+    #[must_use]
+    pub fn current_editing_smartshift(&self) -> Option<SmartShiftStatus> {
+        let base = self.current_smartshift_ready()?;
+        Some(match self.editing_app_smartshift_override() {
+            Some(override_cfg) => SmartShiftStatus {
+                mode: match override_cfg.mode {
+                    WheelMode::Free => SmartShiftMode::Free,
+                    WheelMode::Ratchet => SmartShiftMode::Ratchet,
+                },
+                auto_disengage: override_cfg.auto_disengage,
+                tunable_torque: override_cfg.tunable_torque.or(base.tunable_torque),
+            },
+            None => base,
+        })
+    }
+
+    /// Clear the active per-application SmartShift override so the app inherits
+    /// the device default profile again.
+    pub fn clear_app_smartshift(&mut self) -> StateEvents {
+        let events = self
+            .for_current_device(StateEvent::SmartShiftChanged)
+            .and(self.for_current_device(StateEvent::BindingsChanged));
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            return events;
+        };
+        let Some(app) = self.editing_app().map(str::to_string) else {
+            return events;
+        };
+        self.config
+            .edit(|config| config.set_per_app_smartshift(&key, &app, None));
+        self.persist_and_reload("per-app SmartShift");
+        events
     }
 
     /// The active device's resolved SmartShift config, if the read succeeded.
@@ -219,7 +273,7 @@ impl AppState {
     }
     /// Write a full SmartShift configuration to the active device (best-effort,
     /// on a background thread), optimistically cache it, and persist it to
-    /// `config.toml` — the values live in device RAM and reset on a power
+    /// `config.toml` - the values live in device RAM and reset on a power
     /// cycle (#189), so the agent re-applies them when the device reconnects.
     /// A threshold the config cannot hold is replaced first (see
     /// [`with_persistable_threshold`]). No-op when no device is selected.
@@ -227,11 +281,25 @@ impl AppState {
         let status = with_persistable_threshold(status);
         let events = self.for_current_device(StateEvent::SmartShiftChanged);
         let Some(record) = self.current_record() else {
-            debug!("no active device — SmartShift change ignored");
+            debug!("no active device - SmartShift change ignored");
             return events;
         };
         let key = record.device_key();
         let persistent_key = record.persistent_config_key().map(str::to_string);
+        if let (Some(persistent_key), Some(app)) = (
+            persistent_key.as_ref(),
+            self.editing_app().map(str::to_string),
+        ) {
+            self.config.edit(|config| {
+                config.set_per_app_smartshift(
+                    persistent_key,
+                    &app,
+                    Some(openlogi_core::config::SmartShift::from(status)),
+                );
+            });
+            self.persist_and_reload("per-app SmartShift");
+            return events.and(self.for_current_device(StateEvent::BindingsChanged));
+        }
         let route = record.route.clone();
         let can_confirm = route.is_some();
         if let Some(persistent_key) = persistent_key {
@@ -306,8 +374,8 @@ pub(crate) enum ConfirmationOutcome {
 /// `status` with an auto-disengage the config loader accepts.
 ///
 /// Firmware can report a threshold below the configuration floor (an MX Master 3
-/// reports `4`, #2079). A write that keeps the read threshold — the free-spin
-/// pill, the torque slider — would then save a `config.toml` the next launch
+/// reports `4`, #2079). A write that keeps the read threshold - the free-spin
+/// pill, the torque slider - would then save a `config.toml` the next launch
 /// refuses to parse. Such a threshold becomes the default, the value the
 /// SmartShift panel already shows for it, before the write reaches the device,
 /// the cache, or the config.

@@ -264,7 +264,7 @@ impl From<FlowHostSlot> for u8 {
 ///   slot at most once.
 ///
 /// Edit a value through [`Self::into_parts`] and `FlowConfig::try_from`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "FlowConfigParts", into = "FlowConfigParts")]
 pub struct FlowConfig {
     /// Whether Flow handoff is enabled. Carries no invariant.
@@ -272,9 +272,25 @@ pub struct FlowConfig {
     /// Whether the Control modifier must be held while crossing a configured
     /// screen edge. Carries no invariant.
     pub require_modifier: bool,
+    /// Whether text and image clipboard contents synchronize on Flow handoff.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub clipboard_sync: bool,
     peers: Vec<FlowPeer>,
     layout: Vec<FlowLayout>,
     devices: Vec<FlowDevice>,
+}
+
+impl Default for FlowConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            require_modifier: false,
+            clipboard_sync: true,
+            peers: Vec::new(),
+            layout: Vec::new(),
+            devices: Vec::new(),
+        }
+    }
 }
 
 impl FlowConfig {
@@ -315,6 +331,7 @@ impl FlowConfig {
         FlowConfigParts {
             enabled: self.enabled,
             require_modifier: self.require_modifier,
+            clipboard_sync: self.clipboard_sync,
             peers: self.peers,
             layout: self.layout,
             devices: self.devices,
@@ -330,6 +347,7 @@ impl TryFrom<FlowConfigParts> for FlowConfig {
         Ok(Self {
             enabled: parts.enabled,
             require_modifier: parts.require_modifier,
+            clipboard_sync: parts.clipboard_sync,
             peers: parts.peers,
             layout: parts.layout,
             devices: parts.devices,
@@ -387,7 +405,7 @@ fn validate(parts: &FlowConfigParts) -> Result<(), FlowConfigError> {
 /// Unvalidated `[flow]` contents: the persisted shape and the editing form.
 ///
 /// Convert with `FlowConfig::try_from` to check every invariant.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FlowConfigParts {
     /// Whether Flow handoff is enabled.
@@ -397,6 +415,9 @@ pub struct FlowConfigParts {
     /// screen edge.
     #[serde(default)]
     pub require_modifier: bool,
+    /// Whether clipboard contents synchronize across hosts during Flow handoff.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub clipboard_sync: bool,
     /// Trusted peer machines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peers: Vec<FlowPeer>,
@@ -406,6 +427,31 @@ pub struct FlowConfigParts {
     /// Devices that participate in Flow and their Easy-Switch slots.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<FlowDevice>,
+}
+
+impl Default for FlowConfigParts {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            require_modifier: false,
+            clipboard_sync: true,
+            peers: Vec::new(),
+            layout: Vec::new(),
+            devices: Vec::new(),
+        }
+    }
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if requires a fn(&T) -> bool signature"
+)]
+const fn is_true(value: &bool) -> bool {
+    *value
 }
 
 /// One trusted Flow peer and its optional manual address hints.
@@ -553,5 +599,36 @@ impl From<FlowDevice> for FlowDeviceWire {
             key: device.key.into_string(),
             peer_channels,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_flow_config_enables_clipboard_sync_and_reports_is_default() {
+        let cfg = FlowConfig::default();
+        assert!(cfg.clipboard_sync);
+        assert!(cfg.is_default());
+
+        let parsed: FlowConfig = toml::from_str("").expect("empty flow table parses");
+        assert!(parsed.clipboard_sync);
+        assert!(parsed.is_default());
+        assert!(
+            !toml::to_string(&parsed)
+                .expect("serializes")
+                .contains("clipboard_sync")
+        );
+
+        let mut parts = cfg.into_parts();
+        parts.clipboard_sync = false;
+        let disabled = FlowConfig::try_from(parts).expect("valid flow config");
+        assert!(!disabled.is_default());
+        assert!(
+            toml::to_string(&disabled)
+                .expect("serializes")
+                .contains("clipboard_sync = false")
+        );
     }
 }

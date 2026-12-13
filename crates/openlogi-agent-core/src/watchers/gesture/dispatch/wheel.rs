@@ -242,7 +242,7 @@ fn advance_non_repeatable(
             if now.saturating_duration_since(last_event) < ACTION_COOLDOWN {
                 return (
                     WheelOutput::Idle,
-                    NonRepeatablePhase::CoolingDown { last_event: now },
+                    NonRepeatablePhase::CoolingDown { last_event },
                 );
             }
             NonRepeatablePhase::Accumulating {
@@ -283,9 +283,27 @@ fn advance_non_repeatable(
     }
 }
 
-/// Only volume actions repeat with thumb-wheel distance.
+/// Step actions that repeat smoothly with thumb-wheel distance instead of
+/// locking behind a discrete cooldown.
 fn is_repeatable(action: &Action) -> bool {
-    matches!(action, Action::VolumeUp | Action::VolumeDown)
+    matches!(
+        action,
+        Action::VolumeUp
+            | Action::VolumeDown
+            | Action::ZoomIn
+            | Action::ZoomOut
+            | Action::BrushSizeUp
+            | Action::BrushSizeDown
+            | Action::BrightnessUp
+            | Action::BrightnessDown
+            | Action::PrevTab
+            | Action::NextTab
+            | Action::Undo
+            | Action::Redo
+            | Action::BacklightLevelUp
+            | Action::BacklightLevelDown
+            | Action::CustomShortcut(_)
+    )
 }
 
 /// Mutually exclusive state for one physical wheel direction.

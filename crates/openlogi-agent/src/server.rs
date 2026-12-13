@@ -565,14 +565,16 @@ impl Agent for AgentServer {
         session_id: u64,
         slot: ActionRingSlot,
     ) -> Result<(), ActionRingCommandError> {
-        let activation = self.action_ring.activate(session_id, slot)?;
-        run_ring_activation(&self.dispatcher, &self.ring_haptics, session_id, activation);
+        if let Some(activation) = self.action_ring.activate(session_id, slot)? {
+            run_ring_activation(&self.dispatcher, &self.ring_haptics, session_id, activation);
+        }
         Ok(())
     }
 
     async fn action_ring_cancel(self, _: Context, session_id: u64) {
-        self.action_ring.cancel(session_id);
-        self.ring_haptics.end_session(session_id);
+        if self.action_ring.cancel(session_id) {
+            self.ring_haptics.end_session(session_id);
+        }
     }
 
     async fn read_flow_identity(self, _: Context) -> Result<FlowIdentity, FlowPairingCommandError> {
@@ -684,6 +686,51 @@ impl Agent for AgentServer {
         crate::hotkey_windows::set_recording_suspended(recording);
         #[cfg(not(target_os = "windows"))]
         let _ = recording;
+    }
+
+    async fn read_mic_mute(self, _: Context) -> Result<Option<bool>, String> {
+        #[cfg(target_os = "windows")]
+        {
+            let state = tokio::task::spawn_blocking(crate::mic_windows::read_mic_mute)
+                .await
+                .map_err(|error| error.to_string())??;
+            crate::tray_windows::set_cached_mic_mute(state);
+            Ok(state)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Ok(None)
+        }
+    }
+
+    async fn toggle_mic_mute(self, _: Context) -> Result<bool, String> {
+        #[cfg(target_os = "windows")]
+        {
+            let muted = tokio::task::spawn_blocking(crate::mic_windows::toggle_mic_mute)
+                .await
+                .map_err(|error| error.to_string())??;
+            crate::tray_windows::set_cached_mic_mute(Some(muted));
+            self.orchestrator
+                .lock()
+                .await
+                .announce_mic_mute_changed(muted);
+            Ok(muted)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Err("microphone mute is only supported on Windows".to_string())
+        }
+    }
+
+    async fn reset_hardware_remaps(self, _: Context, route: DeviceRoute) -> Result<(), WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::ResolveFeature, |channel| async move {
+                openlogi_hid::reset_hardware_remaps_on(&channel).await
+            })
+            .await?;
+        self.orchestrator.lock().await.rearm_route(&route);
+        Ok(())
     }
 }
 

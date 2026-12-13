@@ -135,8 +135,9 @@ fn unique_replacement(audit: &HidCassetteAudit, kind: SanitizedIdentityKind) -> 
 #[cfg(test)]
 mod tests {
     use openlogi_core::hid::{
-        BacklightControls, BacklightMode, BacklightState, BacklightStatus, SmartShiftAutoDisengage,
-        SmartShiftMode, SmartShiftStatus, SmartShiftThreshold,
+        BacklightControls, BacklightEffect, BacklightEffects, BacklightMode, BacklightState,
+        BacklightStatus, SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus,
+        SmartShiftThreshold,
     };
     use openlogi_device::reprog_controls::CidFlags;
     use openlogi_device::write::{FeatureEntry, ReprogControlEntry};
@@ -542,7 +543,7 @@ mod tests {
             .expect("legacy SmartShift cassette consumed");
     }
 
-    /// The Easy-Switch host keys (`0x00d1`–`0x00d3`) are Fn-row keys that
+    /// The Easy-Switch host keys (`0x00d1`-`0x00d3`) are Fn-row keys that
     /// cannot be reprogrammed or diverted; the volume keys are divertable
     /// hotkeys. No control on the keyboard carries the mouse flag.
     #[tokio::test]
@@ -609,8 +610,9 @@ mod tests {
             .observe(&backend, &route)
             .await;
 
-        // The recorded 0x0505 options support only power save and the wow
-        // effect, and feature version 2 predates levels and durations.
+        // The recorded 0x0505 options support power save and the wow effect,
+        // the effect list advertises all seven predefined effects, and feature
+        // version 2 predates levels and durations.
         assert_eq!(
             observed,
             SemanticObservation::BacklightState(Ok(BacklightState {
@@ -620,8 +622,17 @@ mod tests {
                 current_level: 0,
                 nb_levels: 8,
                 power_save: true,
-                controls: BacklightControls::POWER_SAVE,
+                controls: BacklightControls::POWER_SAVE | BacklightControls::EFFECT,
                 duration: None,
+                powered_duration: None,
+                effect: BacklightEffect::Static,
+                supported_effects: BacklightEffects::STATIC
+                    | BacklightEffects::NONE
+                    | BacklightEffects::BREATHING
+                    | BacklightEffects::CONTRAST
+                    | BacklightEffects::REACTION
+                    | BacklightEffects::RANDOM
+                    | BacklightEffects::WAVES,
             }))
         );
         backend

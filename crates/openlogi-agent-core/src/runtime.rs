@@ -123,6 +123,27 @@ pub enum ActionRequest {
         /// or `None` when the resulting mode was not reported.
         ratchet: Option<bool>,
     },
+    /// Cycle the firing/active keyboard's `0x1982` backlight effect.
+    CycleBacklightEffect {
+        /// The pressing device, when known.
+        device_key: Option<String>,
+    },
+    /// Step the firing/active keyboard's `0x1982` backlight level up or down.
+    BacklightLevelStep {
+        /// The pressing device, when known.
+        device_key: Option<String>,
+        /// `true` for [`Action::BacklightLevelUp`], `false` for [`Action::BacklightLevelDown`].
+        up: bool,
+    },
+    /// Toggle Fn-lock on the firing/active keyboard.
+    ToggleFnLock {
+        /// The pressing device, when known.
+        device_key: Option<String>,
+    },
+    /// Toggle the system default microphone mute state.
+    ToggleMicMute,
+    /// Explicitly mute (`true`) or unmute (`false`) the system default microphone.
+    SetMicMute(bool),
 }
 
 /// Application identity captured with a physical press and retained through
@@ -295,6 +316,19 @@ fn agent_request(action: &Action, device_key: Option<&str>) -> Option<ActionRequ
             turn: PageTurn::Next,
         }),
         Action::ToggleSmoothScroll => Some(ActionRequest::ToggleSmoothScroll),
+        Action::CycleBacklightEffect => Some(ActionRequest::CycleBacklightEffect { device_key }),
+        Action::BacklightLevelUp => Some(ActionRequest::BacklightLevelStep {
+            device_key,
+            up: true,
+        }),
+        Action::BacklightLevelDown => Some(ActionRequest::BacklightLevelStep {
+            device_key,
+            up: false,
+        }),
+        Action::ToggleFnLock => Some(ActionRequest::ToggleFnLock { device_key }),
+        Action::ToggleMicMute => Some(ActionRequest::ToggleMicMute),
+        Action::MuteMic => Some(ActionRequest::SetMicMute(true)),
+        Action::UnmuteMic => Some(ActionRequest::SetMicMute(false)),
         _ => action
             .easy_switch_host()
             .map(|slot| ActionRequest::SwitchHost { device_key, slot }),

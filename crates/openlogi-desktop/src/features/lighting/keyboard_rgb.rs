@@ -3,7 +3,9 @@
 //! A palette of color swatches, an on/off toggle, and a brightness slider,
 //! persisted per device via [`AppState::commit_lighting`] and pushed to the
 //! keyboard through `openlogi_agent_core::hardware::set_lighting_in_background`
-//! (the agent, over IPC — the GUI has no device I/O of its own).
+//! (the agent, over IPC - the GUI has no device I/O of its own).
+
+use std::time::{Duration, Instant};
 
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
@@ -25,13 +27,17 @@ use crate::ui::components::{Toggle, toggle_row};
 use crate::ui::slider_row::SliderRow;
 use crate::ui::theme::{self, Palette};
 
+/// Minimum spacing between intermediate live RGB brightness previews while
+/// dragging the brightness slider (`0%` and `100%` endpoints flush immediately).
+const BRIGHTNESS_PREVIEW_INTERVAL: Duration = Duration::from_millis(60);
+
 /// The coloured face of a swatch.
 const SWATCH: f32 = 24.;
 /// The selection ring around a swatch, and the clear gap between the two.
 const SWATCH_RING: f32 = 2.;
 const SWATCH_RING_GAP: f32 = 2.;
 
-/// Preset colors. Deliberately small — covering the common keyboard accent
+/// Preset colors. Deliberately small - covering the common keyboard accent
 /// colors.
 const PALETTE: &[Rgb] = &[
     Rgb::new(0xff, 0x3b, 0x30),
@@ -89,7 +95,7 @@ enum PickerReport {
 /// every step while the picker stays open; its release writes it, the way
 /// [`CommitSlider`] does, because leaving the page does not close the picker.
 /// A typed hex color is only previewed, so it is written on Enter, when the
-/// picker is dismissed, or when the field loses focus — which leaving the
+/// picker is dismissed, or when the field loses focus - which leaving the
 /// page does without closing the picker.
 ///
 /// Those last two can come after the selection moved to another device: a
@@ -161,6 +167,7 @@ fn light_the_keys(color: Rgb, cx: &mut App) {
 
 pub struct LightingPanel {
     brightness: CommitSlider<u8>,
+    last_brightness_preview: Option<(Instant, u8)>,
     /// The picker behind the custom-color control.
     picker: Entity<ColorPickerState>,
     /// The edit in that picker. Only [`Self::picker_reported`] moves it.
@@ -172,16 +179,36 @@ pub struct LightingPanel {
 impl LightingPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let initial = AppState::try_read(cx).map_or(100, |s| s.lighting().brightness);
-        // The slider drives the device only on release, to avoid streaming a
-        // frame burst to the keyboard for every intermediate drag value.
-        let brightness = CommitSlider::new(
+        // Preview brightness live on the physical keyboard at throttled drag
+        // intervals (turning LEDs completely dark at 0%), and persist once on
+        // release.
+        let brightness = CommitSlider::previewing(
             SliderRange::new(0, 100).step(5.),
             initial,
             cx,
-            |_, pct, cx| {
+            |this: &mut Self, pct, cx| {
+                let now = Instant::now();
+                let due = this.last_brightness_preview.is_none_or(|(at, prev)| {
+                    prev != pct
+                        && (pct == 0
+                            || pct == 100
+                            || now.saturating_duration_since(at) >= BRIGHTNESS_PREVIEW_INTERVAL)
+                });
+                if due {
+                    this.last_brightness_preview = Some((now, pct));
+                    if let Some(state) = AppState::try_read(cx) {
+                        let mut lighting = state.lighting();
+                        lighting.enabled = pct > 0;
+                        lighting.brightness = pct;
+                        state.preview_lighting(lighting);
+                    }
+                }
+            },
+            |this, pct, cx| {
+                this.last_brightness_preview = None;
                 AppState::apply(cx, |state| {
                     let mut lighting = state.lighting();
-                    lighting.enabled = true;
+                    lighting.enabled = pct > 0;
                     lighting.brightness = pct;
                     state.commit_lighting(lighting)
                 });
@@ -236,6 +263,7 @@ impl LightingPanel {
         }
         Self {
             brightness,
+            last_brightness_preview: None,
             picker,
             edit: PickerEdit::Closed,
             _state_obs: state_obs,

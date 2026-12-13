@@ -1158,6 +1158,9 @@ mod tests {
             nb_levels: 8,
             power_save: false,
             duration: None,
+            powered_duration: None,
+            effect: openlogi_core::hid::BacklightEffect::default(),
+            supported_effects: openlogi_core::hid::BacklightEffects::default(),
             controls: BacklightControls::AUTOMATIC
                 | BacklightControls::LEVEL
                 | BacklightControls::POWER_SAVE
@@ -1221,9 +1224,9 @@ mod tests {
         let encoded = serde_json::to_string(&profile).expect("profile serializes");
         assert!(
             encoded.contains(
-                r#""controls":{"automatic":true,"level":true,"power_save":true,"duration":true}"#,
+                r#""controls":{"automatic":true,"level":true,"power_save":true,"duration":true,"powered_duration":false,"effect":false}"#,
             ),
-            "the controls must re-record as the released three-field object plus `duration`, got: {encoded}"
+            "the controls must re-record as the released object shape including `duration`, `powered_duration`, and `effect`, got: {encoded}"
         );
     }
 
