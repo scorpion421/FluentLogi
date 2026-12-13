@@ -583,7 +583,7 @@ pub(super) fn press_combo(combo: &KeyCombo) {
 /// Option, keep their US ANSI position (see [`keyboard_layout`]).
 fn key_for(usage: KeyboardUsage, command: bool) -> Option<u16> {
     usage
-        .ascii_char()
+        .layout_char()
         .and_then(|ch| layout_key(ch, command))
         .or_else(|| hid_usage_to_macos(usage.code()))
 }

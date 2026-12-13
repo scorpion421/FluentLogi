@@ -129,6 +129,14 @@ fn keys() -> impl Iterator<Item = (u8, u16)> {
 const fn read_by_macos(usage: u8) -> u8 {
     match usage {
         PRINT_SCREEN => F13,
+        // ISO Non-US `#` and German/ISO character tokens alias their physical
+        // ANSI/ISO key positions when no active layout remaps them.
+        0x32 => 0x31,
+        0xe8 => 0x30,
+        0xe9 => 0x33,
+        0xea => 0x34,
+        0xeb => 0x2f,
+        0xec => 0x2d,
         other => other,
     }
 }
@@ -161,7 +169,7 @@ pub(super) fn macos_to_hid_usage(vk: u16) -> Option<u8> {
         })
 }
 
-/// The top-row key with HID usage `usage`: Escape, then F1–F12 and F13–F19,
+/// The top-row key with HID usage `usage`: Escape, then F1-F12 and F13-F19,
 /// which the HID usage table numbers in two separate runs.
 fn function_key(usage: u8) -> Option<FunctionKey> {
     match usage {

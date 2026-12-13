@@ -13,7 +13,7 @@ categories = ["hardware-support", "os"]
 [dependencies]
 shellexpand.workspace = true
 opener.workspace = true
-openlogi-core = { path = "../openlogi-core", version = "0.7.0" }
+openlogi-core = { path = "../openlogi-core", version = "0.7.1" }
 tracing = { workspace = true }
 
 [dev-dependencies]
@@ -55,11 +55,14 @@ mach2 = "0.5"
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_System_Com",
     "Win32_System_LibraryLoader",
+    "Win32_System_Shutdown",
     # `CREATE_NO_WINDOW`, so the `cmd /C` behind `RunShellCommand` opens no
     # console window.
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     # The foreground window's thread, whose keyboard layout translates the
     # keys `SendInput` posts.
     "Win32_UI_WindowsAndMessaging",

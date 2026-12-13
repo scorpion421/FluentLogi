@@ -79,7 +79,11 @@ impl From<&Keystroke> for Recording {
         if modifiers.shift {
             tokens.push("Shift");
         }
-        tokens.push(&keystroke.key);
+        tokens.push(if keystroke.key == "+" {
+            "Plus"
+        } else {
+            &keystroke.key
+        });
         tokens
             .join("+")
             .parse::<KeyCombo>()

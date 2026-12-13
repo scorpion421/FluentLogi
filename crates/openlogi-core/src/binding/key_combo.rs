@@ -43,14 +43,55 @@ impl KeyboardUsage {
             0x2f => Some('['),
             0x30 => Some(']'),
             0x31 => Some('\\'),
+            0x32 => Some('#'),
             0x33 => Some(';'),
             0x34 => Some('\''),
             0x35 => Some('`'),
             0x36 => Some(','),
             0x37 => Some('.'),
             0x38 => Some('/'),
+            0x64 => Some('<'),
+            0xe8 => Some('+'),
             _ => None,
         }
+    }
+
+    /// Layout-dependent punctuation or national character that Windows
+    /// resolves dynamically via `VkKeyScanExW` on the active foreground layout.
+    ///
+    /// Letters (`A..Z`) and top-row digits (`0..9`) deliberately stay `None`
+    /// here so non-Latin layouts (such as Cyrillic or CJK) keep their `VK_A..Z`
+    /// and `VK_0..9` virtual-key mappings with layout scan codes.
+    #[must_use]
+    pub const fn layout_symbol(self) -> Option<char> {
+        match self.into_inner() {
+            0x2d => Some('-'),
+            0x2e => Some('='),
+            0x2f => Some('['),
+            0x30 => Some(']'),
+            0x31 => Some('\\'),
+            0x32 => Some('#'),
+            0x33 => Some(';'),
+            0x34 => Some('\''),
+            0x35 => Some('`'),
+            0x36 => Some(','),
+            0x37 => Some('.'),
+            0x38 => Some('/'),
+            0x64 => Some('<'),
+            0xe8 => Some('+'),
+            0xe9 => Some('\u{00f6}'),
+            0xea => Some('\u{00e4}'),
+            0xeb => Some('\u{00fc}'),
+            0xec => Some('\u{00df}'),
+            _ => None,
+        }
+    }
+
+    /// Character used by layout-lookup backends (such as macOS `UCKeyTranslate`)
+    /// to locate the physical key producing this symbol or letter.
+    #[must_use]
+    pub fn layout_char(self) -> Option<char> {
+        self.ascii_char().or_else(|| self.layout_symbol())
     }
 
     fn label(self) -> String {
@@ -69,6 +110,7 @@ impl KeyboardUsage {
             0x2f => "[".to_string(),
             0x30 => "]".to_string(),
             0x31 => "\\".to_string(),
+            0x32 => "#".to_string(),
             0x33 => ";".to_string(),
             0x34 => "'".to_string(),
             0x35 => "`".to_string(),
@@ -95,8 +137,14 @@ impl KeyboardUsage {
             0x59..=0x61 => format!("Numpad{}", code - 0x58),
             0x62 => "Numpad0".to_string(),
             0x63 => "NumpadDecimal".to_string(),
+            0x64 => "<".to_string(),
             0x67 => "NumpadEquals".to_string(),
             0x68..=0x6f => format!("F{}", code - 0x68 + 13),
+            0xe8 => "Plus".to_string(),
+            0xe9 => "\u{00f6}".to_string(),
+            0xea => "\u{00e4}".to_string(),
+            0xeb => "\u{00fc}".to_string(),
+            0xec => "\u{00df}".to_string(),
             _ => format!("Usage 0x{code:02X}"),
         }
     }
@@ -114,7 +162,7 @@ pub struct KeyboardUsageError(pub u8);
 const fn validate_keyboard_usage(value: &u8) -> Result<(), KeyboardUsageError> {
     if matches!(
         value,
-        0x04..=0x31 | 0x33..=0x38 | 0x3a..=0x46 | 0x49..=0x52 | 0x54..=0x63 | 0x67..=0x6f
+        0x04..=0x38 | 0x3a..=0x46 | 0x49..=0x52 | 0x54..=0x64 | 0x67..=0x6f | 0xe8..=0xec
     ) {
         Ok(())
     } else {
@@ -290,10 +338,26 @@ impl FromStr for KeyCombo {
         if input.is_empty() {
             return Err(KeyComboParseError::Empty);
         }
+        if input == "+" {
+            return Ok(Self {
+                modifiers: Modifiers::empty(),
+                key: parse_key("plus")?,
+            });
+        }
+        let normalized;
+        let parse_target = if let Some(prefix) = input.strip_suffix("++")
+            && !prefix.is_empty()
+            && !prefix.ends_with('+')
+        {
+            normalized = format!("{prefix}+Plus");
+            normalized.as_str()
+        } else {
+            input
+        };
 
         let mut modifiers = Modifiers::empty();
         let mut key = None;
-        for raw in input.split('+') {
+        for raw in parse_target.split('+') {
             let token = raw.trim();
             if token.is_empty() {
                 return Err(KeyComboParseError::UnknownToken(raw.to_string()));
@@ -315,9 +379,9 @@ impl FromStr for KeyCombo {
 }
 
 fn parse_key(token: &str) -> Result<KeyboardUsage, KeyComboParseError> {
-    let lowercase = token.to_ascii_lowercase();
-    let usage = if lowercase.len() == 1 {
-        let character = lowercase.chars().next().unwrap_or_default();
+    let lowercase = token.to_lowercase();
+    let mut chars = lowercase.chars();
+    let usage = if let (Some(character), None) = (chars.next(), chars.next()) {
         match character {
             'a'..='z' => 0x04 + u8::try_from(character as u32 - 'a' as u32).unwrap_or_default(),
             '1'..='9' => 0x1e + u8::try_from(character as u32 - '1' as u32).unwrap_or_default(),
@@ -327,12 +391,19 @@ fn parse_key(token: &str) -> Result<KeyboardUsage, KeyComboParseError> {
             '[' => 0x2f,
             ']' => 0x30,
             '\\' => 0x31,
+            '#' => 0x32,
             ';' => 0x33,
             '\'' => 0x34,
             '`' => 0x35,
             ',' => 0x36,
             '.' => 0x37,
             '/' => 0x38,
+            '<' => 0x64,
+            '+' => 0xe8,
+            '\u{00f6}' => 0xe9,
+            '\u{00e4}' => 0xea,
+            '\u{00fc}' => 0xeb,
+            '\u{00df}' => 0xec,
             _ => return Err(KeyComboParseError::UnknownToken(token.to_string())),
         }
     } else if let Some(number) = lowercase
@@ -368,7 +439,11 @@ fn parse_key(token: &str) -> Result<KeyboardUsage, KeyComboParseError> {
             "backspace" => 0x2a,
             "tab" => 0x2b,
             "space" => 0x2c,
-            "printscreen" | "print-screen" | "print" | "prtsc" | "prtscn" | "prtscr" => 0x46,
+            "printscreen" | "print-screen" | "print" | "prtsc" | "prtscn" | "prtscr"
+            | "snapshot" => 0x46,
+            "plus" => 0xe8,
+            "hash" => 0x32,
+            "less" => 0x64,
             "insert" | "ins" => 0x49,
             "home" => 0x4a,
             "pageup" | "page-up" | "pgup" => 0x4b,
@@ -586,16 +661,42 @@ mod tests {
             );
         }
         // Num Lock / Clear (0x53), Keypad Clear (0xd8), and the unsupported
-        // 0x64..=0x66 stay rejected.
-        for code in [0x53, 0x64, 0x65, 0x66, 0xd8] {
+        // 0x65..=0x66 stay rejected.
+        for code in [0x53, 0x65, 0x66, 0xd8] {
             assert!(KeyboardUsage::try_new(code).is_err(), "{code:#04x}");
+        }
+    }
+
+    #[test]
+    fn parses_iso_and_german_layout_keys_and_plus_chords() {
+        for (input, expected_code, expected_label) in [
+            ("+", 0xe8, "Plus"),
+            ("Plus", 0xe8, "Plus"),
+            ("Ctrl++", 0xe8, "Ctrl+Plus"),
+            ("Ctrl+Shift++", 0xe8, "Ctrl+Shift+Plus"),
+            ("Ctrl+Plus", 0xe8, "Ctrl+Plus"),
+            ("Ctrl+#", 0x32, "Ctrl+#"),
+            ("Ctrl+<", 0x64, "Ctrl+<"),
+            ("Ctrl+\u{00f6}", 0xe9, "Ctrl+\u{00f6}"),
+            ("Ctrl+\u{00d6}", 0xe9, "Ctrl+\u{00f6}"),
+            ("Ctrl+\u{00e4}", 0xea, "Ctrl+\u{00e4}"),
+            ("Ctrl+\u{00fc}", 0xeb, "Ctrl+\u{00fc}"),
+            ("Ctrl+\u{00df}", 0xec, "Ctrl+\u{00df}"),
+            ("Snapshot", 0x46, "PrintScreen"),
+        ] {
+            let combo = input.parse::<KeyCombo>().expect("chord must parse");
+            assert_eq!(combo.key().code(), expected_code, "{input}");
+            assert_eq!(combo.rendered_label(), expected_label, "{input}");
+        }
+        for invalid in ["Ctrl+", "++", "Ctrl+++"] {
+            assert!(invalid.parse::<KeyCombo>().is_err(), "{invalid}");
         }
     }
 
     #[test]
     fn rejects_unknown_serialized_usage_and_modifier_bits() {
         // A bare `255` is not a TOML document, so the usage has to arrive in a
-        // wire field — otherwise the parse fails on syntax before reaching the
+        // wire field - otherwise the parse fails on syntax before reaching the
         // usage guard.
         let Err(error) = toml::from_str::<KeyComboWire>("modifiers = 0\nkey = 255") else {
             panic!("usage 255 is not a supported HID keyboard usage and must be rejected")

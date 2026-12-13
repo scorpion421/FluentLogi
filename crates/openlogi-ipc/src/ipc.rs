@@ -215,7 +215,9 @@ pub use succession::Identity;
 ///      `BacklightControls::WOW`, `BacklightState::wow`, `BacklightChange::Wow`,
 ///      `HardwareTelemetry`, `HardwareTelemetryCounters`, `TelemetrySwitch`, and
 ///      `Agent::{read_hardware_telemetry, reset_hardware_telemetry}` appended.
-pub const PROTOCOL_VERSION: u32 = 53;
+/// v54: `KeyboardUsage` widened for ISO `#` (`0x32`), ISO `<` (`0x64`),
+///      `Plus` (`0xe8`), and German umlaut/eszett keys (`0xe9..=0xec`).
+pub const PROTOCOL_VERSION: u32 = 54;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to

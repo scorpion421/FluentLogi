@@ -5,6 +5,21 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] - 2026-12-13
+
+Fixed Windows 11 `Screenshot`, `Lock Screen`, and `Switch Applications` actions, added layout-aware symbol and German/ISO QWERTZ shortcut support across the injector and recorder, and attached authentic `E0` hardware scan codes to extended media, browser, and calculator keys.
+
+### Fixed
+
+- **Authentic `Print Screen` hardware scan code and native Windows 11 `Screenshot` behavior**: Updated the **Screenshot** action to emit an authentic `E0 37` hardware `Print Screen` press (`VK_SNAPSHOT` with extended scan code `0x37`, without forcing `Win + Print Screen`), triggering Windows 11's configured Snipping Tool or third-party screenshot application reliably while keeping **Capture Region** on `Win + Shift + S`. Custom shortcuts using `PrintScreen` or `Alt + PrintScreen` now carry the same hardware scan code.
+- **Working `Lock Screen` and `Switch Applications` actions on Windows 11**: Replaced synthetic `Win + L` keystrokes (blocked by the Windows kernel) with the native `LockWorkStation` session API so buttons bound to **Lock Screen** lock the PC immediately, and routed **Switch Applications** through the native Windows 11 `Window Switcher` shell target instead of `SendInput` `Ctrl + Alt + Tab` (which Windows ignores without `uiAccess` manifest privileges).
+- **Layout-aware symbol, brush-size, zoom, and German/ISO shortcut support**: Resolved punctuation and symbol shortcuts dynamically against the active foreground keyboard layout instead of hardcoded US-QWERTY virtual keys so **Increase/Decrease Brush Size** (`]` / `[`), **Zoom In**, and custom symbol chords trigger the intended characters on German QWERTZ and international layouts rather than dead keys or `ß`. Extended the shortcut recorder and parser to accept physical `+` (`Ctrl+Plus` / `Ctrl++`), ISO `#` and `<`, and German umlaut and eszett keys (`ö`, `ä`, `ü`, `ß`).
+- **Extended hardware scan codes for media, browser, and calculator actions**: Added `E0` extended Set-1 hardware scan codes to **Play / Pause**, **Next / Previous Track**, **Volume Up / Down / Mute**, **Browser Back / Forward**, and **Open Calculator** so fullscreen DirectInput/RawInput games and low-level hooks recognize synthetic presses identically to physical keyboard keys.
+
+### Changed
+
+- **IPC protocol refresh**: Bumped the local agent-to-GUI IPC protocol to version `54` so running background agents automatically restart onto the widened international shortcut vocabulary after updating.
+
 ## [0.7.0] - 2026-12-13
 
 Added local on-device hardware odometer and microswitch telemetry for supported Logitech mice alongside sensor-gated ambient-light, greeting light-wave, and critical-battery illumination controls for supported keyboards.

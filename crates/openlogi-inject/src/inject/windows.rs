@@ -11,9 +11,11 @@ use std::sync::{LazyLock, Mutex};
 
 use windows_sys::Win32::Foundation::{FreeLibrary, POINT};
 use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
+use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
+use windows_sys::Win32::System::Shutdown::LockWorkStation;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
@@ -22,7 +24,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
     MOUSEEVENTF_XUP, MOUSEINPUT, SendInput,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, XBUTTON1, XBUTTON2};
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetCursorPos, SW_SHOWNORMAL, XBUTTON1, XBUTTON2,
+};
 
 use openlogi_core::binding::{
     Action, BareModifiers, Effect, KeyCombo, KeyboardUsage, MediaKey, ModifiedClick, Modifiers,
@@ -72,7 +77,9 @@ const VK_MEDIA_NEXT_TRACK: u16 = 0xB0;
 const VK_MEDIA_PREV_TRACK: u16 = 0xB1;
 const VK_MEDIA_PLAY_PAUSE: u16 = 0xB3;
 const VK_LAUNCH_APP2: u16 = 0xB7;
+const VK_OEM_PLUS: u16 = 0xBB;
 const VK_OEM_PERIOD: u16 = 0xBE;
+const VK_OEM_NEC_EQUAL: u16 = 0x92;
 
 /// The rest of the extended keys this backend can produce, from
 /// WinUser.h. The file codes virtual keys as plain numbers, like the
@@ -115,63 +122,94 @@ impl Key {
         }
     }
 
-    /// The key for `usage` under `layout`, or `None` when the usage has no
-    /// Windows virtual key.
+    /// The key for `usage` under `layout`, plus any extra modifiers (`Shift`,
+    /// `Ctrl`, `Alt`) required by the active foreground layout to produce a
+    /// symbol character (for example `AltGr+8` / `AltGr+9` for `[` / `]` on
+    /// German QWERTZ), or `None` when the usage has no Windows virtual key.
     ///
     /// Preserve keypad Enter's E0 prefix before the usage is lost: its
     /// virtual key and scan code alone identify the main Return key.
-    fn for_usage(usage: KeyboardUsage, layout: ForegroundLayout) -> Option<Self> {
+    fn for_usage_with_modifiers(
+        usage: KeyboardUsage,
+        layout: ForegroundLayout,
+    ) -> Option<(Self, Vec<u16>)> {
+        if let Some(symbol) = usage.layout_symbol()
+            && let Some((vk, shift_state)) = layout.resolve_symbol(symbol)
+        {
+            let mut extra = Vec::with_capacity(3);
+            if (shift_state & 2) != 0 {
+                extra.push(VK_CONTROL);
+            }
+            if (shift_state & 1) != 0 {
+                extra.push(VK_SHIFT);
+            }
+            if (shift_state & 4) != 0 {
+                extra.push(VK_MENU);
+            }
+            return Some((Self::for_vk(vk, layout), extra));
+        }
         let vk = super::hid_usage_to_windows(usage.code())?;
         let mut key = Self::for_vk(vk, layout);
         key.extended |= usage.code() == 0x58;
-        Some(key)
+        Some((key, Vec::new()))
+    }
+
+    /// The key for `usage` under `layout`, or `None` when the usage has no
+    /// Windows virtual key.
+    fn for_usage(usage: KeyboardUsage, layout: ForegroundLayout) -> Option<Self> {
+        Self::for_usage_with_modifiers(usage, layout).map(|(key, _)| key)
     }
 
     /// The key for the virtual key `vk` under `layout`.
     ///
     /// The key carries the scan code of the key `layout` produces `vk` with,
-    /// as a physical press does, unless [`posts_virtual_key_alone`] names it.
-    /// For a key a layout can move, that is the key the layout puts the
-    /// virtual key on (see [`keyboard_layout`]); for every other key, it is the
-    /// key's fixed hardware code.
+    /// as a physical press does (with fixed Set-1 hardware overrides for
+    /// `VK_SNAPSHOT` and extended consumer/media keys), unless
+    /// [`posts_virtual_key_alone`] names it.
     fn for_vk(vk: u16, layout: ForegroundLayout) -> Self {
         if posts_virtual_key_alone(vk) {
             return Self::plain(vk);
         }
         Self {
             vk,
-            scan: layout.scan_code(vk),
+            scan: hardware_scan_code(vk, layout),
             extended: is_extended_key(vk),
         }
     }
 }
 
+fn non_zero_or(value: u16, fallback: u16) -> u16 {
+    if value != 0 { value } else { fallback }
+}
+
+/// Hardware Set-1 scan code for `vk` under `layout`.
+///
+/// `MapVirtualKeyExW` returns legacy SysRq `0x54` for `VK_SNAPSHOT`, whereas a
+/// physical USB/PS2 Print Screen key always transmits `E0 37` (`0x37` with
+/// `KEYEVENTF_EXTENDEDKEY`). Extended browser, media, and calculator keys use
+/// the layout's answer with a Set-1 fallback in case a custom layout omits one.
+fn hardware_scan_code(vk: u16, layout: ForegroundLayout) -> u16 {
+    match vk {
+        VK_SNAPSHOT => 0x37,
+        VK_BROWSER_BACK => non_zero_or(layout.scan_code(vk), 0x6A),
+        VK_BROWSER_FORWARD => non_zero_or(layout.scan_code(vk), 0x69),
+        VK_VOLUME_MUTE => non_zero_or(layout.scan_code(vk), 0x20),
+        VK_VOLUME_DOWN => non_zero_or(layout.scan_code(vk), 0x2E),
+        VK_VOLUME_UP => non_zero_or(layout.scan_code(vk), 0x30),
+        VK_MEDIA_NEXT_TRACK => non_zero_or(layout.scan_code(vk), 0x19),
+        VK_MEDIA_PREV_TRACK => non_zero_or(layout.scan_code(vk), 0x10),
+        VK_MEDIA_PLAY_PAUSE => non_zero_or(layout.scan_code(vk), 0x22),
+        VK_LAUNCH_APP2 => non_zero_or(layout.scan_code(vk), 0x21),
+        _ => layout.scan_code(vk),
+    }
+}
+
 /// Whether `vk` needs the extended-key flag and a scan code.
 ///
-/// The dedicated arrow and editing clusters share their scan codes with the
-/// numeric keypad, so a scan code on its own is ambiguous: `0x4d` is both the
-/// dedicated Right arrow and the keypad's 6. A physical keyboard tells the two
-/// apart with the extended prefix, so an injected key has to carry the prefix
-/// too.
-///
-/// The set is the extended keys this backend can actually produce: the
-/// navigation and editing cluster (the HID usage table maps `0x49..=0x52` onto
-/// them), keypad Divide, and the left Windows key (`NativeAction::LaunchpadShow`,
-/// and the `Super` modifier of a custom shortcut). Keypad Enter is handled
-/// by [`Key::for_usage`] because VK_RETURN also names the main Enter key.
-/// Keys the backend cannot reach are left out on purpose.
-///
-/// `VK_SNAPSHOT` is deliberately absent. A physical Print Screen key sends
-/// `E0 37`, but `MapVirtualKeyW` answers `0x54` for it, a scan code no keyboard
-/// sends; injecting that would put a code into the system that the hardware
-/// never produces. Num Lock only remaps the keypad keys that double as
-/// navigation keys, and Print Screen is not one of them, so the problem from
-/// #1895 does not apply. It keeps the plain virtual-key path that
-/// `NativeAction::Screenshot` has always used.
-///
-/// The `match` keeps the set in one place: adding a virtual key to the Windows
-/// backend means adding an arm here, and a renamed constant breaks the build
-/// instead of silently dropping the flag.
+/// Covers the dedicated arrow and editing clusters, keypad Divide, left
+/// Windows, Print Screen (`E0 37`), and the `E0`-prefixed browser, media, and
+/// calculator keys so low-level hooks, Windows 11 shell handlers, and
+/// DirectInput/RawInput fullscreen games see authentic hardware scan codes.
 fn is_extended_key(vk: u16) -> bool {
     matches!(
         vk,
@@ -187,31 +225,7 @@ fn is_extended_key(vk: u16) -> bool {
             | VK_DELETE
             | VK_LWIN
             | VK_DIVIDE
-    )
-}
-
-/// Whether `vk` is posted as its virtual key alone, with scan code 0.
-///
-/// Every other key carries a scan code, as a physical press does, because an
-/// app that reads keys by scan code ignores a key without one. Such apps
-/// ignored letter shortcuts under a non-Latin layout (#2026) and a PageUp in
-/// games (#2170). An app that reads the modifiers that way saw an injected
-/// `Ctrl+A` as a bare `A` and typed it (#2347).
-///
-/// The keys here have no scan code this backend can post faithfully:
-/// - Print Screen: a physical press sends `E0 37`, but `MapVirtualKeyW`
-///   answers `0x54` (see [`is_extended_key`]).
-/// - The browser and media keys: a physical press sends an `E0`-prefixed
-///   code, and this backend models the prefix only for [`is_extended_key`].
-///   Their code without the prefix names a different key.
-///
-/// The `match` keeps the set in one place, like [`is_extended_key`]: a
-/// virtual key added to this backend carries a scan code unless it is added
-/// here.
-fn posts_virtual_key_alone(vk: u16) -> bool {
-    matches!(
-        vk,
-        VK_SNAPSHOT
+            | VK_SNAPSHOT
             | VK_BROWSER_BACK
             | VK_BROWSER_FORWARD
             | VK_VOLUME_MUTE
@@ -222,6 +236,14 @@ fn posts_virtual_key_alone(vk: u16) -> bool {
             | VK_MEDIA_PLAY_PAUSE
             | VK_LAUNCH_APP2
     )
+}
+
+/// Whether `vk` is posted as its virtual key alone, with scan code 0.
+///
+/// Only `VK_OEM_NEC_EQUAL` (`0x92`, keypad `=`) has no standard PC Set-1 scan
+/// code on Windows (`MapVirtualKeyExW` returns 0).
+fn posts_virtual_key_alone(vk: u16) -> bool {
+    matches!(vk, VK_OEM_NEC_EQUAL)
 }
 
 /// Windows implementation: classify `action` into an [`Effect`] and
@@ -289,16 +311,32 @@ fn combo(shortcut: Shortcut) -> Result<KeyCombo, u16> {
     Ok(super::parse_shortcut(text))
 }
 
+/// Pick the unmodified zoom-in virtual key on `layout`: `=` on US/UK/French
+/// layouts where `=` is unshifted, or `+` on German/ISO layouts where `+` is
+/// unshifted and `=` is `Shift+0`.
+fn zoom_in_vk(layout: ForegroundLayout) -> u16 {
+    if let Some((vk, 0)) = layout.resolve_symbol('=') {
+        return vk;
+    }
+    if let Some((vk, 0)) = layout.resolve_symbol('+') {
+        return vk;
+    }
+    VK_OEM_PLUS
+}
+
 fn press_shortcut(shortcut: Shortcut) {
+    if shortcut == Shortcut::ZoomIn {
+        let vk = zoom_in_vk(ForegroundLayout::current());
+        post_vk(vk, &[VK_CONTROL]);
+        return;
+    }
     match combo(shortcut) {
         Ok(combo) => press_combo(&combo),
         Err(vk) => post_vk(vk, &[]),
     }
 }
 
-/// Dispatch a window-manager or power [`NativeAction`]. macOS window-manager
-/// concepts map to their nearest Windows shortcut; `Sleep` has no clean
-/// synthesis (see the comment below) and is skipped.
+/// Dispatch a window-manager or power [`NativeAction`].
 fn dispatch_native(native: NativeAction) {
     match native {
         NativeAction::MissionControl | NativeAction::AppExpose => post_vk(VK_TAB, &[VK_LWIN]),
@@ -306,13 +344,11 @@ fn dispatch_native(native: NativeAction) {
         NativeAction::NextDesktop => post_vk(VK_RIGHT, &[VK_LWIN, VK_CONTROL]),
         NativeAction::ShowDesktop => post_vk(VK_D, &[VK_LWIN]),
         NativeAction::LaunchpadShow => post_vk(VK_LWIN, &[]),
-        NativeAction::LockScreen => post_vk(VK_L, &[VK_LWIN]),
-        // Win+PrtScn saves a full-screen capture straight to
-        // `Pictures\Screenshots` with no further click, like ⌘⇧3 on macOS.
-        NativeAction::Screenshot => post_vk(VK_SNAPSHOT, &[VK_LWIN]),
-        // Win+Shift+S opens the snip overlay, which waits for a region. It
-        // used to serve `Screenshot` too, so the two actions behaved the
-        // same (#1864).
+        NativeAction::LockScreen => lock_screen(),
+        // Authentic `E0 37` Print Screen press so Windows 11's configured
+        // Snipping Tool or third-party Print Screen handler triggers reliably.
+        NativeAction::Screenshot => post_vk(VK_SNAPSHOT, &[]),
+        // Win+Shift+S opens the snip overlay directly for region selection.
         NativeAction::CaptureRegion => post_vk(VK_S, &[VK_LWIN, VK_SHIFT]),
         NativeAction::Sleep => sleep_system(),
         NativeAction::BrightnessUp => adjust_display_brightness(10),
@@ -323,7 +359,7 @@ fn dispatch_native(native: NativeAction) {
         NativeAction::SnapWindowLeft => post_vk(VK_LEFT, &[VK_LWIN]),
         NativeAction::SnapWindowRight => post_vk(VK_RIGHT, &[VK_LWIN]),
         NativeAction::MoveWindowNextMonitor => post_vk(VK_RIGHT, &[VK_LWIN, VK_SHIFT]),
-        NativeAction::SwitchApplications => post_vk(VK_TAB, &[VK_CONTROL, VK_MENU]),
+        NativeAction::SwitchApplications => open_window_switcher(),
         NativeAction::EmojiPicker => post_vk(VK_OEM_PERIOD, &[VK_LWIN]),
         NativeAction::VoiceTyping => post_vk(VK_H, &[VK_LWIN]),
         NativeAction::NotificationCenter => post_vk(VK_N, &[VK_LWIN]),
@@ -333,6 +369,109 @@ fn dispatch_native(native: NativeAction) {
         NativeAction::OpenFileExplorer => post_vk(VK_E, &[VK_LWIN]),
         NativeAction::OpenWindowsSettings => post_vk(VK_I, &[VK_LWIN]),
     }
+}
+
+/// Lock the active interactive session directly via `user32!LockWorkStation`
+/// because the Windows kernel blocks synthetic `Win+L` events from `SendInput`.
+fn lock_screen() {
+    // SAFETY: `LockWorkStation` takes no arguments and requests an immediate
+    // workstation lock for the calling interactive session.
+    if unsafe { LockWorkStation() } == 0 {
+        tracing::warn!("LockWorkStation returned 0 - falling back to Win+L");
+        post_vk(VK_L, &[VK_LWIN]);
+    }
+}
+
+/// Open the persistent Windows 11 application switcher via the native
+/// `Window Switcher` shell object (`shell:::{3080F90E-D7AD-11D9-BD98-0000947B0257}`),
+/// bypassing `win32k`'s `uiAccess` restriction on synthetic `Ctrl+Alt+Tab`.
+fn open_window_switcher() {
+    std::thread::spawn(|| {
+        const COINIT_APARTMENTTHREADED_FLAG: u32 = 0x2;
+        const TARGET: &[u16] = &[
+            b's' as u16,
+            b'h' as u16,
+            b'e' as u16,
+            b'l' as u16,
+            b'l' as u16,
+            b':' as u16,
+            b':' as u16,
+            b':' as u16,
+            b'{' as u16,
+            b'3' as u16,
+            b'0' as u16,
+            b'8' as u16,
+            b'0' as u16,
+            b'F' as u16,
+            b'9' as u16,
+            b'0' as u16,
+            b'E' as u16,
+            b'-' as u16,
+            b'D' as u16,
+            b'7' as u16,
+            b'A' as u16,
+            b'D' as u16,
+            b'-' as u16,
+            b'1' as u16,
+            b'1' as u16,
+            b'D' as u16,
+            b'9' as u16,
+            b'-' as u16,
+            b'B' as u16,
+            b'D' as u16,
+            b'9' as u16,
+            b'8' as u16,
+            b'-' as u16,
+            b'0' as u16,
+            b'0' as u16,
+            b'0' as u16,
+            b'0' as u16,
+            b'9' as u16,
+            b'4' as u16,
+            b'7' as u16,
+            b'B' as u16,
+            b'0' as u16,
+            b'2' as u16,
+            b'5' as u16,
+            b'7' as u16,
+            b'}' as u16,
+            0,
+        ];
+        // SAFETY: initializes STA COM on this dedicated worker thread for
+        // `shell32.dll`'s `ThreadingModel = Apartment` WindowSwitcher verb.
+        let hr = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED_FLAG) };
+        // SAFETY: `TARGET` is a valid null-terminated UTF-16 shell CLSID string.
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                TARGET.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if hr >= 0 {
+            // SAFETY: balances the successful `CoInitializeEx` on this thread.
+            unsafe {
+                CoUninitialize();
+            }
+        }
+        if result.addr() <= 32 {
+            let explorer = std::env::var_os("SystemRoot").map_or_else(
+                || std::ffi::OsString::from("explorer.exe"),
+                |root| {
+                    std::path::PathBuf::from(root)
+                        .join("explorer.exe")
+                        .into_os_string()
+                },
+            );
+            let mut cmd = std::process::Command::new(explorer);
+            cmd.arg("shell:::{3080F90E-D7AD-11D9-BD98-0000947B0257}")
+                .creation_flags(CREATE_NO_WINDOW);
+            let _ = super::finish(&mut cmd);
+        }
+    });
 }
 
 /// Suspend the system via `powrprof.dll`'s `SetSuspendState(0, 0, 0)` resolved
@@ -972,8 +1111,14 @@ fn combo_inputs(
     layout: ForegroundLayout,
     down: &ModifiersDown,
 ) -> Option<Vec<INPUT>> {
-    let key = Key::for_usage(combo.key(), layout)?;
-    Some(chord_inputs(key, &combo_modifiers(combo), layout, down))
+    let (key, extra_modifiers) = Key::for_usage_with_modifiers(combo.key(), layout)?;
+    let mut modifiers = combo_modifiers(combo);
+    for vk in extra_modifiers {
+        if !modifiers.contains(&vk) {
+            modifiers.push(vk);
+        }
+    }
+    Some(chord_inputs(key, &modifiers, layout, down))
 }
 
 fn combo_modifiers(combo: &KeyCombo) -> Vec<u16> {
@@ -1125,11 +1270,12 @@ mod tests {
     use super::{
         ForegroundLayout, HeldKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
         KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, Key, ModifiersDown, VK_BROWSER_BACK,
-        VK_BROWSER_FORWARD, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_INSERT, VK_LEFT,
-        VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT,
-        VK_PRIOR, VK_RIGHT, VK_SHIFT, VK_SNAPSHOT, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE,
-        VK_VOLUME_UP, chord_inputs, combo, combo_inputs, held_key, is_extended_key, key_input,
-        send_inputs, shell_command,
+        VK_BROWSER_FORWARD, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_INSERT,
+        VK_LAUNCH_APP2, VK_LEFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE,
+        VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT, VK_OEM_NEC_EQUAL, VK_PRIOR, VK_RIGHT, VK_SHIFT,
+        VK_SNAPSHOT, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP, chord_inputs, combo,
+        combo_inputs, hardware_scan_code, held_key, is_extended_key, key_input, send_inputs,
+        shell_command, zoom_in_vk,
     };
 
     fn usage(label: &str) -> KeyboardUsage {
@@ -1431,42 +1577,63 @@ mod tests {
         assert!(ModifiersDown::default().held_keys().is_empty());
     }
 
-    /// The keys with no faithful scan code keep the plain virtual-key form
-    /// they have always had: Print Screen, whose `MapVirtualKeyW` answer no
-    /// keyboard sends, and the `E0`-prefixed browser and media keys.
+    /// Keys with no Set-1 hardware scan code (such as `VK_OEM_NEC_EQUAL`) post
+    /// the virtual key alone, while `VK_SNAPSHOT` and extended media/browser/app
+    /// keys carry their `E0` Set-1 scan code and `KEYEVENTF_EXTENDEDKEY`.
     #[test]
     fn keys_without_a_faithful_scan_code_post_the_virtual_key_alone() {
         let layout = ForegroundLayout::current();
-        for vk in [
-            VK_SNAPSHOT,
-            VK_BROWSER_BACK,
-            VK_BROWSER_FORWARD,
-            VK_VOLUME_MUTE,
-            VK_VOLUME_DOWN,
-            VK_VOLUME_UP,
-            VK_MEDIA_NEXT_TRACK,
-            VK_MEDIA_PREV_TRACK,
-            VK_MEDIA_PLAY_PAUSE,
-        ] {
-            assert_eq!(
-                Key::for_vk(vk, layout),
-                Key {
-                    vk,
-                    scan: 0,
-                    extended: false
-                },
-                "virtual key {vk:#x} must be posted alone"
-            );
-        }
+        assert_eq!(
+            Key::for_vk(VK_OEM_NEC_EQUAL, layout),
+            Key {
+                vk: VK_OEM_NEC_EQUAL,
+                scan: 0,
+                extended: false,
+            },
+            "VK_OEM_NEC_EQUAL has no Set-1 scan code and must be posted alone"
+        );
+        assert_eq!(
+            Key::for_usage(usage("NumpadEquals"), layout),
+            Some(Key {
+                vk: VK_OEM_NEC_EQUAL,
+                scan: 0,
+                extended: false,
+            }),
+            "NumpadEquals in a shortcut must be posted alone"
+        );
         assert_eq!(
             Key::for_usage(usage("PrintScreen"), layout),
             Some(Key {
                 vk: VK_SNAPSHOT,
-                scan: 0,
-                extended: false,
+                scan: 0x37,
+                extended: true,
             }),
-            "Print Screen in a shortcut must be posted alone"
+            "Print Screen in a shortcut must carry hardware scan code E0 37"
         );
+    }
+
+    #[test]
+    fn layout_symbols_and_zoom_in_resolve_against_foreground_layout() {
+        let layout = ForegroundLayout::current();
+        let zoom_vk = zoom_in_vk(layout);
+        assert_ne!(zoom_vk, 0);
+        for chord_text in [
+            "[",
+            "]",
+            "Ctrl+Plus",
+            "Ctrl+#",
+            "Ctrl+<",
+            "Ctrl+-",
+            "Ctrl+.",
+        ] {
+            let parsed = chord_text.parse::<KeyCombo>().expect("valid symbol chord");
+            let inputs = combo_inputs(&parsed, layout, &ModifiersDown::default())
+                .expect("symbol chord resolves on Windows");
+            assert!(
+                inputs.len() >= 2,
+                "{chord_text} must produce balanced key inputs"
+            );
+        }
     }
 
     /// `key_input` posts the scan code beside the virtual key on both edges.
@@ -1563,6 +1730,16 @@ mod tests {
         (VK_INSERT, 0x52),
         (VK_DELETE, 0x53),
         (VK_LWIN, 0x5B),
+        (VK_SNAPSHOT, 0x37),
+        (VK_BROWSER_BACK, 0x6A),
+        (VK_BROWSER_FORWARD, 0x69),
+        (VK_VOLUME_MUTE, 0x20),
+        (VK_VOLUME_DOWN, 0x2E),
+        (VK_VOLUME_UP, 0x30),
+        (VK_MEDIA_NEXT_TRACK, 0x19),
+        (VK_MEDIA_PREV_TRACK, 0x10),
+        (VK_MEDIA_PLAY_PAUSE, 0x22),
+        (VK_LAUNCH_APP2, 0x21),
     ];
 
     /// Every extended key has to be flagged and to carry the scan code of the
@@ -1578,7 +1755,7 @@ mod tests {
                 "virtual key {vk:#x} has to be treated as an extended key"
             );
             assert_eq!(
-                layout.scan_code(vk),
+                hardware_scan_code(vk, layout),
                 expected_scan,
                 "virtual key {vk:#x} has to resolve to its hardware scan code"
             );

@@ -94,6 +94,22 @@ fn shift_that_gpui_keeps_still_records() {
         chord(&format!("{logo}+/")),
         "without Shift held, a symbol records as pressed"
     );
+    for (pressed, expected) in [
+        ("+", "Plus"),
+        ("#", "#"),
+        ("<", "<"),
+        ("\u{00f6}", "\u{00f6}"),
+        ("\u{00e4}", "\u{00e4}"),
+        ("\u{00fc}", "\u{00fc}"),
+        ("\u{00df}", "\u{00df}"),
+    ] {
+        let ks = reported(pressed);
+        assert_eq!(
+            Recording::from_press(&ks, ks.modifiers),
+            chord(&format!("{logo}+{expected}")),
+            "German/ISO key {pressed:?} must record cleanly"
+        );
+    }
 }
 
 /// A window whose root handles `CloseProbe` (bound to Cmd+W) and renders a
