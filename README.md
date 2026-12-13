@@ -1,7 +1,7 @@
 # FluentLogi
 
-![Version](https://img.shields.io/badge/version-0.7.2-0078D4?style=flat)
-![Tests](https://img.shields.io/badge/tests-4%2C927%20passing-107C10?style=flat)
+![Version](https://img.shields.io/badge/version-0.7.3-0078D4?style=flat)
+![Tests](https://img.shields.io/badge/tests-4%2C931%20passing-107C10?style=flat)
 ![Stack](https://img.shields.io/badge/stack-Rust%201.99%20%2B%20GPUI%20%2B%20Fluent%202-B7410E?style=flat)
 ![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-5C2D91?style=flat)
 
@@ -40,7 +40,7 @@ FluentLogi builds on the Rust HID++ and GPUI foundation of [AprilNEA/OpenLogi](h
 
 | Area | OpenLogi (upstream) | FluentLogi |
 | --- | --- | --- |
-| Platform focus and UI | Cross-platform desktop interface following macOS conventions (`~/.config/openlogi` paths and multi-step typography). | Native Windows 11 Fluent 2 shell with `DWM` Mica backdrop, automatic Windows accent and Light/Dark/High-Contrast sync, a unified `20 px` alignment grid, two-size (`14 px` / `12 px`) typography, consistent `32 px` / `24 px` control heights, and a live Logi Options+ conflict banner. |
+| Platform focus and UI | Cross-platform desktop interface following macOS conventions (`~/.config/openlogi` paths and multi-step typography). | Native Windows 11 Fluent 2 shell with `DWM` Mica backdrop, automatic Windows accent and Light/Dark/High-Contrast sync, a unified `20 px` alignment grid, two-size (`14 px` / `12 px`) typography, consistent `32 px` / `24 px` control heights, unified full-height docked master-detail binding inspectors across mouse **Buttons** and keyboard **Keys** (with responsive fullscreen hero scaling and semantic key icons), and a live Logi Options+ conflict banner. |
 | Smooth scrolling | Global smooth-wheel switch using generic macOS-oriented easing without display VSync pacing or per-app exclusions. | 100% working Windows smooth scrolling modeled directly on Logitech Options+'s scroll behavior and rewritten from scratch in pure Rust (two-stage velocity-adaptive smoothing, fine 1-line slow-turn precision, dominant-axis lock, and `DwmFlush` VSync across 60-240 Hz monitors), paired with selective per-app control (`Off` / `Selective`), a drag-and-drop crosshair window picker, a restored global **Toggle Smooth Scrolling** keybind (plus bindable button/key/Actions Ring action and floating OSD status popup) for web apps and browser games, and crisp discrete `120`-delta notches in games. |
 | Administrator apps (Windows UIPI) | Standard-user execution only; synthetic wheel events stop working over elevated Administrator windows due to Windows UIPI. | Automatic UIPI detection falls back seamlessly to native hardware scrolling over elevated windows, plus built-in Settings options to restart as Administrator, always launch FluentLogi elevated, or start the agent elevated at login. |
 | Bluetooth pairing and device removal | Pairs devices to Logi Bolt and Unifying USB receivers in-app; Bluetooth pairing relies on OS settings and unpairing is limited to receiver slots. | Native in-app Windows Bluetooth LE and Classic Bluetooth discovery and pairing (including passkey display) directly in **Add Device**, plus one-click **Remove device...** across cards, context menus, and settings to unpair USB receiver slots or Windows Bluetooth and clean up saved settings. |
@@ -58,8 +58,8 @@ FluentLogi builds on the Rust HID++ and GPUI foundation of [AprilNEA/OpenLogi](h
 
 Release packages are staged under `dist/` with matching checksums in `dist/SHA256SUMS.txt`:
 
-- **Windows installer (`.msi`)**: Run `dist/FluentLogi-0.7.1-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). Settings and data live in `%APPDATA%\FluentLogi`, editable translation catalogs live in `locales\`, license and attribution notices (`LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`) are installed beside the binaries, and `bin\fluentlogi.exe` is added to your user `PATH`.
-- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-0.7.1-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker keeps `config.toml`, `locales\`, `data\`, and `state\` completely self-contained inside the executable directory, updates in place from the signed `-portable.zip` feed without invoking `msiexec`, and provides the CLI at `bin/fluentlogi.exe`.
+- **Windows installer (`.msi`)**: Run `dist/FluentLogi-0.7.3-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). Settings and data live in `%APPDATA%\FluentLogi`, editable translation catalogs live in `locales\`, license and attribution notices (`LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`) are installed beside the binaries, and `bin\fluentlogi.exe` is added to your user `PATH`.
+- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-0.7.3-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker keeps `config.toml`, `locales\`, `data\`, and `state\` completely self-contained inside the executable directory, updates in place from the signed `-portable.zip` feed without invoking `msiexec`, and provides the CLI at `bin/fluentlogi.exe`.
 
 ### Building from source
 
@@ -79,7 +79,7 @@ cargo test --workspace
 cargo build --release -p openlogi -p openlogi-desktop -p openlogi-agent -p openlogi-overlay
 
 # Package signed portable ZIP, MSI installer, .minisig signatures, and SHA256SUMS.txt into dist/
-pwsh -File scripts/package-windows.ps1 -Version 0.7.1
+pwsh -File scripts/package-windows.ps1 -Version 0.7.3
 ```
 
 ## Usage and commands
@@ -189,7 +189,7 @@ Logitech Mouse (HID++ 0x2121 HiResWheel diverted reports)
 
 ```text
 FluentLogi/
-|-- Cargo.toml                  Workspace manifest and unified SemVer 0.7.2
+|-- Cargo.toml                  Workspace manifest and unified SemVer 0.7.3
 |-- crates/
 |   |-- openlogi/               `fluentlogi.exe` CLI binary entrypoint
 |   |-- openlogi-cli/           CLI subcommands, diagnostics, and `api scroll-policy`

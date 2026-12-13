@@ -1,12 +1,10 @@
 //! Inline editors for the parameterised power-user actions, shown inside the
-//! config panel (the side inspector) once one is selected from the list.
+//! docked Fluent 2 right-hand inspector rail once one is selected from the
+//! action list.
 //!
-//! Each editor reuses the shared [`compact_panel`] surface. Draft state lives on
-//! the [`FunctionRowView`] so it survives re-rendering. Closing the editor
-//! returns to the action list; the panel itself closes when the key is
-//! deselected.
-//!
-//! [`compact_panel`]: crate::features::binding_editor::compact_panel
+//! Draft state lives on [`FunctionRowView`] so it survives re-rendering.
+//! Closing the editor returns to the selected key's action list; deselecting
+//! the key returns to the full key overview.
 
 #![expect(
     clippy::needless_pass_by_value,
@@ -20,7 +18,7 @@ use super::function_row::{
     EditorOutcome, EditorState, EditorTransition, FunctionRowView, KeyTarget, bound_action,
     commit_key_action,
 };
-use crate::features::binding_editor::{PickFn, application_editor, compact_panel, divider, title};
+use crate::features::binding_editor::{PickFn, application_editor};
 use crate::features::workflow_editor::{
     WorkflowDraft, WorkflowEditorCallbacks, render_workflow_editor,
 };
@@ -29,9 +27,10 @@ use crate::ui::components::control_input;
 use crate::ui::theme::{Palette, Typography as _};
 use gpui::{
     App, Entity, InteractiveElement as _, IntoElement, ParentElement, Styled, div,
-    prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _,
 };
 use gpui_kit::component::{
+    IconName, Selectable as _,
     button::{Button, ButtonVariants},
     h_flex,
     input::InputState,
@@ -97,17 +96,77 @@ pub(crate) fn workflow_editor_seed(action: Option<&Action>) -> Vec<WorkflowStep>
     }
 }
 
-/// Render the editor card for `editor`, replacing the panel's action list.
+/// Shared docked Fluent 2 inspector shell for a Power User inline editor.
+fn docked_editor_shell(
+    heading: gpui::SharedString,
+    key_name: gpui::SharedString,
+    view: &Entity<FunctionRowView>,
+    pal: Palette,
+) -> gpui::Div {
+    let view_back = view.clone();
+    let back_label = key_name.clone();
+    v_flex()
+        .w_full()
+        .h_full()
+        .min_h_0()
+        .overflow_hidden()
+        .bg(pal.panel)
+        .child(
+            v_flex()
+                .flex_shrink_0()
+                .w_full()
+                .px_4()
+                .pt_3()
+                .pb_3()
+                .gap_1p5()
+                .border_b_1()
+                .border_color(pal.border)
+                .child(
+                    h_flex().items_center().child(
+                        Button::new("editor-back")
+                            .debug_selector(|| "key-editor-back".into())
+                            .ghost()
+                            .compact()
+                            .icon(IconName::ChevronLeft)
+                            .label(back_label)
+                            .on_click(move |_e, _window, cx| {
+                                view_back.update(cx, |v, vcx| v.close_editor(vcx));
+                            }),
+                    ),
+                )
+                .child(div().text_heading().child(heading))
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(key_name),
+                ),
+        )
+}
+
+fn unavailable_editor_shell(
+    target: &KeyTarget,
+    view: &Entity<FunctionRowView>,
+    pal: Palette,
+) -> gpui::Div {
+    docked_editor_shell(
+        tr!("keyboard.editor_unavailable"),
+        target.label().into(),
+        view,
+        pal,
+    )
+}
+
+/// Render the editor view for `editor`, replacing the inspector's action list.
 pub(super) fn editor_card(
     target: KeyTarget,
     editor: &EditorState,
+    recording_shortcut: (bool, gpui::FocusHandle),
     view: &Entity<FunctionRowView>,
     pal: Palette,
 ) -> gpui::Div {
     match editor {
-        EditorState::Closed => compact_panel(pal)
-            .w(px(300.))
-            .child(title(tr!("keyboard.editor_unavailable"), pal)),
+        EditorState::Closed => unavailable_editor_shell(&target, view, pal),
         EditorState::Workflow {
             steps,
             draft,
@@ -117,15 +176,11 @@ pub(super) fn editor_card(
             Some(input_state) => {
                 workflow_editor_card(target, steps, draft, &input_state, view, pal)
             }
-            None => compact_panel(pal)
-                .w(px(320.))
-                .child(title(tr!("keyboard.editor_unavailable"), pal)),
+            None => unavailable_editor_shell(&target, view, pal),
         },
         EditorState::Application { input, invalid, .. } => match input.clone() {
             Some(state) => application_editor_card(target, state, *invalid, view, pal),
-            None => compact_panel(pal)
-                .w(px(300.))
-                .child(title(tr!("keyboard.editor_unavailable"), pal)),
+            None => unavailable_editor_shell(&target, view, pal),
         },
         EditorState::CustomShortcut { input, invalid, .. } => match input.clone() {
             Some(state) => text_editor_card(
@@ -133,20 +188,23 @@ pub(super) fn editor_card(
                 PowerUserKind::CustomShortcut,
                 state,
                 *invalid,
+                Some(recording_shortcut),
                 view,
                 pal,
             ),
-            None => compact_panel(pal)
-                .w(px(300.))
-                .child(title(tr!("keyboard.editor_unavailable"), pal)),
+            None => unavailable_editor_shell(&target, view, pal),
         },
         EditorState::Text { kind, input, .. } => match input.clone() {
-            Some(state) => {
-                text_editor_card(target, kind.power_user_kind(), state, false, view, pal)
-            }
-            None => compact_panel(pal)
-                .w(px(300.))
-                .child(title(tr!("keyboard.editor_unavailable"), pal)),
+            Some(state) => text_editor_card(
+                target,
+                kind.power_user_kind(),
+                state,
+                false,
+                None,
+                view,
+                pal,
+            ),
+            None => unavailable_editor_shell(&target, view, pal),
         },
     }
 }
@@ -159,39 +217,75 @@ fn text_editor_card(
     kind: PowerUserKind,
     text_state: Entity<InputState>,
     invalid: bool,
+    shortcut_record: Option<(bool, gpui::FocusHandle)>,
     view: &Entity<FunctionRowView>,
     pal: Palette,
 ) -> gpui::Div {
     let heading = tr!(kind.heading_key());
-    let key_name = target.label();
+    let key_name: gpui::SharedString = target.label().into();
+    let recording = shortcut_record.as_ref().is_some_and(|(active, _)| *active);
+    let record_view = view.clone();
 
-    compact_panel(pal)
-        .w(px(300.))
-        .child(title(
-            tr!("actions.action_key_summary", action => heading, key => key_name),
-            pal,
-        ))
-        .child(divider(pal))
-        .child(
-            v_flex()
-                .p_2()
-                .gap_2()
-                .child(
-                    div()
-                        .debug_selector(|| "key-editor-text-input".into())
-                        .child(control_input(&text_state).cleanable(true)),
-                )
-                .when(invalid, |editor| {
-                    editor.child(
+    docked_editor_shell(heading, key_name, view, pal).child(
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .p_4()
+            .gap_3()
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_2()
+                    .child(
                         div()
-                            .debug_selector(|| "key-editor-text-error".into())
-                            .text_caption()
-                            .text_color(pal.text_danger)
-                            .child(tr!("action_ring.custom_action_invalid_input")),
+                            .flex_1()
+                            .min_w_0()
+                            .debug_selector(|| "key-editor-text-input".into())
+                            .child(control_input(&text_state).cleanable(true)),
                     )
-                })
-                .child(editor_action_row(target, view)),
-        )
+                    .when_some(shortcut_record, |row, (_, record_focus)| {
+                        row.child(
+                            div().track_focus(&record_focus).child(
+                                Button::new("key-editor-record")
+                                    .debug_selector(|| "key-editor-record".into())
+                                    .compact()
+                                    .selected(recording)
+                                    .label(if recording {
+                                        tr!("common.cancel")
+                                    } else {
+                                        tr!("actions.record_shortcut")
+                                    })
+                                    .on_click(move |_, window, cx| {
+                                        record_view.update(cx, |v, vcx| {
+                                            v.toggle_shortcut_recording(window, vcx);
+                                        });
+                                    }),
+                            ),
+                        )
+                    }),
+            )
+            .when(recording, |editor| {
+                editor.child(
+                    div()
+                        .debug_selector(|| "key-editor-recording-hint".into())
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(tr!("actions.press_the_shortcut_to_record")),
+                )
+            })
+            .when(invalid, |editor| {
+                editor.child(
+                    div()
+                        .debug_selector(|| "key-editor-text-error".into())
+                        .text_caption()
+                        .text_color(pal.text_danger)
+                        .child(tr!("action_ring.custom_action_invalid_input")),
+                )
+            })
+            .child(editor_action_row(target, view)),
+    )
 }
 
 /// The mouse inspector's "Open Application or Folder" editor, committing to
@@ -204,7 +298,7 @@ fn application_editor_card(
     pal: Palette,
 ) -> gpui::Div {
     let heading = tr!(PowerUserKind::OpenApplication.heading_key());
-    let key_name = target.label();
+    let key_name: gpui::SharedString = target.label().into();
     let view_pick = view.clone();
     let commit_target = target.clone();
     let on_pick: PickFn = Rc::new(move |action, _window, cx| {
@@ -233,36 +327,32 @@ fn application_editor_card(
     });
     let view_cancel = view.clone();
 
-    compact_panel(pal)
-        .w(px(300.))
-        .child(title(
-            tr!("actions.action_key_summary", action => heading, key => key_name),
-            pal,
-        ))
-        .child(divider(pal))
-        .child(
-            v_flex()
-                .p_2()
-                .gap_2()
-                .child(application_editor(
-                    "key-editor",
-                    &text_state,
-                    invalid,
-                    on_invalid,
-                    &on_pick,
-                    pal,
-                ))
-                .child(
-                    h_flex().justify_end().child(
-                        Button::new("editor-cancel")
-                            .ghost()
-                            .label(tr!("common.cancel"))
-                            .on_click(move |_e, _window, cx| {
-                                view_cancel.update(cx, |v, vcx| v.close_editor(vcx));
-                            }),
-                    ),
+    docked_editor_shell(heading, key_name, view, pal).child(
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .p_4()
+            .gap_3()
+            .child(application_editor(
+                "key-editor",
+                &text_state,
+                invalid,
+                on_invalid,
+                &on_pick,
+                pal,
+            ))
+            .child(
+                h_flex().justify_end().child(
+                    Button::new("editor-cancel")
+                        .ghost()
+                        .label(tr!("common.cancel"))
+                        .on_click(move |_e, _window, cx| {
+                            view_cancel.update(cx, |v, vcx| v.close_editor(vcx));
+                        }),
                 ),
-        )
+            ),
+    )
 }
 
 /// The shared editor only knows the path, so re-adding the bound path would
@@ -423,28 +513,22 @@ fn workflow_editor_card(
     view: &Entity<FunctionRowView>,
     pal: Palette,
 ) -> gpui::Div {
-    let key_name = target.label();
+    let heading = tr!(PowerUserKind::Workflow.heading_key());
+    let key_name: gpui::SharedString = target.label().into();
     let callbacks = build_workflow_callbacks(target, view);
 
-    compact_panel(pal)
-        .w(px(320.))
-        .max_h_full()
-        .child(title(
-            tr!("actions.workflow_key_summary", key => key_name),
-            pal,
-        ))
-        .child(divider(pal))
-        .child(
+    docked_editor_shell(heading, key_name, view, pal).child(
+        v_flex().flex_1().min_h_0().overflow_hidden().child(
             div()
                 .id("key-wf-scroll")
-                .flex_1()
                 .min_h_0()
                 .overflow_y_scrollbar()
-                .p_2()
+                .p_4()
                 .child(render_workflow_editor(
                     "key-wf", steps, draft, input, callbacks, pal,
                 )),
-        )
+        ),
+    )
 }
 
 #[cfg(test)]

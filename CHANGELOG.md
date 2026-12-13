@@ -5,6 +5,18 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.3] - 2026-12-13
+
+Redesigned the keyboard `Keys` workspace into a native Windows 11 Fluent 2 master-detail layout matching mouse `Buttons` and fixed scrollable action lists painting rows outside rounded panel borders.
+
+### Changed
+
+- **Windows 11 Fluent 2 keyboard `Keys` workspace**: Replaced the legacy OpenLogi floating card layout on the keyboard **Keys** tab with a full-bleed Fluent 2 master-detail workspace featuring the active profile inheritance bar, a full-height docked right-hand inspector rail (listing all programmable keys with semantic icons at rest and transitioning in place to a searchable action catalog with one-click shortcut recording when a key is selected), responsive keyboard scaling from compact desktop windows up to 4K and ultrawide fullscreen displays (`1,320 px` hero stage), semantic key icons and legends in every callout badge instead of anonymous dots, and a live key readout bar beneath the keyboard render.
+
+### Fixed
+
+- **Strict scroll clipping inside binding panels and compact popovers**: Fixed scrollable action lists inside constrained panels overflowing past their parent card's rounded bottom border when vertical space was tight. Compact panel surfaces and docked inspector scroll regions now shrink cleanly (`min_h_0`) and clip scrolled rows strictly inside their container bounds at every window height.
+
 ## [0.7.2] - 2026-12-13
 
 Aligned Windows 11 `Screenshot`, `Zoom In` / `Zoom Out`, `Minimize Window` / `Maximize Window`, `Sleep`, and extended PC/Copilot shortcut handling directly with Logitech Options+ so every action works reliably in pure user mode.

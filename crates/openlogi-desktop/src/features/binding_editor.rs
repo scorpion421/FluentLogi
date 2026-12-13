@@ -21,7 +21,8 @@ use crate::ui::theme::{ACCENT_BLUE, Palette, Typography as _};
 
 mod shortcut_recorder;
 
-/// Height cap shared by compact inspector and editor lists.
+/// Height cap shared by compact editor scroll harnesses.
+#[cfg(test)]
 pub(crate) const EDITOR_LIST_MAX_H: f32 = 360.;
 
 /// Commit callback invoked when an action row is clicked.
@@ -249,8 +250,13 @@ pub(crate) fn action_rows_with(
 }
 
 /// Shared card surface for compact binding panels and menus.
+///
+/// Always clips children to its rounded border (`overflow_hidden`) so capped or
+/// scrollable lists inside a constrained container never paint rows outside the
+/// panel frame.
 pub(crate) fn compact_panel(pal: Palette) -> gpui::Div {
     v_flex()
+        .overflow_hidden()
         .bg(pal.panel)
         .border_1()
         .border_color(pal.border)
@@ -282,20 +288,45 @@ pub(crate) fn divider(pal: Palette) -> impl IntoElement {
 /// Height-capped scroll region for compact editor rows, with the app's
 /// scrollbar so a list taller than the cap shows that it scrolls.
 ///
-/// The cap sits on a wrapper, not on the scrolled element:
-/// [`ScrollableElement::overflow_y_scrollbar`] keeps that element as the
-/// scrolled content, so a `max_h` on it would clamp the content to the
-/// viewport and leave nothing to scroll.
+/// The cap sits on a `min_h_0().overflow_hidden()` wrapper, not on the scrolled
+/// element: [`ScrollableElement::overflow_y_scrollbar`] keeps that element as
+/// the scrolled content, while `min_h_0()` + `overflow_hidden()` allow a shorter
+/// parent container to shrink and clip the viewport cleanly instead of painting
+/// rows past the bottom card border.
+#[cfg(test)]
 pub(crate) fn editor_scroll_list(
     id: &'static str,
     rows: impl IntoIterator<Item = impl IntoElement>,
 ) -> impl IntoElement {
-    v_flex().max_h(px(EDITOR_LIST_MAX_H)).child(div()
+    v_flex()
+        .min_h_0()
+        .max_h(px(EDITOR_LIST_MAX_H))
+        .overflow_hidden()
+        .child(div()
+                .min_h_0()
+                .overflow_y_scrollbar()
+                // Every list shares this call site, which is the default
+                // scroll-state key; the caller's id keeps each list's position.
+                .id(id)
+                .children(rows))
+}
+
+/// Full-height scroll region for docked Fluent 2 inspector panels, expanding to
+/// fill the available rail height while strictly clipping scrolled rows inside
+/// the panel bounds.
+pub(crate) fn editor_fill_scroll_list(
+    id: &'static str,
+    rows: impl IntoIterator<Item = impl IntoElement>,
+) -> impl IntoElement {
+    v_flex().flex_1().min_h_0().overflow_hidden().child(
+        div()
+            .min_h_0()
             .overflow_y_scrollbar()
-            // Every list shares this call site, which is the default
-            // scroll-state key; the caller's id keeps each list's position.
             .id(id)
-            .children(rows))
+            .px_2()
+            .py_1p5()
+            .children(rows),
+    )
 }
 
 /// A single-field "Open Application or Folder" editor, matching the Action
@@ -472,5 +503,54 @@ mod tests {
                 "{path}, bound to {action:?}, is not embedded"
             );
         }
+    }
+
+    #[gpui::test]
+    fn editor_scroll_list_shrinks_and_clips_inside_constrained_compact_panel(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{Context, Render, Window};
+
+        struct ConstrainedCard;
+
+        impl Render for ConstrainedCard {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let pal = crate::ui::theme::palette(cx);
+                let rows = (0..24usize).map(|idx| {
+                    div()
+                        .h(px(32.))
+                        .debug_selector(move || format!("capped-row-{idx}"))
+                        .child(format!("Row {idx}"))
+                });
+                div().w(px(320.)).h(px(210.)).child(
+                    compact_panel(pal)
+                        .debug_selector(|| "constrained-compact-panel".into())
+                        .max_h_full()
+                        .child(title("Bind key", pal))
+                        .child(divider(pal))
+                        .child(editor_scroll_list("constrained-scroll", rows)),
+                )
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _| ConstrainedCard);
+        cx.simulate_resize(gpui::size(px(400.), px(300.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let card = cx
+            .debug_bounds("constrained-compact-panel")
+            .expect("compact panel renders");
+        let viewport = cx
+            .debug_bounds("scrollbar-overlay")
+            .expect("scroll viewport renders");
+        assert!(
+            card.bottom() <= px(210.5),
+            "compact panel {card:?} stayed within 210px height cap"
+        );
+        assert!(
+            viewport.bottom() <= card.bottom() + px(0.5),
+            "scroll viewport {viewport:?} must never overflow compact panel {card:?}"
+        );
     }
 }

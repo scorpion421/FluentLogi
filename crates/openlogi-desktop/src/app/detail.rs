@@ -377,9 +377,9 @@ fn tab_body(
         .child(div().w_full().max_w(width.rems()).child(content))
 }
 
-/// Keys tab: the function-row remapper for a keyboard, with the Buttons tab's
-/// profile selector when [`DetailTab::edits_app_profiles`] says a keypad's
-/// keys bind per app.
+/// Keys tab: full-bleed Fluent 2 master-detail workspace matching the Buttons
+/// tab, with the profile scope bar above the responsive keyboard canvas and
+/// docked right-hand binding inspector.
 fn keys_tab(
     keyboard_model: &gpui::Entity<FunctionRowView>,
     profile_icons: &ProfileIconCache,
@@ -396,15 +396,7 @@ fn keys_tab(
         .when(profiles, |tab| {
             tab.children(button_profile_scope_bar(profile_icons, app_catalog, cx))
         })
-        .child(
-            tab_body(
-                DetailTab::Keys,
-                ContentWidth::DoubleExtraLarge,
-                keyboard_model.clone(),
-            )
-            .items_center()
-            .justify_center(),
-        )
+        .child(keyboard_model.clone())
 }
 
 fn action_ring_tab(

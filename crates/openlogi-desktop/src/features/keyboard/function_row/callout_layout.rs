@@ -4,8 +4,8 @@
 //! a key down the board's right or left edge gets its card beside it. Band
 //! cards alternate between two lanes so each can be about two key pitches
 //! wide; a leader from the upper lane drops through the gap between two lower
-//! cards. Where keys of two rows sit almost on top of each other — a G-series
-//! keyboard's M keys over F1–F4 — the lanes follow the rows instead, so each
+//! cards. Where keys of two rows sit almost on top of each other - a G-series
+//! keyboard's M keys over F1-F4 - the lanes follow the rows instead, so each
 //! row's cards read as a group. Cards that would overlap are pushed apart as
 //! little as possible without changing their order (see
 //! [`spread_at_offsets`]), so no two leaders cross.
@@ -13,9 +13,12 @@
 use super::{CALLOUT_BAND_H, KEY_CALLOUT_H, KEY_CALLOUT_TOP_LOWER, KEY_CALLOUT_TOP_UPPER};
 use crate::ui::callouts::{spread_at_offsets, spread_in_order};
 
-/// Narrowest a band card gets on a crowded row.
+/// Narrowest a band card gets on a standard or wide row.
 const KEY_CALLOUT_MIN_W: f32 = 44.;
-/// Widest a band card gets on a roomy row: a card holds one icon.
+/// Absolute compact floor when a narrow window squeezes many top-row badges
+/// onto a compact keyboard render so badges shrink instead of overflowing.
+const KEY_CALLOUT_COMPACT_MIN_W: f32 = 24.;
+/// Widest a band card gets on a roomy row: a card holds one icon or short key legend.
 const KEY_CALLOUT_MAX_W: f32 = 48.;
 /// Free space on each side of a leader that drops between two lower cards.
 const LEADER_CLEARANCE: f32 = 7.;
@@ -126,8 +129,8 @@ pub(super) fn side_bands_width(markers: &[(f32, f32)]) -> f32 {
 
 /// Which band each marker's card goes to: the top row and anything away from
 /// the edges above the board, a key down an edge beside it. A key near an
-/// edge whose own row reaches into the middle of the board — Esc on a row
-/// under a G-series keyboard's M keys — is part of that row, not of a column
+/// edge whose own row reaches into the middle of the board - Esc on a row
+/// under a G-series keyboard's M keys - is part of that row, not of a column
 /// down the edge, and stays above too.
 fn bands(markers: &[(f32, f32)]) -> Vec<Band> {
     let top_row = markers
@@ -169,12 +172,12 @@ fn place_band_cards(
 ) {
     top.sort_by(|&a, &b| keys[a].0.total_cmp(&keys[b].0));
     let xs: Vec<f32> = top.iter().map(|&i| keys[i].0).collect();
-    let width = band_card_width(&xs, layout.pane_w);
-    let apart = width / 2. + LEADER_CLEARANCE;
+    let (width, clearance) = band_card_geometry(&xs, layout.pane_w);
+    let apart = width / 2. + clearance;
     let ordered: Vec<(f32, f32)> = top.iter().map(|&i| keys[i]).collect();
     let lanes = band_lanes(&ordered, apart, ROW_BAND * img_h);
     let (lo, hi) = (width / 2., layout.pane_w - width / 2.);
-    // Strictly alternating lanes — every single row — spread exactly as
+    // Strictly alternating lanes - every single row - spread exactly as
     // they always have.
     let centres = if lanes.windows(2).all(|pair| pair[0] != pair[1]) {
         spread_in_order(&xs, apart, lo, hi)
@@ -227,8 +230,8 @@ enum Lane {
 }
 
 /// The lane of each band card, for `keys` in x order. A key of one row that
-/// another row's key nearly touches — closer than two cards in different
-/// lanes may sit — takes the lane of its row: the upper lane for the higher
+/// another row's key nearly touches - closer than two cards in different
+/// lanes may sit - takes the lane of its row: the upper lane for the higher
 /// row, the lower lane for the lower one, so neither row's cards interleave
 /// with the other's. Keys of one row lie less than `row_gap` apart
 /// vertically. Every other card takes the lane its left neighbour does not;
@@ -316,12 +319,14 @@ fn place_side_cards(
 }
 
 /// Band cards span two key pitches less the room a leader needs between two
-/// of them, within the width limits and never wider than the pane can hold.
+/// of them, keeping [`KEY_CALLOUT_MIN_W`]..=[`KEY_CALLOUT_MAX_W`] whenever the
+/// render is wide enough and scaling down smoothly to [`KEY_CALLOUT_COMPACT_MIN_W`]
+/// on compact window widths so badges never overflow `pane_w`.
 #[expect(
     clippy::cast_precision_loss,
-    reason = "a row holds at most a few dozen keys — well under f32 mantissa"
+    reason = "a row holds at most a few dozen keys - well under f32 mantissa"
 )]
-fn band_card_width(xs: &[f32], pane_w: f32) -> f32 {
+fn band_card_geometry(xs: &[f32], pane_w: f32) -> (f32, f32) {
     let pitch = xs
         .windows(2)
         .map(|pair| pair[1] - pair[0])
@@ -329,7 +334,13 @@ fn band_card_width(xs: &[f32], pane_w: f32) -> f32 {
     let gaps = xs.len().saturating_sub(1) as f32;
     // `gaps` neighbours `width / 2 + clearance` apart plus one full card.
     let fits = (pane_w - gaps * LEADER_CLEARANCE) / (gaps / 2. + 1.);
-    (2. * pitch - 2. * LEADER_CLEARANCE)
-        .min(fits)
-        .clamp(KEY_CALLOUT_MIN_W, KEY_CALLOUT_MAX_W)
+    let ideal = (2. * pitch - 2. * LEADER_CLEARANCE).clamp(KEY_CALLOUT_MIN_W, KEY_CALLOUT_MAX_W);
+    if fits >= KEY_CALLOUT_MIN_W {
+        (ideal.min(fits), LEADER_CLEARANCE)
+    } else {
+        (
+            fits.clamp(KEY_CALLOUT_COMPACT_MIN_W, KEY_CALLOUT_MIN_W),
+            LEADER_CLEARANCE,
+        )
+    }
 }

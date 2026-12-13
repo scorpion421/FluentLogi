@@ -216,13 +216,7 @@ impl DetailTab {
             // Persistent keyboards with reprogrammable 0x1b04 controls (and
             // keypads) bind per-device controls per app profile; markerless
             // F-row-only keyboards bind globally.
-            Self::Keys => {
-                state.current_keypad().is_some()
-                    || (state.current_device_is_persistent()
-                        && state
-                            .current_record()
-                            .is_some_and(|record| record.capabilities_or_presumed().buttons))
-            }
+            Self::Keys => keys_tab_edits_app_profiles(state),
             Self::Lighting | Self::Camera | Self::Light | Self::Audio | Self::Device => false,
         }
     }
@@ -239,6 +233,14 @@ impl DetailTab {
             Self::Device => tr!("device.device"),
         }
     }
+}
+
+pub(crate) fn keys_tab_edits_app_profiles(state: &AppState) -> bool {
+    state.current_keypad().is_some()
+        || (state.current_device_is_persistent()
+            && state
+                .current_record()
+                .is_some_and(|record| record.capabilities_or_presumed().buttons))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

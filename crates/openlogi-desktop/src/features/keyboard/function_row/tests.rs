@@ -485,18 +485,58 @@ fn card_box(card: &CardRect, margin: f32) -> (f32, f32, f32, f32) {
 }
 
 #[test]
-fn the_board_keeps_the_inspector_beside_it_while_the_window_has_room() {
+fn the_board_scales_responsively_from_compact_stages_to_fullscreen() {
     let side = 72.;
-    // A roomy window keeps the full pane beside the inspector; cards beside
-    // the board take their room from the render, never from the inspector.
-    assert_approx_eq(keyboard_max_width(1400., 0., PANEL_W), KEYBOARD_W);
-    assert_approx_eq(keyboard_max_width(1400., side, PANEL_W) + side, KEYBOARD_W);
-    // Narrower, the render shrinks so the pane and the inspector still fit.
-    let w = keyboard_max_width(1100., side, PANEL_W);
-    assert_approx_eq(w + side + INSPECTOR_W, 1100. - KEYS_HORIZONTAL_RESERVE);
-    // Too narrow for a usable board beside it, the inspector wraps under
-    // the board, which keeps its full width.
-    assert_approx_eq(keyboard_max_width(1000., side, PANEL_W) + side, KEYBOARD_W);
+    // Ultrawide / fullscreen stages scale the keyboard up to KEYBOARD_STAGE_MAX_W.
+    assert_approx_eq(stage_keyboard_max_width(1800., 0.), KEYBOARD_STAGE_MAX_W);
+    assert_approx_eq(stage_keyboard_max_width(1800., side), KEYBOARD_STAGE_MAX_W);
+    // Standard desktop stage fits cleanly minus stage padding and any side callouts.
+    assert_approx_eq(
+        stage_keyboard_max_width(640., side),
+        640. - STAGE_INNER_PAD - side,
+    );
+    // Ultra-narrow stages respect KEYBOARD_MIN_IMG_W.
+    assert_approx_eq(stage_keyboard_max_width(220., side), KEYBOARD_MIN_IMG_W);
+
+    let mx = legacy_asset(&[], 0., (1872, 728), (1872, 728));
+    let (full_w, full_h) = stage_keyboard_render_size(Some(&mx), 1100., KEYBOARD_STAGE_MAX_W);
+    assert_approx_eq(full_w, KEYBOARD_STAGE_MAX_W);
+    assert!((full_h - KEYBOARD_STAGE_MAX_W * 728. / 1872.).abs() < 0.01);
+}
+
+#[test]
+fn compact_callout_layout_fits_nineteen_keys_on_narrow_board_without_overflow_or_crossing() {
+    let markers: Vec<(f32, f32)> = (0..19u8)
+        .map(|i| (0.04 + f32::from(i) * (0.92 / 18.), 0.14))
+        .collect();
+    let compact_w = 380.;
+    let layout = callout_layout(&markers, compact_w, 148.);
+
+    assert_eq!(layout.pane_w, compact_w);
+    assert_clean_callouts(&layout);
+    for card in &layout.cards {
+        assert!(
+            card.left >= -0.01 && card.left + card.width <= compact_w + 0.01,
+            "compact card {card:?} overflowed {compact_w}"
+        );
+    }
+}
+
+#[test]
+fn every_known_control_key_badge_uses_an_embedded_icon() {
+    use gpui::AssetSource as _;
+    use openlogi_core::binding::KNOWN_CONTROLS;
+    use openlogi_ui::action_icons::ActionIcons;
+
+    for control in KNOWN_CONTROLS {
+        let target = KeyTarget::Control(ButtonId::Control(control.id));
+        let icon = native_key_icon(&target);
+        assert!(
+            matches!(ActionIcons.load(icon), Ok(Some(_))),
+            "{icon}, mapped for {}, is not embedded",
+            control.label
+        );
+    }
 }
 
 /// Points sampled along each leader segment when checking it against cards.
@@ -911,9 +951,10 @@ fn sweeping_mouse_across_adjacent_overview_rows_tracks_every_key(cx: &mut gpui::
     view.read_with(cx, |view, _| assert_eq!(view.hovered_key, None));
 }
 
-/// A key's action list is taller than its cap. It must show the app's
-/// scrollbar over a viewport of exactly the cap, and the wheel must scroll
-/// the rows under it; without a scrollbar nothing says the list goes on.
+/// A key's action list is taller than the docked inspector rail. It must fill
+/// the remaining rail height, show the app's scrollbar, scroll under the wheel,
+/// and strictly clip its scroll viewport inside the docked panel at standard,
+/// short, and stacked window sizes without overflowing past the bottom border.
 #[gpui::test]
 fn the_key_panel_list_scrolls_under_a_scrollbar(cx: &mut gpui::TestAppContext) {
     use crate::features::binding_editor::EDITOR_LIST_MAX_H;
@@ -921,12 +962,22 @@ fn the_key_panel_list_scrolls_under_a_scrollbar(cx: &mut gpui::TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let (view, cx) = keys_tab(cx);
     view.update(cx, |view, cx| view.select_key(Some(1), cx));
-    redraw(cx);
+    settle(cx);
 
+    let panel = cx
+        .debug_bounds("key-config-panel")
+        .expect("the docked key panel renders");
     let viewport = cx
         .debug_bounds("scrollbar-overlay")
         .expect("the key panel list has a scrollbar");
-    assert_eq!(viewport.size.height, px(EDITOR_LIST_MAX_H));
+    assert!(
+        viewport.size.height > px(EDITOR_LIST_MAX_H),
+        "docked rail uses full workspace height instead of stopping at 360px: {viewport:?}"
+    );
+    assert!(
+        viewport.bottom() <= panel.bottom() + px(0.5),
+        "scroll viewport {viewport:?} must stay strictly inside panel {panel:?}"
+    );
     let copy = cx
         .debug_bounds("panel-action-Copy")
         .expect("the panel lists Copy");
@@ -945,6 +996,65 @@ fn the_key_panel_list_scrolls_under_a_scrollbar(cx: &mut gpui::TestAppContext) {
     assert!(
         scrolled.origin.y < copy.origin.y,
         "the wheel scrolls the list: {copy:?} -> {scrolled:?}"
+    );
+
+    // Resize to a short compact window and a narrow stacked window: the scroll
+    // viewport and panel must shrink cleanly and never overflow the window.
+    for (w, h) in [(1080., 500.), (600., 480.)] {
+        cx.simulate_resize(gpui::size(px(w), px(h)));
+        settle(cx);
+        let rail = cx
+            .debug_bounds("key-inspector-rail")
+            .expect("inspector rail renders");
+        let panel = cx
+            .debug_bounds("key-config-panel")
+            .expect("config panel renders");
+        let viewport = cx
+            .debug_bounds("scrollbar-overlay")
+            .expect("scrollbar renders");
+        assert!(
+            rail.bottom() <= px(h + 0.5) && panel.bottom() <= rail.bottom() + px(0.5),
+            "panel {panel:?} / rail {rail:?} overflowed window height {h}"
+        );
+        assert!(
+            viewport.bottom() <= panel.bottom() + px(0.5)
+                && viewport.top() >= panel.top() - px(0.5),
+            "scroll viewport {viewport:?} escaped panel bounds {panel:?} at {w}x{h}"
+        );
+    }
+}
+
+#[gpui::test]
+fn key_panel_search_filters_actions_and_clears_on_key_switch(cx: &mut gpui::TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (view, cx) = keys_tab(cx);
+    view.update(cx, |view, cx| view.select_key(Some(1), cx));
+    settle(cx);
+
+    let search = cx
+        .debug_bounds("key-panel-search")
+        .expect("search box renders in docked key header");
+    cx.simulate_click(search.center(), gpui::Modifiers::default());
+    redraw(cx);
+    cx.simulate_input("Workflow");
+    redraw(cx);
+
+    assert!(
+        cx.debug_bounds("panel-action-Copy").is_none(),
+        "non-matching catalog actions are filtered out"
+    );
+    assert!(
+        cx.debug_bounds("panel-power-4").is_some() || cx.debug_bounds("panel-power-5").is_some(),
+        "matching Workflow power-user row remains visible"
+    );
+
+    // Selecting another key resets the search query automatically.
+    view.update(cx, |view, cx| view.select_key(Some(2), cx));
+    settle(cx);
+    assert!(
+        cx.debug_bounds("panel-action-Copy").is_some(),
+        "switching keys resets search and restores full catalog"
     );
 }
 
@@ -1049,7 +1159,7 @@ impl Render for OverviewOf {
             &self.slots,
             None,
             &ScrollHandle::new(),
-            INSPECTOR_H,
+            Some(INSPECTOR_H),
             &self.keys,
             &pal,
         );
