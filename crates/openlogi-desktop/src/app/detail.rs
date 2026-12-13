@@ -56,6 +56,7 @@ use crate::ui::theme::{
 
 mod backlight;
 mod easy_switch;
+mod telemetry;
 
 /// The preview plus the card's padding and its 1 px border. The border stays
 /// one pixel at every interface scale, so keep a little slack for it below 100 %.
@@ -268,6 +269,8 @@ fn detail_navigation(
                     this.active_tab = tab;
                     if tab == DetailTab::Pointer {
                         AppState::refresh_onboard(cx);
+                    } else if tab == DetailTab::Device {
+                        AppState::apply(cx, AppState::refresh_current_hardware_telemetry);
                     }
                     cx.notify();
                 }))
@@ -1152,6 +1155,11 @@ fn device_tab(
             .children(backlight::backlight_card(
                 backlight::BacklightFacts::current(cx),
                 pal,
+            ))
+            .children(telemetry::telemetry_card(
+                telemetry::TelemetryFacts::current(cx),
+                pal,
+                cx,
             ))
             .children(easy_switch::easy_switch_card(
                 easy_switch::EasySwitchFacts::current(cx),

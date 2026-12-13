@@ -306,6 +306,13 @@ pub struct AppView {
     options_plus_conflict: OptionsPlusConflict,
     /// Which section of the device-detail screen is showing.
     active_tab: DetailTab,
+    /// Periodic 2-second hardware counter refresh active only while viewing
+    /// `DetailTab::Device`.
+    #[expect(
+        dead_code,
+        reason = "held to keep the GPUI background timer task alive"
+    )]
+    telemetry_poll: gpui::Task<()>,
 }
 
 /// Open the dialog that says why a pairing the user asked to remove stayed -
@@ -407,6 +414,7 @@ impl AppView {
             }
         })
         .detach();
+        let telemetry_poll = Self::spawn_telemetry_poll(cx);
         Self {
             focus_handle,
             route: Route::Home,
@@ -435,6 +443,7 @@ impl AppView {
             accessibility_dismissed: false,
             options_plus_conflict: OptionsPlusConflict::detect(),
             active_tab: DetailTab::Buttons,
+            telemetry_poll,
         }
     }
 
@@ -477,7 +486,8 @@ impl AppView {
             StateEvent::DpiChanged(key)
             | StateEvent::FnLockChanged(key)
             | StateEvent::BacklightChanged(key)
-            | StateEvent::EasySwitchChanged(key) => {
+            | StateEvent::EasySwitchChanged(key)
+            | StateEvent::HardwareTelemetryChanged(key) => {
                 on_device && self.active_tab == DetailTab::Device && is_current(key)
             }
             StateEvent::LightingChanged(key) => {
@@ -516,6 +526,29 @@ impl AppView {
     /// Keep the OS-appearance observer alive.
     pub fn set_appearance_obs(&mut self, sub: Subscription) {
         self.appearance_obs = Some(sub);
+    }
+
+    fn spawn_telemetry_poll(cx: &mut Context<Self>) -> gpui::Task<()> {
+        const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+        cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor().timer(POLL_INTERVAL).await;
+                let Ok(viewing_device_tab) = view.read_with(cx, |this, _| {
+                    matches!(this.route, Route::Device { .. })
+                        && this.active_tab == DetailTab::Device
+                }) else {
+                    break;
+                };
+                if !viewing_device_tab {
+                    continue;
+                }
+                cx.update(|cx| {
+                    if AppState::try_global(cx).is_some() {
+                        AppState::apply(cx, AppState::refresh_current_hardware_telemetry);
+                    }
+                });
+            }
+        })
     }
 
     /// Drill into a device's settings from the gallery. Makes it the

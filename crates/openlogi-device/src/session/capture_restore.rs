@@ -99,6 +99,9 @@ enum ReprogRestorePolicy {
     /// Pointer control armed in the given mode: clear diversion and raw XY,
     /// and raw wheel when the control was armed with it.
     Pointer(PointerDivert),
+    /// Non-diverted pointer switch armed for `0x1b04` `analyticsKeyEvents`:
+    /// restore its original `analytics_key_events` flag on teardown.
+    Analytics,
     /// Keyboard key: clear diversion without touching raw XY.
     Keyboard,
 }
@@ -120,6 +123,18 @@ impl ArmedReporting {
         }
     }
 
+    /// Capture ownership of a non-diverted pointer switch armed for `0x1b04`
+    /// `analyticsKeyEvents`, whose teardown restores its original analytics
+    /// reporting bit without touching diversion or remapping.
+    pub(crate) fn analytics(cid: u16, original: reprog_controls::CidReporting) -> Self {
+        Self {
+            cid,
+            original,
+            policy: ReprogRestorePolicy::Analytics,
+            restore_as_found: false,
+        }
+    }
+
     /// Capture ownership of a keyboard key whose teardown clears diversion
     /// without touching raw XY.
     pub(crate) fn keyboard(cid: u16, original: reprog_controls::CidReporting) -> Self {
@@ -136,6 +151,10 @@ impl ArmedReporting {
     pub(crate) fn divert_change(self) -> reprog_controls::CidReportingChange {
         match self.policy {
             ReprogRestorePolicy::Pointer(divert) => divert_change(self.original, divert),
+            ReprogRestorePolicy::Analytics => reprog_controls::CidReportingChange {
+                analytics_key_events: Some(true),
+                ..Default::default()
+            },
             ReprogRestorePolicy::Keyboard => divert_keyboard_key(self.original),
         }
     }
@@ -180,6 +199,10 @@ impl ArmedReporting {
             ReprogRestorePolicy::Pointer(PointerDivert::RawWheel) => {
                 undivert_raw_wheel_change(self.original)
             }
+            ReprogRestorePolicy::Analytics => reprog_controls::CidReportingChange {
+                analytics_key_events: Some(self.original.analytics_key_events),
+                ..Default::default()
+            },
             ReprogRestorePolicy::Keyboard => undivert_keyboard_key(self.original),
         }
     }

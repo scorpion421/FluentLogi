@@ -44,7 +44,8 @@ use std::time::{Duration, Instant};
 
 use openlogi_core::hid::{
     BacklightState, DeviceRoute, DisableKeysState, Dpi, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, LightCommand, PointerSpeed, ReportRateInfo, SidetoneLevel, WriteError,
+    ForceSensingInfo, HardwareTelemetry, LightCommand, PointerSpeed, ReportRateInfo, SidetoneLevel,
+    WriteError,
 };
 use openlogi_ipc::client::{self, ConnectError};
 use openlogi_ipc::{
@@ -75,12 +76,12 @@ pub use request::PreviewTrayFlyout;
 pub use request::{
     CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, LoadConfig, PairDevice,
     PairFlowPeer, PreviewCustomToast, PreviewHudOverlay, ReadBacklight, ReadDisableKeys, ReadDpi,
-    ReadEasySwitchHosts, ReadFnLock, ReadForceSensing, ReadOnboard, ReadPointerSpeed,
-    ReadReportRate, ReadSidetone, ReadSmartShift, ReloadConfig, RenameEasySwitchHost,
-    RequestAccessibilityPrompt, ResetHardwareRemaps, RetryConnection, SetBacklight, SetDisableKeys,
-    SetDpi, SetFnLock, SetForceSensing, SetHotkeyRecording, SetLight, SetLightManualPower,
-    SetLighting, SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift, StartFlowPairing,
-    StartPairing, StopFlowPairing, UnpairDevice,
+    ReadEasySwitchHosts, ReadFnLock, ReadForceSensing, ReadHardwareTelemetry, ReadOnboard,
+    ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift, ReloadConfig,
+    RenameEasySwitchHost, RequestAccessibilityPrompt, ResetHardwareRemaps, ResetHardwareTelemetry,
+    RetryConnection, SetBacklight, SetDisableKeys, SetDpi, SetFnLock, SetForceSensing,
+    SetHotkeyRecording, SetLight, SetLightManualPower, SetLighting, SetPointerSpeed, SetReportRate,
+    SetSidetone, SetSmartShift, StartFlowPairing, StartPairing, StopFlowPairing, UnpairDevice,
 };
 
 /// Complete identity of one Disable Keys write/reload transaction.
@@ -258,6 +259,17 @@ pub enum GuiUpdate {
         intent: UnpairIntent,
         result: Result<(), UnpairFailure>,
     },
+    /// What the agent reports after reading or resetting a device's hardware
+    /// telemetry counters (`0x2250`, `0x2251`, `0x1b04`). Answers
+    /// [`ReadHardwareTelemetry`] and [`ResetHardwareTelemetry`].
+    HardwareTelemetryLoaded {
+        /// The device whose counters were queried or reset.
+        key: DeviceKey,
+        /// The connection the request went out on.
+        route: DeviceRoute,
+        /// The telemetry snapshot, or why the device could not be read.
+        result: Result<HardwareTelemetry, WriteError>,
+    },
 }
 
 /// Why the GUI asked a receiver to drop a pairing, which decides what the
@@ -376,7 +388,7 @@ async fn observe_loop(
                 debug!(%error, "observe failed - reconnecting");
                 link.lose(Instant::now());
             }
-            Woken::Command(None) => break, // GUI dropped the sender → shut down
+            Woken::Command(None) => break, // GUI dropped the sender -> shut down
             // Not dispatched like the device commands below: held, and
             // delivered at the end of this turn if a connection exists.
             Woken::Command(Some(Command::ReloadConfig(reload))) => owed.save(reload),

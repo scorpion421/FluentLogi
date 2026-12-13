@@ -19,8 +19,9 @@ use std::future::Future;
 use openlogi_core::config::{ConfigRevision, Lighting};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, OnboardState, PointerSpeed,
-    ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
+    EasySwitchHosts, FnLockState, ForceSensingInfo, HardwareTelemetry, LightCommand, OnboardState,
+    PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
+    WriteError,
 };
 use openlogi_ipc::{
     AgentClient, ChosenLight, ConfigReloadError, FlowPairTarget, FlowPairingCommandError,
@@ -1182,6 +1183,56 @@ impl Request for ResetHardwareRemaps {
     }
 }
 
+/// Read and harvest a device's hardware telemetry counters (`0x2250`,
+/// `0x2251`, `0x1b04`), answered as [`GuiUpdate::HardwareTelemetryLoaded`].
+pub struct ReadHardwareTelemetry {
+    pub key: DeviceKey,
+    pub route: DeviceRoute,
+}
+
+impl Request for ReadHardwareTelemetry {
+    type Answer = Result<HardwareTelemetry, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_hardware_telemetry(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::HardwareTelemetryLoaded {
+            key: self.key,
+            route: self.route,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Reset a device's accumulated local hardware telemetry counters, answered
+/// as [`GuiUpdate::HardwareTelemetryLoaded`] with the zeroed snapshot.
+pub struct ResetHardwareTelemetry {
+    pub key: DeviceKey,
+    pub route: DeviceRoute,
+}
+
+impl Request for ResetHardwareTelemetry {
+    type Answer = Result<HardwareTelemetry, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .reset_hardware_telemetry(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::HardwareTelemetryLoaded {
+            key: self.key,
+            route: self.route,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
 /// Suspend or resume the background agent's global OS hotkey while recording a
 /// replacement shortcut in Settings.
 pub struct SetHotkeyRecording {
@@ -1278,6 +1329,8 @@ commands! {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     PreviewTrayFlyout,
     ResetHardwareRemaps,
+    ReadHardwareTelemetry,
+    ResetHardwareTelemetry,
     SetHotkeyRecording,
     #[cfg(all(target_os = "macos", debug_assertions))]
     PollEventMonitor,

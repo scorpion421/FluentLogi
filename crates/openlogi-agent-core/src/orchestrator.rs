@@ -108,7 +108,7 @@ struct AgentDevice {
     /// watcher should target.
     kind: DeviceKind,
     light_capabilities: Option<LightCapabilities>,
-    /// Live link state from the inventory snapshot. An offline→online
+    /// Live link state from the inventory snapshot. An offline->online
     /// transition is a reconnect - the device may have power-cycled, so its
     /// volatile settings need re-applying (#189).
     online: bool,
@@ -144,7 +144,7 @@ pub struct SharedHandles {
     /// rebuild publishes both atomically (see [`HookMaps`]). Also read by the
     /// gesture watcher for thumb-wheel input and DPI-button actions/gestures.
     pub hook_maps: SharedHookMaps,
-    /// Function-key remapper bindings (keycode+modifiers → action). Not
+    /// Function-key remapper bindings (keycode+modifiers -> action). Not
     /// per-app-profile in M1 (spec non-goal), so a single shared map.
     pub keyboard_bindings: crate::runtime::hook::SharedKeyboardBindings,
     /// Live smooth-scroll and vertical sensitivity settings read without
@@ -186,7 +186,7 @@ pub struct SharedHandles {
     /// device access built from these handles, so two slots of one receiver
     /// queue behind each other before either starts its response timeout.
     transport_turns: crate::hardware::TransportTurns,
-    /// Keyboard → pointing-device routes resolved from `config.toml`.
+    /// Keyboard -> pointing-device routes resolved from `config.toml`.
     pub host_switch_links: HostSwitchLinks,
     /// Moves a linked keyboard and its pointing devices together, for an
     /// Easy-Switch action fired on either.
@@ -231,6 +231,8 @@ pub struct SharedHandles {
     /// operations reach (see [`Self::reaching`]); `None` for the agent's own
     /// handles, which reach whichever device is on a route.
     reaching: Option<[u8; 4]>,
+    /// Local hardware odometer and microswitch telemetry store.
+    pub telemetry: crate::telemetry::HardwareTelemetryStore,
 }
 
 impl SharedHandles {
@@ -1072,6 +1074,7 @@ impl Orchestrator {
             disabled_keys_order: WriteOrder::default(),
             inventory_refresh: Arc::new(RwLock::new(None)),
             reaching: None,
+            telemetry: crate::telemetry::HardwareTelemetryStore::in_memory(),
         };
         let orch = Self {
             config,
@@ -1499,10 +1502,10 @@ impl Orchestrator {
             self.config.app_settings.popup_events.host_switch,
         );
         if self.shared.linked_host_switch.request(&route, slot) {
-            info!(key, slot, "Easy-Switch action → switching linked devices");
+            info!(key, slot, "Easy-Switch action -> switching linked devices");
             return;
         }
-        debug!(key, slot, "Easy-Switch action → switching host");
+        debug!(key, slot, "Easy-Switch action -> switching host");
         let ticket = self.shared.host_switch_order.request(&route);
         crate::hardware::switch_host_in_background(
             self.shared.device(&route),
@@ -1822,6 +1825,9 @@ impl Orchestrator {
             } else {
                 main_wheel_divert(&self.config, dev, self.os_mouse_hook_available)
             };
+            plan.target.spec.enable_hardware_telemetry = dev
+                .capabilities
+                .is_some_and(|caps| caps.has_hardware_telemetry());
             let mut plan = plan.with_onboard(&self.config, layout);
             if let Some(keyboard) = keyboards
                 .iter()
@@ -1832,6 +1838,28 @@ impl Orchestrator {
             plans.push(plan);
         }
         CapturePublication::new(plans, routes)
+    }
+
+    /// Replace the shared local hardware telemetry store before watchers arm
+    /// (production opens `<data_dir>/hardware_telemetry.json`; tests stay
+    /// hermetic in memory).
+    pub fn set_telemetry_store(&mut self, store: crate::telemetry::HardwareTelemetryStore) {
+        self.shared.telemetry = store;
+    }
+
+    /// Resolve `route` to the stable `config_key` used by
+    /// [`HardwareTelemetryStore`](crate::telemetry::HardwareTelemetryStore).
+    #[must_use]
+    pub fn telemetry_device_key(&self, route: &DeviceRoute) -> String {
+        self.devices
+            .iter()
+            .find(|dev| dev.online && dev.route.as_ref() == Some(route))
+            .or_else(|| {
+                self.devices
+                    .iter()
+                    .find(|dev| dev.route.as_ref() == Some(route))
+            })
+            .map_or_else(|| route.to_string(), |dev| dev.config_key.clone())
     }
 
     /// Physical key and route of one online device inventory can still address.
@@ -1938,7 +1966,7 @@ impl Orchestrator {
         // wheel mode) live in device RAM and reset on a power cycle. Every
         // reconnect shape re-applies the persisted values (#189): a first
         // sighting, a replug (new route), a wake from device sleep
-        // (offline→online), or - via the forced budget - a system wake, a
+        // (offline->online), or - via the forced budget - a system wake, a
         // device's own `0x1d4b` reconnect broadcast, or a channel the
         // enumerator replaced after retiring it, where none of those
         // transitions are observable.
@@ -2691,7 +2719,7 @@ impl Orchestrator {
     }
 
     /// Move the panel epoch of every device whose volatile settings re-apply
-    /// on this snapshot - a new identity, an offline→online transition, or,
+    /// on this snapshot - a new identity, an offline->online transition, or,
     /// when `forced`, every online device - so the key-display watcher
     /// repaints a panel that may have reset. Confirming re-applies repaint
     /// nothing: the first write already did.
@@ -2789,7 +2817,7 @@ impl Orchestrator {
     /// replaying it as online. As after a system wake, the snapshot that
     /// follows can look identical to the last one (a nap or a link drop short
     /// enough that no reconciliation ever observed the device offline), so
-    /// the offline→online trigger cannot be relied on.
+    /// the offline->online trigger cannot be relied on.
     /// The event channel is identity-free by design, so every online device
     /// re-applies; the writes are idempotent and the confirm budget is the
     /// short link-race one, not the boot ladder.
@@ -3159,7 +3187,7 @@ impl Orchestrator {
         }
     }
 
-    /// Foreground-app change → re-overlay per-app bindings on the hook maps and
+    /// Foreground-app change -> re-overlay per-app bindings on the hook maps and
     /// republish the capture plans, whose binding maps and divert sets are
     /// per-app effective too (HID++ dispatch reads them at event time). Both
     /// hook maps are recomputed: a per-app override of the gesture owner turns

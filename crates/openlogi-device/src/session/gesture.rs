@@ -33,8 +33,10 @@ use std::num::NonZeroU8;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use hidpp::feature::hires_wheel::{self, HiResWheelEvent};
+use hidpp::feature::reprog_controls::AnalyticsKeyEvent;
 use hidpp::protocol::v20;
 use openlogi_core::binding::{ButtonId, GestureDirection, MouseButton};
+use openlogi_core::hid::TelemetrySwitch;
 use tokio::sync::mpsc;
 use tracing::{debug, info};
 
@@ -125,6 +127,15 @@ pub enum CapturedInput {
     /// onboard mode, which loads the stored profile's DPI, so the agent
     /// writes the saved one again.
     HostModeEntered,
+    /// One or more physical microswitch clicks reported directly by the mouse's
+    /// firmware (`0x1b04` analytics events, diverted down-edges, or `0x2150`
+    /// single-tap).
+    SwitchAnalytics {
+        /// Physical switch slot on the mouse.
+        switch: TelemetrySwitch,
+        /// Number of physical activations reported in this packet (`>= 1`).
+        count: u8,
+    },
 }
 
 /// HID++-divertable standard buttons: the `0x1b04` control ID and the
@@ -212,6 +223,9 @@ pub struct CaptureSpec {
     /// When `true`, restore factory self-mapping on mouse controls that carry a
     /// stale non-self hardware remap not requested in `hardware_remaps`.
     pub manage_hardware_remaps: bool,
+    /// When `true`, arm non-diverted mouse switch `0x1b04` `analyticsKeyEvents`
+    /// and enable on-chip `0x2250` / `0x2251` telemetry accumulators.
+    pub enable_hardware_telemetry: bool,
 }
 
 /// Shared continuous proportional gesture step distances (in raw-XY units) per
@@ -268,7 +282,7 @@ pub async fn run_capture_session_with_steps(
     }
     Ok(run_capture(
         shared,
-        GestureCapture::with_gesture_steps(armed, gesture_steps),
+        GestureCapture::with_gesture_steps(armed, spec.enable_hardware_telemetry, gesture_steps),
         host,
     )
     .await)
@@ -278,11 +292,16 @@ pub async fn run_capture_session_with_steps(
 /// accumulator their reports feed.
 struct GestureCapture {
     armed: ArmedControls,
+    /// Whether hardware switch telemetry events should be emitted.
+    telemetry_enabled: bool,
     /// Continuous proportional step sizes keyed by `(ButtonId, GestureDirection)`.
     gesture_steps: SharedGestureSteps,
     /// Behind a `Mutex` because the channel's read thread invokes the report
     /// handler by shared reference.
     accum: Arc<Mutex<CaptureAccum>>,
+    /// Previous `DivertedButtons` CID set, used to detect physical switch down
+    /// edges for hardware telemetry without double-counting held buttons.
+    prev_diverted_cids: Arc<Mutex<[u16; 4]>>,
     /// The status of the last thumb-wheel report, for [`thumbwheel_input`].
     /// Behind a `Mutex` for the same reason as `accum`.
     thumb_status: Arc<Mutex<RotationStatus>>,
@@ -292,14 +311,20 @@ struct GestureCapture {
 impl GestureCapture {
     #[cfg(test)]
     fn new(armed: ArmedControls) -> Self {
-        Self::with_gesture_steps(armed, Arc::new(RwLock::new(BTreeMap::new())))
+        Self::with_gesture_steps(armed, false, Arc::new(RwLock::new(BTreeMap::new())))
     }
 
-    fn with_gesture_steps(armed: ArmedControls, gesture_steps: SharedGestureSteps) -> Self {
+    fn with_gesture_steps(
+        armed: ArmedControls,
+        telemetry_enabled: bool,
+        gesture_steps: SharedGestureSteps,
+    ) -> Self {
         Self {
             armed,
+            telemetry_enabled,
             gesture_steps,
             accum: Arc::default(),
+            prev_diverted_cids: Arc::new(Mutex::new([0; 4])),
             thumb_status: Arc::new(Mutex::new(RotationStatus::Inactive)),
             spy_edges: Arc::default(),
         }
@@ -331,6 +356,10 @@ impl ArmedCapture for GestureCapture {
         );
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "dispatches spy, reprog, analytics, raw-wheel, thumbwheel, and main-wheel HID++ reports on one shared channel"
+    )]
     fn report_handler(
         &self,
         device_index: u8,
@@ -358,6 +387,9 @@ impl ArmedCapture for GestureCapture {
             .copied()
             .collect();
         let wheel_set = armed.wheel_button_cids.clone();
+        let analytics_cids = armed.analytics_cids.clone();
+        let telemetry_enabled = self.telemetry_enabled;
+        let prev_diverted_cids = Arc::clone(&self.prev_diverted_cids);
         let hires_per_notch = armed.hires_per_notch;
         let main_wheel = armed
             .main_wheel
@@ -382,6 +414,11 @@ impl ArmedCapture for GestureCapture {
             if let Some(idx) = reprog_index
                 && let Some(event) = reprog_controls::decode_event(msg, device_index, idx)
             {
+                if telemetry_enabled
+                    && let reprog_controls::RawControlEvent::DivertedButtons(cids) = event
+                {
+                    record_diverted_rising_edges(&prev_diverted_cids, cids, &sink);
+                }
                 // Recover the guard even if a prior holder panicked - the
                 // critical section is panic-free, so the data is consistent.
                 let steps = gesture_steps.read().unwrap_or_else(PoisonError::into_inner);
@@ -395,6 +432,14 @@ impl ArmedCapture for GestureCapture {
                     &steps,
                     &sink,
                 );
+                return;
+            }
+            if !analytics_cids.is_empty()
+                && let Some(idx) = reprog_index
+                && let Some(entries) =
+                    reprog_controls::decode_analytics_events(msg, device_index, idx)
+            {
+                forward_analytics_events(&entries, &analytics_cids, &sink);
                 return;
             }
             if let Some(idx) = reprog_index
@@ -414,6 +459,14 @@ impl ArmedCapture for GestureCapture {
                     event.rotation_status,
                 );
                 if let Some(input) = thumbwheel_input(event, previous, thumb_resolution) {
+                    if telemetry_enabled
+                        && matches!(input, CapturedInput::ButtonPulse(ButtonId::Thumbwheel))
+                    {
+                        let _ = sink.send(CapturedInput::SwitchAnalytics {
+                            switch: TelemetrySwitch::ThumbwheelTap,
+                            count: 1,
+                        });
+                    }
                     let _ = sink.send(input);
                 }
                 return;
@@ -446,6 +499,10 @@ impl ArmedCapture for GestureCapture {
 
     fn reset_input_state(&self) {
         *self.accum.lock().unwrap_or_else(PoisonError::into_inner) = CaptureAccum::default();
+        *self
+            .prev_diverted_cids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = [0; 4];
         // A power cycle ends any roll in progress; carrying it over would
         // swallow the first tap after the reconnect.
         *self
@@ -476,6 +533,46 @@ impl ArmedCapture for GestureCapture {
 
     fn into_pending(self, retired: &SharedChannel) -> Option<PendingCaptureRestore> {
         self.armed.into_pending(retired)
+    }
+}
+
+fn record_diverted_rising_edges(
+    prev_diverted_cids: &Mutex<[u16; 4]>,
+    cids: [u16; 4],
+    sink: &mpsc::UnboundedSender<CapturedInput>,
+) {
+    let prev = std::mem::replace(
+        &mut *prev_diverted_cids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+        cids,
+    );
+    for cid in cids {
+        if cid != 0
+            && !prev.contains(&cid)
+            && let Some(switch) = TelemetrySwitch::from_cid(cid)
+        {
+            let _ = sink.send(CapturedInput::SwitchAnalytics { switch, count: 1 });
+        }
+    }
+}
+
+fn forward_analytics_events(
+    entries: &[AnalyticsKeyEvent; 5],
+    analytics_cids: &[u16],
+    sink: &mpsc::UnboundedSender<CapturedInput>,
+) {
+    for entry in entries {
+        if entry.cid.0 != 0
+            && entry.event > 0
+            && analytics_cids.contains(&entry.cid.0)
+            && let Some(switch) = TelemetrySwitch::from_cid(entry.cid.0)
+        {
+            let _ = sink.send(CapturedInput::SwitchAnalytics {
+                switch,
+                count: entry.event,
+            });
+        }
     }
 }
 

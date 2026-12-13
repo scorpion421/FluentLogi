@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use hidpp::feature::{
     CreatableFeature as _, gestures2::Gestures2Feature, hires_wheel::HiResWheelFeature,
+    wheel_stats::WheelStatsFeature, xy_stats::XyStatsFeature,
 };
 use hidpp::protocol::v20::Hidpp20Error;
 use hidpp::{channel::HidppChannel, device::Device};
@@ -70,6 +71,12 @@ pub(super) struct ArmedControls {
     /// `0x2121` main wheel, present when its movement reports are diverted.
     pub(super) main_wheel: Option<ArmedMainWheel>,
     pub(super) onboard: Option<ArmedOnboard>,
+    /// Non-diverted mouse control IDs armed for `0x1b04` `analyticsKeyEvents`.
+    pub(super) analytics_cids: Vec<u16>,
+    /// `0x2250` on-chip optical sensor movement accumulator, when enabled.
+    pub(super) xy_stats: Option<XyStatsFeature>,
+    /// `0x2251` on-chip scroll-wheel pulse accumulator, when enabled.
+    pub(super) wheel_stats: Option<WheelStatsFeature>,
 }
 
 /// The thumb wheel a capture session diverted. A device exposes it either
@@ -241,6 +248,16 @@ impl ArmedControls {
             transient_error = true;
             warn!(?error, "main-wheel re-divert after wake failed");
         }
+        if let Some(xy) = self.xy_stats.as_ref()
+            && let Err(error) = xy.set_enabled(true).await
+        {
+            debug!(?error, "xyStats re-enable after wake failed");
+        }
+        if let Some(ws) = self.wheel_stats.as_ref()
+            && let Err(error) = ws.set_enabled(true).await
+        {
+            debug!(?error, "wheelStats re-enable after wake failed");
+        }
         // A half-applied host mode mutes buttons with no spy to replace them.
         if let Some(onboard) = self.onboard.as_ref()
             && !onboard.rearm().await
@@ -286,6 +303,9 @@ pub(super) async fn arm_controls(
         && armed.thumb.is_none()
         && armed.main_wheel.is_none()
         && armed.onboard.is_none()
+        && armed.analytics_cids.is_empty()
+        && armed.xy_stats.is_none()
+        && armed.wheel_stats.is_none()
     {
         debug!(slot, "no capturable controls - idle session");
     }
@@ -463,6 +483,9 @@ pub(super) async fn arm_controls_into(
             )
             .await?;
         }
+        if spec.enable_hardware_telemetry {
+            arm_mouse_analytics_controls(&rc, &controls, armed).await?;
+        }
     }
 
     if spec.capture_thumbwheel
@@ -480,6 +503,78 @@ pub(super) async fn arm_controls_into(
     }
     if let Some(target) = &spec.onboard {
         spy::arm_onboard(device, chan, slot, target, &mut armed.onboard).await?;
+    }
+    if spec.enable_hardware_telemetry {
+        arm_hardware_odometer_counters(device, chan, slot, armed).await?;
+    }
+    Ok(())
+}
+
+/// Enable `0x1b04` `analyticsKeyEvents` on non-diverted mouse buttons (such as
+/// Left Click `0x0050` and Right Click `0x0051`) so their physical clicks are
+/// counted in hardware without diverting clicks or installing OS mouse hooks.
+async fn arm_mouse_analytics_controls(
+    rc: &ReprogControlsV4,
+    controls: &[reprog_controls::CtrlIdInfo],
+    armed: &mut ArmedControls,
+) -> Result<(), CaptureError> {
+    for control in controls {
+        if !control.typed_flags().is_mouse()
+            || !control.supports_analytics_events()
+            || openlogi_core::hid::TelemetrySwitch::from_cid(control.cid).is_none()
+            || armed.reporting.iter().any(|r| r.cid == control.cid)
+        {
+            continue;
+        }
+        let original = match rc.get_cid_reporting(control.cid).await {
+            Ok(rep) => rep,
+            Err(error @ Hidpp20Error::Channel(_)) => return Err(error.into()),
+            Err(_) => continue,
+        };
+        let entry = ArmedReporting::analytics(control.cid, original);
+        armed.reporting.push(entry);
+        match rc
+            .set_cid_reporting_full(control.cid, entry.divert_change())
+            .await
+        {
+            Ok(_) => armed.analytics_cids.push(control.cid),
+            Err(error @ Hidpp20Error::Channel(_)) => return Err(error.into()),
+            Err(error) => {
+                armed.reporting.pop();
+                debug!(
+                    cid = format_args!("{:#06x}", control.cid),
+                    ?error,
+                    "mouse switch analytics reporting refused - skipping CID"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Ensure on-chip `0x2250 XyStats` and `0x2251 WheelStats` counters are enabled
+/// while hardware telemetry is active on this device.
+async fn arm_hardware_odometer_counters(
+    device: &Device,
+    chan: &Arc<HidppChannel>,
+    slot: u8,
+    armed: &mut ArmedControls,
+) -> Result<(), CaptureError> {
+    if let Some(info) = device.root().get_feature(XyStatsFeature::ID).await? {
+        let xy = XyStatsFeature::new(Arc::clone(chan), slot, info.index);
+        match xy.set_enabled(true).await {
+            Ok(_) => armed.xy_stats = Some(xy),
+            Err(error @ Hidpp20Error::Channel(_)) => return Err(error.into()),
+            Err(error) => debug!(?error, "xyStats set_enabled refused"),
+        }
+    }
+    if let Some(info) = device.root().get_feature(WheelStatsFeature::ID).await? {
+        let ws = WheelStatsFeature::new(Arc::clone(chan), slot, info.index);
+        match ws.set_enabled(true).await {
+            Ok(_) => armed.wheel_stats = Some(ws),
+            Err(error @ Hidpp20Error::Channel(_)) => return Err(error.into()),
+            Err(error) => debug!(?error, "wheelStats set_enabled refused"),
+        }
     }
     Ok(())
 }

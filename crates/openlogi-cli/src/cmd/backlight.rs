@@ -84,6 +84,11 @@ pub enum BacklightAction {
         #[arg(value_name = "EFFECT", value_parser = parse_effect)]
         effect: BacklightEffect,
     },
+    /// Turn the power-on greeting light wave (`WOW`) on or off.
+    Wow {
+        #[arg(value_enum)]
+        set: Switch,
+    },
 }
 
 /// Reject a duration that is not one the keyboard can store, so a typo never
@@ -134,6 +139,7 @@ impl BacklightAction {
             Self::Duration { duration } => Some(BacklightChange::Duration(duration)),
             Self::PoweredDuration { duration } => Some(BacklightChange::PoweredDuration(duration)),
             Self::Effect { effect } => Some(BacklightChange::Effect(effect)),
+            Self::Wow { set } => Some(BacklightChange::Wow(set.is_on())),
         }
     }
 }
@@ -286,6 +292,7 @@ fn keeps_the_mode(change: BacklightChange) -> bool {
             | BacklightChange::Duration(_)
             | BacklightChange::PoweredDuration(_)
             | BacklightChange::Effect(_)
+            | BacklightChange::Wow(_)
     )
 }
 
@@ -298,9 +305,14 @@ fn print_state(out: &mut impl Write, label: &str, state: BacklightState) -> io::
     } else {
         String::new()
     };
+    let extra_wow = if state.controls.contains(BacklightControls::WOW) {
+        format!(" wow={}", state.wow)
+    } else {
+        String::new()
+    };
     writeln!(
         out,
-        "  {label}: enabled={} mode={} status={} level={}/{} battery-saving={} duration={}{}{}",
+        "  {label}: enabled={} mode={} status={} level={}/{} battery-saving={} duration={}{}{}{}",
         state.enabled,
         mode_label(state.mode),
         status_label(state.status),
@@ -310,6 +322,7 @@ fn print_state(out: &mut impl Write, label: &str, state: BacklightState) -> io::
         duration_label(state),
         extra_powered,
         extra_effect,
+        extra_wow,
     )
 }
 
@@ -330,6 +343,7 @@ fn offers(controls: BacklightControls) -> String {
         (BacklightControls::DURATION, "duration"),
         (BacklightControls::POWERED_DURATION, "powered-duration"),
         (BacklightControls::EFFECT, "effect"),
+        (BacklightControls::WOW, "wow"),
     ]
     .into_iter()
     .filter_map(|(offer, name)| controls.contains(offer).then_some(name))
@@ -413,6 +427,10 @@ mod tests {
             }
             .change(),
             Some(BacklightChange::Duration(duration(15)))
+        );
+        assert_eq!(
+            BacklightAction::Wow { set: Switch::On }.change(),
+            Some(BacklightChange::Wow(true))
         );
     }
 

@@ -1,7 +1,7 @@
 //! Wire-format types for HID++ device control that need no device I/O.
 //!
 //! These are the addressing scheme ([`route`]), read-back snapshots (DPI,
-//! SmartShift), and command/error vocabularies that cross the agent↔GUI IPC
+//! SmartShift), and command/error vocabularies that cross the agent-GUI IPC
 //! boundary. The actual HID++ transport lives in the sibling `openlogi-hid`
 //! crate, which re-exports every type here unchanged so its existing callers
 //! keep using `openlogi_hid::X`; the GUI (a pure IPC client with no device
@@ -24,6 +24,7 @@ pub mod route;
 pub mod scroll;
 pub mod sidetone;
 pub mod smartshift;
+pub mod telemetry;
 
 pub use backlight::{
     BacklightChange, BacklightControls, BacklightDuration, BacklightEffect, BacklightEffects,
@@ -49,4 +50,7 @@ pub use scroll::{ScrollReportingTarget, ScrollWheelMode};
 pub use sidetone::SidetoneLevel;
 pub use smartshift::{
     SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TunableTorque,
+};
+pub use telemetry::{
+    HardwareTelemetry, HardwareTelemetryCounters, MICROMETERS_PER_INCH, TelemetrySwitch,
 };

@@ -2,8 +2,8 @@
 //!
 //! Runs [`openlogi_hid::run_keyboard_capture_session`] on a dedicated thread
 //! for every keyboard-family device the orchestrator publishes in
-//! [`SharedKeyboardSpecs`] — an MX Keys and an MX Creative Keypad, or two
-//! keypads, capture side by side — restarts a device's session when its route
+//! [`SharedKeyboardSpecs`] - an MX Keys and an MX Creative Keypad, or two
+//! keypads, capture side by side - restarts a device's session when its route
 //! changes, has it follow its set of bound keys in place, and dispatches each
 //! captured key press against the bindings of the device it arrived on
 //! through the common action path ([`crate::runtime::ActionDispatcher`]).
@@ -11,7 +11,7 @@
 //! The mouse capture watcher ([`super::gesture`]) and this one hold *shared*
 //! receiver leases, so both run concurrently; pairing still waits for (and
 //! excludes) both. Like the gesture watcher, this needs no macOS Accessibility
-//! permission — the key events arrive over HID++.
+//! permission - the key events arrive over HID++.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Weak};
@@ -56,17 +56,17 @@ pub struct KeyboardSpec {
     pub config_key: String,
     /// HID++ route of the keyboard.
     pub route: DeviceRoute,
-    /// `0x1b04` control ID → button, for exactly the bound keys. Empty while
+    /// `0x1b04` control ID -> button, for exactly the bound keys. Empty while
     /// the app in front binds no key of a keyboard that binds keys for other
     /// apps.
     pub wanted: BTreeMap<u16, ButtonId>,
-    /// Keypad grid keys → button, keyed by the wire index, for exactly the
+    /// Keypad grid keys -> button, keyed by the wire index, for exactly the
     /// bound keys. These change no firmware state.
     pub grid: BTreeMap<u8, ButtonId>,
     /// The G-series gaming cluster the session takes over: the `0x8010`
     /// G-key row and the M keys above it. Default for every other keyboard.
     pub gaming: GamingWanted,
-    /// What M1–M3 do on a keyboard whose G-key row is taken.
+    /// What M1-M3 do on a keyboard whose G-key row is taken.
     pub gaming_mode: GamingKeyMode,
     /// Effective per-key immediate or threshold map (per-app overlay applied).
     pub bindings: BTreeMap<ButtonId, Binding>,
@@ -97,7 +97,7 @@ impl KeyboardTarget {
 struct KeyboardDispatchPlan {
     config_key: String,
     bindings: BTreeMap<ButtonId, Binding>,
-    /// What M1–M3 do; see [`gaming_press`].
+    /// What M1-M3 do; see [`gaming_press`].
     gaming_mode: GamingKeyMode,
     /// The `0x1b04` controls to divert and grid keys to observe, for exactly
     /// the bound keys, and the gaming cluster to take.
@@ -132,7 +132,7 @@ struct KeyboardManagerState {
     /// The keys each route's tracked session keeps captured, as its dispatch
     /// plan names them. Written only from that plan; the session reads it.
     keys: RouteKeys,
-    /// The G-key profile each route's session last selected with M1–M3.
+    /// The G-key profile each route's session last selected with M1-M3.
     profiles: GKeyProfiles,
 }
 
@@ -194,9 +194,9 @@ fn dispatch_input(
         CapturedInput::ButtonDown(button) => {
             let binding = bindings.bindings.get(&button);
             if let Some(binding) = binding {
-                info!(button = %button, action = %binding.click_action().label(), "keyboard key → handling binding");
+                info!(button = %button, action = %binding.click_action().label(), "keyboard key -> handling binding");
             } else {
-                debug!(?button, "keyboard key with no binding — ignored");
+                debug!(?button, "keyboard key with no binding - ignored");
             }
             dispatcher.try_hidpp_button_down(session, button, binding, None);
         }
@@ -217,11 +217,12 @@ fn dispatch_input(
         | CapturedInput::ButtonDiverted(_)
         | CapturedInput::HeldWheel { .. }
         | CapturedInput::MainWheel { .. }
-        | CapturedInput::HostModeEntered => {}
+        | CapturedInput::HostModeEntered
+        | CapturedInput::SwitchAnalytics { .. } => {}
     }
 }
 
-/// The G-key profile each keyboard session runs G1–G5 on, by route, with the
+/// The G-key profile each keyboard session runs G1-G5 on, by route, with the
 /// epoch of the session that selected it. Only that session reads it back,
 /// and only until the keyboard power-cycles: a reconnected, restarted, or
 /// woken keyboard starts on M1 like its firmware does, and two keyboards
@@ -268,7 +269,7 @@ impl GKeyProfiles {
             GamingPress::SelectProfile(_) if matches!(input, CapturedInput::ButtonUp(_)) => {
                 Resolved::Ignored
             }
-            // The profile G1–G5 already run: nothing changes.
+            // The profile G1-G5 already run: nothing changes.
             GamingPress::SelectProfile(profile) if profile == active => Resolved::Ignored,
             GamingPress::SelectProfile(profile) => {
                 self.0.insert(route.clone(), (epoch, profile));
@@ -332,7 +333,7 @@ fn wanted_for<'a>(
 /// Bring the session to `wanted`. A new plan hot-swaps, and its key set
 /// reaches the running session through `keys`, which diverts and hands back
 /// keys in place. Answers whether the hot swap handed the G-key row over or
-/// back, or changed what M1–M3 do: the M profile the agent selected then no
+/// back, or changed what M1-M3 do: the M profile the agent selected then no
 /// longer describes the keyboard, whose own M keys may have run meanwhile.
 fn reconcile_session(
     running: &mut RunningKeyboardSession,
@@ -610,7 +611,7 @@ impl KeyboardManagerState {
                     self.dispatcher.cancel_hidpp_session(&input.session);
                     debug!(
                         epoch = input.session.epoch(),
-                        "input from a stale keyboard session — ignored"
+                        "input from a stale keyboard session - ignored"
                     );
                     return false;
                 };

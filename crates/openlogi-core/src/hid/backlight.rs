@@ -14,7 +14,7 @@ use thiserror::Error as ThisError;
 
 /// How the firmware decides the backlight brightness level.
 ///
-/// Crosses the agent↔GUI IPC, where serde encodes the variant *index*, so
+/// Crosses the agent-GUI IPC, where serde encodes the variant *index*, so
 /// variant order is wire format - changes require a `PROTOCOL_VERSION` bump
 /// (guarded by `openlogi-ipc/tests/wire_format.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,7 +32,7 @@ pub enum BacklightMode {
 
 /// Why the backlight is in its current state, as reported by the device.
 ///
-/// Crosses the agent↔GUI IPC, where serde encodes the variant *index*, so
+/// Crosses the agent-GUI IPC, where serde encodes the variant *index*, so
 /// variant order is wire format - changes require a `PROTOCOL_VERSION` bump
 /// (guarded by `openlogi-ipc/tests/wire_format.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,7 +182,7 @@ impl<'de> Deserialize<'de> for BacklightEffects {
 /// Snapshot of a keyboard's backlight, merged from the `0x1982`
 /// `getBacklightConfig` and `getBacklightInfo` responses.
 ///
-/// Crosses the agent↔GUI IPC, so field order is wire format - changes require
+/// Crosses the agent-GUI IPC, so field order is wire format - changes require
 /// a `PROTOCOL_VERSION` bump (guarded by
 /// `openlogi-ipc/tests/wire_format.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,6 +230,9 @@ pub struct BacklightState {
     /// Predefined lighting effects advertised by the keyboard.
     #[serde(default)]
     pub supported_effects: BacklightEffects,
+    /// Whether the power-on greeting light wave (`BacklightOptions::WOW`) is enabled.
+    #[serde(default)]
+    pub wow: bool,
 }
 
 bitflags::bitflags! {
@@ -239,7 +242,7 @@ bitflags::bitflags! {
     /// A bit set: the offers are independent - the `0x1982` layout reports
     /// some without others, and a named-field struct of bools is exactly the
     /// shape `clippy::struct_excessive_bools` hears as an untyped state
-    /// machine. Crosses the agent↔GUI IPC inside [`BacklightState`] as a
+    /// machine. Crosses the agent-GUI IPC inside [`BacklightState`] as a
     /// single byte - changes to that layout require a `PROTOCOL_VERSION`
     /// bump (guarded by `openlogi-ipc/tests/wire_format.rs`) - while
     /// recorded profiles write the released three-field object left as
@@ -264,6 +267,8 @@ bitflags::bitflags! {
         const POWERED_DURATION = 1 << 4;
         /// Software can switch between predefined lighting effects.
         const EFFECT = 1 << 5;
+        /// Software can toggle the power-on greeting light wave (`WOW`).
+        const WOW = 1 << 6;
     }
 }
 
@@ -288,19 +293,21 @@ impl BacklightControls {
             BacklightChange::Duration(_) => self.contains(Self::DURATION),
             BacklightChange::PoweredDuration(_) => self.contains(Self::POWERED_DURATION),
             BacklightChange::Effect(_) => self.contains(Self::EFFECT),
+            BacklightChange::Wow(_) => self.contains(Self::WOW),
         }
     }
 }
 
 /// Field names of the object shape recorded profiles carry. Records from older
 /// builds omit newer keys, which deserialize as `false`.
-const CONTROLS_FIELDS: [&str; 6] = [
+const CONTROLS_FIELDS: [&str; 7] = [
     "automatic",
     "level",
     "power_save",
     "duration",
     "powered_duration",
     "effect",
+    "wow",
 ];
 
 impl Serialize for BacklightControls {
@@ -309,13 +316,14 @@ impl Serialize for BacklightControls {
         S: serde::Serializer,
     {
         if serializer.is_human_readable() {
-            let mut object = serializer.serialize_struct("BacklightControls", 6)?;
+            let mut object = serializer.serialize_struct("BacklightControls", 7)?;
             object.serialize_field("automatic", &self.contains(Self::AUTOMATIC))?;
             object.serialize_field("level", &self.contains(Self::LEVEL))?;
             object.serialize_field("power_save", &self.contains(Self::POWER_SAVE))?;
             object.serialize_field("duration", &self.contains(Self::DURATION))?;
             object.serialize_field("powered_duration", &self.contains(Self::POWERED_DURATION))?;
             object.serialize_field("effect", &self.contains(Self::EFFECT))?;
+            object.serialize_field("wow", &self.contains(Self::WOW))?;
             object.end()
         } else {
             // The IPC payload carries the set as one byte.
@@ -369,6 +377,7 @@ impl<'de> Visitor<'de> for ControlsVisitor {
                 "duration" => BacklightControls::DURATION,
                 "powered_duration" => BacklightControls::POWERED_DURATION,
                 "effect" => BacklightControls::EFFECT,
+                "wow" => BacklightControls::WOW,
                 other => return Err(de::Error::unknown_field(other, &CONTROLS_FIELDS)),
             };
             if map.next_value()? {
@@ -479,7 +488,7 @@ fn validate_fade_out(seconds: &u16) -> Result<(), BacklightDurationError> {
 
 /// One change to a keyboard backlight, written to the keyboard's own memory.
 ///
-/// Crosses the agent↔GUI IPC, where serde encodes the variant *index*, so
+/// Crosses the agent-GUI IPC, where serde encodes the variant *index*, so
 /// variant order is wire format - changes require a `PROTOCOL_VERSION` bump
 /// (guarded by `openlogi-ipc/tests/wire_format.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -500,6 +509,8 @@ pub enum BacklightChange {
     PoweredDuration(BacklightDuration),
     /// Switch to a predefined lighting effect.
     Effect(BacklightEffect),
+    /// Toggle the power-on greeting light wave (`BacklightOptions::WOW`).
+    Wow(bool),
 }
 
 impl fmt::Display for BacklightChange {
@@ -515,6 +526,7 @@ impl fmt::Display for BacklightChange {
                 write!(f, "powered backlight duration {}s", seconds.seconds())
             }
             Self::Effect(effect) => write!(f, "backlight effect {effect}"),
+            Self::Wow(on) => write!(f, "power-on light wave {}", on_off(on)),
         }
     }
 }
@@ -597,6 +609,7 @@ impl BacklightState {
             BacklightChange::Duration(seconds) => next.duration = Some(seconds),
             BacklightChange::PoweredDuration(seconds) => next.powered_duration = Some(seconds),
             BacklightChange::Effect(effect) => next.effect = effect,
+            BacklightChange::Wow(on) => next.wow = on,
         }
         next.status = if !next.enabled {
             BacklightStatus::DisabledBySoftware
@@ -647,12 +660,14 @@ mod tests {
             supported_effects: BacklightEffects::STATIC
                 | BacklightEffects::BREATHING
                 | BacklightEffects::WAVES,
+            wow: true,
             controls: BacklightControls::AUTOMATIC
                 | BacklightControls::LEVEL
                 | BacklightControls::POWER_SAVE
                 | BacklightControls::DURATION
                 | BacklightControls::POWERED_DURATION
-                | BacklightControls::EFFECT,
+                | BacklightControls::EFFECT
+                | BacklightControls::WOW,
         }
     }
 
@@ -670,6 +685,7 @@ mod tests {
             BacklightChange::Duration(duration(15)),
             BacklightChange::PoweredDuration(duration(60)),
             BacklightChange::Effect(BacklightEffect::Breathing),
+            BacklightChange::Wow(false),
         ] {
             assert!(all.accepts(change), "{change}");
             assert!(!none.accepts(change), "{change}");
@@ -722,6 +738,8 @@ mod tests {
                 .contains(BacklightControls::POWERED_DURATION)
         );
         assert!(!parsed.controls.contains(BacklightControls::EFFECT));
+        assert!(!parsed.controls.contains(BacklightControls::WOW));
+        assert!(!parsed.wow);
     }
 
     #[test]

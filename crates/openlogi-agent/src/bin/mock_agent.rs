@@ -1673,6 +1673,22 @@ impl Agent for MockAgent {
     ) -> Result<(), WriteError> {
         Ok(())
     }
+
+    async fn read_hardware_telemetry(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::HardwareTelemetry, WriteError> {
+        Ok(openlogi_core::hid::HardwareTelemetry::default())
+    }
+
+    async fn reset_hardware_telemetry(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::HardwareTelemetry, WriteError> {
+        Ok(openlogi_core::hid::HardwareTelemetry::default())
+    }
 }
 
 #[cfg(test)]

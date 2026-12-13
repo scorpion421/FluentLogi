@@ -62,7 +62,9 @@ use super::features::{BatteryProbe, ProbedFeatures};
 /// v20 adds the `Capabilities::change_host` flag (`0x1814` host switching).
 /// v21 adds the `Capabilities::thumbwheel_tap` flag (`0x2150` single-tap
 /// capacitive sensor).
-const SCHEMA_VERSION: u32 = 21;
+/// v22 adds `Capabilities::{xy_stats, wheel_stats, button_analytics}` for
+/// local hardware odometer and microswitch telemetry (`0x2250`, `0x2251`, `0x1b04`).
+const SCHEMA_VERSION: u32 = 22;
 
 impl ProbeCacheError {
     /// Report why a store could not keep a snapshot.

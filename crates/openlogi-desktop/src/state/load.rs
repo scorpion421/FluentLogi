@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use openlogi_core::hid::{
     BacklightState, DisableKeysState, DpiInfo, EasySwitchHosts, FnLockState, ForceSensingInfo,
-    OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
+    HardwareTelemetry, OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
 };
 
 /// State projected from an swr-backed device query: unqueried, in flight,
@@ -21,7 +21,7 @@ pub enum Load<T> {
     Ready(T),
     /// Transient errors (read timeouts, busy device) exhausted the retry budget.
     /// Distinct from [`Self::Unsupported`] because the device may well support
-    /// the feature — re-selecting it grants a fresh attempt.
+    /// the feature - re-selecting it grants a fresh attempt.
     Failed(String),
     /// The device genuinely does not support the feature; never retried.
     Unsupported(String),
@@ -31,13 +31,13 @@ pub enum Load<T> {
 pub type DpiLoad = Load<Arc<DpiInfo>>;
 
 /// Per-device SmartShift (`0x2111`) config load state. See [`Load`]. Unlike DPI
-/// presets, the resolved config is *not* persisted to `config.toml` — the device
+/// presets, the resolved config is *not* persisted to `config.toml` - the device
 /// stores wheel mode / threshold / torque in its own non-volatile memory, so the
 /// GUI only ever reads and writes the device.
 pub type SmartShiftLoad = Load<Arc<SmartShiftStatus>>;
 
 /// Per-keyboard Fn-lock (`0x40a2` / `0x40a3`) load state. See [`Load`]. The
-/// read shows what the keyboard holds right now — it can differ from the
+/// read shows what the keyboard holds right now - it can differ from the
 /// persisted `fn_lock` after the user pressed Fn+Esc on the keyboard.
 pub type FnLockLoad = Load<Arc<FnLockState>>;
 
@@ -58,16 +58,19 @@ pub type SidetoneLoad = Load<Arc<SidetoneLevel>>;
 /// whether software may change it.
 pub type ForceSensingLoad = Load<Arc<ForceSensingInfo>>;
 /// Per-keyboard backlight (`0x1982`) load state. See [`Load`]. The keyboard
-/// stores its backlight itself and changes it on its own — the backlight keys,
-/// the light sensor, a low battery — so the read is the only record.
+/// stores its backlight itself and changes it on its own - the backlight keys,
+/// the light sensor, a low battery - so the read is the only record.
 pub type BacklightLoad = Load<Arc<BacklightState>>;
 
 /// Per-device Easy-Switch (`0x1815`) load state. See [`Load`]. The device
-/// stores each slot's host name and OS itself — the computer on the slot
-/// writes them — so the read is the only record.
+/// stores each slot's host name and OS itself - the computer on the slot
+/// writes them - so the read is the only record.
 pub type EasySwitchLoad = Load<Arc<EasySwitchHosts>>;
 
 /// Per-device Disable Keys capability/current-state load.
 pub type DisableKeysLoad = Load<Arc<DisableKeysState>>;
 
 pub type OnboardLoad = Load<Arc<OnboardState>>;
+
+/// Per-device local hardware telemetry (`0x2250`, `0x2251`, `0x1b04`) load state.
+pub type TelemetryLoad = Load<Arc<HardwareTelemetry>>;

@@ -624,6 +624,22 @@ impl Agent for TestAgent {
     ) -> Result<(), WriteError> {
         unreachable!("profile capture must never reset hardware remaps")
     }
+
+    async fn read_hardware_telemetry(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::HardwareTelemetry, WriteError> {
+        Ok(openlogi_core::hid::HardwareTelemetry::default())
+    }
+
+    async fn reset_hardware_telemetry(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::HardwareTelemetry, WriteError> {
+        unreachable!("profile capture must never reset hardware telemetry")
+    }
 }
 
 /// The client end of an in-process agent, past the handshake `connect_as`
@@ -682,6 +698,7 @@ fn fixture_agent_with(edit: impl FnOnce(&mut DeviceProfile)) -> TestAgent {
         powered_duration: None,
         effect: openlogi_core::hid::BacklightEffect::default(),
         supported_effects: openlogi_core::hid::BacklightEffects::default(),
+        wow: false,
         controls: BacklightControls::default(),
     });
     profile.standalone[0].address.identity = RAW_STANDALONE_ID.to_string();

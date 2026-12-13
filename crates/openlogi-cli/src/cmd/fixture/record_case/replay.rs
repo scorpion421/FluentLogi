@@ -622,7 +622,9 @@ mod tests {
                 current_level: 0,
                 nb_levels: 8,
                 power_save: true,
-                controls: BacklightControls::POWER_SAVE | BacklightControls::EFFECT,
+                controls: BacklightControls::POWER_SAVE
+                    | BacklightControls::EFFECT
+                    | BacklightControls::WOW,
                 duration: None,
                 powered_duration: None,
                 effect: BacklightEffect::Static,
@@ -633,6 +635,7 @@ mod tests {
                     | BacklightEffects::REACTION
                     | BacklightEffects::RANDOM
                     | BacklightEffects::WAVES,
+                wow: true,
             }))
         );
         backend

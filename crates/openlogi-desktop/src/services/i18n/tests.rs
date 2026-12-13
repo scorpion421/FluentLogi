@@ -1,6 +1,7 @@
 use openlogi_core::binding::{
     Action, ActionRingIcon, ButtonId, GestureDirection, GridKey, KNOWN_CONTROLS, KeyCombo,
 };
+use openlogi_core::hid::TelemetrySwitch;
 
 use crate::features::mouse::thumbwheel::ThumbwheelPreset;
 use crate::ui::action::localized_action_label;
@@ -63,6 +64,9 @@ fn typed_translation_keys_resolve() {
             covered(preset.translation_key()),
             "no catalog key for {preset:?}"
         );
+    }
+    for sw in TelemetrySwitch::ALL {
+        assert!(covered(sw.translation_key()), "no catalog key for {sw:?}");
     }
 }
 

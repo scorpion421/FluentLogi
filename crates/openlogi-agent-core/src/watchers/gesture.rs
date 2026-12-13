@@ -53,6 +53,7 @@ use crate::receiver_access::{ReceiverAccess, ReceiverRequestState, SessionReceiv
 use crate::runtime::hook::SharedHookMaps;
 use crate::runtime::scroll::ScrollInputHandle;
 use crate::runtime::{ActionDispatcher, HidppSessionId};
+use crate::telemetry::HardwareTelemetryStore;
 
 #[cfg(test)]
 type StandardNotchSink = Arc<dyn Fn(ScrollDelta) + Send + Sync>;
@@ -63,6 +64,7 @@ pub struct GestureOutputs {
     actions: ActionDispatcher,
     scroll: ScrollInputHandle,
     hook_maps: SharedHookMaps,
+    telemetry: HardwareTelemetryStore,
     #[cfg(test)]
     standard_notch_sink: Option<StandardNotchSink>,
     #[cfg(test)]
@@ -81,11 +83,20 @@ impl GestureOutputs {
             actions,
             scroll,
             hook_maps,
+            telemetry: HardwareTelemetryStore::in_memory(),
             #[cfg(test)]
             standard_notch_sink: None,
             #[cfg(test)]
             flushed_sessions: None,
         }
+    }
+
+    /// Attach the persistent local hardware telemetry store so switch click
+    /// notifications (`0x1b04` / `0x2150`) are recorded in real time.
+    #[must_use]
+    pub fn with_telemetry(mut self, telemetry: HardwareTelemetryStore) -> Self {
+        self.telemetry = telemetry;
+        self
     }
 
     #[cfg(test)]

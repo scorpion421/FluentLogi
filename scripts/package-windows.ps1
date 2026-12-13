@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Version = "0.6.2",
+    [string]$Version = "0.7.0",
     [ValidateSet("x64", "arm64")]
     [string]$Arch = "x64",
     [string]$MinisignKeyPath = (Join-Path $env:USERPROFILE ".gemini\config\credentials\fluentlogi-minisign.key"),

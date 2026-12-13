@@ -65,7 +65,9 @@ pub mod touch_mouse_raw;
 pub mod touchpad_raw_xy;
 pub mod unified_battery;
 pub mod vertical_scrolling;
+pub mod wheel_stats;
 pub mod wireless_device_status;
+pub mod xy_stats;
 
 /// Represents a concrete implementation of a HID++2.0 device feature.
 pub trait Feature: Any + Send + Sync {}
@@ -95,7 +97,7 @@ pub trait EmittingFeature<T>: Feature {
 /// [`Self::decode_message`] for every unsolicited broadcast addressed to the
 /// feature, and [`Self::decode_foreign_response`] for every response
 /// addressed to it that answers another client's request. These are the only
-/// parts of a feature's event handling that have to vary — [`EventSource`]
+/// parts of a feature's event handling that have to vary - [`EventSource`]
 /// owns the listener registration, the [`inbound_report`] filtering, and the
 /// emitting. Returning `None` drops the report exactly like the hand-rolled
 /// per-feature listeners this replaced did on an unrecognised sub-id or an
@@ -164,9 +166,9 @@ pub(crate) struct EventSource<E: DecodeEvent> {
 
 impl<E: DecodeEvent> EventSource<E> {
     /// Registers a listener on `chan` that decodes the reports addressed to
-    /// `(device_index, feature_index)` — broadcasts via
+    /// `(device_index, feature_index)` - broadcasts via
     /// [`DecodeEvent::decode_message`] and other clients' responses via
-    /// [`DecodeEvent::decode_foreign_response`] — and emits them to receivers
+    /// [`DecodeEvent::decode_foreign_response`] - and emits them to receivers
     /// created by [`Self::listen`].
     pub(crate) fn attach(chan: &Arc<HidppChannel>, device_index: u8, feature_index: u8) -> Self {
         let emitter = Arc::new(EventEmitter::new());
@@ -371,7 +373,7 @@ pub(crate) enum InboundReport {
 /// `(device_index, feature_index)` that no request of this channel caused:
 /// broadcasts with a zero software id, and responses whose software id is not
 /// in `own`. A response with an id in `own` can answer one of this channel's
-/// own requests even when nothing matched it — late, or abandoned — so it is
+/// own requests even when nothing matched it - late, or abandoned - so it is
 /// dropped. Sub-id dispatch is left to the caller, so a multi-event feature
 /// filters its sub-ids explicitly rather than folding the check into the
 /// header guard.

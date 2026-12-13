@@ -544,6 +544,7 @@ pub fn plan_for_device(
                 onboard: None,
                 hardware_remaps,
                 manage_hardware_remaps,
+                enable_hardware_telemetry: false,
             },
             rearm_generation,
         },

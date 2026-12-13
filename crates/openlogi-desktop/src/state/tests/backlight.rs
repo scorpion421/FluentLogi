@@ -34,6 +34,7 @@ fn lit() -> BacklightState {
         powered_duration: None,
         effect: openlogi_core::hid::BacklightEffect::default(),
         supported_effects: openlogi_core::hid::BacklightEffects::default(),
+        wow: false,
         controls: BacklightControls::AUTOMATIC
             | BacklightControls::LEVEL
             | BacklightControls::POWER_SAVE

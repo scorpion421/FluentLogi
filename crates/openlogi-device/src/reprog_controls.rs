@@ -29,7 +29,9 @@ use hidpp::{
 
 mod event;
 
-pub use event::{RawControlEvent, RawWheelEvent, decode_event, decode_raw_wheel_event};
+pub use event::{
+    RawControlEvent, RawWheelEvent, decode_analytics_events, decode_event, decode_raw_wheel_event,
+};
 pub use hidpp_reprog::{
     AnalyticsKeyEvent, CidFlags, CidInfo, CidReporting, CidReportingChange, CidReportingChangeEcho,
     ControlId, GroupMask, RawWheelResolution, ReprogControlsCapabilities, ReprogControlsEvent,

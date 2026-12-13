@@ -98,13 +98,15 @@
           "current_level": 0,
           "nb_levels": 8,
           "power_save": true,
+          "wow": true,
           "controls": {
             "automatic": true,
             "level": true,
             "power_save": true,
             "duration": true,
             "powered_duration": true,
-            "effect": false
+            "effect": false,
+            "wow": true
           },
           "duration": 15,
           "powered_duration": 300,

@@ -399,6 +399,7 @@ async fn shared_read_and_lighting_apis_use_the_supplied_channel() -> Result<(), 
             powered_duration: None,
             effect: openlogi_core::hid::BacklightEffect::default(),
             supported_effects: openlogi_core::hid::BacklightEffects::default(),
+            wow: false,
             controls: BacklightControls::default(),
         }
     );

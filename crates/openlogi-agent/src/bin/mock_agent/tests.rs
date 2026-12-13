@@ -224,6 +224,7 @@ async fn profile_backed_wheel_and_backlight_reads_return_exact_values() {
         powered_duration: None,
         effect: openlogi_core::hid::BacklightEffect::default(),
         supported_effects: openlogi_core::hid::BacklightEffects::default(),
+        wow: false,
         controls: openlogi_hid::BacklightControls::AUTOMATIC
             | openlogi_hid::BacklightControls::LEVEL
             | openlogi_hid::BacklightControls::POWER_SAVE
@@ -254,6 +255,7 @@ async fn backlight_changes_are_kept_and_unoffered_ones_refused() {
         powered_duration: None,
         effect: openlogi_core::hid::BacklightEffect::default(),
         supported_effects: openlogi_core::hid::BacklightEffects::default(),
+        wow: false,
         controls: openlogi_hid::BacklightControls::AUTOMATIC
             | openlogi_hid::BacklightControls::POWER_SAVE,
     };

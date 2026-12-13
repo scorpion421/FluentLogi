@@ -378,6 +378,11 @@ impl InputDispatcher {
             }
             CapturedInput::Interrupted => self.cancel_session(session),
             CapturedInput::HostModeEntered => self.outputs.actions.host_mode_entered(key),
+            CapturedInput::SwitchAnalytics { switch, count } => {
+                self.outputs
+                    .telemetry
+                    .record_switch_clicks(key, switch, u64::from(count));
+            }
             CapturedInput::ButtonDiverted(_) => {
                 unreachable!("the session's forwarder records diverted buttons instead")
             }

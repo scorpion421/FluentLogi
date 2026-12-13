@@ -7,7 +7,7 @@
 //!
 //! The wire contract this agent answers over IPC lives in `openlogi-ipc`, and
 //! the pure binding-map / device-ordering / Actions-Ring-timing helpers
-//! shared with the GUI live in `openlogi-core` — splitting those out of this
+//! shared with the GUI live in `openlogi-core` - splitting those out of this
 //! crate is what keeps the GUI from linking `openlogi-hid`/`hidpp`/`async-hid`.
 
 pub mod action_ring;
@@ -26,6 +26,7 @@ pub mod receiver_access;
 pub mod runtime;
 pub mod smooth_scroll_overlay;
 pub mod status_toast;
+pub mod telemetry;
 #[cfg(test)]
 mod test_support;
 pub mod watchers;

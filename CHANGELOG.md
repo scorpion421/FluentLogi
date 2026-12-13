@@ -5,6 +5,19 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-13
+
+Added local on-device hardware odometer and microswitch telemetry for supported Logitech mice alongside sensor-gated ambient-light, greeting light-wave, and critical-battery illumination controls for supported keyboards.
+
+### Added
+
+- **Local mouse hardware odometer and microswitch telemetry (`HID++ 0x2250`, `0x2251`, `0x2121`, `0x1b04`)**: Added a sensor-gated **Hardware telemetry** card under the **Device** tab displaying DPI-calibrated optical sensor travel in meters and kilometers, true physical scroll-wheel and horizontal thumbwheel revolutions (plus linear scrolled wheel meters on mice reporting wheel diameter geometry such as the 24 mm MagSpeed wheel), SmartShift electromagnetic clutch transitions, and per-switch hardware click counts (including Left Click, Right Click, Middle Click, Back, Forward, Gesture button, SmartShift/DPI, and capacitive Thumb Wheel Tap) strictly from on-chip firmware counters and hardware switch events without CPU-heavy OS mouse-movement hooks. Includes instant **Lifetime** and **This session** scope switching, live two-second counter refresh while viewing the **Device** tab, automatic pre-harvesting before DPI changes so mixed-DPI travel stays physically accurate, 100% local persistence in `hardware_telemetry.json`, and one-click local statistics reset.
+- **Sensor-gated keyboard greeting wave (`WOW`), ambient-light sensor (`ALS`) feedback, and `< 10%` battery cutoff (`HID++ 0x1982`)**: Added a dedicated **Power-on light wave** switch in the **Device -> Backlight** card (shown only on keyboards advertising `WOW` support, such as MX Mechanical, and persisted directly to keyboard memory), live ambient-light sensor status captions under **Automatic brightness** (active brightness regulation level, bright-daylight LED shutoff to save battery, and temporary manual keyboard-key override), live critical-battery (`< 10%`) shutoff feedback under **Battery saving**, and CLI support via `fluentlogi backlight wow <on|off>`.
+
+### Changed
+
+- **Protocol, probe-cache, and localization updates**: Bumped the local agent-to-GUI IPC protocol to version `53`, bumped the device capability probe-cache schema to version `22` so connected mice and keyboards automatically probe `0x2250`, `0x2251`, `0x1b04` button analytics, and `0x1982` `WOW` capabilities, and updated all 24 `locales/*.toml` catalogs in lockstep.
+
 ## [0.6.2] - 2026-12-13
 
 Separated Windows in-app updates between portable ZIP directories and `.msi` installations so portable copies update themselves cleanly in place without ever running the `.msi` installer.

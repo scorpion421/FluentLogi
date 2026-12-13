@@ -20,9 +20,9 @@ use openlogi_core::device::{
 };
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, OnboardState, PairingError,
-    PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode,
-    SidetoneLevel, SmartShiftStatus, WriteError,
+    EasySwitchHosts, FnLockState, ForceSensingInfo, HardwareTelemetry, LightCommand, OnboardState,
+    PairingError, PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo,
+    ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use serde::{Deserialize, Serialize};
 pub use succession::Identity;
@@ -211,7 +211,11 @@ pub use succession::Identity;
 ///      `Agent::{read_mic_mute, toggle_mic_mute, reset_hardware_remaps}` appended.
 /// v52: `Capabilities::thumbwheel_tap` appended for HID++ `0x2150` single-tap
 ///      sensor detection.
-pub const PROTOCOL_VERSION: u32 = 52;
+/// v53: `Capabilities::{xy_stats, wheel_stats, button_analytics}`,
+///      `BacklightControls::WOW`, `BacklightState::wow`, `BacklightChange::Wow`,
+///      `HardwareTelemetry`, `HardwareTelemetryCounters`, `TelemetrySwitch`, and
+///      `Agent::{read_hardware_telemetry, reset_hardware_telemetry}` appended.
+pub const PROTOCOL_VERSION: u32 = 53;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -693,7 +697,7 @@ pub struct FoundDevice {
 
 /// Terminal failure reason for a pairing session.
 ///
-/// Kept typed across the agent↔GUI boundary so the GUI can choose recovery UI,
+/// Kept typed across the agent-GUI boundary so the GUI can choose recovery UI,
 /// telemetry, and localized copy without matching human-readable strings.
 ///
 /// bincode encodes the variant *index*, so variants are append-only, like the
@@ -1539,4 +1543,12 @@ pub trait Agent {
     async fn toggle_mic_mute() -> Result<bool, String>;
     /// Clear persistent HID++ hardware control remaps on `route` back to factory firmware defaults.
     async fn reset_hardware_remaps(route: DeviceRoute) -> Result<(), WriteError>;
+    /// Harvest on-device HID++ telemetry registers (`0x2250`, `0x2251`, `0x2121`)
+    /// on `route` and return the merged session and cumulative local lifetime
+    /// hardware telemetry snapshot.
+    async fn read_hardware_telemetry(route: DeviceRoute) -> Result<HardwareTelemetry, WriteError>;
+    /// Reset both current-session and persisted local lifetime hardware
+    /// telemetry counters for `route` (draining any unread on-chip counts first)
+    /// and return the cleared snapshot.
+    async fn reset_hardware_telemetry(route: DeviceRoute) -> Result<HardwareTelemetry, WriteError>;
 }

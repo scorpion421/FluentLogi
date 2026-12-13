@@ -111,6 +111,9 @@ fn controls_from(
     {
         controls |= BacklightControls::EFFECT;
     }
+    if options.contains(BacklightOptions::WOW_SUPPORTED) {
+        controls |= BacklightControls::WOW;
+    }
     controls
 }
 
@@ -216,6 +219,7 @@ fn state_from(config: &BacklightConfig, info: &BacklightInfo, version: u8) -> Ba
         },
         effect: effect_from_firmware(info.effect),
         supported_effects,
+        wow: config.options.contains(BacklightOptions::WOW),
     }
 }
 
@@ -300,6 +304,7 @@ fn request_for(
         BacklightChange::Effect(effect) => {
             request.effect = Some(effect_to_firmware(effect));
         }
+        BacklightChange::Wow(on) => request.options.set(BacklightOptions::WOW, on),
     }
     request
 }
@@ -332,6 +337,7 @@ fn carries(
         }
         BacklightChange::PoweredDuration(duration) => config.duration_powered == duration.units(),
         BacklightChange::Effect(effect) => info.effect == effect_to_firmware(effect),
+        BacklightChange::Wow(on) => config.options.contains(BacklightOptions::WOW) == on,
     }
 }
 
@@ -1101,6 +1107,52 @@ mod tests {
                 u8::from(FirmwareEffect::Waves),
             ]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn wow_greeting_wave_is_sensor_gated_and_flips_only_its_own_option()
+    -> Result<(), WriteError> {
+        // Without WOW_SUPPORTED in capability bits, BacklightChange::Wow is refused.
+        let without_wow = update(Keyboard::v3(), BacklightChange::Wow(true)).await;
+        assert!(matches!(
+            without_wow.0,
+            Err(WriteError::BacklightChangeUnsupported {
+                change: BacklightChange::Wow(true)
+            })
+        ));
+        assert!(without_wow.1.is_empty());
+
+        let wow_bit = BacklightOptions::WOW.bits().to_le_bytes()[0];
+        let saving_bit = BacklightOptions::PWR_SAVE.bits().to_le_bytes()[0];
+        let keyboard = Keyboard::v3()
+            .capabilities(
+                BacklightOptions::AUTO_MODE_SUPPORTED
+                    | BacklightOptions::PERM_MANUAL_SUPPORTED
+                    | BacklightOptions::PWR_SAVE_SUPPORTED
+                    | BacklightOptions::WOW_SUPPORTED,
+            )
+            .options_low(BacklightOptions::PWR_SAVE);
+
+        let (state, writes) = update(keyboard, BacklightChange::Wow(true)).await;
+        let state = state?;
+        assert!(state.controls.contains(BacklightControls::WOW));
+        assert!(state.wow);
+        assert!(state.power_save);
+        assert_eq!(
+            writes,
+            vec![written(1, AUTOMATIC | saving_bit | wow_bit, 4)]
+        );
+
+        let (state_off, writes_off) = update(
+            keyboard.options_low(BacklightOptions::PWR_SAVE | BacklightOptions::WOW),
+            BacklightChange::Wow(false),
+        )
+        .await;
+        let state_off = state_off?;
+        assert!(!state_off.wow);
+        assert!(state_off.power_save);
+        assert_eq!(writes_off, vec![written(1, AUTOMATIC | saving_bit, 4)]);
         Ok(())
     }
 }

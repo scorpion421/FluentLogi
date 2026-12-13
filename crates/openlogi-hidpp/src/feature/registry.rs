@@ -64,7 +64,9 @@ use crate::{
         touchpad_raw_xy::TouchpadRawXyFeature,
         unified_battery::UnifiedBatteryFeature,
         vertical_scrolling::VerticalScrollingFeature,
+        wheel_stats::WheelStatsFeature,
         wireless_device_status::WirelessDeviceStatusFeature,
+        xy_stats::XyStatsFeature,
     },
 };
 
@@ -226,8 +228,8 @@ static KNOWN_FEATURES: LazyLock<HashMap<u16, KnownFeature>> = LazyLock::new(|| {
     0x2205 "PointerMotionScaling" => PointerMotionScalingFeature,
     0x2230 "SensorAngleSnapping",
     0x2240 "SurfaceTuning",
-    0x2250 "XyStats",
-    0x2251 "WheelStats",
+    0x2250 "XyStats" => XyStatsFeature,
+    0x2251 "WheelStats" => WheelStatsFeature,
     0x2400 "HybridTrackingEngine",
     0x40a0 "FnInversion" => FnInversionFeature,
     0x40a2 "FnInversionWithDefaultState" => FnInversionWithDefaultStateFeature,

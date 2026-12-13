@@ -43,10 +43,11 @@ pub use light::LightCommandStatus;
 pub(crate) use load::Load;
 pub use load::{
     BacklightLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, FnLockLoad, ForceSensingLoad,
-    OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad,
+    OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad, TelemetryLoad,
 };
 pub(crate) use receivers::{ReceiverSlot, ReceiverSlots, SlotOccupant};
 pub use scroll::SmoothWheelMomentumPrompt;
+pub use telemetry::TelemetryScope;
 
 /// Result of confirming a SmartShift write by reading the value back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +115,7 @@ mod scroll;
 mod settings;
 mod sidetone;
 mod smartshift;
+mod telemetry;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -221,6 +223,8 @@ pub struct AppState {
     /// keyboard setting: the keyboard keeps whatever duration was last
     /// written, and switching this writes nothing.
     duration_steps: DurationSteps,
+    /// Per-device local hardware odometer and switch telemetry reads.
+    telemetry: telemetry::TelemetryUiState,
     /// Pending inline `InfoBar` confirmation for coupled smooth-wheel and
     /// momentum-glide toggles on a specific device config key.
     smooth_wheel_momentum_prompt: Option<(String, SmoothWheelMomentumPrompt)>,
@@ -278,6 +282,7 @@ impl AppState {
             state.load_current_easy_switch(cx);
             state.load_current_disable_keys(cx);
             state.load_current_onboard(cx);
+            state.request_current_hardware_telemetry();
         });
     }
 
@@ -338,6 +343,7 @@ impl AppState {
             pointer: PointerState::default(),
             lights: LightSession::default(),
             duration_steps: DurationSteps::Short,
+            telemetry: telemetry::TelemetryUiState::default(),
             smooth_wheel_momentum_prompt: None,
             hardware_remap_reset_notices: BTreeSet::new(),
             disable_keys_reads: DisableKeysReads::default(),

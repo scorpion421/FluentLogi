@@ -1,6 +1,8 @@
 use hidpp::protocol::v20;
 
-use super::{ControlId, RawWheelResolution, ReprogControlsEvent, decode_full_event};
+use super::{
+    AnalyticsKeyEvent, ControlId, RawWheelResolution, ReprogControlsEvent, decode_full_event,
+};
 
 /// An unsolicited `0x1b04` event decoded for OpenLogi's gesture pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +93,24 @@ pub fn decode_raw_wheel_event(
         ReprogControlsEvent::DivertedButtons(_)
         | ReprogControlsEvent::DivertedRawMouseXy { .. }
         | ReprogControlsEvent::AnalyticsKeyEvents(_)
+        | ReprogControlsEvent::ReportingChangedElsewhere(_) => None,
+    }
+}
+
+/// Decode a channel message into the five-slot [`AnalyticsKeyEvent`] batch when
+/// it is an unsolicited `analyticsKeyEvents` report (`sub_id = 2`) for
+/// `(device_index, feature_index)`.
+#[must_use]
+pub fn decode_analytics_events(
+    msg: &v20::Message,
+    device_index: u8,
+    feature_index: u8,
+) -> Option<[AnalyticsKeyEvent; 5]> {
+    match decode_full_event(msg, device_index, feature_index)? {
+        ReprogControlsEvent::AnalyticsKeyEvents(events) => Some(events),
+        ReprogControlsEvent::DivertedButtons(_)
+        | ReprogControlsEvent::DivertedRawMouseXy { .. }
+        | ReprogControlsEvent::DivertedRawWheel { .. }
         | ReprogControlsEvent::ReportingChangedElsewhere(_) => None,
     }
 }

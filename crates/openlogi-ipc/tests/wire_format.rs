@@ -1,4 +1,4 @@
-//! Golden-bytes guard for the agent↔GUI wire format.
+//! Golden-bytes guard for the agent-GUI wire format.
 //!
 //! The IPC transport serializes with tokio-serde's `Bincode::default()`, which
 //! is bincode 1.3 `DefaultOptions` - varint integers, little-endian, reject
@@ -49,11 +49,12 @@ use openlogi_core::hid::{
     BacklightChange, BacklightControls, BacklightDuration, BacklightEffect, BacklightEffects,
     BacklightMode, BacklightState, BacklightStatus, Click, DeviceRoute, DisableKeysMask,
     DisableKeysState, Dpi, DpiCapabilities, DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState,
-    ForceSensingInfo, HidppFeatureErrorKind, HidppOperation, HostConnection, HostOsInfo,
-    HostOsKind, LightCommand, OnboardMode, OnboardProfile, OnboardState, PasskeyMethod,
-    ProfileIndex, ReceiverSelector, ReportRate, ReportRateInfo, ScrollReportingTarget,
-    ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus,
-    SmartShiftThreshold, TunableTorque, WriteError,
+    ForceSensingInfo, HardwareTelemetry, HardwareTelemetryCounters, HidppFeatureErrorKind,
+    HidppOperation, HostConnection, HostOsInfo, HostOsKind, LightCommand, OnboardMode,
+    OnboardProfile, OnboardState, PasskeyMethod, ProfileIndex, ReceiverSelector, ReportRate,
+    ReportRateInfo, ScrollReportingTarget, ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage,
+    SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TelemetrySwitch, TunableTorque,
+    WriteError,
 };
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
@@ -122,7 +123,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 52);
+    assert_eq!(PROTOCOL_VERSION, 53);
 }
 
 #[test]
@@ -609,6 +610,43 @@ fn easy_switch_channel_actions() {
     );
 }
 
+/// Hardware telemetry RPC requests and DTOs keep stable bincode wire bytes.
+#[test]
+fn hardware_telemetry_wire_format() {
+    assert_wire(
+        &AgentRequest::ReadHardwareTelemetry {
+            route: DeviceRoute::Bolt {
+                receiver_uid: "F00DCAFE".into(),
+                slot: 1,
+            },
+        },
+        "460008463030444341464501",
+    );
+    assert_wire(
+        &AgentRequest::ResetHardwareTelemetry {
+            route: DeviceRoute::Bolt {
+                receiver_uid: "F00DCAFE".into(),
+                slot: 1,
+            },
+        },
+        "470008463030444341464501",
+    );
+    assert_wire(&TelemetrySwitch::LeftClick, "00");
+    assert_wire(&TelemetrySwitch::ThumbwheelTap, "0a");
+    assert_wire(
+        &HardwareTelemetry {
+            session: HardwareTelemetryCounters::default(),
+            lifetime: HardwareTelemetryCounters::default(),
+            active_dpi: Some(8000),
+            main_wheel_counts_per_rev: 360,
+            thumb_wheel_counts_per_rev: 120,
+            wheel_diameter_mm: 24,
+            supported_switches: vec![TelemetrySwitch::LeftClick, TelemetrySwitch::RightClick],
+        },
+        "00000000000000000000000001fb401ffb68017818020001",
+    );
+}
+
 /// The Easy-Switch channel icons are unit variants appended after `Ban`, so
 /// every earlier index is unchanged.
 #[test]
@@ -1068,6 +1106,9 @@ fn device_inventory() {
                 macro_record: false,
                 change_host: false,
                 thumbwheel_tap: true,
+                xy_stats: true,
+                wheel_stats: true,
+                button_analytics: true,
             }),
             settings_revision: 7,
             hidpp10: false,
@@ -1075,7 +1116,7 @@ fn device_inventory() {
     }];
     assert_wire(
         &inventory,
-        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b0101010000010101010100010101010101010000000100000000010700",
+        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b0101010000010101010100010101010101010000000100000000010101010700",
     );
 }
 
@@ -1278,11 +1319,12 @@ fn semantic_read_payloads() {
         powered_duration: BacklightDuration::try_from(60).ok(),
         effect: BacklightEffect::Breathing,
         supported_effects: BacklightEffects::STATIC | BacklightEffects::BREATHING,
+        wow: true,
         controls: BacklightControls::AUTOMATIC
             | BacklightControls::LEVEL
             | BacklightControls::DURATION,
     });
-    assert_wire(&backlight, "000101020408010b011e013c0205");
+    assert_wire(&backlight, "000101020408010b011e013c020501");
 
     let fn_lock: Result<FnLockState, WriteError> = Ok(FnLockState {
         fn_lock: true,
@@ -1495,6 +1537,7 @@ fn backlight_changes_and_errors() {
         "053c",
     );
     assert_wire(&BacklightChange::Effect(BacklightEffect::Waves), "0606");
+    assert_wire(&BacklightChange::Wow(true), "0701");
     assert_wire(
         &WriteError::BacklightChangeUnsupported {
             change: BacklightChange::Level(8),

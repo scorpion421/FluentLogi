@@ -254,9 +254,29 @@ pub struct Capabilities {
     /// identity.
     #[serde(default)]
     pub thumbwheel_tap: bool,
+    /// On-device optical sensor movement accumulator - HID++ `0x2250 XyStats`.
+    /// Appended: crosses the IPC and the persisted identity.
+    #[serde(default)]
+    pub xy_stats: bool,
+    /// On-device main/thumb scroll-wheel pulse accumulator - HID++ `0x2251
+    /// WheelStats`. Appended: crosses the IPC and the persisted identity.
+    #[serde(default)]
+    pub wheel_stats: bool,
+    /// At least one mouse control in the device's `0x1b04` table advertises
+    /// `ANALYTICS_KEY_EVENTS` (`1 << 10`) for non-diverted hardware switch
+    /// click counting. Appended: crosses the IPC and the persisted identity.
+    #[serde(default)]
+    pub button_analytics: bool,
 }
 
 impl Capabilities {
+    /// Whether this device exposes at least one local HID++ hardware telemetry
+    /// counter (`0x2250`, `0x2251`, or `0x1b04` mouse switch analytics).
+    #[must_use]
+    pub const fn has_hardware_telemetry(&self) -> bool {
+        self.xy_stats || self.wheel_stats || self.button_analytics
+    }
+
     /// A gaming device with no ReprogControls to divert controls through: it
     /// carries the gaming control tables (`0x8100` / `0x8110`) instead. Only
     /// its OS-visible middle/back/forward can be remapped, by the input hook,
@@ -317,6 +337,11 @@ impl Capabilities {
             // Set by the `0x2150` `getThumbwheelInfo` probe; the feature table
             // alone cannot say whether the wheel carries a tap sensor.
             thumbwheel_tap: false,
+            xy_stats: ids.contains(&0x2250),
+            wheel_stats: ids.contains(&0x2251),
+            // Set by the `0x1b04` control walk when mouse controls advertise
+            // `ANALYTICS_KEY_EVENTS`.
+            button_analytics: false,
         }
     }
 
@@ -759,7 +784,7 @@ pub struct StandaloneDevice {
     /// Optional model-level identity in the OpenLogi asset registry.
     ///
     /// This is deliberately appended: `StandaloneDevice` crosses the
-    /// append-only GUI↔agent bincode wire format.
+    /// append-only GUI-agent bincode wire format.
     #[serde(default)]
     pub registry_model_id: Option<String>,
 }
@@ -775,7 +800,7 @@ impl StandaloneDevice {
 /// One receiver and its paired devices - the unit the agent's inventory
 /// snapshot is made of.
 ///
-/// Crosses the agent↔GUI IPC (everything it embeds too: [`ReceiverInfo`],
+/// Crosses the agent-GUI IPC (everything it embeds too: [`ReceiverInfo`],
 /// [`PairedDevice`], battery/model-info/capability types). bincode encodes
 /// field and variant *order*, so reordering, retyping, or wrapping any field
 /// in this tree is a wire-format change and requires a `PROTOCOL_VERSION`
@@ -948,6 +973,9 @@ mod tests {
                     macro_record: false,
                     change_host: false,
                     thumbwheel_tap: false,
+                    xy_stats: false,
+                    wheel_stats: false,
+                    button_analytics: false,
                 }),
                 settings_revision: 0,
                 hidpp10: false,
@@ -1037,7 +1065,7 @@ mod tests {
 
     #[test]
     fn unknown_registry_type_defers_to_the_caller() {
-        // Unmodelled / empty → no asset opinion.
+        // Unmodelled / empty - no asset opinion.
         assert_eq!(DeviceKind::from_registry_type("webcam"), None);
         assert_eq!(DeviceKind::from_registry_type(""), None);
     }
@@ -1078,6 +1106,9 @@ mod tests {
                 macro_record: false,
                 change_host: false,
                 thumbwheel_tap: false,
+                xy_stats: false,
+                wheel_stats: false,
+                button_analytics: false,
             }
         );
         assert!(!Capabilities::from_feature_ids(&[0x0003, 0x1b04]).thumbwheel);
@@ -1112,13 +1143,16 @@ mod tests {
                 macro_record: false,
                 change_host: false,
                 thumbwheel_tap: false,
+                xy_stats: false,
+                wheel_stats: false,
+                button_analytics: false,
             }
         );
         // A G713: the gaming-key features and onboard profiles, no
         // ReprogControls - its G-keys never make `buttons` true.
         let g713 = Capabilities::from_feature_ids(&[0x0001, 0x8010, 0x8020, 0x8030, 0x8100]);
         assert!(g713.g_keys && g713.m_keys && g713.macro_record && !g713.buttons);
-        // No driving features → nothing offered.
+        // No driving features - nothing offered.
         assert_eq!(
             Capabilities::from_feature_ids(&[0x0000, 0x0003]),
             Capabilities::default()
@@ -1157,7 +1191,7 @@ mod tests {
 
     #[test]
     fn every_drivable_lighting_family_earns_the_tab() {
-        // `set_keyboard_color` walks 0x8070 → 0x8071 → 0x8081 → 0x8080.
+        // `set_keyboard_color` walks 0x8070 - 0x8071 - 0x8081 - 0x8080.
         for id in [0x8070, 0x8071, 0x8080, 0x8081] {
             assert!(
                 Capabilities::from_feature_ids(&[0x0001, id]).lighting,

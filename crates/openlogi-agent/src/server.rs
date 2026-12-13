@@ -217,6 +217,21 @@ impl Agent for AgentServer {
     }
 
     async fn set_dpi(self, _: Context, route: DeviceRoute, dpi: Dpi) -> Result<(), WriteError> {
+        // Harvest any unread 0x2250 sensor counts at the previous DPI before
+        // changing the sensor's resolution so physical meters stay exact.
+        let device_key = self.orchestrator.lock().await.telemetry_device_key(&route);
+        if let Ok(sample) = self
+            .shared
+            .device(&route)
+            .run(HidppOperation::ResolveFeature, |channel| async move {
+                openlogi_hid::harvest_hardware_telemetry_on(&channel, false).await
+            })
+            .await
+        {
+            self.shared
+                .telemetry
+                .apply_harvest(&device_key, &sample, false);
+        }
         self.shared.set_dpi(&route, dpi).await
     }
 
@@ -731,6 +746,49 @@ impl Agent for AgentServer {
             .await?;
         self.orchestrator.lock().await.rearm_route(&route);
         Ok(())
+    }
+
+    async fn read_hardware_telemetry(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::HardwareTelemetry, WriteError> {
+        let device_key = self.orchestrator.lock().await.telemetry_device_key(&route);
+        let include_static = !self
+            .shared
+            .telemetry
+            .has_probed_static_metadata(&device_key);
+        let sample = self
+            .shared
+            .device(&route)
+            .run(HidppOperation::ResolveFeature, move |channel| async move {
+                openlogi_hid::harvest_hardware_telemetry_on(&channel, include_static).await
+            })
+            .await?;
+        Ok(self
+            .shared
+            .telemetry
+            .apply_harvest(&device_key, &sample, include_static))
+    }
+
+    async fn reset_hardware_telemetry(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::HardwareTelemetry, WriteError> {
+        let device_key = self.orchestrator.lock().await.telemetry_device_key(&route);
+        let drained = self
+            .shared
+            .device(&route)
+            .run(HidppOperation::ResolveFeature, |channel| async move {
+                openlogi_hid::harvest_hardware_telemetry_on(&channel, true).await
+            })
+            .await
+            .ok();
+        Ok(self
+            .shared
+            .telemetry
+            .reset_device(&device_key, drained.as_ref()))
     }
 }
 

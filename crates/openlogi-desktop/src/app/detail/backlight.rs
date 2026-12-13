@@ -13,8 +13,8 @@ use gpui::{
 };
 use gpui_kit::component::{Disableable as _, Icon, IconName, Selectable as _, h_flex, v_flex};
 use openlogi_core::hid::{
-    BacklightChange, BacklightControls, BacklightDuration, BacklightEffect, BacklightState,
-    BacklightStatus,
+    BacklightChange, BacklightControls, BacklightDuration, BacklightEffect, BacklightMode,
+    BacklightState, BacklightStatus, backlight::max_backlight_level,
 };
 
 use crate::state::{AppState, BacklightLoad, DeviceKey, DurationSteps};
@@ -99,7 +99,7 @@ fn backlight_rows(state: BacklightState, steps: DurationSteps, pal: Palette) -> 
                     "automatic-brightness-row",
                     pal,
                     tr!("device.automatic_brightness"),
-                    tr!("device.automatic_brightness_description"),
+                    automatic_caption(state),
                     Toggle::new("automatic-brightness-toggle")
                         .selected(state.is_automatic())
                         .disabled(!state.enabled)
@@ -113,6 +113,17 @@ fn backlight_rows(state: BacklightState, steps: DurationSteps, pal: Palette) -> 
         .when(state.controls.contains(BacklightControls::EFFECT), |rows| {
             rows.child(effect_row(state, pal))
         })
+        .when(state.controls.contains(BacklightControls::WOW), |rows| {
+            rows.child(toggle_row(
+                "greeting-wave-row",
+                pal,
+                tr!("backlight.wow_title"),
+                tr!("backlight.wow_description"),
+                Toggle::new("greeting-wave-toggle")
+                    .selected(state.wow)
+                    .on_change(|on, _window, cx| commit(cx, BacklightChange::Wow(*on))),
+            ))
+        })
         .when(
             state.controls.contains(BacklightControls::POWER_SAVE),
             |rows| {
@@ -120,7 +131,7 @@ fn backlight_rows(state: BacklightState, steps: DurationSteps, pal: Palette) -> 
                     "battery-saving-row",
                     pal,
                     tr!("device.battery_saving"),
-                    tr!("device.battery_saving_description"),
+                    power_save_caption(state),
                     Toggle::new("battery-saving-toggle")
                         .selected(state.power_save)
                         .on_change(|on, _window, cx| commit(cx, BacklightChange::PowerSave(*on))),
@@ -154,6 +165,34 @@ fn lit_caption(state: BacklightState) -> gpui::SharedString {
         | BacklightStatus::AlsAutomatic
         | BacklightStatus::TemporaryManual
         | BacklightStatus::PermanentManual => tr!("device.light_the_keys_description"),
+    }
+}
+
+/// Live ambient-light sensor (`ALS`) feedback for the automatic-brightness row.
+fn automatic_caption(state: BacklightState) -> gpui::SharedString {
+    if !state.enabled {
+        return tr!("device.automatic_brightness_description");
+    }
+    match (state.mode, state.status) {
+        (_, BacklightStatus::AlsSaturated) => tr!("backlight.als_status_saturated"),
+        (_, BacklightStatus::AlsAutomatic) => tr!(
+            "backlight.als_status_active",
+            level => state.current_level,
+            max => max_backlight_level(state.nb_levels)
+        ),
+        (BacklightMode::TemporaryManual, _) | (_, BacklightStatus::TemporaryManual) => {
+            tr!("backlight.als_status_temp_manual")
+        }
+        _ => tr!("device.automatic_brightness_description"),
+    }
+}
+
+/// Live critical-battery (`< 10%`) power-save feedback for the battery-saving row.
+fn power_save_caption(state: BacklightState) -> gpui::SharedString {
+    if state.enabled && state.status == BacklightStatus::DisabledByCriticalBattery {
+        tr!("device.backlight_off_battery")
+    } else {
+        tr!("backlight.power_save_description")
     }
 }
 
@@ -392,7 +431,10 @@ mod tests {
         BacklightDuration::try_from(seconds).expect("a listed step is a valid duration")
     }
 
-    use super::{BacklightFacts, backlight_card, duration_caption, lit_caption};
+    use super::{
+        BacklightFacts, automatic_caption, backlight_card, duration_caption, lit_caption,
+        power_save_caption,
+    };
     use crate::services::i18n::LOCALE_LOCK;
     use crate::state::{DeviceKey, DurationSteps, Load};
     use crate::ui::theme;
@@ -418,6 +460,7 @@ mod tests {
             powered_duration: None,
             effect: openlogi_core::hid::BacklightEffect::default(),
             supported_effects: openlogi_core::hid::BacklightEffects::default(),
+            wow: true,
             controls,
         }
     }
@@ -589,5 +632,60 @@ mod tests {
                 "{selector} {bounds:?} must fit inside 360px card"
             );
         }
+        assert!(
+            cx.debug_bounds("greeting-wave-row").is_none(),
+            "greeting-wave-row must stay hidden when WOW_SUPPORTED is absent"
+        );
+    }
+
+    #[gpui::test]
+    fn wow_greeting_wave_and_live_als_power_save_captions_render_when_supported(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("de");
+        let state = reading(
+            BacklightControls::AUTOMATIC | BacklightControls::WOW | BacklightControls::POWER_SAVE,
+        );
+        assert_eq!(
+            automatic_caption(state),
+            tr!("backlight.als_status_active", level => 2u8, max => 4u8)
+        );
+        assert_eq!(
+            automatic_caption(BacklightState {
+                status: BacklightStatus::AlsSaturated,
+                ..state
+            }),
+            tr!("backlight.als_status_saturated")
+        );
+        assert_eq!(
+            automatic_caption(BacklightState {
+                mode: BacklightMode::TemporaryManual,
+                status: BacklightStatus::TemporaryManual,
+                ..state
+            }),
+            tr!("backlight.als_status_temp_manual")
+        );
+        assert_eq!(
+            power_save_caption(BacklightState {
+                status: BacklightStatus::DisabledByCriticalBattery,
+                ..state
+            }),
+            tr!("device.backlight_off_battery")
+        );
+        assert_eq!(
+            power_save_caption(state),
+            tr!("backlight.power_save_description")
+        );
+
+        let cx = draw(cx, state);
+        let bounds = cx
+            .debug_bounds("greeting-wave-row")
+            .expect("greeting-wave-row renders when WOW is supported");
+        let control = cx
+            .debug_bounds("greeting-wave-row-control")
+            .expect("greeting-wave-row renders its toggle");
+        assert!(bounds.size.width <= px(360.));
+        assert!(control.left() >= bounds.left() && control.right() <= bounds.right());
     }
 }

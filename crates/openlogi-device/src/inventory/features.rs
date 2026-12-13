@@ -804,6 +804,7 @@ async fn probe_extra_capabilities(
         let mut haptic_panel = false;
         let mut dpi_gestures = false;
         let mut virtual_thumbwheel = false;
+        let mut button_analytics = false;
         for index in 0..count {
             let info = feature.get_cid_info(index).await.map_err(|_| ())?;
             haptic_panel |= probe_haptic_controls
@@ -817,12 +818,16 @@ async fn probe_extra_capabilities(
                 || FORWARD_CIDS.contains(&info.cid.0))
                 && info.flags.is_divertable()
                 && info.flags.supports_raw_wheel();
+            button_analytics |= info.flags.is_mouse()
+                && info.flags.supports_analytics_key_events()
+                && openlogi_core::hid::TelemetrySwitch::from_cid(info.cid.0).is_some();
         }
         // Publish only a complete control walk. A lost reply must retain the
         // cache's last-good capabilities and schedule repair, not hide support.
         caps.haptic_panel = haptic_panel;
         caps.dpi_gestures = dpi_gestures;
         caps.virtual_thumbwheel = virtual_thumbwheel;
+        caps.button_analytics = button_analytics;
     }
     thumbwheel_tap_read.and(force_sensing_read)
 }

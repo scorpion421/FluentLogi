@@ -17,6 +17,7 @@ use openlogi_agent_core::observable::ObservableState;
 use openlogi_agent_core::orchestrator::{Orchestrator, SharedHandles};
 use openlogi_agent_core::runtime::scroll::{ScrollInputHandle, ScrollRuntime};
 use openlogi_agent_core::runtime::{ActionDispatcher, ActionRequest, ActionRuntime};
+use openlogi_agent_core::telemetry::{HardwareTelemetryStore, TELEMETRY_FILE_NAME};
 use openlogi_agent_core::watchers::shutdown::{StopOutcome, WatcherHandle};
 use openlogi_agent_core::watchers::{self, gesture::GestureOutputs};
 use openlogi_core::config::Config;
@@ -59,10 +60,19 @@ pub(crate) async fn bootstrap(config: Config) -> Option<Core> {
     #[cfg(target_os = "macos")]
     seed_permission_facts(&observable);
     let initial_hotkey = config.app_settings.smooth_scroll_hotkey.clone();
-    let orchestrator = Arc::new(Mutex::new(Orchestrator::new(
-        config,
-        Arc::clone(&observable),
-    )));
+    let mut orch = Orchestrator::new(config, Arc::clone(&observable));
+    let telemetry_store = match openlogi_core::paths::data_dir() {
+        Ok(dir) => HardwareTelemetryStore::open(dir.join(TELEMETRY_FILE_NAME)),
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "could not resolve data directory for hardware telemetry - keeping session counters in memory"
+            );
+            HardwareTelemetryStore::in_memory()
+        }
+    };
+    orch.set_telemetry_store(telemetry_store);
+    let orchestrator = Arc::new(Mutex::new(orch));
     let shared = orchestrator.lock().await.shared();
     let inputs = InputServices::start(&shared)?;
     #[cfg(target_os = "windows")]
@@ -221,7 +231,8 @@ pub(crate) fn spawn_hidpp_watchers(
             inputs.dispatcher.clone(),
             inputs.scroll_input.clone(),
             shared.hook_maps.clone(),
-        ),
+        )
+        .with_telemetry(shared.telemetry.clone()),
     );
     let host_switch = watchers::host_switch::spawn(
         &shared.host_switch_links,
@@ -252,7 +263,7 @@ pub(crate) fn spawn_hidpp_watchers(
 ///
 /// Everything the lifecycle's select loop listens to is low-frequency by
 /// contract - that is what makes the unbounded channels safe. The input hot
-/// path (hook → dispatcher → inject) never passes through it; do not route a
+/// path (hook -> dispatcher -> inject) never passes through it; do not route a
 /// high-rate source here.
 pub(crate) enum WatcherEvent {
     Inventory(watchers::inventory::InventoryEvent),
