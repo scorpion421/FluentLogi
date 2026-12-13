@@ -571,6 +571,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
                 layout: None,
                 gesture_maps: &gesture_maps,
                 dpi_gestures: false,
+                thumbwheel_tap: false,
                 virtual_thumbwheel: false,
                 wheel_hold: &BTreeSet::new(),
                 editing_app: None,
@@ -1602,4 +1603,82 @@ fn thumbwheel_picker_reaches_its_last_action_in_a_scaled_minimum_window(cx: &mut
     drop(view);
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
+}
+
+#[gpui::test]
+fn thumbwheel_tap_section_hides_when_device_lacks_single_tap_unless_already_bound(
+    cx: &mut TestAppContext,
+) {
+    use openlogi_core::binding::Binding;
+    use openlogi_core::device::Capabilities;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+
+    let check_with = |cx: &mut TestAppContext, thumbwheel_tap: bool, bound_tap: bool| -> bool {
+        cx.update(|cx| {
+            let resolver = AssetResolver::new();
+            let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+            let mut inventory = crate::state::tests::direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+            inventory.paired[0].capabilities = Some(Capabilities {
+                buttons: true,
+                pointer: true,
+                thumbwheel: true,
+                thumbwheel_tap,
+                ..Capabilities::default()
+            });
+            let mut config = Config::ephemeral();
+            let state = cx.new(|_| {
+                let mut state = AppState::new(Sources {
+                    inventories: std::slice::from_ref(&inventory),
+                    ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+                });
+                if bound_tap {
+                    let key = state
+                        .current_record()
+                        .expect("device selected")
+                        .config_key
+                        .clone();
+                    config.set_binding(&key, ButtonId::Thumbwheel, Binding::Single(Action::Copy));
+                    let (commands2, _rx2) = tokio::sync::mpsc::unbounded_channel();
+                    state = AppState::new(Sources {
+                        inventories: &[inventory],
+                        ..Sources::in_memory(config, &resolver, commands2)
+                    });
+                }
+                state
+            });
+            AppState::set_global(state, cx);
+        });
+        let (view, vcx) = cx.add_window_view(MouseModelView::new);
+        vcx.simulate_resize(size(px(1200.), px(1000.)));
+        view.update(vcx, |view, _| {
+            view.select(MouseControlId::ThumbwheelRotation);
+        });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            vcx.debug_bounds("inspector-current-thumbwheel-preset")
+                .is_some(),
+            "rotation preset card must always show when thumbwheel is supported"
+        );
+        let tap_visible = vcx.debug_bounds("inspector-current-action").is_some();
+        drop(view);
+        vcx.update(|window, _| window.remove_window());
+        vcx.run_until_parked();
+        tap_visible
+    };
+
+    assert!(
+        !check_with(cx, false, false),
+        "a thumb wheel without single-tap support (e.g. MX Master 4 or Gestures2) hides Thumb Wheel Tap"
+    );
+    assert!(
+        check_with(cx, true, false),
+        "a thumb wheel with single-tap support (e.g. MX Master 3 / 3S) shows Thumb Wheel Tap"
+    );
+    assert!(
+        check_with(cx, false, true),
+        "a migrated non-default tap binding stays visible on a non-tap wheel so it can be reset"
+    );
 }

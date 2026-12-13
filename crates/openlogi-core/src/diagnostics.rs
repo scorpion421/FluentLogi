@@ -1,4 +1,4 @@
-//! Privacy-filtered diagnostics report for support tickets — model-level only, no unique identifiers by construction.
+//! Privacy-filtered diagnostics report for support tickets - model-level only, no unique identifiers by construction.
 
 use std::fmt::Write as _;
 
@@ -19,7 +19,7 @@ pub enum AssetSource {
     Bundle,
     /// The per-user cache populated by the background asset sync.
     UserCache,
-    /// Neither tier was found — devices fall back to the synthetic silhouette.
+    /// Neither tier was found - devices fall back to the synthetic silhouette.
     None,
 }
 
@@ -35,7 +35,7 @@ pub enum ConnectionKind {
     NanoReceiver,
     /// Paired through a Logitech Lightspeed receiver.
     LightspeedReceiver,
-    /// Connected directly over Bluetooth — no receiver involved.
+    /// Connected directly over Bluetooth - no receiver involved.
     BluetoothDirect,
     /// Connected over a USB cable.
     Wired,
@@ -49,7 +49,7 @@ impl ConnectionKind {
     /// device's `0x0003` model info.
     ///
     /// A `Direct` route carries the vendor/product id of the HID node this
-    /// session actually enumerated, which — for a multi-transport device —
+    /// session actually enumerated, which - for a multi-transport device -
     /// pinpoints the transport that's live *right now* via
     /// [`DeviceModelInfo::transport_for_product_id`]. Falling back to the
     /// static, unordered transport flags (as this used to do unconditionally)
@@ -75,7 +75,7 @@ impl ConnectionKind {
                     Some(ModelTransport::Bluetooth | ModelTransport::Btle) => Self::BluetoothDirect,
                     Some(ModelTransport::Equad | ModelTransport::Usb) => Self::Wired,
                     // Product id didn't match a known slot (no model info yet,
-                    // or an unrecognized PID) — fall back to the old
+                    // or an unrecognized PID) - fall back to the old
                     // best-effort guess from the static capability flags.
                     None => match model.map(|m| m.transports) {
                         Some(t) if t.bluetooth || t.btle => Self::BluetoothDirect,
@@ -97,16 +97,16 @@ pub enum RenderState {
     /// A curated render resolved; carries the depot name (e.g.
     /// `"mx_master_3s"`).
     Resolved(String),
-    /// No depot matched — the UI draws the synthetic silhouette instead.
+    /// No depot matched - the UI draws the synthetic silhouette instead.
     Silhouette,
 }
 
-/// Agent-side device-enumeration health — explains an empty or stale device
+/// Agent-side device-enumeration health - explains an empty or stale device
 /// section (e.g. a report copied while the agent is still scanning).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InventoryState {
-    /// The first enumeration hasn't completed yet — the device set is unknown.
+    /// The first enumeration hasn't completed yet - the device set is unknown.
     Scanning,
     /// Enumeration completed; the device section is authoritative.
     Ready,
@@ -114,10 +114,10 @@ pub enum InventoryState {
     Unavailable,
 }
 
-/// A receiver, by model only — never its `unique_id`.
+/// A receiver, by model only - never its `unique_id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReceiverDiag {
-    /// Receiver product string — model-level, carries no per-unit identity.
+    /// Receiver product string - model-level, carries no per-unit identity.
     pub name: String,
     /// USB vendor ID (`0x046d` for Logitech).
     pub vendor_id: u16,
@@ -130,7 +130,7 @@ pub struct ReceiverDiag {
 pub struct DeviceDiag {
     /// The name the GUI shows for this device.
     pub display_name: String,
-    /// Classified device kind — an identity guess, not a capability claim.
+    /// Classified device kind - an identity guess, not a capability claim.
     pub kind: DeviceKind,
     /// Firmware codename (e.g. `"MX Master 3S"`), when known.
     pub codename: Option<String>,
@@ -144,7 +144,7 @@ pub struct DeviceDiag {
     pub capabilities: Option<Capabilities>,
     /// Human DPI summary (current + supported range), or `None` when not queried.
     pub dpi: Option<String>,
-    /// Model identifier (e.g. `"2b35a"`) — a per-model key, not user-identifying.
+    /// Model identifier (e.g. `"2b35a"`) - a per-model key, not user-identifying.
     pub config_key: String,
     /// Wireless PID from the receiver's pairing table, when paired via a
     /// receiver.
@@ -191,10 +191,10 @@ pub struct AppInfo {
     pub system_locale: Option<String>,
     /// Explicit UI-language override, or `None` for "follow system".
     pub ui_language: Option<String>,
-    /// Input-monitoring/Accessibility permission state — macOS gates the
+    /// Input-monitoring/Accessibility permission state - macOS gates the
     /// input hook on it. `None` when the agent is unreachable: the permission
     /// belongs to the agent process, so with the agent down its state is
-    /// unknown, not denied — a support ticket claiming "denied" here sent
+    /// unknown, not denied - a support ticket claiming "denied" here sent
     /// triage down the wrong path.
     pub accessibility_granted: Option<bool>,
     /// `None` when the agent status is unavailable.
@@ -274,23 +274,23 @@ impl DiagnosticsReport {
         );
         let agent = match &a.agent_version {
             Some(v) if *v == a.gui_version => format!("v{v} (connected)"),
-            Some(v) => format!("v{v} (connected) ⚠️ version mismatch with GUI"),
+            Some(v) => format!("v{v} (connected) [WARNING] version mismatch with GUI"),
             None => "not connected".to_string(),
         };
         let _ = writeln!(out, "- Agent: {agent}");
         let proto = match a.protocol_agent {
             Some(p) if p == a.protocol_gui => format!("GUI {} / agent {p}", a.protocol_gui),
-            Some(p) => format!("GUI {} / agent {p} ⚠️ mismatch", a.protocol_gui),
-            None => format!("GUI {} / agent —", a.protocol_gui),
+            Some(p) => format!("GUI {} / agent {p} [WARNING] mismatch", a.protocol_gui),
+            None => format!("GUI {} / agent -", a.protocol_gui),
         };
         let _ = writeln!(out, "- IPC protocol: {proto}");
         let inventory = match a.inventory {
             Some(InventoryState::Ready) => "ready",
             Some(InventoryState::Scanning) => "scanning (first enumeration in progress)",
             Some(InventoryState::Unavailable) => {
-                "⚠️ unavailable (enumeration failed — see agent log)"
+                "[WARNING] unavailable (enumeration failed - see agent log)"
             }
-            None => "—",
+            None => "-",
         };
         let _ = writeln!(out, "- Inventory: {inventory}");
         let os = match &a.os_version {
@@ -383,7 +383,7 @@ impl DiagnosticsReport {
                 .map_or_else(String::new, |c| format!(" (codename: {c})"));
             let _ = writeln!(
                 out,
-                "- {} — {}{codename}",
+                "- {} - {}{codename}",
                 d.display_name,
                 kind_label(d.kind)
             );
@@ -415,7 +415,7 @@ impl DiagnosticsReport {
             }
             let render = match &d.render {
                 RenderState::Resolved(depot) => depot.clone(),
-                RenderState::Silhouette => "⚠️ none (silhouette)".to_string(),
+                RenderState::Silhouette => "[WARNING] none (silhouette)".to_string(),
             };
             let _ = writeln!(out, "  - Render: {render} · {}", slot_label(d.slot));
         }
@@ -577,7 +577,7 @@ fn opt_state(value: Option<bool>, yes: &'static str, no: &'static str) -> &'stat
 }
 
 fn opt_num<T: std::fmt::Display>(value: Option<T>) -> String {
-    value.map_or_else(|| "—".to_string(), |v| v.to_string())
+    value.map_or_else(|| "-".to_string(), |v| v.to_string())
 }
 
 #[cfg(test)]
@@ -696,8 +696,9 @@ mod tests {
                         m_keys: false,
                         macro_record: false,
                         change_host: false,
+                        thumbwheel_tap: false,
                     }),
-                    dpi: Some("1600 dpi (range 200–8000, 5 steps)".to_string()),
+                    dpi: Some("1600 dpi (range 200-8000, 5 steps)".to_string()),
                     config_key: "4082d".to_string(),
                     wpid: Some(0x4082),
                     model_ids: Some([0x082d, 0, 0]),
@@ -736,7 +737,7 @@ mod tests {
     #[test]
     fn renders_device_detail() {
         let md = sample().to_markdown();
-        assert!(md.contains("- MX Keys — keyboard (codename: MX Keys)"));
+        assert!(md.contains("- MX Keys - keyboard (codename: MX Keys)"));
         assert!(md.contains(
             "Connection: Logi Bolt receiver · Online: yes · Battery: 80% (discharging, good)"
         ));
@@ -745,9 +746,9 @@ mod tests {
         );
         assert!(md.contains("Model: 2b35a (wpid: 4093, model-ids: b35a/0000/0000, ext-model: 02)"));
         assert!(md.contains("Transports: eQuad"));
-        assert!(md.contains("Render: ⚠️ none (silhouette) · Slot 2"));
-        assert!(md.contains("- MX Master 3S — mouse"));
-        assert!(md.contains("DPI: 1600 dpi (range 200–8000, 5 steps)"));
+        assert!(md.contains("Render: [WARNING] none (silhouette) · Slot 2"));
+        assert!(md.contains("- MX Master 3S - mouse"));
+        assert!(md.contains("DPI: 1600 dpi (range 200-8000, 5 steps)"));
         assert!(md.contains("Transports: USB"));
         assert!(md.contains("Render: mx_master_3s · Slot 1"));
         assert!(md.contains("Battery: n/a"));
@@ -772,8 +773,8 @@ mod tests {
         report.app.agent_version = Some("0.6.5".to_string());
         report.app.protocol_agent = Some(2);
         let md = report.to_markdown();
-        assert!(md.contains("v0.6.5 (connected) ⚠️ version mismatch with GUI"));
-        assert!(md.contains("GUI 1 / agent 2 ⚠️ mismatch"));
+        assert!(md.contains("v0.6.5 (connected) [WARNING] version mismatch with GUI"));
+        assert!(md.contains("GUI 1 / agent 2 [WARNING] mismatch"));
     }
 
     #[test]
@@ -826,8 +827,8 @@ mod tests {
         report.app.launch_at_login = None;
         let md = report.to_markdown();
         assert!(md.contains("- Agent: not connected"));
-        assert!(md.contains("GUI 1 / agent —"));
-        assert!(md.contains("- Inventory: —"));
+        assert!(md.contains("GUI 1 / agent -"));
+        assert!(md.contains("- Inventory: -"));
         assert!(
             md.contains("Accessibility: unknown"),
             "an unreachable agent must not claim the permission was denied"
@@ -862,9 +863,9 @@ mod tests {
         );
         report.app.inventory = Some(InventoryState::Unavailable);
         assert!(
-            report
-                .to_markdown()
-                .contains("- Inventory: ⚠️ unavailable (enumeration failed — see agent log)")
+            report.to_markdown().contains(
+                "- Inventory: [WARNING] unavailable (enumeration failed - see agent log)"
+            )
         );
     }
 }

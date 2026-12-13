@@ -209,7 +209,9 @@ pub use succession::Identity;
 ///      and `ActionRingInvocation::sub_ring_title` appended; `Microphone` and
 ///      `MicrophoneOff` appended to `StatusToastIcon` and `TrayFlyoutIcon`;
 ///      `Agent::{read_mic_mute, toggle_mic_mute, reset_hardware_remaps}` appended.
-pub const PROTOCOL_VERSION: u32 = 51;
+/// v52: `Capabilities::thumbwheel_tap` appended for HID++ `0x2150` single-tap
+///      sensor detection.
+pub const PROTOCOL_VERSION: u32 = 52;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to

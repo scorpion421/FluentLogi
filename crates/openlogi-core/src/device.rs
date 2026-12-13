@@ -23,13 +23,13 @@ pub use light::{
 /// Keyboard=1, Mouse=2, …`, while the HID++ `0x0005` feature uses
 /// `Keyboard=0, …, Mouse=3, …` (no `Unknown` at all). The asset registry adds a
 /// third, free-form *string* type (`"mouse"`, case-inconsistently `"MOUSE"`).
-/// They are converted to this enum at their respective boundaries — never by
-/// reinterpreting one source's raw byte with another's table — so the numeric
+/// They are converted to this enum at their respective boundaries - never by
+/// reinterpreting one source's raw byte with another's table - so the numeric
 /// mismatch can't leak past those mappers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DeviceKind {
-    /// Mice — the family OpenLogi's binding/DPI panels primarily target.
+    /// Mice - the family OpenLogi's binding/DPI panels primarily target.
     Mouse,
     /// Keyboards, including lighting-capable ones.
     Keyboard,
@@ -39,7 +39,7 @@ pub enum DeviceKind {
     Presenter,
     /// Remote controls; the registry's `"remotecontrol"` string also folds here.
     Remote,
-    /// Trackballs — treated like mice for presumed capabilities.
+    /// Trackballs - treated like mice for presumed capabilities.
     Trackball,
     /// External touchpads; the registry's `"trackpad"` string also folds here.
     Touchpad,
@@ -76,7 +76,7 @@ impl DeviceKind {
     ///
     /// The registry field is free-form and case-inconsistent (both `"mouse"`
     /// and `"MOUSE"` ship), so we case-fold before matching. `None` for values
-    /// we don't model — "no asset opinion", typed as the absence of one rather
+    /// we don't model - "no asset opinion", typed as the absence of one rather
     /// than overloading [`DeviceKind::Unknown`], which stays a real wire value
     /// a live device can carry.
     #[must_use]
@@ -124,7 +124,7 @@ impl DeviceKind {
 
 /// What a device can be *configured* to do, derived from the HID++ feature
 /// table it reports (feature `0x0001`). This is the source of truth for which
-/// configuration panels the UI offers — a panel shows iff the device exposes
+/// configuration panels the UI offers - a panel shows iff the device exposes
 /// the feature that drives it. Gating on capability rather than on
 /// [`DeviceKind`] is what keeps a misclassified device from losing its panels
 /// (issue #127): kind is an identity guess, capability is what the firmware
@@ -136,16 +136,16 @@ impl DeviceKind {
     reason = "capabilities is a serialized feature-bit DTO; independent booleans keep the IPC/config shape explicit"
 )]
 pub struct Capabilities {
-    /// Reprogrammable buttons — HID++ `0x1b00`–`0x1b04` (ReprogControls).
+    /// Reprogrammable buttons - HID++ `0x1b00`-`0x1b04` (ReprogControls).
     pub buttons: bool,
-    /// Adjustable pointer resolution — HID++ `0x2201` / `0x2202` (AdjustableDpi).
+    /// Adjustable pointer resolution - HID++ `0x2201` / `0x2202` (AdjustableDpi).
     pub pointer: bool,
-    /// Solid-colour RGB the lighting panel can drive — HID++ effect engines
+    /// Solid-colour RGB the lighting panel can drive - HID++ effect engines
     /// (`0x8070` / `0x8071`) or per-zone lighting (`0x8080` / `0x8081`).
     /// Backlight-only families aren't driven by the panel, so they don't earn
     /// an inert Lighting tab.
     pub lighting: bool,
-    /// Native vertical wheel inversion — HID++ `0x2121 HiResWheel` with the
+    /// Native vertical wheel inversion - HID++ `0x2121 HiResWheel` with the
     /// firmware-reported `has_invert` capability.
     pub scroll_inversion: bool,
     /// HID++ `0x2121 HiResWheel` is present, so the wheel reporting resolution
@@ -157,7 +157,7 @@ pub struct Capabilities {
     /// (gesture id 46, used by MX Master 2S).
     #[serde(default)]
     pub thumbwheel: bool,
-    /// Programmable haptic feedback — reverse-engineered HID++ `0x19b0`.
+    /// Programmable haptic feedback - reverse-engineered HID++ `0x19b0`.
     #[serde(default)]
     pub haptic_feedback: bool,
     /// A divertable Haptic Sense Panel control (`0x01a0`) was found in the
@@ -168,27 +168,27 @@ pub struct Capabilities {
     /// both diversion and raw-XY reporting for hold-and-swipe gestures.
     #[serde(default)]
     pub dpi_gestures: bool,
-    /// Keyboard Fn-lock can be read and written — HID++ `0x40a0`, `0x40a2` or
+    /// Keyboard Fn-lock can be read and written - HID++ `0x40a0`, `0x40a2` or
     /// `0x40a3` fn inversion. Appended: crosses the IPC and the persisted
     /// identity.
     #[serde(default)]
     pub fn_lock: bool,
-    /// The keyboard's key layout can be kept on the host OS — HID++ `0x4531
+    /// The keyboard's key layout can be kept on the host OS - HID++ `0x4531
     /// MultiPlatform`, when the probe also reads that it lets software set the
     /// platform. Appended: crosses the IPC and the persisted identity.
     #[serde(default)]
     pub os_layout: bool,
-    /// The device's report rate can be chosen — HID++ `0x8060
+    /// The device's report rate can be chosen - HID++ `0x8060
     /// AdjustableReportRate` or `0x8061 ExtendedAdjustableReportRate`.
     /// Appended: crosses the IPC and the persisted identity.
     #[serde(default)]
     pub report_rate: bool,
-    /// The keyboard's backlight can be switched and tuned — HID++ `0x1982
+    /// The keyboard's backlight can be switched and tuned - HID++ `0x1982
     /// Backlight`. Appended: crosses the IPC and the persisted identity.
     #[serde(default)]
     pub backlight: bool,
     /// The device has Easy-Switch host slots whose computers' names and OS
-    /// software can read — HID++ `0x1815 HostsInfo`. Appended: crosses the
+    /// software can read - HID++ `0x1815 HostsInfo`. Appended: crosses the
     /// IPC and the persisted identity.
     #[serde(default)]
     pub easy_switch: bool,
@@ -198,15 +198,15 @@ pub struct Capabilities {
     /// persisted identity.
     #[serde(default)]
     pub virtual_thumbwheel: bool,
-    /// The pointer speed is set by scaling the sensor's motion — HID++
-    /// `0x2205 PointerMotionScaling` — because the device has no adjustable
+    /// The pointer speed is set by scaling the sensor's motion - HID++
+    /// `0x2205 PointerMotionScaling` - because the device has no adjustable
     /// DPI. A device that also reports [`Self::pointer`] keeps it `false`:
     /// the DPI control already sets its speed, and Logi Options+ uses DPI
     /// there too. Appended: crosses the IPC and the persisted identity.
     #[serde(default)]
     pub pointer_scaling: bool,
-    /// The press force of a force-sensing button — the MX Master 4's Haptic
-    /// Sense Panel — can be changed: reverse-engineered HID++ `0x19c0
+    /// The press force of a force-sensing button - the MX Master 4's Haptic
+    /// Sense Panel - can be changed: reverse-engineered HID++ `0x19c0
     /// ForceSensingButton`, when the probe also reads that the device lets
     /// software change it. Appended: crosses the IPC and the persisted
     /// identity.
@@ -223,30 +223,37 @@ pub struct Capabilities {
     /// HID++ `0x8110` button spy.
     #[serde(default)]
     pub button_spy: bool,
-    /// A headset's sidetone level can be read and changed — HID++ `0x8300
+    /// A headset's sidetone level can be read and changed - HID++ `0x8300
     /// Sidetone`. Appended after `button_spy`: crosses the IPC and the
     /// persisted identity.
     #[serde(default)]
     pub sidetone: bool,
-    /// A G-series keyboard's G-key column can be handed to software — HID++
+    /// A G-series keyboard's G-key column can be handed to software - HID++
     /// `0x8010 GamingGKeys`. Appended after `sidetone`: crosses the IPC and
     /// the persisted identity.
     #[serde(default)]
     pub g_keys: bool,
-    /// The keyboard reports its M1–M3 bank keys — HID++ `0x8020
+    /// The keyboard reports its M1-M3 bank keys - HID++ `0x8020
     /// GamingMKeys`. Appended: crosses the IPC and the persisted identity.
     #[serde(default)]
     pub m_keys: bool,
-    /// The keyboard reports its MR key — HID++ `0x8030 MacroRecord`.
+    /// The keyboard reports its MR key - HID++ `0x8030 MacroRecord`.
     /// Appended: crosses the IPC and the persisted identity.
     #[serde(default)]
     pub macro_record: bool,
-    /// The device can be moved to another Easy-Switch host slot — HID++
+    /// The device can be moved to another Easy-Switch host slot - HID++
     /// `0x1814 ChangeHost`. Unlike [`Self::easy_switch`], it does not need
     /// the slots' names. Appended: crosses the IPC and the persisted
     /// identity.
     #[serde(default)]
     pub change_host: bool,
+    /// The horizontal thumb wheel exposes a capacitive single-tap sensor -
+    /// HID++ `0x2150 Thumbwheel` with `CAP_SINGLE_TAP` (`0x08`) set in
+    /// `getThumbwheelInfo` (present on MX Master 3 / 3S, absent on Gestures2
+    /// wheels and MX Master 4). Appended: crosses the IPC and the persisted
+    /// identity.
+    #[serde(default)]
+    pub thumbwheel_tap: bool,
 }
 
 impl Capabilities {
@@ -307,12 +314,15 @@ impl Capabilities {
             m_keys: ids.contains(&0x8020),
             macro_record: ids.contains(&0x8030),
             change_host: ids.contains(&0x1814),
+            // Set by the `0x2150` `getThumbwheelInfo` probe; the feature table
+            // alone cannot say whether the wheel carries a tap sensor.
+            thumbwheel_tap: false,
         }
     }
 
     /// Best-effort capabilities for a device we could not probe (offline /
     /// never reached), guessed from its [`DeviceKind`]. Used only as a fallback
-    /// when no measured [`Capabilities`] exist — a sleeping mouse should still
+    /// when no measured [`Capabilities`] exist - a sleeping mouse should still
     /// show its button/pointer panels so its bindings (host-side) stay
     /// configurable.
     #[must_use]
@@ -328,7 +338,7 @@ impl Capabilities {
                 ..Self::default()
             },
             // A numpad's controls are HID++ buttons (page buttons / grid keys)
-            // — keep its Keys panel configurable before the first probe.
+            // - keep its Keys panel configurable before the first probe.
             DeviceKind::Numpad => Self {
                 buttons: true,
                 ..Self::default()
@@ -355,7 +365,7 @@ impl Capabilities {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BatteryLevel {
-    /// Almost depleted — the firmware's most urgent bucket.
+    /// Almost depleted - the firmware's most urgent bucket.
     Critical,
     /// Running low; worth surfacing a charge hint.
     Low,
@@ -448,7 +458,7 @@ impl BatteryInfo {
         }
     }
 
-    /// Whether this reading should draw the user's attention at all — see
+    /// Whether this reading should draw the user's attention at all - see
     /// [`Self::attention`].
     #[must_use]
     pub fn needs_attention(&self) -> bool {
@@ -512,7 +522,7 @@ impl LockKey {
     }
 }
 
-/// Identity of an enumerated receiver — no paired-device state (that lives
+/// Identity of an enumerated receiver - no paired-device state (that lives
 /// in [`DeviceInventory::paired`]). For a direct (Bluetooth/wired) device,
 /// a synthetic entry mirroring the device's own HID identity fills this role.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -533,7 +543,7 @@ pub struct ReceiverInfo {
 ///
 /// `model_ids` is the per-transport PID array reported by the firmware,
 /// ordered to match the transports flagged in [`Self::transports`] (USB,
-/// eQuad, BTLE, Bluetooth) — slots that aren't enabled stay `0`. The Logi
+/// eQuad, BTLE, Bluetooth) - slots that aren't enabled stay `0`. The Logi
 /// Options+ asset registry's `modelId` (e.g. `"6b023"`) is the concatenation
 /// of an extended-model byte and one of these PIDs, so callers usually want
 /// to format `extended_model_id` + `model_ids[N]` to match.
@@ -546,7 +556,7 @@ pub struct DeviceModelInfo {
     /// HID++ DeviceInformation serial number, when the device supports the
     /// optional serial-number function.
     pub serial_number: Option<String>,
-    /// Per-unit ID bytes — unique to the physical unit, unlike the
+    /// Per-unit ID bytes - unique to the physical unit, unlike the
     /// model-level fields around it.
     pub unit_id: [u8; 4],
     /// Which transports the firmware supports; defines the slot order of
@@ -555,8 +565,8 @@ pub struct DeviceModelInfo {
     /// Per-transport PIDs for the transports enabled in [`Self::transports`],
     /// packed from the front in ascending HID++ transport-bit order:
     /// Bluetooth (bit 0), BTLE (bit 1), eQuad (bit 2), USB (bit 3). Only
-    /// enabled transports take a slot — a disabled transport is skipped, not
-    /// zero-filled — so unused trailing slots stay `0` and the array holds at
+    /// enabled transports take a slot - a disabled transport is skipped, not
+    /// zero-filled - so unused trailing slots stay `0` and the array holds at
     /// most three PIDs.
     ///
     /// Note this is the reverse of the field order of [`DeviceTransports`],
@@ -565,7 +575,7 @@ pub struct DeviceModelInfo {
     /// `[BTLE PID, eQuad PID, 0]`.
     pub model_ids: [u16; 3],
     /// Extra model byte prefixed to a PID to form the asset registry's
-    /// `modelId` — see [`Self::model_key`].
+    /// `modelId` - see [`Self::model_key`].
     pub extended_model_id: u8,
 }
 
@@ -584,8 +594,8 @@ impl DeviceModelInfo {
     /// Identifies which transport `product_id` belongs to, by matching it
     /// against the packed per-transport [`Self::model_ids`] slots.
     ///
-    /// A `Direct` route only ever carries one vendor/product id — the HID
-    /// node this session actually enumerated — so on a multi-transport
+    /// A `Direct` route only ever carries one vendor/product id - the HID
+    /// node this session actually enumerated - so on a multi-transport
     /// device this pinpoints the transport that's *live right now*, as
     /// opposed to [`Self::transports`], which is the static set the firmware
     /// merely claims to support. Returns `None` when `product_id` matches
@@ -622,7 +632,7 @@ pub enum ModelTransport {
     Usb,
 }
 
-/// Mirror of hidpp's `DeviceTransport` bitfield — one bool per protocol the
+/// Mirror of hidpp's `DeviceTransport` bitfield - one bool per protocol the
 /// device firmware exposes. The shape is dictated by HID++ feature 0x0003;
 /// a state machine doesn't fit since a single device can announce multiple
 /// transports simultaneously.
@@ -635,7 +645,7 @@ pub enum ModelTransport {
 pub struct DeviceTransports {
     /// Wired USB.
     pub usb: bool,
-    /// Logitech eQuad — the Unifying/Bolt receiver RF protocol.
+    /// Logitech eQuad - the Unifying/Bolt receiver RF protocol.
     pub equad: bool,
     /// Bluetooth Low Energy.
     pub btle: bool,
@@ -646,7 +656,7 @@ pub struct DeviceTransports {
 /// One device in the agent's inventory snapshot: a receiver pairing slot,
 /// or a direct (Bluetooth/wired) attachment under its synthetic
 /// [`ReceiverInfo`]. Embedded in [`DeviceInventory`], so its field order is
-/// IPC wire format — see that type's contract.
+/// IPC wire format - see that type's contract.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairedDevice {
     /// Receiver-assigned slot (1..=6 for Bolt).
@@ -655,7 +665,7 @@ pub struct PairedDevice {
     pub codename: Option<String>,
     /// Wireless product ID. `None` for offline / unreachable devices on hidpp 0.2.
     pub wpid: Option<u16>,
-    /// Best-guess classification. Identity only — panel gating uses
+    /// Best-guess classification. Identity only - panel gating uses
     /// [`Self::capabilities`] instead, so a misread kind can't hide panels
     /// (issue #127).
     pub kind: DeviceKind,
@@ -665,7 +675,7 @@ pub struct PairedDevice {
     /// Last battery reading, `None` when offline or the device doesn't
     /// report battery.
     pub battery: Option<BatteryInfo>,
-    /// Output of HID++ feature 0x0003 — populated for online devices that
+    /// Output of HID++ feature 0x0003 - populated for online devices that
     /// expose the feature. Drives asset-registry lookups in the GUI.
     pub model_info: Option<DeviceModelInfo>,
     /// Configuration capabilities derived from the device's HID++ feature
@@ -674,9 +684,9 @@ pub struct PairedDevice {
     /// back to [`Capabilities::presumed_from_kind`], or to
     /// [`Capabilities::presumed_for_hidpp10`] when [`Self::hidpp10`] is set.
     pub capabilities: Option<Capabilities>,
-    /// Moves each time the device itself reports changing a setting — the
+    /// Moves each time the device itself reports changing a setting - the
     /// user toggling Fn lock on the keyboard, or a DPI button changing the
-    /// sensor — so a client re-reads that device's settings rather than keep
+    /// sensor - so a client re-reads that device's settings rather than keep
     /// showing what it read before. Opaque: only a difference from the
     /// previous snapshot of the same route means anything, and it restarts
     /// when the agent reopens the device's channel.
@@ -762,7 +772,7 @@ impl StandaloneDevice {
     }
 }
 
-/// One receiver and its paired devices — the unit the agent's inventory
+/// One receiver and its paired devices - the unit the agent's inventory
 /// snapshot is made of.
 ///
 /// Crosses the agent↔GUI IPC (everything it embeds too: [`ReceiverInfo`],
@@ -772,7 +782,7 @@ impl StandaloneDevice {
 /// bump (guarded by `openlogi-ipc/tests/wire_format.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceInventory {
-    /// The receiver's identity — synthetic (mirroring the device itself)
+    /// The receiver's identity - synthetic (mirroring the device itself)
     /// for a direct Bluetooth/wired attachment.
     pub receiver: ReceiverInfo,
     /// The devices reached through this receiver; a direct attachment
@@ -937,6 +947,7 @@ mod tests {
                     m_keys: false,
                     macro_record: false,
                     change_host: false,
+                    thumbwheel_tap: false,
                 }),
                 settings_revision: 0,
                 hidpp10: false,
@@ -1066,6 +1077,7 @@ mod tests {
                 m_keys: false,
                 macro_record: false,
                 change_host: false,
+                thumbwheel_tap: false,
             }
         );
         assert!(!Capabilities::from_feature_ids(&[0x0003, 0x1b04]).thumbwheel);
@@ -1099,10 +1111,11 @@ mod tests {
                 m_keys: false,
                 macro_record: false,
                 change_host: false,
+                thumbwheel_tap: false,
             }
         );
         // A G713: the gaming-key features and onboard profiles, no
-        // ReprogControls — its G-keys never make `buttons` true.
+        // ReprogControls - its G-keys never make `buttons` true.
         let g713 = Capabilities::from_feature_ids(&[0x0001, 0x8010, 0x8020, 0x8030, 0x8100]);
         assert!(g713.g_keys && g713.m_keys && g713.macro_record && !g713.buttons);
         // No driving features → nothing offered.
@@ -1151,7 +1164,7 @@ mod tests {
                 "0x{id:04x} must offer the lighting tab"
             );
         }
-        // Backlight (0x198x) stays out — the panel cannot drive it.
+        // Backlight (0x198x) stays out - the panel cannot drive it.
         assert!(!Capabilities::from_feature_ids(&[0x0001, 0x1982]).lighting);
         // Any fn-inversion feature gives the keyboard an Fn-lock control.
         assert!(Capabilities::from_feature_ids(&[0x0001, 0x40a3]).fn_lock);
@@ -1223,11 +1236,11 @@ mod tests {
         assert!(!mouse.thumbwheel);
         assert!(Capabilities::presumed_from_kind(DeviceKind::Keyboard).lighting);
         // An unprobed numpad keeps its Keys panel: its controls are HID++
-        // buttons, so buttons=true — and it has nothing else to presume.
+        // buttons, so buttons=true - and it has nothing else to presume.
         let numpad = Capabilities::presumed_from_kind(DeviceKind::Numpad);
         assert!(numpad.buttons);
         assert!(!numpad.pointer && !numpad.lighting);
-        // An unidentified device presumes nothing — it must be measured.
+        // An unidentified device presumes nothing - it must be measured.
         assert_eq!(
             Capabilities::presumed_from_kind(DeviceKind::Unknown),
             Capabilities::default()

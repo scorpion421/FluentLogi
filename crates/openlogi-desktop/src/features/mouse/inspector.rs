@@ -49,6 +49,9 @@ pub(super) struct BindingInspectorData<'a> {
     pub layout: Option<&'a GamingLayout>,
     pub gesture_maps: &'a BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     pub dpi_gestures: bool,
+    /// The device's `0x2150` thumb wheel reports a capacitive single-tap
+    /// sensor (`Capabilities::thumbwheel_tap`).
+    pub thumbwheel_tap: bool,
     /// The device reports raw wheel on Back/Forward, so holding one can
     /// scroll sideways (`Capabilities::virtual_thumbwheel`).
     pub virtual_thumbwheel: bool,
@@ -703,7 +706,30 @@ fn thumbwheel_body(
     v_flex()
         .gap_3()
         .child(thumbwheel_inspector(data, preset_picker, pal, cx))
-        .child(thumbwheel_tap_section(data, picker, pal, cx))
+        .when(offers_thumbwheel_tap(data), |panel| {
+            panel.child(thumbwheel_tap_section(data, picker, pal, cx))
+        })
+}
+
+/// Whether the thumb-wheel inspector shows the capacitive tap section.
+///
+/// Shown when the device's `0x2150` `getThumbwheelInfo` reports
+/// `supports_single_tap`, or when `config.toml` already carries a non-default
+/// or per-app tap binding (for example migrated from an MX Master 3S onto an
+/// MX Master 4) so the user can still inspect and reset it.
+fn offers_thumbwheel_tap(data: &BindingInspectorData<'_>) -> bool {
+    if data.thumbwheel_tap {
+        return true;
+    }
+    let tap_action = data
+        .bindings
+        .get(&ButtonId::Thumbwheel)
+        .cloned()
+        .unwrap_or_else(|| default_binding(ButtonId::Thumbwheel));
+    let tap_overridden = data
+        .overridden
+        .is_some_and(|overrides| overrides.contains_key(&ButtonId::Thumbwheel));
+    tap_action != default_binding(ButtonId::Thumbwheel) || tap_overridden
 }
 
 #[expect(
@@ -1794,6 +1820,7 @@ mod tests {
             layout: None,
             gesture_maps,
             dpi_gestures: false,
+            thumbwheel_tap: false,
             extra_actions: &[],
             hidden_actions: &[],
             virtual_thumbwheel: true,

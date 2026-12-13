@@ -50,7 +50,7 @@ use super::mappings::{
 pub(super) struct ProbedFeatures {
     pub(super) battery: Option<BatteryInfo>,
     pub(super) model_info: Option<DeviceModelInfo>,
-    /// Marketing type from HID++ `0x0005` — an identity hint only.
+    /// Marketing type from HID++ `0x0005` - an identity hint only.
     pub(super) kind: Option<DeviceKind>,
     /// Marketing name from HID++ `0x0005`; preferred over generic OS HID names
     /// such as Windows Bluetooth's plain `"Mouse"`.
@@ -158,14 +158,14 @@ pub(super) enum BatteryRead {
     Reading(BatteryInfo),
     /// The battery-powered end is not linked (see [`ProbedFeatures::unlinked`]).
     Unlinked,
-    /// No usable answer — asleep, mid-host-switch, a timeout. Says nothing
+    /// No usable answer - asleep, mid-host-switch, a timeout. Says nothing
     /// about presence.
     Unavailable,
 }
 
 /// Which battery feature a device exposes plus its runtime feature index. Newer
-/// devices answer the unified `0x1004`; MX2S-era ones only the legacy `0x1000`
-/// — the same enhanced-then-legacy split SmartShift has with `0x2111`/`0x2110`.
+/// devices answer the unified `0x1004`; MX2S-era ones only the legacy `0x1000` -
+/// the same enhanced-then-legacy split SmartShift has with `0x2111`/`0x2110`.
 /// G-series wireless gaming devices (G915, G903 LS) expose neither and report
 /// battery only as a voltage via `0x1001`; wireless G-series headsets (G733)
 /// report it as a voltage via `0x1F20` instead. HID++ 1.0 devices (Performance
@@ -195,7 +195,7 @@ pub(super) enum BatteryProbe {
 }
 
 /// Read just the battery by addressing its feature at the known runtime index,
-/// or its HID++ 1.0 register — one round-trip, with no `Device::new` ping and
+/// or its HID++ 1.0 register - one round-trip, with no `Device::new` ping and
 /// no feature-table walk. This is the cache's battery read after a full probe
 /// or on a cache hit. The cache resolves an unavailable answer against its
 /// last-known state.
@@ -492,11 +492,12 @@ async fn probe_hidpp20(
     slot: u8,
     subscriptions: Option<&EventSubscriptionHandle>,
 ) -> (ProbedFeatures, Option<BatteryProbe>, EventFeatureIndices) {
-    // The enumeration response IS the device's feature-ID table — capture it
+    // The enumeration response IS the device's feature-ID table - capture it
     // for capability derivation instead of discarding it.
     let mut battery_probe = None;
     let mut event_features = EventFeatureIndices::default();
     let mut probe_haptic_controls = false;
+    let mut thumbwheel_index = None;
     let mut capabilities = match device.enumerate_features().await {
         Ok(Some(features)) => {
             let ids: Vec<u16> = features.iter().map(|f| f.id).collect();
@@ -508,6 +509,10 @@ async fn probe_hidpp20(
                 subscriptions.register_device(slot, event_features);
             }
             probe_haptic_controls = ids.contains(&0x19b0) || ids.contains(&0x19c0);
+            thumbwheel_index = ids
+                .iter()
+                .position(|&id| id == crate::thumbwheel::FEATURE_ID)
+                .and_then(|pos| u8::try_from(pos + 1).ok());
             Some(derive_capabilities(&features, &ids))
         }
         Ok(None) => None,
@@ -522,52 +527,18 @@ async fn probe_hidpp20(
     };
     let mut capabilities_incomplete = false;
     if let Some(caps) = capabilities.as_mut() {
-        capabilities_incomplete = probe_extra_capabilities(&device, caps, probe_haptic_controls)
-            .await
-            .is_err();
+        let thumbwheel = thumbwheel_index
+            .map(|index| crate::thumbwheel::Thumbwheel::new(Arc::clone(channel), slot, index));
+        capabilities_incomplete =
+            probe_extra_capabilities(&device, caps, probe_haptic_controls, thumbwheel.as_ref())
+                .await
+                .is_err();
     }
 
     let (battery_probe, battery_capability_unknown) =
         resolve_battery_capability(channel, slot, battery_probe).await;
     capabilities_incomplete |= battery_capability_unknown;
-    let mut identity_incomplete = false;
-    let model_info = match device.get_feature::<DeviceInformationFeature>() {
-        Some(feature) => match feature.get_device_info().await {
-            Ok(info) => {
-                let serial_number = if info.capabilities.serial_number {
-                    match feature.get_serial_number().await {
-                        Ok(serial) => normalize_serial_number(&serial),
-                        Err(e) => {
-                            debug!(slot, error = ?e, "DeviceInformation serial read failed");
-                            identity_incomplete = true;
-                            None
-                        }
-                    }
-                } else {
-                    None
-                };
-                Some(DeviceModelInfo {
-                    entity_count: info.entity_count,
-                    serial_number,
-                    unit_id: info.unit_id,
-                    transports: DeviceTransports {
-                        usb: info.transport.contains(DeviceTransport::USB),
-                        equad: info.transport.contains(DeviceTransport::E_QUAD),
-                        btle: info.transport.contains(DeviceTransport::BTLE),
-                        bluetooth: info.transport.contains(DeviceTransport::BLUETOOTH),
-                    },
-                    model_ids: info.model_id,
-                    extended_model_id: info.extended_model_id,
-                })
-            }
-            Err(e) => {
-                debug!(slot, error = ?e, "DeviceInformation read failed");
-                identity_incomplete = true;
-                None
-            }
-        },
-        None => None,
-    };
+    let (model_info, identity_incomplete) = read_device_model_info(&device, slot).await;
 
     // `0x0005` reports the device's own marketing type and name. The type is
     // the authoritative kind signal; the marketing name matters especially on
@@ -593,6 +564,49 @@ async fn probe_hidpp20(
         battery_probe,
         event_features,
     )
+}
+
+async fn read_device_model_info(device: &Device, slot: u8) -> (Option<DeviceModelInfo>, bool) {
+    let Some(feature) = device.get_feature::<DeviceInformationFeature>() else {
+        return (None, false);
+    };
+    match feature.get_device_info().await {
+        Ok(info) => {
+            let mut identity_incomplete = false;
+            let serial_number = if info.capabilities.serial_number {
+                match feature.get_serial_number().await {
+                    Ok(serial) => normalize_serial_number(&serial),
+                    Err(e) => {
+                        debug!(slot, error = ?e, "DeviceInformation serial read failed");
+                        identity_incomplete = true;
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            (
+                Some(DeviceModelInfo {
+                    entity_count: info.entity_count,
+                    serial_number,
+                    unit_id: info.unit_id,
+                    transports: DeviceTransports {
+                        usb: info.transport.contains(DeviceTransport::USB),
+                        equad: info.transport.contains(DeviceTransport::E_QUAD),
+                        btle: info.transport.contains(DeviceTransport::BTLE),
+                        bluetooth: info.transport.contains(DeviceTransport::BLUETOOTH),
+                    },
+                    model_ids: info.model_id,
+                    extended_model_id: info.extended_model_id,
+                }),
+                identity_incomplete,
+            )
+        }
+        Err(e) => {
+            debug!(slot, error = ?e, "DeviceInformation read failed");
+            (None, true)
+        }
+    }
 }
 
 /// Probe a HID++ 1.0 device. With no feature table there are no capabilities
@@ -731,19 +745,27 @@ async fn resolve_legacy_mileage(
 /// Fill in the capabilities the feature table alone can't answer, each of which
 /// costs its own round-trips.
 ///
-/// `Err(())` means a read failed, so the set now understates the device — the
+/// `Err(())` means a read failed, so the set now understates the device - the
 /// caller must not let that be memoized. A capability whose read merely says
 /// "no" is not an error: only an unanswered read is.
 async fn probe_extra_capabilities(
     device: &Device,
     caps: &mut Capabilities,
     probe_haptic_controls: bool,
+    thumbwheel: Option<&crate::thumbwheel::Thumbwheel>,
 ) -> Result<(), ()> {
     if let Some(feature) = device.get_feature::<HiResWheelFeature>() {
         caps.scroll_inversion = feature
             .get_wheel_capabilities()
             .await
             .is_ok_and(|wheel| wheel.has_invert);
+    }
+    let mut thumbwheel_tap_read = Ok(());
+    if let Some(tw) = thumbwheel {
+        match probe_thumbwheel_tap(tw).await {
+            Ok(supported) => caps.thumbwheel_tap = supported,
+            Err(()) => thumbwheel_tap_read = Err(()),
+        }
     }
     // Older MX mice (notably MX Master 2S) expose the horizontal wheel as
     // Gestures2 gesture id 46 instead of the newer dedicated 0x2150
@@ -802,7 +824,27 @@ async fn probe_extra_capabilities(
         caps.dpi_gestures = dpi_gestures;
         caps.virtual_thumbwheel = virtual_thumbwheel;
     }
-    force_sensing_read
+    thumbwheel_tap_read.and(force_sensing_read)
+}
+
+/// Whether a `0x2150 Thumbwheel` reports a capacitive single-tap sensor
+/// (`CAP_SINGLE_TAP = 0x08` in `getThumbwheelInfo` byte 5).
+///
+/// `Err(())` means the read went unanswered (busy or transport loss), so the
+/// caller marks the probe incomplete rather than memoizing a false negative.
+async fn probe_thumbwheel_tap(tw: &crate::thumbwheel::Thumbwheel) -> Result<bool, ()> {
+    match tw.get_info().await {
+        Ok(info) => Ok(info.supports_single_tap),
+        Err(Hidpp20Error::Feature(ErrorType::Busy)) => {
+            debug!("Thumbwheel getInfo refused: device busy");
+            Err(())
+        }
+        Err(Hidpp20Error::Feature(_) | Hidpp20Error::UnsupportedResponse) => Ok(false),
+        Err(error) => {
+            debug!(?error, "Thumbwheel getInfo read went unanswered");
+            Err(())
+        }
+    }
 }
 
 /// Whether the device lets software change the [`panel_button`]'s press
@@ -1735,5 +1777,63 @@ mod tests {
     fn no_battery_feature_means_no_index() {
         assert_eq!(battery_feature_index([0x0001, 0x2201, 0x1b04]), None);
         assert_eq!(battery_feature_index([]), None);
+    }
+
+    /// Probe a mouse whose `0x2150` thumbwheel (at index 2) answers
+    /// `getThumbwheelInfo` with capability byte `cap_byte`, or with a HID++
+    /// feature error when `Err(code)` is passed.
+    async fn thumbwheel_tap_probe(answer: Result<u8, u8>) -> ProbedFeatures {
+        let (raw, _) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+            let mut response = vec![0; 20];
+            response[..4].copy_from_slice(&request[..4]);
+            response[0] = 0x11;
+            let features = [0x0001_u16, 0x2150];
+            match (request[2], request[3] >> 4) {
+                (0, 1) => response[4] = 4,
+                (0, 0) => response[4] = 1,
+                (1, 0) => response[4] = 2,
+                (1, 1) => {
+                    let id = features[usize::from(request[4]) - 1];
+                    response[4..6].copy_from_slice(&id.to_be_bytes());
+                }
+                (2, 0) => match answer {
+                    Ok(cap_byte) => {
+                        response[4..6].copy_from_slice(&18_u16.to_be_bytes());
+                        response[6..8].copy_from_slice(&120_u16.to_be_bytes());
+                        response[9] = cap_byte;
+                    }
+                    Err(code) => return Some(feature_error(request, code)),
+                },
+                _ => panic!("unexpected capability request: {request:02x?}"),
+            }
+            Some(response)
+        });
+        let channel = scripted_channel(raw).await;
+        probe_features(&channel, 0xff, None, None).await.0
+    }
+
+    #[tokio::test]
+    async fn thumbwheel_tap_follows_0x2150_single_tap_capability_bit() {
+        // MX Master 3 / 3S: timestamp | touch | proxy | single_tap (0x0f).
+        let mx3s = thumbwheel_tap_probe(Ok(0x0f)).await;
+        assert!(!mx3s.capabilities_incomplete());
+        assert!(mx3s.capabilities().unwrap().thumbwheel);
+        assert!(mx3s.capabilities().unwrap().thumbwheel_tap);
+
+        // MX Master 4: touch | proxy | timestamp without single_tap (0x07).
+        let mx4 = thumbwheel_tap_probe(Ok(0x07)).await;
+        assert!(!mx4.capabilities_incomplete());
+        assert!(mx4.capabilities().unwrap().thumbwheel);
+        assert!(!mx4.capabilities().unwrap().thumbwheel_tap);
+
+        // Unsupported function error (0x09) is a definitive negative answer.
+        let unsupported = thumbwheel_tap_probe(Err(0x09)).await;
+        assert!(!unsupported.capabilities_incomplete());
+        assert!(!unsupported.capabilities().unwrap().thumbwheel_tap);
+
+        // Busy (0x08) is unanswered, so the probe is marked incomplete.
+        let busy = thumbwheel_tap_probe(Err(0x08)).await;
+        assert!(busy.capabilities_incomplete());
+        assert!(!busy.capabilities().unwrap().thumbwheel_tap);
     }
 }

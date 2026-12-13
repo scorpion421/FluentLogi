@@ -5,6 +5,18 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-13
+
+Gated the capacitive `Thumb Wheel Tap` binding control on live `HID++ 0x2150` hardware capability detection so only mice with a physical thumbwheel tap sensor display the option.
+
+### Fixed
+
+- **Hardware-accurate `Thumb Wheel Tap` detection (`HID++ 0x2150`)**: Queried the `0x2150` thumbwheel capability flags during device discovery so **Buttons -> Thumb Wheel -> Thumb Wheel Tap** appears only on mice whose firmware reports a capacitive single-tap sensor (such as MX Master 3 and MX Master 3S) and stays hidden on mice without one (such as MX Master 2S and MX Master 4), while keeping the row visible whenever an existing non-default tap binding was migrated from another mouse so it can still be reset.
+
+### Changed
+
+- **Protocol and probe-cache refresh**: Bumped the local agent-to-GUI IPC protocol to version `52` and the Bolt device probe-cache schema to version `21` so existing installations automatically re-probe thumbwheel single-tap support on startup.
+
 ## [0.6.0] - 2026-12-13
 
 Consolidated the full Windows 11 parity and superiority roadmap into one release: display-synced smooth thumbwheel scrolling, MX Mechanical backlight effects and CoreAudio microphone mute, inline Smart Actions workflow automation with persistent hardware button remapping, continuous analog gestures with sub-50 ms wireless wake recovery, full per-app profiles for keyboards and pointer settings with portable import/export, nested Actions Ring sub-rings with custom local icons, and encrypted Flow clipboard and file synchronization.

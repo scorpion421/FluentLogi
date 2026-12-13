@@ -1,7 +1,7 @@
 //! The immutable probe cache's persistable form, and the port that keeps it.
 //!
 //! A device's expensive probe result (model info, capabilities, feature
-//! indexes) is immutable, so it only ever needs to be read once per device —
+//! indexes) is immutable, so it only ever needs to be read once per device -
 //! but the in-memory cache dies with the process, forcing every agent restart
 //! to re-interview every device. Persisting the cache means a device that was
 //! fully probed once keeps its identity across restarts, even on transports
@@ -60,7 +60,9 @@ use super::features::{BatteryProbe, ProbedFeatures};
 /// which also records HID++ 1.0, and adds the HID++ 1.0 battery registers to
 /// `BatteryProbe`.
 /// v20 adds the `Capabilities::change_host` flag (`0x1814` host switching).
-const SCHEMA_VERSION: u32 = 20;
+/// v21 adds the `Capabilities::thumbwheel_tap` flag (`0x2150` single-tap
+/// capacitive sensor).
+const SCHEMA_VERSION: u32 = 21;
 
 impl ProbeCacheError {
     /// Report why a store could not keep a snapshot.
@@ -88,7 +90,7 @@ pub trait ProbeCacheStore: Send + Sync {
     /// The last snapshot saved here, or an empty one.
     ///
     /// Never fails: an absent, torn or foreign-schema store is a cold start,
-    /// which the enumerator handles by re-probing — not an error worth
+    /// which the enumerator handles by re-probing - not an error worth
     /// propagating into device discovery.
     fn load(&self) -> ProbeCacheSnapshot;
 
@@ -114,7 +116,7 @@ struct PersistedEntry {
     events: EventFeatureIndices,
 }
 
-/// The persistable subset of [`CacheKey`] — Bolt only (see the module docs).
+/// The persistable subset of [`CacheKey`] - Bolt only (see the module docs).
 #[derive(Clone, Copy, Serialize, Deserialize)]
 enum PersistedKey {
     Bolt { unit_id: [u8; 4] },
@@ -127,7 +129,7 @@ fn persistable(key: &CacheKey) -> Option<PersistedKey> {
     }
 }
 
-/// Whether a cache change under `key` affects the persisted snapshot at all —
+/// Whether a cache change under `key` affects the persisted snapshot at all -
 /// gates `cache_dirty` so churn on never-persisted keys (e.g. a direct-only
 /// system's full refresh) doesn't rewrite an unchanged snapshot every pass.
 pub(super) fn is_persistable(key: &CacheKey) -> bool {
@@ -141,7 +143,7 @@ fn runtime_key(key: PersistedKey) -> CacheKey {
 }
 
 impl ProbeCacheSnapshot {
-    /// A snapshot carrying nothing — what a store with no readable content
+    /// A snapshot carrying nothing - what a store with no readable content
     /// returns, and a cold start for the enumerator.
     #[must_use]
     pub fn empty() -> Self {
@@ -151,7 +153,7 @@ impl ProbeCacheSnapshot {
         }
     }
 
-    /// Whether this snapshot carries nothing — a store may skip writing one.
+    /// Whether this snapshot carries nothing - a store may skip writing one.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
@@ -164,7 +166,7 @@ impl ProbeCacheSnapshot {
             .filter_map(|(key, cached)| {
                 persistable(key).map(|key| {
                     // The battery *reading* is volatile and re-read live on
-                    // every cache hit — persisting it would resurrect a stale
+                    // every cache hit - persisting it would resurrect a stale
                     // value after a restart. The battery *feature index*
                     // (`PersistedEntry::battery`) is immutable and kept.
                     let mut probe = cached.probe.clone();
@@ -193,7 +195,7 @@ impl ProbeCacheSnapshot {
         if self.version != SCHEMA_VERSION {
             tracing::debug!(
                 version = self.version,
-                "probe cache from another schema — starting cold"
+                "probe cache from another schema - starting cold"
             );
             return HashMap::new();
         }
@@ -232,8 +234,8 @@ mod tests {
     use super::super::features::{BatteryProbe, ProbedFeatures};
     use super::{ProbeCacheSnapshot, SCHEMA_VERSION};
 
-    /// A device fully probed once keeps its identity across restarts — that is
-    /// the whole point of the snapshot — but only the parts that are actually
+    /// A device fully probed once keeps its identity across restarts - that is
+    /// the whole point of the snapshot - but only the parts that are actually
     /// immutable, and only for keys a re-pair cannot silently reassign.
     #[test]
     fn a_snapshot_keeps_bolt_identity_and_drops_the_volatile_reading() {
@@ -322,7 +324,7 @@ mod tests {
         );
         assert!(
             bolt.probe.battery.is_none(),
-            "the battery *reading* is volatile — restoring it would resurrect a stale value"
+            "the battery *reading* is volatile - restoring it would resurrect a stale value"
         );
         assert!(
             bolt.probed_at >= restored_after,
@@ -334,7 +336,7 @@ mod tests {
                 slot: 2,
             }),
             "unifying entries are slot-keyed, so a re-pair while the agent is \
-             down could hand them to a different device — never persisted"
+             down could hand them to a different device - never persisted"
         );
     }
 

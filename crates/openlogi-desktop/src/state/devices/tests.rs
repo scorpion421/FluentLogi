@@ -67,7 +67,7 @@ fn direct_inventory(model_info: DeviceModelInfo) -> DeviceInventory {
     }
 }
 
-/// The same mouse, paired to a Bolt receiver — reachable by receiver UID
+/// The same mouse, paired to a Bolt receiver - reachable by receiver UID
 /// and slot. Shares `unit_id` and `online: true` with [`cabled_inventory`]
 /// so both routes resolve to the same physical device.
 fn receiver_inventory() -> DeviceInventory {
@@ -100,7 +100,7 @@ fn receiver_inventory() -> DeviceInventory {
     }
 }
 
-/// The same mouse, attached directly over a cable — reachable by its own
+/// The same mouse, attached directly over a cable - reachable by its own
 /// vendor/product id. Shares `unit_id` and `online: true` with
 /// [`receiver_inventory`] so both routes resolve to the same physical
 /// device.
@@ -237,7 +237,7 @@ pub(super) fn online_record(key: &str) -> DeviceRecord {
 fn folding_two_records_of_one_device_keeps_the_online_one() {
     // The surviving record carries the route every HID++ write goes to.
     // Picking the sleeping one writes into a dead link while the device is
-    // in active use — and the UI shows it offline while the user is using
+    // in active use - and the UI shows it offline while the user is using
     // it. Insertion order must not decide this, so both are tried.
     for live_first in [true, false] {
         let live = online_record("unit:6be9d300");
@@ -372,6 +372,7 @@ fn mouse_identity(name: &str) -> DeviceIdentity {
             m_keys: false,
             macro_record: false,
             change_host: false,
+            thumbwheel_tap: false,
         },
         light_capabilities: None,
         model_info: None,
@@ -415,7 +416,7 @@ fn standalone_registry_identity_is_preserved_without_hidpp_model_info() {
     assert_eq!(list[0].registry_model_id.as_deref(), Some("8c901"));
     assert_eq!(list[0].model_key, "raw:c901");
     // Online with a known serial: the device's own identity resolves the
-    // key, transport-free — not the route-embedded `raw:…` runtime key.
+    // key, transport-free - not the route-embedded `raw:…` runtime key.
     assert_eq!(list[0].config_key, "serial:beam-1");
     assert!(list[0].asset.is_none());
 }
@@ -514,7 +515,7 @@ fn offline_standalone_record_keeps_registry_and_physical_keys() {
 #[test]
 fn known_devices_are_appended_only_when_absent_from_live() {
     // "A" is live; "B" is known-but-asleep. The union keeps the live "A"
-    // untouched and adds "B" back as an offline placeholder — the core of
+    // untouched and adds "B" back as an offline placeholder - the core of
     // the #159 fix: a sleeping device never drops out of the list.
     let mut list = vec![online_record("A")];
     let a = mouse_identity("live A overwritten?");
@@ -648,7 +649,7 @@ fn placeholders_for_absent_receivers_are_hidden() {
 #[test]
 fn adopted_placeholder_is_hidden_when_its_linked_receiver_is_absent() {
     // Once a Bolt device is adopted its entry key becomes its own
-    // identity (`unit:…`), not `receiver:<uid>:slot:<n>` — reachability
+    // identity (`unit:…`), not `receiver:<uid>:slot:<n>` - reachability
     // must be resolved through the entry's `links`, not its key, or the
     // work receiver's mouse haunts the list at home again.
     let mut config = Config::default();
@@ -683,7 +684,7 @@ fn adopted_placeholder_is_hidden_when_its_linked_receiver_is_absent() {
 #[test]
 fn adopted_placeholder_stays_visible_with_a_non_receiver_link_too() {
     // A device seen both over a receiver and directly by cable is not
-    // unreachable just because its receiver link's receiver is absent —
+    // unreachable just because its receiver link's receiver is absent -
     // the recorded direct route might still reach it. Hiding the card
     // would dent the very "a sleeping device never drops out of the
     // list" invariant this function exists to uphold.
@@ -717,7 +718,7 @@ fn adopted_placeholder_stays_visible_with_a_non_receiver_link_too() {
 #[test]
 fn same_model_placeholder_is_blocked_by_a_live_unit() {
     // #271: the live mouse reads ext-model 02 while the stale identity was
-    // recorded as 00 — the wire PID still identifies them as one model, so
+    // recorded as 00 - the wire PID still identifies them as one model, so
     // the phantom card is suppressed.
     let mut live = online_record("receiver:aabb:slot:2");
     live.model_key = "2b034".to_string();
@@ -737,7 +738,7 @@ fn same_model_placeholder_is_blocked_by_a_live_unit() {
 
 #[test]
 fn legacy_same_model_placeholders_collapse_to_one_card() {
-    // Two persisted identities of one model render identically — a second
+    // Two persisted identities of one model render identically - a second
     // offline card carries no information, only confusion.
     let id_a = mouse_identity("MX Master 3S");
     let id_b = mouse_identity("MX Master 3S");
