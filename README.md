@@ -1,7 +1,7 @@
 # FluentLogi
 
-![Version](https://img.shields.io/badge/version-0.6.1-0078D4?style=flat)
-![Tests](https://img.shields.io/badge/tests-4%2C902%20passing-107C10?style=flat)
+![Version](https://img.shields.io/badge/version-0.6.2-0078D4?style=flat)
+![Tests](https://img.shields.io/badge/tests-4%2C912%20passing-107C10?style=flat)
 ![Stack](https://img.shields.io/badge/stack-Rust%201.99%20%2B%20GPUI%20%2B%20Fluent%202-B7410E?style=flat)
 ![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-5C2D91?style=flat)
 
@@ -46,7 +46,7 @@ FluentLogi builds on the Rust HID++ and GPUI foundation of [AprilNEA/OpenLogi](h
 | Floating status popups (OSD) | Fixed bottom-center indicators with static position, timing, and opacity. | Dedicated **Settings -> Status popups** page with 9 event toggles (Smooth scrolling, Lock keys, Backlight, DPI/Precision, SmartShift wheel mode, Low battery, Device connection, App profile switch, Easy-Switch/Flow), an **Advanced mode** custom trigger rule builder with live **Test** button, 7 taskbar-aware screen positions, cursor or primary monitor targeting, adjustable opacity (`30%-100%`), edge distance, and display duration. |
 | System tray and CLI automation | Basic background agent tray presence without quick hardware toggles or scroll-policy CLI commands. | Native Windows 11 Fluent 2 tray flyout (in-card drill-down device submenus, battery readouts, DPI presets, SmartShift mode, and global smooth-scrolling toggle), customizable live tray mouseover tooltip (connected devices, battery, link type, DPI, wheel mode, active app profile, and custom lines), full **Settings -> Tray menu** personalization (custom ordering, separators, labels, custom commands, and left-click action), and scriptable `fluentlogi api scroll-policy` JSON CLI commands. |
 | Storage, portable mode, and translations | Stores configuration under `~/.config/openlogi` and compiles translation strings into the binary. | Uses native `%APPDATA%\FluentLogi` for `.msi` installs, provides a 100% self-contained portable `.zip` mode (zero writes outside its folder), and ships all 24 `locales\*.toml` files openly on disk with live in-app **Reload**. |
-| Windows packaging and updates | Source-oriented and macOS Sparkle update pipeline. | Per-user Windows `.msi` installer and portable `.zip` packages with Ed25519 minisign-verified in-app updates from FluentLogi's signed GitHub feed. |
+| Windows packaging and updates | Source-oriented and macOS Sparkle update pipeline. | Per-user Windows `.msi` installer and portable `.zip` packages with Ed25519 minisign-verified in-app updates (staged `msiexec` upgrades for `.msi` installs and self-contained in-place `.zip` updates preserving `config.toml`, `data\`, and `state\` for portable copies). |
 
 ## Installation and quickstart
 
@@ -57,8 +57,8 @@ FluentLogi builds on the Rust HID++ and GPUI foundation of [AprilNEA/OpenLogi](h
 
 Release packages are staged under `dist/` with matching checksums in `dist/SHA256SUMS.txt`:
 
-- **Windows installer (`.msi`)**: Run `dist/FluentLogi-0.6.1-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). Settings and data live in `%APPDATA%\FluentLogi`, editable translation catalogs live in `locales\`, license and attribution notices (`LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`) are installed beside the binaries, and `bin\fluentlogi.exe` is added to your user `PATH`.
-- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-0.6.1-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker keeps `config.toml`, `locales\`, `data\`, and `state\` completely self-contained inside the executable directory, and `bin/fluentlogi.exe` provides the CLI.
+- **Windows installer (`.msi`)**: Run `dist/FluentLogi-0.6.2-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). Settings and data live in `%APPDATA%\FluentLogi`, editable translation catalogs live in `locales\`, license and attribution notices (`LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`) are installed beside the binaries, and `bin\fluentlogi.exe` is added to your user `PATH`.
+- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-0.6.2-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker keeps `config.toml`, `locales\`, `data\`, and `state\` completely self-contained inside the executable directory, updates in place from the signed `-portable.zip` feed without invoking `msiexec`, and provides the CLI at `bin/fluentlogi.exe`.
 
 ### Building from source
 
@@ -78,7 +78,7 @@ cargo test --workspace
 cargo build --release -p openlogi -p openlogi-desktop -p openlogi-agent -p openlogi-overlay
 
 # Package signed portable ZIP, MSI installer, .minisig signatures, and SHA256SUMS.txt into dist/
-pwsh -File scripts/package-windows.ps1 -Version 0.6.1
+pwsh -File scripts/package-windows.ps1 -Version 0.6.2
 ```
 
 ## Usage and commands
@@ -188,7 +188,7 @@ Logitech Mouse (HID++ 0x2121 HiResWheel diverted reports)
 
 ```text
 FluentLogi/
-|-- Cargo.toml                  Workspace manifest and unified SemVer 0.6.1
+|-- Cargo.toml                  Workspace manifest and unified SemVer 0.6.2
 |-- crates/
 |   |-- openlogi/               `fluentlogi.exe` CLI binary entrypoint
 |   |-- openlogi-cli/           CLI subcommands, diagnostics, and `api scroll-policy`

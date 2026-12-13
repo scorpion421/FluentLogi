@@ -5,6 +5,14 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.2] - 2026-12-13
+
+Separated Windows in-app updates between portable ZIP directories and `.msi` installations so portable copies update themselves cleanly in place without ever running the `.msi` installer.
+
+### Fixed
+
+- **Strict portable vs. `.msi` in-app self-update separation**: Portable Windows copies (identified by `fluentlogi-installation.json` with `"source": "windows-portable"` and not registered to a per-user `.msi` install location) now download, verify (`SHA-256` plus Ed25519 minisign signature), extract, and apply the matching `-portable.zip` package in place instead of selecting or launching the `.msi` installer. User data (`config.toml`, `data\`, `state\`, and custom files) stays untouched while sibling `fluentlogi-agent.exe` and `fluentlogi-overlay.exe` processes are shut down cleanly before replacing binaries and relaunching `FluentLogi.exe`.
+
 ## [0.6.1] - 2026-12-13
 
 Gated the capacitive `Thumb Wheel Tap` binding control on live `HID++ 0x2150` hardware capability detection so only mice with a physical thumbwheel tap sensor display the option.

@@ -5,6 +5,7 @@ pub mod installation;
 pub mod os;
 #[cfg(target_os = "macos")]
 pub(crate) mod permission_guide;
+pub mod portable_updater;
 pub mod registration;
 pub mod updater;
 pub mod windows_fluent;

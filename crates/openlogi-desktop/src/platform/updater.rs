@@ -1,8 +1,9 @@
 //! Opt-in update checks: one shared [`Updater`], run by Sparkle where the
-//! bundle embeds it and by the built-in engine everywhere else.
+//! bundle embeds it, by [`PortableZipDriver`] for Windows portable copies, and
+//! by the built-in engine everywhere else.
 //!
 //! [`install`] builds the entity at GPUI startup and publishes it as a
-//! [`SharedUpdater`] global. Settings → Updates, the app menu and the consent
+//! [`SharedUpdater`] global. Settings -> Updates, the app menu and the consent
 //! prompt all drive that one entity and read the same [`UpdateStatus`] from
 //! it, whichever backend runs it:
 //!
@@ -11,41 +12,55 @@
 //!   builds. It reads its per-architecture appcast and EdDSA key from
 //!   `Info.plist`, installs on quit, and can replace an `/Applications` copy
 //!   the user cannot write to.
-//! - **The built-in engine** otherwise - Windows, Linux, an unbundled
-//!   `cargo run`, a bundle without Sparkle, or one whose Sparkle fails to
-//!   load - on the minisign-verified static `latest.json` manifest.
+//! - **Windows portable ZIP driver** ([`PortableZipDriver`]) when the running
+//!   Windows executable belongs to a portable directory (`fluentlogi-installation.json`
+//!   with `"source": "windows-portable"` and not owned by an `.msi` registry
+//!   install location). It selects only the matching `-portable.zip` asset
+//!   (`format = "zip"`), verifies SHA-256 and Ed25519 minisign under
+//!   [`Verification::Strict`], extracts and stages a pure-Rust self-update
+//!   helper in `%TEMP%`, and updates the portable directory in place on restart
+//!   without ever running `msiexec` or touching `config.toml`, `data\`, or `state\`.
+//! - **The built-in engine** otherwise - Windows `.msi` installations, Linux,
+//!   an unbundled `cargo run`, a bundle without Sparkle, or one whose Sparkle
+//!   fails to load - on the minisign-verified static `latest.json` manifest.
 //!
 //! Neither backend polls. With [`AppSettings::check_for_updates`] on, exactly
 //! one check runs per launch and it opens no window; the result shows in
-//! Settings → Updates. With [`AppSettings::auto_install_updates`] also on, a
+//! Settings -> Updates. With [`AppSettings::auto_install_updates`] also on, a
 //! found update downloads and stages in the background and applies on the
 //! next restart. Sparkle's own schedule stays off: the bundle ships
 //! `SUEnableAutomaticChecks = NO`, and [`install`] switches it back off should
 //! the user defaults ever say otherwise.
 //!
-//! A check the user asks for ("Check for Updates" in Settings → Updates or the
+//! A check the user asks for ("Check for Updates" in Settings -> Updates or the
 //! app menu) works regardless of the settings. Under Sparkle it opens
 //! Sparkle's update window, which carries the release notes and the install
 //! button.
 //!
-//! Both backends follow one [`UpdateChannel`], which [`install`] decides once
-//! per launch with [`UpdateChannel::followed`]: the engine reads that
-//! channel's manifest, and Sparkle also offers the appcast items tagged with
-//! it. A channel picked in Settings → Updates applies after a restart.
+//! All backends follow one [`UpdateChannel`], which [`install`] decides once
+//! per launch with [`UpdateChannel::followed`]: the engine and portable driver
+//! read that channel's manifest, and Sparkle also offers the appcast items
+//! tagged with it. A channel picked in Settings -> Updates applies after a
+//! restart.
 //!
 //! [`AppSettings::auto_install_updates`] is owned by the config; Sparkle's
 //! `automaticallyDownloadsUpdates` mirrors it. Sparkle's update window has a
 //! checkbox for the same preference, so a change made there is adopted back
 //! into the config instead of being overwritten at the next launch.
 
+use std::path::{Path, PathBuf};
+
 use gpui::{App, AppContext as _, Context, Entity, Global, Subscription};
-use gpui_updater::{
-    EngineConfig, StaticManifestSource, UpdateStatus, Updater, Verification, Version,
-};
+use gpui_updater::{EngineConfig, UpdateStatus, Updater, Verification, Version};
 use gpui_updater_sparkle::{SparkleDriver, SparkleOptions, StagedUpdatePolicy};
 use openlogi_core::config::AppSettings;
 use openlogi_core::update_feed::UpdateChannel;
 
+use super::installation::InstallationSource;
+use super::portable_updater::{
+    PortableZipDriver, StagedPortableUpdate, portable_manifest_source, spawn_staged_helper_process,
+    standard_manifest_source,
+};
 use crate::state::AppState;
 
 /// The update host, embedded at build time by the release workflow. A build
@@ -103,8 +118,8 @@ fn manifest_host_from_url(manifest_url: &str) -> Result<String, url::ParseError>
 const DEFAULT_MINISIGN_PUBLIC_KEY: &str =
     "RWST+LFbNn40SUOxBPbpEJjLgSLb6s3CKGf6t2B/noD59YGLISRUNhRl";
 
-/// Base64 minisign public key used to verify downloaded Windows installers
-/// under [`Verification::Strict`].
+/// Base64 minisign public key used to verify downloaded Windows installers and
+/// portable ZIP archives under [`Verification::Strict`].
 const MINISIGN_PUBLIC_KEY: Option<&str> = match option_env!("OPENLOGI_UPDATE_MINISIGN_PUBLIC_KEY") {
     Some(key) if !key.is_empty() => Some(key),
     _ => Some(DEFAULT_MINISIGN_PUBLIC_KEY),
@@ -126,9 +141,47 @@ struct UpdaterObserver(
 
 impl Global for UpdaterObserver {}
 
-/// Build an updater entity on the built-in engine, for this app's static
-/// update manifest and running version. The shared entity [`install`]
-/// publishes prefers Sparkle; this one is for a view opened without it.
+/// Decide whether a Windows process must use the in-place portable `.zip`
+/// updater (`Some(portable_root)`) rather than the `.msi` installer (`None`).
+///
+/// An authoritative per-user MSI registry registration (`WindowsMsi`) always
+/// uses the `.msi` flow even if a stray marker file sits in its directory,
+/// whereas `WindowsPortable` (or a renamed executable inside a directory marked
+/// by `fluentlogi-installation.json`) strictly updates via `-portable.zip`.
+fn resolve_windows_portable_update_root(
+    detected_source: InstallationSource,
+    portable_root: Option<&Path>,
+) -> Option<PathBuf> {
+    match detected_source {
+        InstallationSource::WindowsMsi => None,
+        InstallationSource::WindowsPortable => portable_root.map(Path::to_path_buf).or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        }),
+        _ => portable_root.map(Path::to_path_buf),
+    }
+}
+
+fn windows_portable_update_root() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        resolve_windows_portable_update_root(
+            InstallationSource::detect(),
+            openlogi_core::paths::portable_root(),
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = resolve_windows_portable_update_root(InstallationSource::Unknown, None);
+        None
+    }
+}
+
+/// Build an updater entity for this app's static update manifest and running
+/// version (using [`PortableZipDriver`] for Windows portable copies and the
+/// built-in engine otherwise). The shared entity [`install`] publishes prefers
+/// Sparkle on macOS; this one is for a view opened without it.
 ///
 /// The asset is matched by platform metadata and, under
 /// [`Verification::Strict`], verified against both the manifest's SHA-256 and
@@ -138,14 +191,13 @@ impl Global for UpdaterObserver {}
 /// artifact.
 pub fn new_entity(cx: &mut App) -> Entity<Updater> {
     let channel = channel_in_use(cx);
-    cx.new(|cx| engine_updater(channel, cx))
+    cx.new(|cx| match windows_portable_update_root() {
+        Some(portable_root) => portable_zip_updater(channel, portable_root, cx),
+        None => engine_updater(channel, cx),
+    })
 }
 
-fn engine_updater(channel: UpdateChannel, cx: &mut Context<Updater>) -> Updater {
-    let source = StaticManifestSource::new(channel.manifest_url(UPDATE_BASE_URL))
-        .os(std::env::consts::OS)
-        .arch(release_arch())
-        .format(release_format());
+fn engine_config() -> EngineConfig {
     #[expect(
         clippy::expect_used,
         reason = "CARGO_PKG_VERSION is cargo-provided and always valid semver"
@@ -155,7 +207,66 @@ fn engine_updater(channel: UpdateChannel, cx: &mut Context<Updater>) -> Updater 
     if let Some(key) = minisign_public_key() {
         config = config.minisign_public_key(key);
     }
-    Updater::new(source, config, cx)
+    config
+}
+
+fn engine_updater(channel: UpdateChannel, cx: &mut Context<Updater>) -> Updater {
+    let source = standard_manifest_source(
+        channel.manifest_url(UPDATE_BASE_URL),
+        std::env::consts::OS,
+        release_arch(),
+        installed_release_format(),
+    );
+    Updater::new(source, engine_config(), cx)
+}
+
+fn portable_zip_updater(
+    channel: UpdateChannel,
+    portable_root: PathBuf,
+    cx: &mut Context<Updater>,
+) -> Updater {
+    tracing::info!(
+        portable_root = %portable_root.display(),
+        "configuring Windows portable ZIP in-place updater"
+    );
+    let source = portable_manifest_source(channel.manifest_url(UPDATE_BASE_URL), release_arch());
+    let (relaunch_tx, mut relaunch_rx) =
+        tokio::sync::mpsc::unbounded_channel::<StagedPortableUpdate>();
+
+    cx.spawn(async move |this, cx| {
+        while let Some(staged) = relaunch_rx.recv().await {
+            cx.update(|_| {
+                crate::services::ipc::mark_suite_quitting();
+            });
+            match spawn_staged_helper_process(&staged) {
+                Ok(()) => {
+                    let _ = std::thread::Builder::new()
+                        .name("fluentlogi-portable-quit-watchdog".to_owned())
+                        .spawn(|| {
+                            std::thread::sleep(std::time::Duration::from_secs(3));
+                            #[expect(
+                                clippy::exit,
+                                reason = "release portable executable lock if graceful GPUI quit takes longer than 3s"
+                            )]
+                            std::process::exit(0);
+                        });
+                    cx.update(|cx| cx.quit());
+                    break;
+                }
+                Err(error) => {
+                    let _ = this.update(cx, |updater, _| {
+                        if let Some(driver) = updater.driver_mut::<PortableZipDriver>() {
+                            driver.report_relaunch_error(error);
+                        }
+                    });
+                }
+            }
+        }
+    })
+    .detach();
+
+    let driver = PortableZipDriver::new(source, engine_config(), portable_root, relaunch_tx);
+    Updater::with_driver(driver, cx)
 }
 
 /// The embedded minisign public key, trimmed, or `None` when the build did not
@@ -173,11 +284,12 @@ fn release_arch() -> &'static str {
     }
 }
 
-fn release_format() -> &'static str {
+fn installed_release_format() -> &'static str {
     match std::env::consts::OS {
         "macos" => "dmg",
-        // Matches the `format` field `xtask release latest-json` emits for the
-        // per-arch MSIs, which gpui-updater applies via its staged msiexec flow.
+        // Matches the `format` field `xtask release windows-feed` emits for
+        // installed per-arch MSIs (portable Windows copies use PortableZipDriver
+        // with `format = "zip"` instead and never reach this path).
         "windows" => "msi",
         _ => "tar.gz",
     }
@@ -189,7 +301,7 @@ fn release_format() -> &'static str {
 /// Sparkle always offers the appcast's untagged items, the stable releases.
 /// Off the stable channel it also offers the items tagged with `channel`.
 fn load_sparkle(channel: UpdateChannel) -> Option<SparkleDriver> {
-    // Settings → Updates offers "Restart to Update" itself, so Sparkle prompts
+    // Settings -> Updates offers "Restart to Update" itself, so Sparkle prompts
     // for nothing once an update is staged; it still installs on quit.
     let mut options = SparkleOptions::new().staged_updates(StagedUpdatePolicy::HostRelaunches);
     if channel != UpdateChannel::Stable {
@@ -201,6 +313,13 @@ fn load_sparkle(channel: UpdateChannel) -> Option<SparkleDriver> {
     })
 }
 
+/// Whether `updater` is backed specifically by macOS [`SparkleDriver`] (which
+/// manages its own native update window, unlike the built-in engine and
+/// [`PortableZipDriver`] which present progress on `Settings -> Updates`).
+pub(crate) fn is_sparkle_backed(updater: &Entity<Updater>, cx: &mut App) -> bool {
+    with_sparkle(updater, cx, |_| ()).is_some()
+}
+
 /// Publish the shared updater as a global and, when the user has opted in, run
 /// exactly one check on launch. Call once from the GPUI `run` closure, on the
 /// main thread (Sparkle requires it).
@@ -210,7 +329,10 @@ pub fn install(cx: &mut App, settings: &AppSettings) {
     cx.set_global(ChannelInUse(channel));
     let updater = cx.new(|cx| match load_sparkle(channel) {
         Some(sparkle) => Updater::with_driver(sparkle, cx),
-        None => engine_updater(channel, cx),
+        None => match windows_portable_update_root() {
+            Some(portable_root) => portable_zip_updater(channel, portable_root, cx),
+            None => engine_updater(channel, cx),
+        },
     });
     with_sparkle(&updater, cx, |sparkle| {
         // FluentLogi never polls - see the module docs.
@@ -223,17 +345,27 @@ pub fn install(cx: &mut App, settings: &AppSettings) {
     // Reads the setting live, so toggling it at runtime - or a later manual
     // check - is honoured. Inert until the app state is up.
     let observer = cx.observe(&updater, |updater, cx| {
+        if matches!(updater.read(cx).status(), UpdateStatus::Staged(_)) {
+            let staged_helper = updater.update(cx, |u, _| {
+                u.driver_mut::<PortableZipDriver>()
+                    .and_then(|driver| driver.staged_helper_path())
+            });
+            if let Some(helper_path) = staged_helper {
+                cx.set_restart_path(helper_path);
+            }
+        }
+
         let Some(auto_install) =
             AppState::try_read(cx).map(|state| state.app_settings().auto_install_updates)
         else {
             return;
         };
-        if updater.read(cx).is_driver_backed() {
+        if is_sparkle_backed(&updater, cx) {
             adopt_sparkle_auto_install(&updater, auto_install, cx);
         } else if auto_install && matches!(updater.read(cx).status(), UpdateStatus::Available(_)) {
-            // The engine found a newer version and the user opted into
-            // automatic install: download and stage it (applied on the next
-            // restart, never mid-session). Sparkle does this on its own.
+            // The engine or portable ZIP driver found a newer version and the
+            // user opted into automatic install: download and stage it (applied
+            // on the next restart, never mid-session). Sparkle does this on its own.
             updater.update(cx, Updater::download_and_install);
         }
     });
@@ -269,18 +401,18 @@ fn start_background_check(updater: &Entity<Updater>, auto_install: bool, cx: &mu
             // on, a found update downloads and stages without any window.
             sparkle.check_in_background();
         } else {
-            // Ask the feed only; the answer lands in Settings → Updates.
+            // Ask the feed only; the answer lands in Settings -> Updates.
             sparkle.check_for_update_information();
         }
     });
     if checked_by_sparkle.is_none() {
-        // The engine's check is silent; the observer installed by `install`
-        // downloads what it finds when the user opted in.
+        // The engine's and portable driver's check is silent; the observer
+        // installed by `install` downloads what it finds when the user opted in.
         updater.update(cx, Updater::check);
     }
 }
 
-/// Commit the user's automatic-install choice from Settings → Updates and
+/// Commit the user's automatic-install choice from Settings -> Updates and
 /// mirror it into Sparkle.
 ///
 /// Sparkle is written first: were it still holding the old value when an
@@ -301,7 +433,7 @@ pub(crate) fn set_auto_install_updates(enabled: bool, cx: &mut App) {
 }
 
 /// Run `f` on the Sparkle driver when Sparkle runs `updater`; `None` when the
-/// engine does.
+/// engine or portable ZIP driver does.
 fn with_sparkle<R>(
     updater: &Entity<Updater>,
     cx: &mut App,
@@ -352,12 +484,285 @@ fn adopt_sparkle_auto_install(updater: &Entity<Updater>, configured: bool, cx: &
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
     use gpui::TestAppContext;
+    use gpui_updater::{DriverEvent, DriverEvents, UpdateDriver as _, UpdateEngine};
     use openlogi_core::config::Config;
+    use sha2::{Digest as _, Sha256};
 
     use super::*;
+    use crate::platform::portable_updater::{PortableUpdateJob, apply_payload_to_portable_dir};
     use crate::services::assets::AssetResolver;
     use crate::state::{ConfigPersistence, Sources};
+
+    fn make_valid_portable_zip_for_driver_test() -> Vec<u8> {
+        use flate2::Compression;
+        use flate2::write::DeflateEncoder;
+
+        let files: &[(&str, &[u8])] = &[
+            ("FluentLogi.exe", b"signed-gui-0.6.2"),
+            ("fluentlogi-agent.exe", b"signed-agent-0.6.2"),
+            ("fluentlogi-overlay.exe", b"signed-overlay-0.6.2"),
+            ("bin/fluentlogi.exe", b"signed-cli-0.6.2"),
+            (
+                "fluentlogi-installation.json",
+                br#"{"source": "windows-portable"}"#,
+            ),
+            ("locales/de.toml", b"updated = \"0.6.2\"\n"),
+        ];
+
+        let mut out = Vec::new();
+        let mut cd = Vec::new();
+        for &(name, data) in files {
+            let local_off = u32::try_from(out.len()).unwrap();
+            let mut crc_hasher = crc32fast::Hasher::new();
+            crc_hasher.update(data);
+            let crc = crc_hasher.finalize();
+
+            let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
+            enc.write_all(data).unwrap();
+            let compressed = enc.finish().unwrap();
+
+            let comp_len = u32::try_from(compressed.len()).unwrap();
+            let uncomp_len = u32::try_from(data.len()).unwrap();
+            let name_b = name.as_bytes();
+            let name_len = u16::try_from(name_b.len()).unwrap();
+
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&8u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&comp_len.to_le_bytes());
+            out.extend_from_slice(&uncomp_len.to_le_bytes());
+            out.extend_from_slice(&name_len.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name_b);
+            out.extend_from_slice(&compressed);
+
+            cd.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&8u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&crc.to_le_bytes());
+            cd.extend_from_slice(&comp_len.to_le_bytes());
+            cd.extend_from_slice(&uncomp_len.to_le_bytes());
+            cd.extend_from_slice(&name_len.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&local_off.to_le_bytes());
+            cd.extend_from_slice(name_b);
+        }
+        let cd_off = u32::try_from(out.len()).unwrap();
+        let cd_len = u32::try_from(cd.len()).unwrap();
+        let count = u16::try_from(files.len()).unwrap();
+        out.extend_from_slice(&cd);
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&cd_len.to_le_bytes());
+        out.extend_from_slice(&cd_off.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    fn spawn_test_feed_server(
+        requests: usize,
+        make_manifest: impl FnOnce(&str) -> String,
+        zip_bytes: Vec<u8>,
+        msi_bytes: Vec<u8>,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let manifest_json = make_manifest(&base_url);
+        let handle = std::thread::spawn(move || {
+            for stream in listener.incoming().take(requests) {
+                let Ok(mut stream) = stream else { break };
+                let mut req = [0u8; 2048];
+                let n = stream.read(&mut req).unwrap_or(0);
+                let first_line = String::from_utf8_lossy(&req[..n]);
+                let path = first_line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/latest.json");
+                let (ct, body): (&str, &[u8]) = match path {
+                    "/FluentLogi-99.0.0-windows-x64-portable.zip" => {
+                        ("application/zip", &zip_bytes)
+                    }
+                    "/FluentLogi-99.0.0-windows-x64.msi" => ("application/x-msi", &msi_bytes),
+                    _ => ("application/json", manifest_json.as_bytes()),
+                };
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(hdr.as_bytes());
+                let _ = stream.write_all(body);
+            }
+        });
+        (base_url, handle)
+    }
+
+    fn wait_for_driver_event(
+        events_log: &Arc<Mutex<Vec<DriverEvent>>>,
+        predicate: impl Fn(&DriverEvent) -> bool,
+    ) {
+        for _ in 0..200 {
+            if events_log.lock().unwrap().iter().any(&predicate) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    fn dual_asset_manifest_json(
+        base_url: &str,
+        msi_size: usize,
+        msi_sha: &str,
+        zip_size: usize,
+        zip_sha: &str,
+        sig_field: &str,
+        sig_val: &str,
+    ) -> String {
+        let mut msi = serde_json::json!({
+            "name": "FluentLogi-99.0.0-windows-x64.msi",
+            "url": format!("{base_url}/FluentLogi-99.0.0-windows-x64.msi"),
+            "os": "windows",
+            "arch": "x86_64",
+            "format": "msi",
+            "size": msi_size,
+            "sha256": msi_sha,
+        });
+        msi[sig_field] = serde_json::Value::String(sig_val.to_owned());
+        let mut zip = serde_json::json!({
+            "name": "FluentLogi-99.0.0-windows-x64-portable.zip",
+            "url": format!("{base_url}/FluentLogi-99.0.0-windows-x64-portable.zip"),
+            "os": "windows",
+            "arch": "x86_64",
+            "format": "zip",
+            "size": zip_size,
+            "sha256": zip_sha,
+        });
+        zip[sig_field] = serde_json::Value::String(sig_val.to_owned());
+        serde_json::json!({
+            "schema_version": 1,
+            "version": "v99.0.0",
+            "channel": "stable",
+            "assets": [msi, zip],
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn portable_zip_driver_end_to_end_strict_signed_download_stage_and_apply_preserves_user_data() {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD as BASE64;
+
+        let zip_bytes = make_valid_portable_zip_for_driver_test();
+        let zip_sha = format!("{:x}", Sha256::digest(&zip_bytes));
+        let zip_len = zip_bytes.len();
+        let seed = ed25519_compact::Seed::new([42; ed25519_compact::Seed::BYTES]);
+        let pair = ed25519_compact::KeyPair::from_seed(seed);
+        let pub_b64 = BASE64.encode(*pair.pk);
+        let sig_b64 = BASE64.encode(*pair.sk.sign(&zip_bytes, None));
+
+        let (base_url, server) = spawn_test_feed_server(
+            2,
+            |url| {
+                dual_asset_manifest_json(
+                    url,
+                    16,
+                    "0000000000000000000000000000000000000000000000000000000000000000",
+                    zip_len,
+                    &zip_sha,
+                    "ed25519_signature",
+                    &sig_b64,
+                )
+            },
+            zip_bytes,
+            b"unused-msi".to_vec(),
+        );
+
+        let temp = tempfile::tempdir().unwrap();
+        let portable_dir = temp.path().join("PortableCopy");
+        for dir in ["data", "state"] {
+            std::fs::create_dir_all(portable_dir.join(dir)).unwrap();
+        }
+        for (rel, data) in [
+            ("FluentLogi.exe", b"old-0.6.0".as_slice()),
+            ("config.toml", b"user_preserved_setting = 1\n"),
+            ("data/icons.db", b"my-icons"),
+            ("state/agent.log", b"my-logs"),
+        ] {
+            std::fs::write(portable_dir.join(rel), data).unwrap();
+        }
+
+        let (relaunch_tx, mut relaunch_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut driver = PortableZipDriver::new(
+            portable_manifest_source(format!("{base_url}/latest.json"), "x86_64"),
+            EngineConfig::new(Version::new(0, 6, 2))
+                .verification(Verification::Strict)
+                .ed25519_public_key(pub_b64),
+            portable_dir.clone(),
+            relaunch_tx,
+        );
+        let events_log: Arc<Mutex<Vec<DriverEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let log_clone = events_log.clone();
+        driver.start(DriverEvents::new(move |ev| {
+            log_clone.lock().unwrap().push(ev);
+        }));
+
+        driver.check();
+        wait_for_driver_event(&events_log, |e| {
+            matches!(e, DriverEvent::Found(_) | DriverEvent::Failed(_))
+        });
+        driver.install();
+        wait_for_driver_event(&events_log, |e| {
+            matches!(e, DriverEvent::ReadyToRelaunch(_) | DriverEvent::Failed(_))
+        });
+
+        let recorded_events = events_log.lock().unwrap().clone();
+        assert!(
+            recorded_events.iter().any(
+                |e| matches!(e, DriverEvent::ReadyToRelaunch(v) if *v == Version::new(99, 0, 0))
+            ),
+            "expected ReadyToRelaunch(99.0.0), got: {recorded_events:?}"
+        );
+        assert!(driver.staged_helper_path().unwrap().is_file());
+
+        driver.relaunch();
+        let staged = relaunch_rx.try_recv().expect("staged job queued");
+        let job: PortableUpdateJob =
+            serde_json::from_slice(&std::fs::read(&staged.manifest_path).unwrap()).unwrap();
+        apply_payload_to_portable_dir(&job.payload_dir, &job.target_dir).unwrap();
+
+        for (rel, expected) in [
+            ("FluentLogi.exe", b"signed-gui-0.6.2".as_slice()),
+            ("fluentlogi-agent.exe", b"signed-agent-0.6.2"),
+            ("bin/fluentlogi.exe", b"signed-cli-0.6.2"),
+            ("config.toml", b"user_preserved_setting = 1\n"),
+            ("data/icons.db", b"my-icons"),
+            ("state/agent.log", b"my-logs"),
+        ] {
+            assert_eq!(std::fs::read(portable_dir.join(rel)).unwrap(), expected);
+        }
+
+        let _ = std::fs::remove_dir_all(&staged.stage_dir);
+        let _ = server.join();
+    }
 
     #[test]
     fn manifest_host_excludes_credentials_paths_and_queries() {
@@ -402,6 +807,152 @@ mod tests {
         }
     }
 
+    #[test]
+    fn portable_root_resolution_strictly_separates_portable_and_msi_installations() {
+        let portable_dir = Path::new(r"C:\Users\Claymore\Desktop\FluentLogi");
+
+        // Portable copy -> uses portable ZIP updater on portable_dir
+        assert_eq!(
+            resolve_windows_portable_update_root(
+                InstallationSource::WindowsPortable,
+                Some(portable_dir)
+            ),
+            Some(portable_dir.to_path_buf())
+        );
+
+        // Renamed executable inside a marked portable directory (no MSI match) -> still portable
+        assert_eq!(
+            resolve_windows_portable_update_root(InstallationSource::Unknown, Some(portable_dir)),
+            Some(portable_dir.to_path_buf())
+        );
+
+        // Registered MSI installation -> NEVER uses portable ZIP updater, even if
+        // a stray marker file sits in the MSI directory
+        assert_eq!(
+            resolve_windows_portable_update_root(
+                InstallationSource::WindowsMsi,
+                Some(portable_dir)
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_windows_portable_update_root(InstallationSource::WindowsMsi, None),
+            None
+        );
+
+        // Unmarked copy without MSI registration -> standard engine
+        assert_eq!(
+            resolve_windows_portable_update_root(InstallationSource::Unknown, None),
+            None
+        );
+    }
+
+    /// A single `latest.json` publishes both `.msi` (listed FIRST!) and
+    /// `-portable.zip`. Portable mode must select ONLY `-portable.zip`, while
+    /// MSI mode selects ONLY `.msi`, and tampered or unsigned portable ZIPs must
+    /// fail closed under `Verification::Strict`.
+    #[test]
+    fn mixed_feed_selects_portable_zip_for_portable_and_msi_for_installed_with_strict_signature_check()
+     {
+        let zip_payload = b"PK-simulated-portable-zip-payload";
+        let msi_payload = b"MSI-simulated-installer-payload";
+        let zip_sha = format!("{:x}", Sha256::digest(zip_payload));
+        let msi_sha = format!("{:x}", Sha256::digest(msi_payload));
+        let forged_sig = "untrusted comment: test\nRWST+LFbNn40SUOxBPbpEJjLgSLb6s3CKGf6t2B/noD59YGLISRUNhRl\ntrusted comment: test\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
+
+        let (base_url, server) = spawn_test_feed_server(
+            4,
+            |url| {
+                dual_asset_manifest_json(
+                    url,
+                    msi_payload.len(),
+                    &msi_sha,
+                    zip_payload.len(),
+                    &zip_sha,
+                    "signature",
+                    forged_sig,
+                )
+            },
+            zip_payload.to_vec(),
+            msi_payload.to_vec(),
+        );
+
+        let manifest_url = format!("{base_url}/latest.json");
+        let strict_cfg = || {
+            EngineConfig::new(Version::new(0, 6, 2))
+                .verification(Verification::Strict)
+                .minisign_public_key(DEFAULT_MINISIGN_PUBLIC_KEY)
+        };
+
+        // 1. Portable source MUST select `-portable.zip` even though `.msi` is listed first!
+        let portable_release = UpdateEngine::new(
+            portable_manifest_source(&manifest_url, "x86_64"),
+            strict_cfg(),
+        )
+        .check()
+        .expect("portable check succeeds")
+        .expect("newer portable release found");
+        assert_eq!(
+            portable_release.asset.name,
+            "FluentLogi-99.0.0-windows-x64-portable.zip"
+        );
+        assert!(
+            !Path::new(&portable_release.asset.name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("msi"))
+        );
+
+        // 2. Installed MSI source MUST select `.msi` and ignore `-portable.zip`!
+        let msi_release = UpdateEngine::new(
+            standard_manifest_source(&manifest_url, "windows", "x86_64", "msi"),
+            strict_cfg(),
+        )
+        .check()
+        .expect("msi check succeeds")
+        .expect("newer msi release found");
+        assert_eq!(msi_release.asset.name, "FluentLogi-99.0.0-windows-x64.msi");
+
+        // 3. PortableZipDriver with forged minisign signature MUST fail closed before staging!
+        let temp = tempfile::tempdir().unwrap();
+        let (relaunch_tx, _relaunch_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut driver = PortableZipDriver::new(
+            portable_manifest_source(&manifest_url, "x86_64"),
+            strict_cfg(),
+            temp.path().to_path_buf(),
+            relaunch_tx,
+        );
+        let events_log: Arc<Mutex<Vec<DriverEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let log_clone = events_log.clone();
+        driver.start(DriverEvents::new(move |ev| {
+            log_clone.lock().unwrap().push(ev);
+        }));
+
+        driver.check();
+        wait_for_driver_event(&events_log, |e| {
+            matches!(e, DriverEvent::Found(_) | DriverEvent::Failed(_))
+        });
+        assert!(
+            events_log.lock().unwrap().iter().any(
+                |e| matches!(e, DriverEvent::Found(r) if r.asset.name == "FluentLogi-99.0.0-windows-x64-portable.zip")
+            )
+        );
+
+        driver.install();
+        wait_for_driver_event(&events_log, |e| {
+            matches!(e, DriverEvent::Failed(_) | DriverEvent::ReadyToRelaunch(_))
+        });
+        assert!(
+            events_log
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, DriverEvent::Failed(_)))
+        );
+        assert!(driver.staged_helper_path().is_none());
+
+        let _ = server.join();
+    }
+
     /// A test binary is no `.app` bundle, so it exercises the path every
     /// non-release build takes: no Sparkle, the engine, and settings that
     /// still reach the config.
@@ -425,6 +976,7 @@ mod tests {
 
             let updater = shared(cx).unwrap();
             assert!(!updater.read(cx).is_driver_backed());
+            assert!(!is_sparkle_backed(&updater, cx));
             assert!(with_sparkle(&updater, cx, |_| ()).is_none());
 
             for enabled in [true, false] {

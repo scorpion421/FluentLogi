@@ -62,7 +62,7 @@ use crate::state::ConfigPersistence;
 use crate::ui::theme;
 
 fn main() -> Result<()> {
-    // Settings → Permissions re-runs this executable through pkexec, as root,
+    // Settings -> Permissions re-runs this executable through pkexec, as root,
     // to install the udev rules. That process must do nothing else: no log
     // files in root's home, no instance lock, no window.
     #[cfg(target_os = "linux")]
@@ -70,7 +70,18 @@ fn main() -> Result<()> {
         return Ok(openlogi_permissions::udev::install_rules()?);
     }
 
+    // Portable self-update helper (`%TEMP%\...\fluentlogi-updater-helper.exe`):
+    // waits for the parent GUI to exit, stops portable helper processes, applies
+    // the staged ZIP files without touching user config/data/state, relaunches
+    // `FluentLogi.exe`, and exits immediately without acquiring locks or windows.
+    if platform::portable_updater::maybe_run_staged_helper()? {
+        return Ok(());
+    }
+
     init_tracing();
+    platform::portable_updater::cleanup_stale_portable_update_artifacts(
+        openlogi_core::paths::portable_root(),
+    );
 
     #[cfg(debug_assertions)]
     if std::env::var_os("OPENLOGI_COMPONENT_GALLERY").is_some_and(|value| value == "1") {
@@ -86,16 +97,7 @@ fn main() -> Result<()> {
         return Ok(());
     };
 
-    let (initial_config, config_persistence) = match ConfigFile::load_or_default() {
-        Ok((config, file)) => (config, ConfigPersistence::UserFile(file)),
-        Err(error) => {
-            warn!(error = %error, "could not load config.toml; disabling config writes");
-            (
-                Config::ephemeral(),
-                ConfigPersistence::ReadOnly(error.to_string()),
-            )
-        }
-    };
+    let (initial_config, config_persistence) = load_initial_config();
 
     if !elevated_restart
         && initial_config.app_settings.always_run_as_admin
@@ -132,7 +134,7 @@ fn main() -> Result<()> {
         commands: ipc_commands,
     } = ipc::spawn();
 
-    // Manual asset actions (Settings → Assets): Refresh / Clear cache. The
+    // Manual asset actions (Settings -> Assets): Refresh / Clear cache. The
     // sender is published as a global so the Settings window can drive the
     // sync that lives on the event loop.
     let (asset_ctrl_tx, asset_commands) = tokio::sync::mpsc::unbounded_channel::<AssetCommand>();
@@ -247,6 +249,19 @@ fn acquire_gui_instance(
         }
     }
     Ok(None)
+}
+
+fn load_initial_config() -> (Config, ConfigPersistence) {
+    match ConfigFile::load_or_default() {
+        Ok((config, file)) => (config, ConfigPersistence::UserFile(file)),
+        Err(error) => {
+            warn!(error = %error, "could not load config.toml; disabling config writes");
+            (
+                Config::ephemeral(),
+                ConfigPersistence::ReadOnly(error.to_string()),
+            )
+        }
+    }
 }
 
 fn init_tracing() {

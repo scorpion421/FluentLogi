@@ -48,6 +48,8 @@ url = "2.5.8"
 walkdir = "2.5.0"
 opener = { workspace = true }
 derive_more = { version = "2.1.1", default-features = false, features = ["display", "from"] }
+crc32fast = "1"
+flate2 = "1"
 # The user-picked app icon (Settings -> Appearance). Cross-platform: every
 # call is inert off macOS, which is the only OS that can change an installed
 # app's icon after the fact.
@@ -98,6 +100,9 @@ openlogi-device = { path = "../openlogi-device" }
 openlogi-fixture = { workspace = true, features = ["fs"] }
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
+sha2 = { workspace = true }
+base64 = "0.22"
+ed25519-compact = "2"
 
 [package.metadata.bundle]
 name = "FluentLogi"

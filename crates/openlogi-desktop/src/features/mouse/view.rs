@@ -97,6 +97,10 @@ const MODEL_HORIZONTAL_RESERVE: f32 =
 /// Floor for the model's available width on a narrow window.
 const MODEL_MIN_CONTENT_W: f32 = 200.;
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent HID++ hardware capability flags mirrored from Capabilities"
+)]
 struct MouseWorkspaceData<'a> {
     asset: Option<&'a ResolvedAsset>,
     layout: Option<&'static GamingLayout>,
