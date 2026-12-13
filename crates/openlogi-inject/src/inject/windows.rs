@@ -9,14 +9,21 @@ use std::mem::size_of;
 use std::os::windows::process::CommandExt;
 use std::sync::{LazyLock, Mutex};
 
-use windows_sys::Win32::Foundation::{FreeLibrary, POINT};
+use windows_sys::Win32::Foundation::{CloseHandle, FreeLibrary, HANDLE, HWND, LUID, POINT};
 use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
+use windows_sys::Win32::Security::{
+    AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
+    TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+};
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::System::Shutdown::LockWorkStation;
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows_sys::Win32::System::Threading::{
+    CREATE_NO_WINDOW, GetCurrentProcess, OpenProcessToken,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_HWHEEL,
@@ -26,7 +33,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, SW_SHOWNORMAL, XBUTTON1, XBUTTON2,
+    GA_ROOT, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, PostMessageW,
+    SC_MAXIMIZE, SC_MINIMIZE, SW_SHOWNORMAL, WM_SYSCOMMAND, XBUTTON1, XBUTTON2,
 };
 
 use openlogi_core::binding::{
@@ -66,6 +74,7 @@ const VK_CONTROL: u16 = 0x11;
 const VK_MENU: u16 = 0x12;
 const VK_LWIN: u16 = 0x5B;
 const VK_RWIN: u16 = 0x5C;
+const VK_APPS: u16 = 0x5D;
 const VK_SNAPSHOT: u16 = 0x2C;
 const VK_F4: u16 = 0x73;
 const VK_BROWSER_BACK: u16 = 0xA6;
@@ -77,7 +86,6 @@ const VK_MEDIA_NEXT_TRACK: u16 = 0xB0;
 const VK_MEDIA_PREV_TRACK: u16 = 0xB1;
 const VK_MEDIA_PLAY_PAUSE: u16 = 0xB3;
 const VK_LAUNCH_APP2: u16 = 0xB7;
-const VK_OEM_PLUS: u16 = 0xBB;
 const VK_OEM_PERIOD: u16 = 0xBE;
 const VK_OEM_NEC_EQUAL: u16 = 0x92;
 
@@ -191,6 +199,8 @@ fn non_zero_or(value: u16, fallback: u16) -> u16 {
 fn hardware_scan_code(vk: u16, layout: ForegroundLayout) -> u16 {
     match vk {
         VK_SNAPSHOT => 0x37,
+        VK_RWIN => non_zero_or(layout.scan_code(vk), 0x5C),
+        VK_APPS => non_zero_or(layout.scan_code(vk), 0x5D),
         VK_BROWSER_BACK => non_zero_or(layout.scan_code(vk), 0x6A),
         VK_BROWSER_FORWARD => non_zero_or(layout.scan_code(vk), 0x69),
         VK_VOLUME_MUTE => non_zero_or(layout.scan_code(vk), 0x20),
@@ -224,6 +234,8 @@ fn is_extended_key(vk: u16) -> bool {
             | VK_INSERT
             | VK_DELETE
             | VK_LWIN
+            | VK_RWIN
+            | VK_APPS
             | VK_DIVIDE
             | VK_SNAPSHOT
             | VK_BROWSER_BACK
@@ -311,24 +323,45 @@ fn combo(shortcut: Shortcut) -> Result<KeyCombo, u16> {
     Ok(super::parse_shortcut(text))
 }
 
-/// Pick the unmodified zoom-in virtual key on `layout`: `=` on US/UK/French
-/// layouts where `=` is unshifted, or `+` on German/ISO layouts where `+` is
-/// unshifted and `=` is `Shift+0`.
-fn zoom_in_vk(layout: ForegroundLayout) -> u16 {
-    if let Some((vk, 0)) = layout.resolve_symbol('=') {
-        return vk;
+/// Build `SendInput` events for `Ctrl + MouseWheel(wheel_delta)` (`+120` for
+/// zoom-in, `-120` for zoom-out), matching Logi Options+ `system_playstate::play_win`
+/// so zooming works universally across browsers, IDEs, Notepad, Microsoft Office,
+/// PDF viewers, Photos, and File Explorer without layout-specific key conflicts.
+fn ctrl_wheel_inputs(
+    wheel_delta: i32,
+    layout: ForegroundLayout,
+    down: &ModifiersDown,
+) -> Vec<INPUT> {
+    if down.contains(VK_CONTROL) {
+        return vec![mouse_input(MOUSEEVENTF_WHEEL, wheel_delta)];
     }
-    if let Some((vk, 0)) = layout.resolve_symbol('+') {
-        return vk;
-    }
-    VK_OEM_PLUS
+    let ctrl = Key::for_vk(VK_CONTROL, layout);
+    vec![
+        key_input(ctrl, false),
+        mouse_input(MOUSEEVENTF_WHEEL, wheel_delta),
+        key_input(ctrl, true),
+    ]
+}
+
+fn post_ctrl_wheel(wheel_delta: i32) {
+    let layout = ForegroundLayout::current();
+    super::with_held_output(|held| {
+        let down = ModifiersDown::current(held);
+        send_inputs(&ctrl_wheel_inputs(wheel_delta, layout, &down));
+    });
 }
 
 fn press_shortcut(shortcut: Shortcut) {
-    if shortcut == Shortcut::ZoomIn {
-        let vk = zoom_in_vk(ForegroundLayout::current());
-        post_vk(vk, &[VK_CONTROL]);
-        return;
+    match shortcut {
+        Shortcut::ZoomIn => {
+            post_ctrl_wheel(WHEEL_DELTA);
+            return;
+        }
+        Shortcut::ZoomOut => {
+            post_ctrl_wheel(-WHEEL_DELTA);
+            return;
+        }
+        _ => {}
     }
     match combo(shortcut) {
         Ok(combo) => press_combo(&combo),
@@ -345,17 +378,21 @@ fn dispatch_native(native: NativeAction) {
         NativeAction::ShowDesktop => post_vk(VK_D, &[VK_LWIN]),
         NativeAction::LaunchpadShow => post_vk(VK_LWIN, &[]),
         NativeAction::LockScreen => lock_screen(),
-        // Authentic `E0 37` Print Screen press so Windows 11's configured
-        // Snipping Tool or third-party Print Screen handler triggers reliably.
-        NativeAction::Screenshot => post_vk(VK_SNAPSHOT, &[]),
+        // Windows 11 (`twinui.pcshell.dll` `LowLatencyAction`) ignores user-mode
+        // `LLKHF_INJECTED` `VK_SNAPSHOT` for `PrintScreenKeyForSnippingEnabled`.
+        // Follow Logi Options+ (`card_global_presets_win_screen_snip`): trigger
+        // `Win+Shift+S` whenever Windows Print Screen snipping is active, and
+        // emit `E0 37` `VK_SNAPSHOT` only when the user disabled OS snipping in
+        // favor of a third-party Print Screen hook.
+        NativeAction::Screenshot => dispatch_screenshot(),
         // Win+Shift+S opens the snip overlay directly for region selection.
         NativeAction::CaptureRegion => post_vk(VK_S, &[VK_LWIN, VK_SHIFT]),
         NativeAction::Sleep => sleep_system(),
         NativeAction::BrightnessUp => adjust_display_brightness(10),
         NativeAction::BrightnessDown => adjust_display_brightness(-10),
         NativeAction::CloseWindow => post_vk(VK_F4, &[VK_MENU]),
-        NativeAction::MaximizeWindow => post_vk(VK_UP, &[VK_LWIN]),
-        NativeAction::MinimizeWindow => post_vk(VK_DOWN, &[VK_LWIN]),
+        NativeAction::MaximizeWindow => maximize_foreground_window(),
+        NativeAction::MinimizeWindow => minimize_foreground_window(),
         NativeAction::SnapWindowLeft => post_vk(VK_LEFT, &[VK_LWIN]),
         NativeAction::SnapWindowRight => post_vk(VK_RIGHT, &[VK_LWIN]),
         NativeAction::MoveWindowNextMonitor => post_vk(VK_RIGHT, &[VK_LWIN, VK_SHIFT]),
@@ -368,6 +405,144 @@ fn dispatch_native(native: NativeAction) {
         NativeAction::OpenCalculator => post_vk(VK_LAUNCH_APP2, &[]),
         NativeAction::OpenFileExplorer => post_vk(VK_E, &[VK_LWIN]),
         NativeAction::OpenWindowsSettings => post_vk(VK_I, &[VK_LWIN]),
+    }
+}
+
+fn dispatch_screenshot() {
+    if print_screen_opens_snipping_tool() {
+        post_vk(VK_S, &[VK_LWIN, VK_SHIFT]);
+    } else {
+        post_vk(VK_SNAPSHOT, &[]);
+    }
+}
+
+/// Whether `HKCU\Control Panel\Keyboard\PrintScreenKeyForSnippingEnabled` is
+/// active (non-zero, or absent on Windows 11 where Snipping Tool is the OS default).
+fn print_screen_opens_snipping_tool() -> bool {
+    const SUBKEY: &[u16] = &[
+        b'C' as u16,
+        b'o' as u16,
+        b'n' as u16,
+        b't' as u16,
+        b'r' as u16,
+        b'o' as u16,
+        b'l' as u16,
+        b' ' as u16,
+        b'P' as u16,
+        b'a' as u16,
+        b'n' as u16,
+        b'e' as u16,
+        b'l' as u16,
+        b'\\' as u16,
+        b'K' as u16,
+        b'e' as u16,
+        b'y' as u16,
+        b'b' as u16,
+        b'o' as u16,
+        b'a' as u16,
+        b'r' as u16,
+        b'd' as u16,
+        0,
+    ];
+    const VALUE: &[u16] = &[
+        b'P' as u16,
+        b'r' as u16,
+        b'i' as u16,
+        b'n' as u16,
+        b't' as u16,
+        b'S' as u16,
+        b'c' as u16,
+        b'r' as u16,
+        b'e' as u16,
+        b'e' as u16,
+        b'n' as u16,
+        b'K' as u16,
+        b'e' as u16,
+        b'y' as u16,
+        b'F' as u16,
+        b'o' as u16,
+        b'r' as u16,
+        b'S' as u16,
+        b'n' as u16,
+        b'i' as u16,
+        b'p' as u16,
+        b'p' as u16,
+        b'i' as u16,
+        b'n' as u16,
+        b'g' as u16,
+        b'E' as u16,
+        b'n' as u16,
+        b'a' as u16,
+        b'b' as u16,
+        b'l' as u16,
+        b'e' as u16,
+        b'd' as u16,
+        0,
+    ];
+    let mut data: u32 = 1;
+    let mut size = u32::try_from(size_of::<u32>()).unwrap_or(4);
+    // SAFETY: `SUBKEY` and `VALUE` are null-terminated UTF-16 constants and
+    // `data`/`size` point to writable stack storage for a `REG_DWORD`.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            SUBKEY.as_ptr(),
+            VALUE.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&raw mut data).cast(),
+            &raw mut size,
+        )
+    };
+    status != 0 || data != 0
+}
+
+fn is_shell_desktop_or_tray_class(class_name: &str) -> bool {
+    matches!(
+        class_name,
+        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+    )
+}
+
+/// Post `WM_SYSCOMMAND` (`SC_MINIMIZE` / `SC_MAXIMIZE`) directly to the root
+/// top-level foreground window as Logi Options+ `system_playstate::play_win`
+/// does, so minimizing a maximized window completes in one press instead of
+/// `Win+Down` only restoring it first.
+fn post_foreground_syscommand(command: u32) -> bool {
+    // SAFETY: `GetForegroundWindow` takes no arguments and returns null when no window has focus.
+    let foreground = unsafe { GetForegroundWindow() };
+    if foreground.is_null() {
+        return false;
+    }
+    // SAFETY: `GetAncestor` accepts any HWND and returns its root top-level window or null.
+    let root = unsafe { GetAncestor(foreground, GA_ROOT) };
+    let target: HWND = if root.is_null() { foreground } else { root };
+    let mut buf = [0_u16; 64];
+    // SAFETY: `buf` provides 64 writable UTF-16 units for the window class name.
+    let len = unsafe { GetClassNameW(target, buf.as_mut_ptr(), 64) };
+    if len > 0
+        && let Ok(count) = usize::try_from(len)
+        && count <= buf.len()
+    {
+        let class_name = String::from_utf16_lossy(&buf[..count]);
+        if is_shell_desktop_or_tray_class(&class_name) {
+            return false;
+        }
+    }
+    let wparam = usize::try_from(command).unwrap_or(0);
+    // SAFETY: `PostMessageW` queues `WM_SYSCOMMAND` asynchronously without stalling the hook.
+    (unsafe { PostMessageW(target, WM_SYSCOMMAND, wparam, 0) }) != 0
+}
+
+fn maximize_foreground_window() {
+    if !post_foreground_syscommand(SC_MAXIMIZE) {
+        post_vk(VK_UP, &[VK_LWIN]);
+    }
+}
+
+fn minimize_foreground_window() {
+    if !post_foreground_syscommand(SC_MINIMIZE) {
+        post_vk(VK_DOWN, &[VK_LWIN]);
     }
 }
 
@@ -474,6 +649,74 @@ fn open_window_switcher() {
     });
 }
 
+/// Enable `SeShutdownPrivilege` on the calling process token before invoking
+/// `SetSuspendState`, matching Logi Options+ (`system_playstate` `0x13B7E20`)
+/// because Windows leaves `SE_SHUTDOWN_NAME` disabled by default.
+fn enable_shutdown_privilege() {
+    const SE_SHUTDOWN: &[u16] = &[
+        b'S' as u16,
+        b'e' as u16,
+        b'S' as u16,
+        b'h' as u16,
+        b'u' as u16,
+        b't' as u16,
+        b'd' as u16,
+        b'o' as u16,
+        b'w' as u16,
+        b'n' as u16,
+        b'P' as u16,
+        b'r' as u16,
+        b'i' as u16,
+        b'v' as u16,
+        b'i' as u16,
+        b'l' as u16,
+        b'e' as u16,
+        b'g' as u16,
+        b'e' as u16,
+        0,
+    ];
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: `GetCurrentProcess` returns a pseudo-handle and `token` is writable stack memory.
+    let opened = unsafe {
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &raw mut token,
+        )
+    };
+    if opened == 0 || token.is_null() {
+        return;
+    }
+    let mut luid = LUID {
+        LowPart: 0,
+        HighPart: 0,
+    };
+    // SAFETY: `SE_SHUTDOWN` is a null-terminated UTF-16 privilege name and `luid` is writable.
+    if unsafe { LookupPrivilegeValueW(std::ptr::null(), SE_SHUTDOWN.as_ptr(), &raw mut luid) } != 0
+    {
+        let privileges = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            Privileges: [LUID_AND_ATTRIBUTES {
+                Luid: luid,
+                Attributes: SE_PRIVILEGE_ENABLED,
+            }],
+        };
+        // SAFETY: `token` is a live handle with `TOKEN_ADJUST_PRIVILEGES` and `privileges` is initialized.
+        let _ = unsafe {
+            AdjustTokenPrivileges(
+                token,
+                0,
+                &raw const privileges,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+    }
+    // SAFETY: `token` was opened by `OpenProcessToken` above and is closed once here.
+    let _ = unsafe { CloseHandle(token) };
+}
+
 /// Suspend the system via `powrprof.dll`'s `SetSuspendState(0, 0, 0)` resolved
 /// dynamically from `System32`.
 fn sleep_system() {
@@ -493,6 +736,7 @@ fn sleep_system() {
             b'l' as u16,
             0,
         ];
+        enable_shutdown_privilege();
         // SAFETY: POWRPROF is a valid null-terminated UTF-16 DLL basename loaded strictly from System32.
         let module = unsafe {
             LoadLibraryExW(
@@ -1268,14 +1512,14 @@ mod tests {
     };
 
     use super::{
-        ForegroundLayout, HeldKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, Key, ModifiersDown, VK_BROWSER_BACK,
-        VK_BROWSER_FORWARD, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_INSERT,
-        VK_LAUNCH_APP2, VK_LEFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE,
-        VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT, VK_OEM_NEC_EQUAL, VK_PRIOR, VK_RIGHT, VK_SHIFT,
-        VK_SNAPSHOT, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP, chord_inputs, combo,
-        combo_inputs, hardware_scan_code, held_key, is_extended_key, key_input, send_inputs,
-        shell_command, zoom_in_vk,
+        ForegroundLayout, HeldKey, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, Key, MOUSEEVENTF_WHEEL, ModifiersDown, VK_APPS,
+        VK_BROWSER_BACK, VK_BROWSER_FORWARD, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_HOME,
+        VK_INSERT, VK_LAUNCH_APP2, VK_LEFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE,
+        VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT, VK_OEM_NEC_EQUAL, VK_PRIOR, VK_RIGHT, VK_RWIN,
+        VK_SHIFT, VK_SNAPSHOT, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP, WHEEL_DELTA,
+        chord_inputs, combo, combo_inputs, ctrl_wheel_inputs, hardware_scan_code, held_key,
+        is_extended_key, is_shell_desktop_or_tray_class, key_input, send_inputs, shell_command,
     };
 
     fn usage(label: &str) -> KeyboardUsage {
@@ -1613,10 +1857,27 @@ mod tests {
     }
 
     #[test]
-    fn layout_symbols_and_zoom_in_resolve_against_foreground_layout() {
+    fn layout_symbols_ctrl_wheel_zoom_and_shell_class_guards_resolve_cleanly() {
         let layout = ForegroundLayout::current();
-        let zoom_vk = zoom_in_vk(layout);
-        assert_ne!(zoom_vk, 0);
+        let zoom_in = ctrl_wheel_inputs(WHEEL_DELTA, layout, &ModifiersDown::default());
+        assert_eq!(zoom_in.len(), 3);
+        assert_eq!(zoom_in[0].r#type, INPUT_KEYBOARD);
+        assert_eq!(zoom_in[1].r#type, INPUT_MOUSE);
+        assert_eq!(zoom_in[2].r#type, INPUT_KEYBOARD);
+        // SAFETY: middle event is initialized as INPUT_MOUSE with MOUSEEVENTF_WHEEL.
+        let wheel_mi = unsafe { zoom_in[1].Anonymous.mi };
+        assert_eq!(wheel_mi.dwFlags, MOUSEEVENTF_WHEEL);
+        assert_eq!(wheel_mi.mouseData.cast_signed(), WHEEL_DELTA);
+
+        let zoom_out_ctrl_held =
+            ctrl_wheel_inputs(-WHEEL_DELTA, layout, &ModifiersDown(vec![VK_CONTROL]));
+        assert_eq!(zoom_out_ctrl_held.len(), 1);
+        assert_eq!(zoom_out_ctrl_held[0].r#type, INPUT_MOUSE);
+
+        assert!(is_shell_desktop_or_tray_class("Progman"));
+        assert!(is_shell_desktop_or_tray_class("Shell_TrayWnd"));
+        assert!(!is_shell_desktop_or_tray_class("Notepad"));
+
         for chord_text in [
             "[",
             "]",
@@ -1625,6 +1886,8 @@ mod tests {
             "Ctrl+<",
             "Ctrl+-",
             "Ctrl+.",
+            "Super+Shift+F23",
+            "ContextMenu",
         ] {
             let parsed = chord_text.parse::<KeyCombo>().expect("valid symbol chord");
             let inputs = combo_inputs(&parsed, layout, &ModifiersDown::default())
@@ -1730,6 +1993,8 @@ mod tests {
         (VK_INSERT, 0x52),
         (VK_DELETE, 0x53),
         (VK_LWIN, 0x5B),
+        (VK_RWIN, 0x5C),
+        (VK_APPS, 0x5D),
         (VK_SNAPSHOT, 0x37),
         (VK_BROWSER_BACK, 0x6A),
         (VK_BROWSER_FORWARD, 0x69),
@@ -2204,21 +2469,18 @@ mod tests {
             (0, u16::from(b'A'), KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)
         );
 
-        // CRLF -> single VK_RETURN tap
-        // SAFETY: unicode_text_inputs initializes keyboard INPUTs.
-        let enter_down = unsafe { inputs[2].Anonymous.ki };
+        // CRLF -> single VK_RETURN tap, Tab -> VK_TAB tap, plus surrogate pair
+        // SAFETY: unicode_text_inputs initializes keyboard INPUTs for all elements.
+        let (enter_down, tab_down, hi_down, lo_down) = unsafe {
+            (
+                inputs[2].Anonymous.ki,
+                inputs[4].Anonymous.ki,
+                inputs[6].Anonymous.ki,
+                inputs[8].Anonymous.ki,
+            )
+        };
         assert_eq!(enter_down.wVk, VK_RETURN);
-
-        // Tab -> VK_TAB tap
-        // SAFETY: unicode_text_inputs initializes keyboard INPUTs.
-        let tab_down = unsafe { inputs[4].Anonymous.ki };
         assert_eq!(tab_down.wVk, VK_TAB);
-
-        // Surrogate pair (0xD834, 0xDD1E)
-        // SAFETY: unicode_text_inputs initializes keyboard INPUTs.
-        let hi_down = unsafe { inputs[6].Anonymous.ki };
-        // SAFETY: unicode_text_inputs initializes keyboard INPUTs.
-        let lo_down = unsafe { inputs[8].Anonymous.ki };
         assert_eq!(
             (hi_down.wVk, hi_down.wScan, hi_down.dwFlags),
             (0, 0xD834, KEYEVENTF_UNICODE)

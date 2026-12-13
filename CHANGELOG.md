@@ -5,6 +5,22 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.2] - 2026-12-13
+
+Aligned Windows 11 `Screenshot`, `Zoom In` / `Zoom Out`, `Minimize Window` / `Maximize Window`, `Sleep`, and extended PC/Copilot shortcut handling directly with Logitech Options+ so every action works reliably in pure user mode.
+
+### Fixed
+
+- **Reliable Windows 11 `Screenshot` overlay activation**: Windows 11's shell input layer ignores user-mode synthetic `Print Screen` keystrokes when opening Snipping Tool. Matching Logitech Options+'s Windows snipping preset, **Screenshot** now triggers `Win + Shift + S` whenever Windows 11's Print Screen snipping setting is enabled (opening the interactive Snipping Tool bar for region, window, fullscreen, or video capture even when FluentLogi runs elevated as Administrator) and falls back to hardware-scancode `Print Screen` (`E0 37`) when the user turned off Windows snipping for third-party capture utilities.
+- **Universal layout-independent `Zoom In` and `Zoom Out`**: Switched **Zoom In** and **Zoom Out** on Windows to `Ctrl + Mouse Wheel` (`+120` / `-120` wheel steps, matching Logitech Options+) instead of `Ctrl + =` / `Ctrl + -`, so zooming works consistently across Microsoft Word, Excel, PowerPoint, Outlook, PDF viewers, Windows Photos, File Explorer, editors, and all web browsers without keyboard-layout conflicts or triggering Excel's Insert Cells dialog.
+- **Single-click `Minimize Window` and `Maximize Window`**: Updated **Minimize Window** and **Maximize Window** on Windows to post native `WM_SYSCOMMAND` (`SC_MINIMIZE` / `SC_MAXIMIZE`) commands directly to the active top-level application window (guarding against desktop and taskbar shell surfaces, with `Win + Down` / `Win + Up` fallback), so maximized windows minimize immediately on the first button press instead of merely un-maximizing.
+- **Privileged Windows `Sleep` standby transition**: Enabled `SeShutdownPrivilege` on the agent's process token before requesting standby via `powrprof.dll`, matching Logitech Options+ so **Sleep** succeeds reliably instead of failing silently when the privilege starts disabled.
+- **Extended function keys (`F21`-`F24`), Copilot chords, and `ContextMenu` parity**: Added full shortcut parsing, global smooth-scroll hotkey registration, and `E0` extended hardware scan-code synthesis for `F21` through `F24` (including Windows 11 Copilot `Super + Shift + F23`), `ContextMenu` / `Apps` (`E0 5D`), `ScrollLock`, `Pause`, and right Windows (`E0 5C`).
+
+### Changed
+
+- **IPC protocol refresh**: Bumped the local agent-to-GUI IPC protocol to version `55` so running background agents automatically restart onto the expanded `F21`-`F24` and system-key shortcut vocabulary after updating.
+
 ## [0.7.1] - 2026-12-13
 
 Fixed Windows 11 `Screenshot`, `Lock Screen`, and `Switch Applications` actions, added layout-aware symbol and German/ISO QWERTZ shortcut support across the injector and recorder, and attached authentic `E0` hardware scan codes to extended media, browser, and calculator keys.

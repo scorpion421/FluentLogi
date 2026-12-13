@@ -1189,7 +1189,7 @@ fn hid_usage_to_windows(usage: u8) -> Option<u16> {
         0x1e..=0x26 => Some(u16::from(b'1' + usage - 0x1e)),
         0x27 => Some(u16::from(b'0')),
         0x3a..=0x45 => Some(0x70 + u16::from(usage - 0x3a)),
-        0x68..=0x6f => Some(0x7c + u16::from(usage - 0x68)),
+        0x68..=0x73 => Some(0x7c + u16::from(usage - 0x68)),
         // windows::Key::for_usage preserves keypad Enter's extended prefix;
         // VK_RETURN alone cannot distinguish it from the main Enter.
         0x28 | 0x58 => Some(0x0d),
@@ -1209,6 +1209,8 @@ fn hid_usage_to_windows(usage: u8) -> Option<u16> {
         0x36 => Some(0xbc),
         0x37 => Some(0xbe),
         0x46 => Some(0x2c),
+        0x47 => Some(0x91),
+        0x48 => Some(0x13),
         0x49 => Some(0x2d),
         0x4a => Some(0x24),
         0x4b => Some(0x21),
@@ -1228,8 +1230,9 @@ fn hid_usage_to_windows(usage: u8) -> Option<u16> {
         0x59..=0x61 => Some(0x61 + u16::from(usage - 0x59)),
         0x62 => Some(0x60),
         0x63 => Some(0x6e),
-        // ISO Non-US `<` / `>` / `|` key (`VK_OEM_102`).
+        // ISO Non-US `<` / `>` / `|` key (`VK_OEM_102`) and Context Menu (`VK_APPS`).
         0x64 => Some(0xe2),
+        0x65 => Some(0x5d),
         // WinUser.h's VK_OEM_NEC_EQUAL, "'=' key on numpad": Windows has no
         // other virtual key for it.
         0x67 => Some(0x92),

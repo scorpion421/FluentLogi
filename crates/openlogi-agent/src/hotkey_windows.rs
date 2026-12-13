@@ -244,30 +244,31 @@ pub(crate) fn combo_to_win32_hotkey(combo: &KeyCombo) -> Option<(u32, u32)> {
 }
 
 fn combo_key_to_vk(combo: &KeyCombo) -> Option<u16> {
-    if let Some(ch) = combo.key().ascii_char()
-        && let Some(vk) = layout_vk_for_ascii(ch)
+    if let Some(ch) = combo
+        .key()
+        .layout_symbol()
+        .or_else(|| combo.key().ascii_char())
+        && let Some(vk) = layout_vk_for_bmp_char(ch)
     {
         return Some(vk);
     }
     hid_usage_to_win32_vk(combo.key().code())
 }
 
-fn layout_vk_for_ascii(ch: char) -> Option<u16> {
-    if !ch.is_ascii() {
-        return None;
-    }
+fn layout_vk_for_bmp_char(ch: char) -> Option<u16> {
+    let unit = u16::try_from(u32::from(ch)).ok()?;
     // SAFETY: `VkKeyScanW` is a pure read-only lookup against the active
-    // thread's keyboard layout.
-    let packed = unsafe { VkKeyScanW(ch as u16) };
+    // thread's keyboard layout for any BMP UTF-16 code unit.
+    let packed = unsafe { VkKeyScanW(unit) };
     if packed == -1 {
         return None;
     }
     let bits = packed.cast_unsigned();
     let vk = bits & 0x00ff;
     let shift_state = (bits >> 8) & 0x00ff;
-    // Accept unmodified layout keys (or Shift-only for punctuation fallback
-    // avoided when Ctrl/Alt are needed on the layout itself).
-    if shift_state == 0 && vk != 0 {
+    // Accept unmodified layout keys (or Shift-only when the character lives on
+    // a shifted layer without requiring AltGr).
+    if (shift_state == 0 || shift_state == 1) && vk != 0 {
         Some(vk)
     } else {
         None
@@ -280,24 +281,26 @@ const fn hid_usage_to_win32_vk(usage: u8) -> Option<u16> {
         0x1e..=0x26 => Some((b'1' + usage - 0x1e) as u16),
         0x27 => Some(b'0' as u16),
         0x3a..=0x45 => Some(0x70 + (usage - 0x3a) as u16),
-        0x68..=0x6f => Some(0x7c + (usage - 0x68) as u16),
+        0x68..=0x73 => Some(0x7c + (usage - 0x68) as u16),
         0x28 | 0x58 => Some(0x0d),
         0x29 => Some(0x1b),
         0x2a => Some(0x08),
         0x2b => Some(0x09),
         0x2c => Some(0x20),
         0x2d => Some(0xbd),
-        0x2e => Some(0xbb),
-        0x2f => Some(0xdb),
+        0x2e | 0xe8 => Some(0xbb),
+        0x2f | 0xec => Some(0xdb),
         0x30 => Some(0xdd),
         0x31 => Some(0xdc),
-        0x33 => Some(0xba),
-        0x34 => Some(0xde),
-        0x35 => Some(0xc0),
+        0x32 | 0x38 => Some(0xbf),
+        0x33 | 0xeb => Some(0xba),
+        0x34 | 0xea => Some(0xde),
+        0x35 | 0xe9 => Some(0xc0),
         0x36 => Some(0xbc),
         0x37 => Some(0xbe),
-        0x38 => Some(0xbf),
         0x46 => Some(0x2c),
+        0x47 => Some(0x91),
+        0x48 => Some(0x13),
         0x49 => Some(0x2d),
         0x4a => Some(0x24),
         0x4b => Some(0x21),
@@ -315,6 +318,8 @@ const fn hid_usage_to_win32_vk(usage: u8) -> Option<u16> {
         0x59..=0x61 => Some(0x61 + (usage - 0x59) as u16),
         0x62 => Some(0x60),
         0x63 => Some(0x6e),
+        0x64 => Some(0xe2),
+        0x65 => Some(0x5d),
         0x67 => Some(0x92),
         _ => None,
     }
@@ -335,6 +340,19 @@ mod tests {
         let (mods, vk) = combo_to_win32_hotkey(&f9).expect("maps to Win32 hotkey");
         assert_eq!(mods, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT);
         assert_eq!(vk, 0x78);
+
+        let f23: KeyCombo = "Super+Shift+F23".parse().expect("valid Copilot chord");
+        let (mods, vk) = combo_to_win32_hotkey(&f23).expect("maps F23 to Win32 hotkey");
+        assert_eq!(mods, MOD_WIN | MOD_SHIFT | MOD_NOREPEAT);
+        assert_eq!(vk, 0x86);
+
+        for iso_chord in ["Ctrl+Plus", "Ctrl+#", "Ctrl+<", "Ctrl+ContextMenu"] {
+            let parsed: KeyCombo = iso_chord.parse().expect("valid ISO chord");
+            assert!(
+                combo_to_win32_hotkey(&parsed).is_some(),
+                "{iso_chord} must map to a Win32 hotkey"
+            );
+        }
     }
 
     #[test]

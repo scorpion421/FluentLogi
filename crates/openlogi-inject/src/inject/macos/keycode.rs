@@ -21,8 +21,12 @@ const ESCAPE: u8 = 0x29;
 /// `Keyboard PrintScreen`, a key a Mac keyboard lacks.
 const PRINT_SCREEN: u8 = 0x46;
 
-/// `Keyboard F13`, the usage macOS reads [`PRINT_SCREEN`] as.
+/// `Keyboard F13..F15` and `F20`, the usages macOS reads PC-only system and
+/// extended function keys (`PrintScreen`, `ScrollLock`, `Pause`, `F21..F24`) as.
 const F13: u8 = 0x68;
+const F14: u8 = 0x69;
+const F15: u8 = 0x6a;
+const F20: u8 = 0x6f;
 
 /// Every key outside the top row: `(HID usage, macOS virtual keycode)`.
 ///
@@ -112,6 +116,7 @@ const KEYS: &[(u8, u16)] = &[
     (0x67, 0x51), // Keypad =
     (0x6f, 0x5a), // F20, one past the row `FunctionKey` covers
     (0x64, 0x0a), // ISO § (Non-US \ and |)
+    (0x65, 0x6e), // Context Menu (kVK_ContextualMenu)
     (0x89, 0x5d), // JIS ¥ (International 3)
     (0x87, 0x5e), // JIS _ (International 1)
     (0xe0, 0x3b), // Left Control
@@ -129,6 +134,9 @@ fn keys() -> impl Iterator<Item = (u8, u16)> {
 const fn read_by_macos(usage: u8) -> u8 {
     match usage {
         PRINT_SCREEN => F13,
+        0x47 => F14,
+        0x48 => F15,
+        0x70..=0x73 => F20,
         // ISO Non-US `#` and German/ISO character tokens alias their physical
         // ANSI/ISO key positions when no active layout remaps them.
         0x32 => 0x31,

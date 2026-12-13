@@ -1,7 +1,7 @@
 # FluentLogi
 
-![Version](https://img.shields.io/badge/version-0.7.1-0078D4?style=flat)
-![Tests](https://img.shields.io/badge/tests-4%2C924%20passing-107C10?style=flat)
+![Version](https://img.shields.io/badge/version-0.7.2-0078D4?style=flat)
+![Tests](https://img.shields.io/badge/tests-4%2C927%20passing-107C10?style=flat)
 ![Stack](https://img.shields.io/badge/stack-Rust%201.99%20%2B%20GPUI%20%2B%20Fluent%202-B7410E?style=flat)
 ![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-5C2D91?style=flat)
 
@@ -189,7 +189,7 @@ Logitech Mouse (HID++ 0x2121 HiResWheel diverted reports)
 
 ```text
 FluentLogi/
-|-- Cargo.toml                  Workspace manifest and unified SemVer 0.7.1
+|-- Cargo.toml                  Workspace manifest and unified SemVer 0.7.2
 |-- crates/
 |   |-- openlogi/               `fluentlogi.exe` CLI binary entrypoint
 |   |-- openlogi-cli/           CLI subcommands, diagnostics, and `api scroll-policy`

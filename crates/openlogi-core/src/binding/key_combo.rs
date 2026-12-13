@@ -119,6 +119,8 @@ impl KeyboardUsage {
             0x38 => "/".to_string(),
             0x3a..=0x45 => format!("F{}", code - 0x3a + 1),
             0x46 => "PrintScreen".to_string(),
+            0x47 => "ScrollLock".to_string(),
+            0x48 => "Pause".to_string(),
             0x49 => "Insert".to_string(),
             0x4a => "Home".to_string(),
             0x4b => "PageUp".to_string(),
@@ -138,8 +140,9 @@ impl KeyboardUsage {
             0x62 => "Numpad0".to_string(),
             0x63 => "NumpadDecimal".to_string(),
             0x64 => "<".to_string(),
+            0x65 => "ContextMenu".to_string(),
             0x67 => "NumpadEquals".to_string(),
-            0x68..=0x6f => format!("F{}", code - 0x68 + 13),
+            0x68..=0x73 => format!("F{}", code - 0x68 + 13),
             0xe8 => "Plus".to_string(),
             0xe9 => "\u{00f6}".to_string(),
             0xea => "\u{00e4}".to_string(),
@@ -162,7 +165,7 @@ pub struct KeyboardUsageError(pub u8);
 const fn validate_keyboard_usage(value: &u8) -> Result<(), KeyboardUsageError> {
     if matches!(
         value,
-        0x04..=0x38 | 0x3a..=0x46 | 0x49..=0x52 | 0x54..=0x64 | 0x67..=0x6f | 0xe8..=0xec
+        0x04..=0x38 | 0x3a..=0x52 | 0x54..=0x65 | 0x67..=0x73 | 0xe8..=0xec
     ) {
         Ok(())
     } else {
@@ -412,7 +415,7 @@ fn parse_key(token: &str) -> Result<KeyboardUsage, KeyComboParseError> {
     {
         match number {
             1..=12 => 0x3a + number - 1,
-            13..=20 => 0x68 + number - 13,
+            13..=24 => 0x68 + number - 13,
             _ => return Err(KeyComboParseError::UnknownToken(token.to_string())),
         }
     } else if let Some(keypad) = lowercase.strip_prefix("numpad") {
@@ -441,6 +444,9 @@ fn parse_key(token: &str) -> Result<KeyboardUsage, KeyComboParseError> {
             "space" => 0x2c,
             "printscreen" | "print-screen" | "print" | "prtsc" | "prtscn" | "prtscr"
             | "snapshot" => 0x46,
+            "scrolllock" | "scroll-lock" | "scrlk" => 0x47,
+            "pause" | "break" => 0x48,
+            "contextmenu" | "context-menu" | "apps" | "appmenu" | "menu" => 0x65,
             "plus" => 0xe8,
             "hash" => 0x32,
             "less" => 0x64,
@@ -660,10 +666,28 @@ mod tests {
                 "{unknown}"
             );
         }
-        // Num Lock / Clear (0x53), Keypad Clear (0xd8), and the unsupported
-        // 0x65..=0x66 stay rejected.
-        for code in [0x53, 0x65, 0x66, 0xd8] {
+        // Num Lock / Clear (0x53), Power (0x66), and Keypad Clear (0xd8)
+        // stay rejected.
+        for code in [0x53, 0x66, 0xd8] {
             assert!(KeyboardUsage::try_new(code).is_err(), "{code:#04x}");
+        }
+    }
+
+    #[test]
+    fn parses_extended_function_keys_and_system_keys() {
+        for (input, expected_code, expected_label) in [
+            ("F21", 0x70, "F21"),
+            ("F22", 0x71, "F22"),
+            ("Super+Shift+F23", 0x72, "Super+Shift+F23"),
+            ("F24", 0x73, "F24"),
+            ("ScrollLock", 0x47, "ScrollLock"),
+            ("Pause", 0x48, "Pause"),
+            ("ContextMenu", 0x65, "ContextMenu"),
+            ("Apps", 0x65, "ContextMenu"),
+        ] {
+            let combo = input.parse::<KeyCombo>().expect("extended key must parse");
+            assert_eq!(combo.key().code(), expected_code, "{input}");
+            assert_eq!(combo.rendered_label(), expected_label, "{input}");
         }
     }
 
