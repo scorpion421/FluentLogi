@@ -316,3 +316,71 @@ fn keyboard_native_f_key_clear_stays_global_even_with_an_app_profile_open() {
             .is_empty()
     );
 }
+
+#[gpui::test]
+fn pinned_header_reset_button_restores_key_to_factory_default(cx: &mut gpui::TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    cx.update(gpui_kit::init);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+    let (mut config, mut file) = ConfigFile::load_from_path(&path).unwrap();
+    config.set_binding(KEY, CALCULATOR, Binding::Single(Action::Copy));
+    file.save(&config).unwrap();
+    let (state, mut receiver) = keyboard_state(config, ConfigPersistence::UserFile(file));
+    cx.update(|cx| {
+        let state = cx.new(|_| state);
+        AppState::set_global(state, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, cx| CalculatorInspector {
+        view: cx.new(FunctionRowView::new),
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let reset = cx
+        .debug_bounds("key-inspector-reset")
+        .expect("customized key shows pinned reset button in header");
+
+    cx.simulate_click(reset.center(), gpui::Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert!(
+        cx.debug_bounds("key-inspector-reset").is_none(),
+        "pinned reset button disappears once key is back at factory default"
+    );
+    assert!(
+        !Config::load_from_path(&path)
+            .unwrap()
+            .stored_bindings(KEY)
+            .contains_key(&CALCULATOR)
+    );
+    let commands: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
+    assert!(matches!(commands.as_slice(), [Command::ReloadConfig(_)]));
+}
+
+#[test]
+fn reset_current_scope_bindings_restores_all_keys_while_preserving_other_profiles_and_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+    let (mut config, mut file) = ConfigFile::load_from_path(&path).unwrap();
+    let lock_key = ButtonId::control(0x006f);
+    config.set_binding(KEY, CALCULATOR, Binding::Single(Action::Copy));
+    config.set_binding(KEY, lock_key, Binding::Single(Action::None));
+    config.set_per_app_binding(KEY, "com.example.Editor", CALCULATOR, Some(Action::Paste));
+    config.set_fn_lock(KEY, true);
+    file.save(&config).unwrap();
+    let (mut state, mut receiver) = keyboard_state(config, ConfigPersistence::UserFile(file));
+
+    assert!(state.has_custom_bindings_in_current_scope(false));
+    let _ = state.reset_current_scope_bindings(false);
+    assert!(!state.has_custom_bindings_in_current_scope(false));
+
+    let saved = Config::load_from_path(&path).unwrap();
+    assert!(saved.stored_bindings(KEY).is_empty());
+    assert_eq!(
+        saved.per_app_overrides(KEY, "com.example.Editor").unwrap()[&CALCULATOR],
+        Action::Paste,
+        "resetting Default leaves per-app profiles intact"
+    );
+    assert_eq!(saved.fn_lock(KEY), Some(true));
+    let commands: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
+    assert_eq!(commands.len(), 1, "all bindings reset in a single reload");
+}

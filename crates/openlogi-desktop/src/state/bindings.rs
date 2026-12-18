@@ -155,6 +155,26 @@ fn gesture_maps_for(
     maps
 }
 
+fn is_stored_binding_customized(
+    layout: Option<&GamingLayout>,
+    button: ButtonId,
+    binding: &Binding,
+) -> bool {
+    match button {
+        ButtonId::Control(_) | ButtonId::Grid(_) | ButtonId::GKey(_) | ButtonId::ModeKey(_) => true,
+        ButtonId::GestureButton => match binding {
+            Binding::Gesture(map) => GestureDirection::ALL.into_iter().any(|direction| {
+                map.get(&direction)
+                    != Some(&openlogi_core::binding::default_gesture_binding(direction))
+            }),
+            _ => true,
+        },
+        other => {
+            *binding != Binding::Single(openlogi_core::binding::default_binding_on(layout, other))
+        }
+    }
+}
+
 /// Write both halves of a thumb-wheel preset into `app`'s profile, or the
 /// device's global bindings when `app` is `None`.
 pub(super) fn apply_thumbwheel_pair(
@@ -430,11 +450,11 @@ impl AppState {
     }
 
     /// Remove the whole assignment in the open scope. The default scope
-    /// returns to the device's native/default behavior; an app scope inherits
-    /// the device default again. Unlike `Action::None`, this does not suppress
-    /// a keyboard control.
+    /// returns to the device's native/default behavior; an app or G-Shift scope
+    /// inherits the device default again. Unlike `Action::None`, this does not
+    /// suppress a keyboard control.
     pub fn clear_binding(&mut self, button: ButtonId) -> StateEvents {
-        if self.editing_app().is_some() {
+        if self.editing_app().is_some() || self.binding_layer() == BindingLayer::GShift {
             return self.clear_app_binding(button);
         }
         let events = self.for_current_device(StateEvent::BindingsChanged);
@@ -449,10 +469,146 @@ impl AppState {
         self.config.edit(|config| {
             if let Some(device) = config.devices.get_mut(&key) {
                 device.bindings.remove(&button);
+                device.disabled_gestures.remove(&button);
             }
         });
         self.refresh_binding_projections();
         self.persist_and_reload("binding");
+        events
+    }
+
+    /// Reset both halves of the thumb wheel's rotation in the open scope back
+    /// to their factory defaults (or default-profile inheritance in an app /
+    /// G-Shift layer) in one atomic persistence and reload.
+    pub fn reset_thumbwheel_rotation(&mut self) -> StateEvents {
+        if self.editing_app().is_some() || self.binding_layer() == BindingLayer::GShift {
+            return self.clear_app_thumbwheel();
+        }
+        let events = self.for_current_device(StateEvent::BindingsChanged);
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            self.bindings
+                .button_bindings
+                .remove(&ButtonId::ThumbwheelScrollDown);
+            self.bindings
+                .button_bindings
+                .remove(&ButtonId::ThumbwheelScrollUp);
+            return events;
+        };
+        self.config.edit(|config| {
+            if let Some(device) = config.devices.get_mut(&key) {
+                for button in [ButtonId::ThumbwheelScrollDown, ButtonId::ThumbwheelScrollUp] {
+                    device.bindings.remove(&button);
+                    device.disabled_gestures.remove(&button);
+                }
+            }
+        });
+        self.refresh_binding_projections();
+        self.persist_and_reload("thumb-wheel binding");
+        events
+    }
+
+    /// Whether the active persistent device carries any customized button,
+    /// gesture, wheel-hold, or key binding in its Default profile.
+    #[must_use]
+    pub fn has_custom_default_device_bindings(&self) -> bool {
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+        else {
+            return false;
+        };
+        let Some(device) = self.config.devices.get(key) else {
+            return false;
+        };
+        let layout = self.current_button_layout();
+        !device.disabled_gestures.is_empty()
+            || device
+                .bindings
+                .iter()
+                .any(|(&button, binding)| is_stored_binding_customized(layout, button, binding))
+    }
+
+    /// Whether the currently open editing scope (Default profile, G-Shift
+    /// layer, open App profile, or global F-row fallback) carries any custom
+    /// bindings that a full scope reset would restore.
+    #[must_use]
+    pub fn has_custom_bindings_in_current_scope(&self, global_f_row: bool) -> bool {
+        if global_f_row {
+            return !self.bindings.keyboard_bindings.is_empty();
+        }
+        if self.editing_app().is_some() || self.binding_layer() == BindingLayer::GShift {
+            return self
+                .editing_app_overrides()
+                .is_some_and(|overrides| !overrides.is_empty());
+        }
+        self.has_custom_default_device_bindings()
+    }
+
+    /// Reset every binding in the currently open scope back to factory defaults
+    /// (Default profile or global F-row) or back to Default-profile inheritance
+    /// (when an App profile or G-Shift layer is open), persisting and reloading
+    /// once.
+    pub fn reset_current_scope_bindings(&mut self, global_f_row: bool) -> StateEvents {
+        if global_f_row {
+            let events = self.for_current_device(StateEvent::BindingsChanged);
+            if self.config.keyboard.bindings.is_empty() {
+                return events;
+            }
+            self.config.edit(|config| config.keyboard.bindings.clear());
+            self.restore_binding_projections();
+            self.persist_and_reload("keyboard bindings");
+            return events;
+        }
+        if let Some(app) = self.editing_app().map(str::to_string) {
+            let Some(device_key) = self.current_record().map(DeviceRecord::device_key) else {
+                return StateEvents::none();
+            };
+            return self.reset_app_profile(&device_key, &app);
+        }
+        let events = self.for_current_device(StateEvent::BindingsChanged);
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            return events;
+        };
+        if self.binding_layer() == BindingLayer::GShift {
+            let changed = self.config.edit(|config| {
+                let Some(device) = config.devices.get_mut(&key) else {
+                    return false;
+                };
+                if device.gshift_bindings.is_empty() {
+                    return false;
+                }
+                device.gshift_bindings.clear();
+                true
+            });
+            if changed {
+                self.refresh_binding_projections();
+                self.persist_and_reload("G-Shift bindings");
+            }
+            return events;
+        }
+        let changed = self.config.edit(|config| {
+            let Some(device) = config.devices.get_mut(&key) else {
+                return false;
+            };
+            if device.bindings.is_empty() && device.disabled_gestures.is_empty() {
+                return false;
+            }
+            device.bindings.clear();
+            device.disabled_gestures.clear();
+            true
+        });
+        if changed {
+            self.refresh_binding_projections();
+            self.persist_and_reload("default bindings");
+        }
         events
     }
 

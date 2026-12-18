@@ -476,20 +476,26 @@ impl FunctionRowView {
         &self,
         selected: Option<usize>,
         slots: &[KeySlot],
+        global_f_row: bool,
         view: &Entity<Self>,
         pal: &Palette,
         cx: &mut Context<Self>,
     ) -> Inspector {
-        match selected {
-            Some(selected) => Inspector::Panel(self.config_panel(selected, slots, view, cx)),
-            None => Inspector::Overview(key_overview(
+        if let Some(selected) = selected {
+            Inspector::Panel(self.config_panel(selected, slots, view, cx))
+        } else {
+            let reset_all = AppState::try_read(cx)
+                .filter(|state| state.has_custom_bindings_in_current_scope(global_f_row))
+                .map(|state| (global_f_row, !global_f_row && state.editing_app().is_some()));
+            Inspector::Overview(key_overview(
                 slots,
                 self.hovered_key,
                 &self.overview_scroll,
                 None,
+                reset_all,
                 view,
                 pal,
-            )),
+            ))
         }
     }
 
@@ -1296,7 +1302,11 @@ impl Render for FunctionRowView {
                 .hovered(hovered)
                 .into_any_element()
         };
-        let inspector = self.inspector(selected, &slots, &view, &pal, cx);
+        let global_f_row = !slots.is_empty()
+            && slots
+                .iter()
+                .all(|slot| matches!(slot.target, KeyTarget::FunctionKey(_)));
+        let inspector = self.inspector(selected, &slots, global_f_row, &view, &pal, cx);
         let page_bar = self.device_bar(keypad || keypad_photo, last_page, gaming, &view, &pal, cx);
         let status_bar = if edits_profiles {
             profile_canvas_status(cx)
@@ -1901,11 +1911,16 @@ impl RenderOnce for InspectorRow {
 /// Every key the tab shows with what it does now, by full name, docked inside
 /// the Fluent 2 right-hand inspector rail. Hovering a row highlights its key
 /// callout and physical keycap on the keyboard stage, and clicking selects it.
+#[expect(
+    clippy::too_many_lines,
+    reason = "renders docked overview header, optional reset action, scroll list, and fade"
+)]
 fn key_overview(
     slots: &[KeySlot],
     hovered: Option<usize>,
     scroll: &ScrollHandle,
     max_h: Option<f32>,
+    reset_all: Option<(bool, bool)>,
     view: &Entity<FunctionRowView>,
     pal: &Palette,
 ) -> gpui::Div {
@@ -1941,18 +1956,45 @@ fn key_overview(
                 .border_color(pal.border)
                 .child(div().text_heading().child(tr!("device.keys")))
                 .child(
-                    div()
-                        .text_caption()
-                        .text_color(if customized > 0 {
-                            pal.accent
-                        } else {
-                            pal.text_muted
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .when_some(reset_all, |bar, (global_f_row, is_app_profile)| {
+                            let tip = if is_app_profile {
+                                tr!("profiles.reset_profile")
+                            } else {
+                                tr!("profiles.reset_all_bindings")
+                            };
+                            bar.child(
+                                Button::new("key-overview-reset-all")
+                                    .debug_selector(|| "key-overview-reset-all".into())
+                                    .ghost()
+                                    .compact()
+                                    .icon(IconName::Undo)
+                                    .tooltip(tip)
+                                    .on_click(move |_, window, cx| {
+                                        crate::features::profiles::confirm_reset_scope_bindings(
+                                            global_f_row,
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                            )
                         })
-                        .child(if customized > 0 {
-                            format!("{customized} / {}", slots.len())
-                        } else {
-                            slots.len().to_string()
-                        }),
+                        .child(
+                            div()
+                                .text_caption()
+                                .text_color(if customized > 0 {
+                                    pal.accent
+                                } else {
+                                    pal.text_muted
+                                })
+                                .child(if customized > 0 {
+                                    format!("{customized} / {}", slots.len())
+                                } else {
+                                    slots.len().to_string()
+                                }),
+                        ),
                 ),
         )
         .child(
@@ -2057,6 +2099,7 @@ fn overview_row(
         .child(
             h_flex()
                 .min_w_0()
+                .max_w(px(176.))
                 .items_center()
                 .gap(rems(OVERVIEW_ICON_GAP))
                 .child(
@@ -2448,19 +2491,39 @@ fn unbound_binding(target: &KeyTarget) -> (SharedString, &'static str) {
         KeyTarget::Grid(_) | KeyTarget::GKey(_) | KeyTarget::ModeKey(_) => {
             (tr!("common.off"), action_icon_path(&Action::None))
         }
-        KeyTarget::Control(_) | KeyTarget::FunctionKey(_) => {
-            (tr!("keyboard.native_function"), NATIVE_FUNCTION_ICON)
+        KeyTarget::Control(button) => {
+            if let Some(action) = button.cid().and_then(Cid::stock_action) {
+                (localized_action_label(&action), action_icon_path(&action))
+            } else {
+                (tr!("keyboard.native_function"), NATIVE_FUNCTION_ICON)
+            }
         }
+        KeyTarget::FunctionKey(_) => (tr!("keyboard.native_function"), NATIVE_FUNCTION_ICON),
     }
 }
 
-/// The panel row that removes a key's assignment: back to its native
+/// The panel row that removes a key's assignment: back to its stock or native
 /// function, or - for a G-key or M key OpenLogi runs, which has none left -
 /// off.
 fn resting_row(target: &KeyTarget) -> (SharedString, &'static str) {
     match target {
         KeyTarget::GKey(_) | KeyTarget::ModeKey(_) => unbound_binding(target),
-        KeyTarget::Control(_) | KeyTarget::Grid(_) | KeyTarget::FunctionKey(_) => {
+        KeyTarget::Control(button) => {
+            if let Some(action) = button.cid().and_then(Cid::stock_action) {
+                (
+                    format!(
+                        "{} ({})",
+                        localized_action_label(&action),
+                        tr!("pointer.device_default")
+                    )
+                    .into(),
+                    action_icon_path(&action),
+                )
+            } else {
+                (tr!("keyboard.native_function"), NATIVE_FUNCTION_ICON)
+            }
+        }
+        KeyTarget::Grid(_) | KeyTarget::FunctionKey(_) => {
             (tr!("keyboard.native_function"), NATIVE_FUNCTION_ICON)
         }
     }
@@ -2665,6 +2728,14 @@ impl FunctionRowView {
             );
         }
 
+        let reset_label = (!uses_default).then(|| {
+            if app.is_some() {
+                tr!("profiles.use_the_default_profile")
+            } else {
+                tr!("profiles.reset_to_factory_default")
+            }
+        });
+
         v_flex()
             .debug_selector(|| "key-config-panel".into())
             .w_full()
@@ -2676,6 +2747,7 @@ impl FunctionRowView {
                 &key_name,
                 &status,
                 &target,
+                reset_label,
                 self.action_search.as_ref(),
                 view,
                 &pal,
@@ -2697,12 +2769,15 @@ fn docked_key_header(
     key_name: &SharedString,
     status: &SharedString,
     target: &KeyTarget,
+    reset_label: Option<SharedString>,
     search: Option<&Entity<InputState>>,
     view: &Entity<FunctionRowView>,
     pal: &Palette,
 ) -> gpui::Div {
     let view_back = view.clone();
     let key_icon = native_key_icon(target);
+    let target_for_reset = target.clone();
+    let view_for_reset = view.clone();
     v_flex()
         .flex_shrink_0()
         .w_full()
@@ -2747,6 +2822,21 @@ fn docked_key_header(
                         .child(status.clone()),
                 ),
         )
+        .when_some(reset_label, |header, label| {
+            header.child(
+                control_button("key-inspector-reset")
+                    .debug_selector(|| "key-inspector-reset".into())
+                    .w_full()
+                    .icon(IconName::Undo)
+                    .label(label)
+                    .on_click(move |_, _, cx| {
+                        AppState::apply(cx, |state| {
+                            commit_key_action(state, &target_for_reset, None)
+                        });
+                        view_for_reset.update(cx, |_, vcx| vcx.notify());
+                    }),
+            )
+        })
         .when_some(search, |header, search_input| {
             header.child(
                 div().debug_selector(|| "key-panel-search".into()).child(
@@ -2799,7 +2889,9 @@ fn profile_key_panel(
             .min_h_0()
             .overflow_hidden()
             .bg(pal.panel)
-            .child(docked_key_header(&title, &status, target, None, view, pal))
+            .child(docked_key_header(
+                &title, &status, target, None, None, view, pal,
+            ))
             .child(
                 v_flex()
                     .p_4()

@@ -17,7 +17,7 @@ name = "fluentlogi"
 path = "src/main.rs"
 
 [dependencies]
-openlogi-cli = { path = "../openlogi-cli", version = "0.7.3" }
+openlogi-cli = { path = "../openlogi-cli", version = "0.7.4" }
 anyhow = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros"] }
 

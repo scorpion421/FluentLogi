@@ -354,6 +354,11 @@ export_profiles = "Export profiles"
 import_profiles = "Import profiles"
 dpi_override = "App DPI override"
 smartshift_override = "App SmartShift override"
+reset_to_factory_default = "Reset to factory default"
+reset_all_bindings = "Reset all bindings"
+reset_all_bindings_dialog = "Reset all bindings..."
+reset_all_bindings_question = "Reset all bindings to factory defaults?"
+reset_all_bindings_description = "Restore every key and button in the Default profile on this device to its factory default. App profiles and Actions Ring layouts remain unchanged."
 
 [pointer]
 mouse_button_profiles = "Profily tlačítek myši"

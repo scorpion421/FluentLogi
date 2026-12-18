@@ -1,5 +1,7 @@
 //! Reusable profile tabs and feature-independent controls.
 
+use std::rc::Rc;
+
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
@@ -23,6 +25,8 @@ use crate::ui::theme::{self, Palette, PressableStyle as _, Typography as _};
 /// Icon edge inside single-line profile tabs.
 const TAB_ICON_EDGE: f32 = 18.;
 
+type ResetDefault = dyn Fn(&mut Window, &mut App);
+
 /// Feature-independent profile switcher. Feature adapters provide the
 /// profiles and own selection/removal behavior through [`ProfileScopeActions`].
 #[derive(IntoElement)]
@@ -32,6 +36,7 @@ pub(crate) struct ProfileScopeShell {
     catalog: Entity<AppCatalogPicker>,
     icons: ProfileIconCache,
     actions: ProfileScopeActions,
+    reset_default: Option<Rc<ResetDefault>>,
 }
 
 impl ProfileScopeShell {
@@ -48,7 +53,19 @@ impl ProfileScopeShell {
             catalog,
             icons,
             actions,
+            reset_default: None,
         }
+    }
+
+    pub(super) fn when_reset_default(
+        mut self,
+        enabled: bool,
+        callback: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        if enabled {
+            self.reset_default = Some(Rc::new(callback));
+        }
+        self
     }
 }
 
@@ -150,9 +167,25 @@ fn profile_scope_content(shell: ProfileScopeShell, pal: Palette) -> impl IntoEle
             shell.actions.clone(),
             pal,
         ))
+        .when_some(
+            shell.reset_default.filter(|_| default_selected),
+            |row, reset_default| row.child(reset_default_button(id_base, reset_default)),
+        )
         .when_some(selected_profile, |row, profile| {
             row.child(profile_options_menu(shell.id_base, profile, shell.actions))
         })
+}
+
+fn reset_default_button(
+    id_base: &'static str,
+    reset_default: Rc<ResetDefault>,
+) -> impl IntoElement {
+    control_button(format!("{id_base}:reset-default"))
+        .debug_selector(move || format!("{id_base}:reset-default"))
+        .ghost()
+        .icon(IconName::Undo)
+        .label(tr!("profiles.reset_all_bindings"))
+        .on_click(move |_, window, cx| reset_default(window, cx))
 }
 
 fn profile_tab(

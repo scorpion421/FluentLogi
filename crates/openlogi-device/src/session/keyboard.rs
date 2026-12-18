@@ -5,9 +5,9 @@
 //! [`crate::session::gesture::run_capture_session`], and runs the same channel
 //! lifecycle: one open channel, one message listener, and every diverted
 //! control handed back to the firmware on shutdown. What is its own is the
-//! arming — diversion on exactly the controls the caller asks for (an unbound
+//! arming - diversion on exactly the controls the caller asks for (an unbound
 //! key is never diverted, so it keeps its native firmware function), kept in
-//! step with that request while the session runs — and the edge decoding.
+//! step with that request while the session runs - and the edge decoding.
 //!
 //! Which controls exist is the keyboard's business: the caller names them by
 //! control ID ([`ButtonId::Control`]) and this session diverts whichever of
@@ -17,21 +17,21 @@
 //! A keypad's grid keys join the same session through the channel's raw-report
 //! listener: the MX Creative Keypad reports them
 //! on a vendor report sharing its HID++ node, which never parses as a message,
-//! so they cannot ride diversion. They are observed, never armed — the session
+//! so they cannot ride diversion. They are observed, never armed - the session
 //! writes nothing on their behalf, and only the indices named in
 //! [`KeyboardWanted::grid`] emit edges.
 //!
 //! A G-series keyboard's gaming cluster joins the same session too. Its G-key
 //! column (HID++ `0x8010`) has no per-key diversion: the session takes the
 //! whole row from its onboard actions only when [`KeyboardWanted::gaming`]
-//! asks for it — the user's explicit opt-in, never a saved binding — and
-//! hands it back on teardown. While the row is taken, the M1–M3 (`0x8020`) and
+//! asks for it - the user's explicit opt-in, never a saved binding - and
+//! hands it back on teardown. While the row is taken, the M1-M3 (`0x8020`) and
 //! MR (`0x8030`) keys report too; the session listens to the ones the owner
 //! names and writes nothing for them.
 //!
-//! Diversion works on the key's *control* — the printed media/shortcut
-//! function — so it fires when Fn-lock is off (or via Fn+key when it is on).
-//! The plain F1–F12 codes of an Fn-locked row travel the ordinary HID keyboard
+//! Diversion works on the key's *control* - the printed media/shortcut
+//! function - so it fires when Fn-lock is off (or via Fn+key when it is on).
+//! The plain F1-F12 codes of an Fn-locked row travel the ordinary HID keyboard
 //! interface and never reach `0x1b04`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -68,15 +68,15 @@ use crate::reprog_controls::{self, CtrlIdInfo, RawControlEvent, ReprogControlsV4
 
 /// Controls that are never diverted as keyboard keys, whatever a binding says.
 ///
-/// - `0x00d1`–`0x00d3`, the Easy-Switch host keys: the host-switch session
+/// - `0x00d1`-`0x00d3`, the Easy-Switch host keys: the host-switch session
 ///   owns their diversion on the same channel, and a second owner would read
 ///   its diverted state back as "original" and dispatch every press twice.
 /// - `0x0050`/`0x0051`, the primary clicks of a keyboard with a built-in
 ///   touchpad: swallowing them would leave the user without a pointer, the
 ///   same reason the mouse hook never suppresses them.
 ///
-/// The config layer still accepts these names — a file is not invalid for
-/// naming a control — so the policy lives here, next to the hardware write,
+/// The config layer still accepts these names - a file is not invalid for
+/// naming a control - so the policy lives here, next to the hardware write,
 /// and is applied again by the orchestrator so a binding that names only
 /// reserved controls publishes no session at all.
 pub const RESERVED_KEYBOARD_CONTROLS: [u16; 5] = [
@@ -117,7 +117,7 @@ pub struct GamingWanted {
     /// Take the whole `0x8010` G-key row from its onboard actions. Every
     /// G-key then reports as [`ButtonId::g_key`], bound or not.
     pub take_g_row: bool,
-    /// The M1–M3 / MR keys whose presses to report. They report only while
+    /// The M1-M3 / MR keys whose presses to report. They report only while
     /// the row is taken.
     pub mode_keys: BTreeSet<ModeKey>,
 }
@@ -293,7 +293,7 @@ fn can_divert(cid: u16, table: &[CtrlIdInfo]) -> bool {
     if is_reserved_keyboard_control(cid) {
         warn!(
             cid = format_args!("{cid:#06x}"),
-            "reserved control requested as a keyboard key — left native"
+            "reserved control requested as a keyboard key - left native"
         );
         return false;
     }
@@ -301,7 +301,7 @@ fn can_divert(cid: u16, table: &[CtrlIdInfo]) -> bool {
     if !divertable {
         debug!(
             cid = format_args!("{cid:#06x}"),
-            "bound key not divertable on this keyboard — left native"
+            "bound key not divertable on this keyboard - left native"
         );
     }
     divertable
@@ -315,13 +315,13 @@ const GRID_ID_LIST: u8 = 0x01;
 /// The MX Creative Keypad's framing, hardware-verified 2026-10: a 32-byte
 /// report `13 ff 02 00 [seq] 01 [id, …]` (channel framing owned by
 /// [`crate::keypad_vendor`]) whose NUL-terminated payload lists
-/// every grid key held *now* — a press names the key, the release that
+/// every grid key held *now* - a press names the key, the release that
 /// follows names none, and a chord names every held key in one frame. `seq`
 /// is a rolling counter (`c0`…`cf` on a live capture) that carries no edge
 /// of its own; the reference decoder (`node-logitech-mx-creative-console`)
 /// reads the payload the same way. Both payload selectors are pinned (`00`
-/// sub-report, `01` id-list marker). Anything else on the node — HID++
-/// replies, drawing acks, other vendor traffic — decodes to `None`; the
+/// sub-report, `01` id-list marker). Anything else on the node - HID++
+/// replies, drawing acks, other vendor traffic - decodes to `None`; the
 /// index table itself is owned by [`openlogi_core::binding::GridKey`], so
 /// this decodes a frame, not identity.
 fn grid_key_frame(bytes: &[u8]) -> Option<impl Iterator<Item = u8> + '_> {
@@ -359,7 +359,7 @@ fn emit_grid_edges(
 /// The keypad grid keys a session dispatches, and which of them are held.
 /// The raw-report handler reads it on the channel's read thread while a
 /// wanted-set change updates it, so it is shared like [`DivertedKeys`]. No
-/// firmware state is owned here — these keys report whatever the binding does.
+/// firmware state is owned here - these keys report whatever the binding does.
 #[derive(Debug, Default)]
 struct GridKeys {
     /// Bound grid keys, keyed by the wire index.
@@ -627,7 +627,7 @@ impl GamingKeys {
     /// edge from a stale held state, so the next press would be swallowed.
     /// A press that was in progress ends without its release action. With
     /// the row taken it is sent even when nothing was held: the keyboard is
-    /// back on M1, so the profile the agent selected for G1–G5 starts over.
+    /// back on M1, so the profile the agent selected for G1-G5 starts over.
     fn interrupt(&mut self) {
         let held = !self.g_held.is_empty() || !self.m_held.is_empty() || self.mr_held;
         if (held || self.row.claimed().is_some())
@@ -681,7 +681,7 @@ struct ArmedKeys {
 }
 
 impl ArmedKeys {
-    /// The dispatch state, recovered even if a prior holder panicked — every
+    /// The dispatch state, recovered even if a prior holder panicked - every
     /// critical section is panic-free, so the data is consistent.
     fn keys(&self) -> MutexGuard<'_, DivertedKeys> {
         self.keys.lock().unwrap_or_else(PoisonError::into_inner)
@@ -727,7 +727,7 @@ impl ArmedKeys {
                 if usize::from(count) > GKey::ALL.len() {
                     warn!(
                         count,
-                        "G-key column longer than OpenLogi models — left onboard"
+                        "G-key column longer than OpenLogi models - left onboard"
                     );
                     None
                 } else {
@@ -746,7 +746,7 @@ impl ArmedKeys {
             self.gaming().set_row(write.landed());
         }
         if wanted.take_g_row && row == GRow::NoGKeys {
-            debug!("G-key row requested on a keyboard without 0x8010 — nothing to take");
+            debug!("G-key row requested on a keyboard without 0x8010 - nothing to take");
         }
         Ok(())
     }
@@ -828,7 +828,7 @@ impl ArmedCapture for ArmedKeys {
             else {
                 return;
             };
-            // Recover the guard even if a prior holder panicked — every
+            // Recover the guard even if a prior holder panicked - every
             // critical section is panic-free, so the data is consistent.
             keys.lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -864,7 +864,7 @@ impl ArmedCapture for ArmedKeys {
                     warn!(
                         cid = format_args!("{:#06x}", reporting.cid),
                         error = ?e,
-                        "re-divert after wake failed — key stays native until next wake"
+                        "re-divert after wake failed - key stays native until next wake"
                     );
                 }
             }
@@ -936,7 +936,7 @@ mod tests {
     /// The keyboard catalog names keys; the mouse capture path owns the
     /// standard-button, gesture-source and DPI-shift control families. One
     /// control must not be both, or a device would carry two `ButtonId`s for
-    /// one key — so the catalog never claims a family member or a reserved
+    /// one key - so the catalog never claims a family member or a reserved
     /// control (they remain bindable as `control:0x…`).
     #[test]
     fn keyboard_catalog_never_claims_a_mouse_owned_or_reserved_control() {
@@ -1294,7 +1294,7 @@ mod tests {
     }
 
     /// The live sequence: a press frame names the key and the release frame
-    /// names none, whatever the rolling counter's parity — the counter wraps
+    /// names none, whatever the rolling counter's parity - the counter wraps
     /// from `cf` to `c0` mid-capture, and a press lands on even and odd
     /// values alike.
     #[test]
@@ -1328,8 +1328,8 @@ mod tests {
         let (sink, mut inputs) = mpsc::unbounded_channel();
         let mut down = BTreeSet::new();
 
-        // A repeated frame must not double the edge, and an unbound key —
-        // alone or held with a bound one — must not touch the state.
+        // A repeated frame must not double the edge, and an unbound key -
+        // alone or held with a bound one - must not touch the state.
         emit_grid_edges(&mut down, &grid_pdu(0x01, &[2]), &grid, &sink);
         emit_grid_edges(&mut down, &grid_pdu(0x02, &[2]), &grid, &sink);
         emit_grid_edges(&mut down, &grid_pdu(0x03, &[2, 7]), &grid, &sink);
@@ -1451,5 +1451,31 @@ mod tests {
         assert!(!armed.rearm().await, "a row left onboard ends the session");
         armed.gaming().set_row(GRow::ReleaseOwed { index: G });
         assert!(armed.rearm().await, "a row owed back is not retaken");
+    }
+
+    #[test]
+    fn host_default_keyboard_cids_never_overlap_reserved_or_mouse_controls() {
+        use crate::reprog_controls::cids_for_mouse_button_id;
+        use openlogi_core::binding::Cid;
+
+        let mouse_owned: BTreeSet<u16> = ButtonId::ALL
+            .iter()
+            .flat_map(|&button| cids_for_mouse_button_id(button).iter().copied())
+            .collect();
+
+        for cid in Cid::HOST_DEFAULT_CIDS {
+            assert!(
+                !is_reserved_keyboard_control(cid.raw()),
+                "host-default CID {cid:?} must never overlap RESERVED_KEYBOARD_CONTROLS"
+            );
+            assert!(
+                !mouse_owned.contains(&cid.raw()),
+                "host-default CID {cid:?} must never overlap mouse-owned CIDs"
+            );
+            assert!(
+                cid.host_default_action().is_some(),
+                "host-default CID {cid:?} must map to a concrete host action"
+            );
+        }
     }
 }

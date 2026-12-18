@@ -18,6 +18,8 @@
 use std::borrow::Cow;
 use std::fmt;
 
+use super::action::Action;
+
 /// One HID++ `0x1b04` control, by its firmware control ID.
 ///
 /// Distinct from the HID++ layer's own `ControlId` on purpose: this is the
@@ -111,6 +113,174 @@ impl Cid {
     #[must_use]
     pub fn hex(self) -> String {
         format!("{:#06x}", self.0)
+    }
+
+    /// Every `0x1b04` keyboard control ID that may require default host-side
+    /// diversion and synthesis on at least one desktop platform, mirroring
+    /// Logi Options+'s `defaults_control_win.json` and
+    /// `programmable_manager::_update_usage_for_special_key`.
+    ///
+    /// Firmware-native controls - keyboard backlight level/effect (`0x00e2`,
+    /// `0x00e3`, `0x00f7`), standard HID consumer media/volume keys (`0x00e4`
+    /// through `0x00e9`, `0x0141`) whose hardware auto-repeat and lock-screen
+    /// handling come from the device, `Print Screen` (`0x00bf`), `Fn Lock`
+    /// (`0x00de`), and standard typing/modifier/navigation keys (`0x010b`
+    /// through `0x011b`, `0x011e`, `0x00be`) - are intentionally absent here so
+    /// they stay undiverted in firmware until explicitly rebound.
+    pub const HOST_DEFAULT_CIDS: &[Self] = &[
+        Self(0x0008),
+        Self(0x000a),
+        Self(0x000c),
+        Self(0x003e),
+        Self(0x0040),
+        Self(0x0046),
+        Self(0x0049),
+        Self(0x006e),
+        Self(0x006f),
+        Self(0x0090),
+        Self(0x0091),
+        Self(0x00a6),
+        Self(0x00ba),
+        Self(0x00c0),
+        Self(0x00c1),
+        Self(0x00c2),
+        Self(0x00c7),
+        Self(0x00c8),
+        Self(0x00d4),
+        Self(0x00dd),
+        Self(0x00e0),
+        Self(0x00e1),
+        Self(0x00ee),
+        Self(0x00ff),
+        Self(0x0100),
+        Self(0x0103),
+        Self(0x0108),
+        Self(0x0109),
+        Self(0x010a),
+        Self(0x011c),
+        Self(0x011f),
+        Self(0x0120),
+        Self(0x01a3),
+        Self(0x01a9),
+        Self(0x01aa),
+        Self(0x01ab),
+    ];
+
+    /// Default action that the host agent diverts and dispatches for `self`
+    /// when the user has not configured an explicit binding, or `None` when the
+    /// control should remain undiverted on its native firmware report.
+    #[must_use]
+    pub const fn host_default_action(self) -> Option<Action> {
+        match self.0 {
+            // Calculator (`c10` above numpad, `c419` POP Icon Circle key).
+            0x000a | 0x01a3 if !cfg!(target_os = "macos") => Some(Action::OpenCalculator),
+            // Display brightness (`c199`/`c200`, legacy `c192`/`c193`): on
+            // Windows, Logi Options+ diverts these to drive external DDC/CI
+            // desktop monitors as well as laptop WMI panels.
+            0x00c0 | 0x00c7 if cfg!(windows) => Some(Action::BrightnessDown),
+            0x00c1 | 0x00c8 if cfg!(windows) => Some(Action::BrightnessUp),
+            // Dictation / Voice Typing (`c259` -> `Win+H` on Windows).
+            0x0103 if cfg!(windows) => Some(Action::VoiceTyping),
+            // Emoji Picker (`c264` -> `Win+.` / `Cmd+Ctrl+Space`).
+            0x0108 => Some(Action::EmojiPicker),
+            // Screen Snip / Screen Capture (`c266` -> `Win+Shift+S`).
+            0x010a => Some(Action::CaptureRegion),
+            // Global microphone mute (`c284` -> WASAPI / system mic mute + OSD).
+            0x011c => Some(Action::ToggleMicMute),
+            // Show Desktop (`c110` -> `Win+D`), Search (`c212`/`c62` -> `Win+S`),
+            // and Lock (`c111`/`c194` -> `LockWorkStation`).
+            0x006e => Some(Action::ShowDesktop),
+            0x003e | 0x00d4 => Some(Action::WindowsSearch),
+            0x006f | 0x00c2 => Some(Action::LockScreen),
+            // Task View / Mission Control (`c224`).
+            0x00e0 => Some(Action::MissionControl),
+            // Launchpad / Action Center (`c225`, `c255`).
+            0x00e1 | 0x00ff => {
+                if cfg!(windows) {
+                    Some(Action::NotificationCenter)
+                } else {
+                    Some(Action::LaunchpadShow)
+                }
+            }
+            // Application Switcher (`c8`, `c186`, `c256`, `c265`).
+            0x0008 | 0x0100 => Some(Action::SwitchApplications),
+            0x00ba => {
+                if cfg!(target_os = "macos") {
+                    Some(Action::MissionControl)
+                } else {
+                    Some(Action::SwitchApplications)
+                }
+            }
+            0x0109 => {
+                if cfg!(target_os = "macos") {
+                    Some(Action::LaunchpadShow)
+                } else {
+                    Some(Action::SwitchApplications)
+                }
+            }
+            // Input language switch (`c221` -> `Win+Space` / `Ctrl+Space`).
+            0x00dd => Some(Action::SwitchInputLanguage),
+            // Browser & window management shortcut controls.
+            0x00ee => Some(Action::NewTab),
+            0x011f => Some(Action::ReloadPage),
+            0x0120 => Some(Action::CloseTab),
+            0x000c => Some(Action::CloseWindow),
+            0x0090 => Some(Action::MinimizeWindow),
+            0x0091 if !cfg!(target_os = "macos") => Some(Action::MaximizeWindow),
+            0x00a6 if cfg!(windows) => Some(Action::OpenWindowsSettings),
+            0x0040 => Some(Action::Sleep),
+            0x0046 => Some(Action::ZoomIn),
+            0x0049 => Some(Action::ZoomOut),
+            0x01a9 => Some(Action::Cut),
+            0x01aa => Some(Action::Copy),
+            0x01ab => Some(Action::Paste),
+            _ => None,
+        }
+    }
+
+    /// Iterator over every `(Cid, Action)` pair that an enabled `0x1b04`
+    /// keyboard diverts and dispatches by default on the current host OS.
+    pub fn host_defaults() -> impl Iterator<Item = (Self, Action)> {
+        Self::HOST_DEFAULT_CIDS
+            .iter()
+            .copied()
+            .filter_map(|cid| cid.host_default_action().map(|action| (cid, action)))
+    }
+
+    /// Stock out-of-the-box semantic [`Action`] associated with `self` for UI
+    /// presentation, covering both host-diverted defaults
+    /// ([`Self::host_default_action`]) and firmware-handled special controls
+    /// (keyboard backlight, standard HID media/volume, Print Screen, Fn Lock).
+    ///
+    /// Standard typing, modifier, and navigation keys (`Home`, `End`, `Insert`,
+    /// `Delete`, `Page Up`, `Page Down`, `Tab`, `Caps Lock`, etc.) return
+    /// `None` so the UI continues showing `"Native function"`.
+    #[must_use]
+    pub fn stock_action(self) -> Option<Action> {
+        if let Some(action) = self.host_default_action() {
+            return Some(action);
+        }
+        match self.0 {
+            0x000a | 0x01a3 => Some(Action::OpenCalculator),
+            0x00c0 | 0x00c7 => Some(Action::BrightnessDown),
+            0x00c1 | 0x00c8 => Some(Action::BrightnessUp),
+            0x0103 => Some(Action::VoiceTyping),
+            0x0091 => Some(Action::MaximizeWindow),
+            0x00a6 => Some(Action::OpenWindowsSettings),
+            0x00e2 => Some(Action::BacklightLevelDown),
+            0x00e3 => Some(Action::BacklightLevelUp),
+            0x00f7 | 0x01a7 | 0x01b1 => Some(Action::CycleBacklightEffect),
+            0x00de => Some(Action::ToggleFnLock),
+            0x00bf => Some(Action::Screenshot),
+            0x0006 | 0x00e4 => Some(Action::PrevTrack),
+            0x0004 | 0x00e5 | 0x0141 => Some(Action::PlayPause),
+            0x0005 | 0x00e6 => Some(Action::NextTrack),
+            0x0003 | 0x00e7 => Some(Action::MuteVolume),
+            0x0002 | 0x00e8 => Some(Action::VolumeDown),
+            0x0001 | 0x00e9 => Some(Action::VolumeUp),
+            0x0121 => Some(Action::SwitchInputLanguage),
+            _ => None,
+        }
     }
 }
 
@@ -576,5 +746,78 @@ mod tests {
             Cid::new(0x010a).translation_key(),
             "keyboard.screen_capture_key"
         );
+    }
+
+    #[test]
+    fn host_defaults_are_sorted_unique_and_leave_firmware_keys_undiverted() {
+        let mut prev = None;
+        for &cid in Cid::HOST_DEFAULT_CIDS {
+            if let Some(last) = prev {
+                assert!(last < cid, "HOST_DEFAULT_CIDS must stay strictly sorted");
+            }
+            prev = Some(cid);
+            assert!(
+                cid.stock_action().is_some(),
+                "{} must also expose a stock_action for the UI",
+                cid.hex()
+            );
+        }
+
+        // Host-executed special controls map to their Logi Options+ defaults.
+        if !cfg!(target_os = "macos") {
+            assert_eq!(
+                Cid::new(0x000a).host_default_action(),
+                Some(Action::OpenCalculator)
+            );
+            assert_eq!(
+                Cid::new(0x01a3).host_default_action(),
+                Some(Action::OpenCalculator)
+            );
+        }
+        assert_eq!(
+            Cid::new(0x011c).host_default_action(),
+            Some(Action::ToggleMicMute)
+        );
+        assert_eq!(
+            Cid::new(0x010a).host_default_action(),
+            Some(Action::CaptureRegion)
+        );
+        assert_eq!(
+            Cid::new(0x0108).host_default_action(),
+            Some(Action::EmojiPicker)
+        );
+        assert_eq!(
+            Cid::new(0x006e).host_default_action(),
+            Some(Action::ShowDesktop)
+        );
+        assert_eq!(
+            Cid::new(0x00d4).host_default_action(),
+            Some(Action::WindowsSearch)
+        );
+        assert_eq!(
+            Cid::new(0x006f).host_default_action(),
+            Some(Action::LockScreen)
+        );
+
+        // Firmware-owned backlight, media/volume, Fn-lock, and navigation keys
+        // must never be diverted by default.
+        for firmware_cid in [
+            0x00e2, 0x00e3, 0x00f7, 0x00de, 0x00bf, 0x00e4, 0x00e5, 0x0141, 0x00e6, 0x00e7, 0x00e8,
+            0x00e9, 0x0116, 0x0117, 0x0118, 0x0119, 0x011a, 0x011b, 0x01a1, 0x01a2,
+        ] {
+            assert_eq!(
+                Cid::new(firmware_cid).host_default_action(),
+                None,
+                "{firmware_cid:#06x} must stay firmware-native when unbound"
+            );
+        }
+        // Firmware media and backlight keys still know their stock UI label,
+        // while standard navigation keys stay on generic Native function.
+        assert_eq!(
+            Cid::new(0x00e2).stock_action(),
+            Some(Action::BacklightLevelDown)
+        );
+        assert_eq!(Cid::new(0x00e5).stock_action(), Some(Action::PlayPause));
+        assert_eq!(Cid::new(0x0118).stock_action(), None);
     }
 }

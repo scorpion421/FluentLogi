@@ -115,6 +115,7 @@ struct MouseWorkspaceData<'a> {
     wheel_hold: &'a BTreeSet<ButtonId>,
     editing_app: Option<String>,
     overridden: Option<&'a BTreeMap<ButtonId, Action>>,
+    has_custom_bindings: bool,
     /// Actions the picker offers beyond the catalog.
     extra_actions: &'static [Action],
     /// Catalog actions the picker leaves out.
@@ -160,6 +161,7 @@ impl<'a> MouseWorkspaceData<'a> {
                 state.editing_app().map(|app| profile_name(state, app))
             },
             overridden: state.editing_app_overrides(),
+            has_custom_bindings: state.has_custom_bindings_in_current_scope(false),
             extra_actions: held_actions(
                 state.current_gaming_layout().is_some()
                     && state.binding_layer() == BindingLayer::Normal,
@@ -194,6 +196,7 @@ impl<'a> MouseWorkspaceData<'a> {
             wheel_hold: &NO_WHEEL_HOLD,
             editing_app: None,
             overridden: None,
+            has_custom_bindings: false,
             extra_actions: &[],
             hidden_actions: &[],
         }
@@ -824,6 +827,7 @@ impl Render for MouseModelView {
             wheel_hold,
             editing_app,
             overridden,
+            has_custom_bindings,
             extra_actions,
             hidden_actions,
         } = MouseWorkspaceData::read(cx).unwrap_or_else(MouseWorkspaceData::empty);
@@ -898,6 +902,7 @@ impl Render for MouseModelView {
                 wheel_hold,
                 editing_app: editing_app.as_deref(),
                 overridden,
+                has_custom_bindings,
                 press_force: PressForce::of(force_sensing.as_ref(), self.press_force()),
                 extra_actions,
                 hidden_actions,

@@ -5,6 +5,15 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.4] - 2026-12-18
+
+Aligned out-of-the-box Logitech keyboard special-key behavior with Logitech Options+ and added native factory reset controls for both individual keys/buttons and all bindings across keyboards and mice.
+
+### Added
+
+- **Out-of-the-box Logitech Options+ default actions for keyboard special keys**: Host-executed special keys on `HID++ 0x1b04` keyboards (including Calculator, Microphone Mute, Screen Capture, Dictation, Emoji Picker, Display Brightness, Show Desktop, Search, Lock Screen, Task View, Start Menu, App Switch, Input Language Switch, and Browser Tab controls) now work automatically out of the box without requiring manual key assignments first, while firmware-native controls (Backlight Brightness, Backlight Effect, Media/Volume, Print Screen, Fn Lock, and standard typing or navigation keys) remain natively handled by the keyboard unless explicitly customized. Unbound special keys in the **Keys** workspace now also display their real stock default action instead of a generic label.
+- **Native per-key/button and all-bindings factory reset**: Added one-click **Reset to factory default** controls inside the keyboard **Keys** header and mouse **Buttons** inspector (covering standard buttons, wheel-hold buttons, five-direction gesture buttons, thumbwheel rotation presets, and capacitive Thumb Wheel Tap), alongside a confirmation-protected **Reset all bindings** action in the profile bar and device overview panels to restore every customized binding in the active scope cleanly in one step.
+
 ## [0.7.3] - 2026-12-13
 
 Redesigned the keyboard `Keys` workspace into a native Windows 11 Fluent 2 master-detail layout matching mouse `Buttons` and fixed scrollable action lists painting rows outside rounded panel borders.

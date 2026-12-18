@@ -1296,14 +1296,16 @@ impl Orchestrator {
     /// then diverts and hands back keys in place as the app in front changes,
     /// instead of being armed from scratch on every focus change (#2140).
     ///
-    /// The bound keys *are* the capture set: every
-    /// [`ButtonId::Control`] in a keyboard's effective bindings names the
+    /// The bound keys plus any host-executed default controls
+    /// ([`openlogi_core::binding::Cid::host_defaults`], seeded on keyboards
+    /// advertising `0x1b04` `Capabilities::buttons`) *are* the capture set:
+    /// every [`ButtonId::Control`] in a keyboard's effective bindings names the
     /// `0x1b04` control to divert, and its capture session arms whichever of
-    /// those the device's own control table reports as divertable. No fixed key
-    /// table sits in between, so a keyboard OpenLogi has never seen is
-    /// remappable the day it ships. [`ButtonId::Grid`] bindings join the same
-    /// session as the observed keypad grid keys - same binding gate, no
-    /// firmware writes.
+    /// those the device's own control table reports as divertable. Firmware
+    /// backlight, media/volume, and standard typing/navigation keys stay out of
+    /// `Cid::host_defaults` so they remain native unless explicitly bound.
+    /// [`ButtonId::Grid`] bindings join the same session as the observed keypad
+    /// grid keys - same binding gate, no firmware writes.
     ///
     /// A stale receiver slot for the same model (#1581) carries no bindings,
     /// so it publishes no spec and never shadows the keyboard that is
@@ -1329,12 +1331,18 @@ impl Orchestrator {
             .filter(|d| self.config.device_enabled(&d.config_key))
             .filter_map(|dev| {
                 let gaming = gaming_wanted(&self.config, dev);
-                if !gaming.take_g_row && !binds_keys_in_some_profile(&self.config, &dev.config_key)
+                let host_defaults = keyboard_uses_host_defaults(dev);
+                if !gaming.take_g_row
+                    && !host_defaults
+                    && !binds_keys_in_some_profile(&self.config, &dev.config_key)
                 {
                     return None;
                 }
                 let route = dev.route.clone()?;
-                let stored = self.foreground_key_bindings(&dev.config_key);
+                let mut stored = self.foreground_key_bindings(&dev.config_key);
+                if host_defaults {
+                    seed_host_default_controls(&mut stored);
+                }
                 // Capture from every page; dispatch the current page's.
                 let divert = keyboard_divert_set(&stored);
                 let bindings = self.current_page_of(&dev.config_key, &stored);
@@ -3793,6 +3801,27 @@ fn key_face(binding: Option<&Binding>) -> KeyFace {
         .map_or(KeyFace::Blank, |action| {
             KeyFace::Icon(ActionRingIcon::for_action(&action))
         })
+}
+
+/// Whether `dev` is a `0x1b04`-capable keyboard whose host-executed default
+/// controls ([`openlogi_core::binding::Cid::host_defaults`]) should be armed
+/// out of the box, mirroring Logi Options+'s `defaults_control_win.json`.
+///
+/// Keypads (`DeviceKind::Numpad`), `0x8010`-only gaming keyboards (`buttons ==
+/// false`), and unprobed slots (`capabilities == None`) return `false`.
+fn keyboard_uses_host_defaults(dev: &AgentDevice) -> bool {
+    dev.kind == DeviceKind::Keyboard && dev.capabilities.is_some_and(|caps| caps.buttons)
+}
+
+/// Seed `bindings` with Logi Options+-equivalent default actions for host-driven
+/// `0x1b04` special keys without overwriting any user global or per-app binding
+/// (including an explicit `Action::None` key suppression).
+fn seed_host_default_controls(bindings: &mut BTreeMap<ButtonId, Binding>) {
+    for (cid, action) in openlogi_core::binding::Cid::host_defaults() {
+        bindings
+            .entry(ButtonId::Control(cid))
+            .or_insert_with(|| Binding::Single(action));
+    }
 }
 
 /// Which of `bindings` the keyboard capture session takes over.

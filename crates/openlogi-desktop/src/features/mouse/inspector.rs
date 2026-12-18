@@ -40,6 +40,10 @@ use crate::ui::theme::{
 
 pub(super) const INSPECTOR_W: f32 = 328.;
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent HID++ capability flags plus current-scope customization flag"
+)]
 #[derive(Clone, Copy)]
 pub(super) struct BindingInspectorData<'a> {
     pub selected: Option<&'a Selection>,
@@ -59,6 +63,9 @@ pub(super) struct BindingInspectorData<'a> {
     pub wheel_hold: &'a BTreeSet<ButtonId>,
     pub editing_app: Option<&'a str>,
     pub overridden: Option<&'a BTreeMap<ButtonId, Action>>,
+    /// Whether the currently open scope has any customized bindings that can be
+    /// reset in bulk.
+    pub has_custom_bindings: bool,
     /// The haptic panel's press-force row, present only while
     /// [`ForceSensingFacts::current`](super::force_sensing::ForceSensingFacts::current)
     /// says it shows.
@@ -211,6 +218,7 @@ pub(super) fn binding_inspector(
         None => empty_inspector(
             data.editing_app,
             data.overridden.map_or(0, BTreeMap::len),
+            data.has_custom_bindings,
             pal,
         ),
         Some(selection) => match selection.button() {
@@ -241,7 +249,12 @@ pub(super) fn binding_inspector(
         )
 }
 
-fn empty_inspector(app: Option<&str>, override_count: usize, pal: Palette) -> gpui::Div {
+fn empty_inspector(
+    app: Option<&str>,
+    override_count: usize,
+    has_custom_bindings: bool,
+    pal: Palette,
+) -> gpui::Div {
     let summary = match (app, override_count) {
         (Some(app), 0) => tr!(
             "profiles.app_profile_no_overrides",
@@ -266,6 +279,22 @@ fn empty_inspector(app: Option<&str>, override_count: usize, pal: Palette) -> gp
             pal,
         ))
         .child(div().text_body().text_color(pal.text_muted).child(summary))
+        .when(has_custom_bindings, |panel| {
+            panel.child(
+                control_button("inspector-reset-all-bindings")
+                    .debug_selector(|| "inspector-reset-all-bindings".into())
+                    .w_full()
+                    .icon(IconName::Undo)
+                    .label(if app.is_some() {
+                        tr!("profiles.reset_profile_dialog")
+                    } else {
+                        tr!("profiles.reset_all_bindings_dialog")
+                    })
+                    .on_click(|_, window, cx| {
+                        crate::features::profiles::confirm_reset_scope_bindings(false, window, cx);
+                    }),
+            )
+        })
 }
 
 #[expect(
@@ -341,6 +370,27 @@ fn button_inspector(
                     }),
             )
         })
+        .when(
+            data.editing_app.is_none() && !is_button_factory_default(button, &action, data),
+            |panel| {
+                let observer = picker.view.clone();
+                panel.child(
+                    control_button("inspector-reset-default")
+                        .debug_selector(|| "inspector-reset-default".into())
+                        .w_full()
+                        .icon(IconName::Undo)
+                        .label(tr!("profiles.reset_to_factory_default"))
+                        .on_click(move |_, _, cx| {
+                            AppState::apply(cx, |state| state.clear_binding(button));
+                            observer.update(cx, |view, cx| {
+                                view.close_action_picker();
+                                view.select_gesture_direction(GestureDirection::Click);
+                                cx.notify();
+                            });
+                        }),
+                )
+            },
+        )
         .when(can_enable_gestures(button, data.editing_app), |panel| {
             let observer = picker.view.clone();
             let unavailable = button == ButtonId::DpiToggle && !data.dpi_gestures;
@@ -389,6 +439,25 @@ fn button_inspector(
         })
 }
 
+/// Whether `button` currently matches its factory default binding and mode in
+/// the Default profile.
+fn is_button_factory_default(
+    button: ButtonId,
+    action: &Action,
+    data: &BindingInspectorData<'_>,
+) -> bool {
+    if data.wheel_hold.contains(&button) {
+        return false;
+    }
+    match (button, data.gesture_maps.get(&button)) {
+        (ButtonId::GestureButton, Some(map)) => GestureDirection::ALL.into_iter().all(|dir| {
+            gesture_action(map, button, dir) == openlogi_core::binding::default_gesture_binding(dir)
+        }),
+        (ButtonId::GestureButton, None) | (_, Some(_)) => false,
+        (_, None) => *action == default_binding_on(data.layout, button),
+    }
+}
+
 /// The heading's status line. A button that holds the wheel is customized
 /// even while its press keeps the default action.
 fn button_status(
@@ -397,8 +466,7 @@ fn button_status(
     data: &BindingInspectorData<'_>,
     overridden: bool,
 ) -> gpui::SharedString {
-    let default =
-        *action == default_binding_on(data.layout, button) && !data.wheel_hold.contains(&button);
+    let default = is_button_factory_default(button, action, data);
     match (data.editing_app, overridden, default) {
         (Some(app), true, _) => tr!("actions.overridden_in_app", app => app.to_string()),
         (Some(_), false, _) => tr!("profiles.inherited_from_default"),
@@ -555,6 +623,7 @@ fn gesture_inspector(
         });
     });
     let turn_off = picker.view.clone();
+    let is_default = is_button_factory_default(button, &current, data);
 
     v_flex()
         .gap_3()
@@ -587,6 +656,24 @@ fn gesture_inspector(
                     });
                 }),
         )
+        .when(!is_default, |panel| {
+            let observer = picker.view.clone();
+            panel.child(
+                control_button("inspector-reset-default")
+                    .debug_selector(|| "inspector-reset-default".into())
+                    .w_full()
+                    .icon(IconName::Undo)
+                    .label(tr!("profiles.reset_to_factory_default"))
+                    .on_click(move |_, _, cx| {
+                        AppState::apply(cx, |state| state.clear_binding(button));
+                        observer.update(cx, |view, cx| {
+                            view.close_action_picker();
+                            view.select_gesture_direction(GestureDirection::Click);
+                            cx.notify();
+                        });
+                    }),
+            )
+        })
         .children(
             data.press_force
                 .map(|press_force| force_sensing_row(press_force, pal)),
@@ -758,10 +845,13 @@ fn thumbwheel_inspector(
         overrides.contains_key(&ButtonId::ThumbwheelScrollDown)
             || overrides.contains_key(&ButtonId::ThumbwheelScrollUp)
     });
-    let status = match (editing_app, is_overridden) {
-        (Some(app), true) => tr!("actions.overridden_in_app", app => app.to_string()),
-        (Some(_), false) => tr!("profiles.inherited_from_default"),
-        (None, _) => tr!("profiles.default_profile"),
+    let is_default = backward == default_binding(ButtonId::ThumbwheelScrollDown)
+        && forward == default_binding(ButtonId::ThumbwheelScrollUp);
+    let status = match (editing_app, is_overridden, is_default) {
+        (Some(app), true, _) => tr!("actions.overridden_in_app", app => app.to_string()),
+        (Some(_), false, _) => tr!("profiles.inherited_from_default"),
+        (None, _, true) => tr!("pointer.device_default"),
+        (None, _, false) => tr!("profiles.customized"),
     };
     let current_label = current.map_or_else(
         || custom_pair_label(&backward, &forward),
@@ -858,6 +948,23 @@ fn thumbwheel_inspector(
                     }),
             )
         })
+        .when(editing_app.is_none() && !is_default, |panel| {
+            let observer = picker.view.clone();
+            panel.child(
+                control_button("inspector-thumbwheel-reset-default")
+                    .debug_selector(|| "inspector-thumbwheel-reset-default".into())
+                    .w_full()
+                    .icon(IconName::Undo)
+                    .label(tr!("profiles.reset_to_factory_default"))
+                    .on_click(move |_, _, cx| {
+                        AppState::apply(cx, AppState::reset_thumbwheel_rotation);
+                        observer.update(cx, |view, cx| {
+                            view.close_thumbwheel_preset_picker();
+                            cx.notify();
+                        });
+                    }),
+            )
+        })
 }
 
 /// The thumb wheel's capacitive tap, bound like a button below the rotation
@@ -876,10 +983,12 @@ fn thumbwheel_tap_section(
     let tap_overridden = data
         .overridden
         .is_some_and(|overrides| overrides.contains_key(&ButtonId::Thumbwheel));
-    let tap_status = match (data.editing_app, tap_overridden) {
-        (Some(app), true) => tr!("actions.overridden_in_app", app => app.to_string()),
-        (Some(_), false) => tr!("profiles.inherited_from_default"),
-        (None, _) => tr!("pointer.device_default"),
+    let is_tap_default = tap_action == default_binding(ButtonId::Thumbwheel);
+    let tap_status = match (data.editing_app, tap_overridden, is_tap_default) {
+        (Some(app), true, _) => tr!("actions.overridden_in_app", app => app.to_string()),
+        (Some(_), false, _) => tr!("profiles.inherited_from_default"),
+        (None, _, true) => tr!("pointer.device_default"),
+        (None, _, false) => tr!("profiles.customized"),
     };
     let tap_observer = picker.view.clone();
     let on_pick_tap: PickFn = Rc::new(move |action, _window, cx| {
@@ -927,6 +1036,23 @@ fn thumbwheel_tap_section(
                     .label(tr!("profiles.use_the_default_profile"))
                     .on_click(move |_, _, cx| {
                         AppState::apply(cx, |state| state.clear_app_binding(ButtonId::Thumbwheel));
+                        observer.update(cx, |view, cx| {
+                            view.close_action_picker();
+                            cx.notify();
+                        });
+                    }),
+            )
+        })
+        .when(data.editing_app.is_none() && !is_tap_default, |panel| {
+            let observer = picker.view.clone();
+            panel.child(
+                control_button("inspector-thumbwheel-tap-reset-default")
+                    .debug_selector(|| "inspector-thumbwheel-tap-reset-default".into())
+                    .w_full()
+                    .icon(IconName::Undo)
+                    .label(tr!("profiles.reset_to_factory_default"))
+                    .on_click(move |_, _, cx| {
+                        AppState::apply(cx, |state| state.clear_binding(ButtonId::Thumbwheel));
                         observer.update(cx, |view, cx| {
                             view.close_action_picker();
                             cx.notify();
@@ -1827,6 +1953,7 @@ mod tests {
             wheel_hold,
             editing_app: None,
             overridden: None,
+            has_custom_bindings: false,
             press_force: None,
         }
     }
@@ -1864,6 +1991,120 @@ mod tests {
         assert_eq!(
             button_status(ButtonId::Back, &action, &data, false),
             tr!("profiles.customized")
+        );
+    }
+
+    #[test]
+    fn gesture_button_reads_customized_when_demoted_to_single_action_or_edited() {
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        let bindings = BTreeMap::new();
+        let held = BTreeSet::new();
+        let empty_gestures = BTreeMap::new();
+
+        // Demoted to single action (absent from gesture_maps) is customized,
+        // even if its single action happens to be MissionControl.
+        let demoted = global_profile(&bindings, &empty_gestures, &held);
+        assert_eq!(
+            button_status(
+                ButtonId::GestureButton,
+                &Action::MissionControl,
+                &demoted,
+                false
+            ),
+            tr!("profiles.customized")
+        );
+
+        // Full factory 5-direction gesture map reads as Device default.
+        let stock_map: BTreeMap<GestureDirection, Action> = GestureDirection::ALL
+            .into_iter()
+            .map(|dir| (dir, openlogi_core::binding::default_gesture_binding(dir)))
+            .collect();
+        let stock_gestures = BTreeMap::from([(ButtonId::GestureButton, stock_map.clone())]);
+        let stock = global_profile(&bindings, &stock_gestures, &held);
+        assert_eq!(
+            button_status(ButtonId::GestureButton, &Action::AppExpose, &stock, false),
+            tr!("pointer.device_default")
+        );
+
+        // Editing any single direction marks GestureButton customized.
+        let mut edited_map = stock_map;
+        edited_map.insert(GestureDirection::Click, Action::ToggleSmoothScroll);
+        let edited_gestures = BTreeMap::from([(ButtonId::GestureButton, edited_map)]);
+        let edited = global_profile(&bindings, &edited_gestures, &held);
+        assert_eq!(
+            button_status(
+                ButtonId::GestureButton,
+                &Action::ToggleSmoothScroll,
+                &edited,
+                false
+            ),
+            tr!("profiles.customized")
+        );
+    }
+
+    #[test]
+    fn mouse_factory_resets_restore_gestures_thumbwheel_and_all_bindings() {
+        use crate::services::assets::AssetResolver;
+        use crate::state::tests::direct_inventory;
+        use crate::state::{ConfigPersistence, Sources};
+        use openlogi_core::config::Config;
+
+        let resolver = AssetResolver::new();
+        let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = AppState::new(Sources {
+            inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+            persistence: ConfigPersistence::MemoryOnly,
+            ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        });
+
+        assert!(!state.has_custom_bindings_in_current_scope(false));
+
+        // 1. Demote GestureButton to single action + customize Back and Thumbwheel.
+        let _ = state.commit_gesture_mode(ButtonId::GestureButton, false);
+        let _ = state.commit_binding(ButtonId::GestureButton, Action::ToggleSmoothScroll);
+        let _ = state.commit_binding(ButtonId::Back, Action::MiddleClick);
+        let _ = state.commit_thumbwheel_preset(ThumbwheelPreset::BackForward);
+        assert!(state.has_custom_bindings_in_current_scope(false));
+        assert!(
+            !state
+                .gesture_bindings()
+                .contains_key(&ButtonId::GestureButton)
+        );
+
+        // 2. Per-button reset on GestureButton restores its 5-direction factory
+        //    gesture map and clears its stashed disabled_gestures entry.
+        let _ = state.clear_binding(ButtonId::GestureButton);
+        let restored_map = state
+            .gesture_bindings()
+            .get(&ButtonId::GestureButton)
+            .expect("GestureButton returns to factory gesture mode");
+        for dir in GestureDirection::ALL {
+            assert_eq!(
+                restored_map.get(&dir),
+                Some(&openlogi_core::binding::default_gesture_binding(dir))
+            );
+        }
+
+        // 3. Per-control thumbwheel rotation reset restores Horizontal Scroll.
+        let _ = state.reset_thumbwheel_rotation();
+        assert_eq!(
+            state.button_bindings().get(&ButtonId::ThumbwheelScrollUp),
+            Some(&default_binding(ButtonId::ThumbwheelScrollUp))
+        );
+        assert_eq!(
+            state.button_bindings().get(&ButtonId::ThumbwheelScrollDown),
+            Some(&default_binding(ButtonId::ThumbwheelScrollDown))
+        );
+
+        // Back is still customized, so full-scope reset remains available.
+        assert!(state.has_custom_bindings_in_current_scope(false));
+
+        // 4. All-bindings reset restores remaining custom bindings to factory defaults.
+        let _ = state.reset_current_scope_bindings(false);
+        assert!(!state.has_custom_bindings_in_current_scope(false));
+        assert_eq!(
+            state.button_bindings().get(&ButtonId::Back),
+            Some(&default_binding(ButtonId::Back))
         );
     }
 }

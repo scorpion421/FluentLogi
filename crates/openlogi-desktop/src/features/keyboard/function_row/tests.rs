@@ -1160,6 +1160,7 @@ impl Render for OverviewOf {
             None,
             &ScrollHandle::new(),
             Some(INSPECTOR_H),
+            None,
             &self.keys,
             &pal,
         );
@@ -1240,9 +1241,10 @@ fn every_key_name_shows_whole_in_the_longest_translation(cx: &mut gpui::TestAppC
     rust_i18n::set_locale("en");
 }
 
-/// An unbound keyboard key does what it always did - "Off" read as though
-/// every key were switched off. Only a keypad grid key, which has no
-/// function of its own, is off until something is bound to it.
+/// An unbound keyboard key displays its real stock default action when known
+/// (whether host-executed like Calculator or firmware-native like Backlight
+/// Down), or "Native function" for standard typing/navigation/F-row keys.
+/// Only a keypad grid key, which has no function of its own, reads "Off".
 #[test]
 fn an_unbound_key_reads_as_its_native_function() {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
@@ -1251,8 +1253,20 @@ fn an_unbound_key_reads_as_its_native_function() {
 
     assert_eq!(unbound_binding(&f1).0, "Native function");
     assert_eq!(
-        unbound_binding(&KeyTarget::Control(ButtonId::control(0x000a))).0,
+        unbound_binding(&KeyTarget::Control(ButtonId::control(0x0118))).0,
         "Native function"
+    );
+    assert_eq!(
+        unbound_binding(&KeyTarget::Control(ButtonId::control(0x000a))).0,
+        "Open Calculator"
+    );
+    assert_eq!(
+        unbound_binding(&KeyTarget::Control(ButtonId::control(0x00e2))).0,
+        "Backlight Brightness Down"
+    );
+    assert_eq!(
+        resting_row(&KeyTarget::Control(ButtonId::control(0x000a))).0,
+        "Open Calculator (Device default)"
     );
     assert_eq!(unbound_binding(&KeyTarget::grid(GridKey::TopLeft)).0, "Off");
 }

@@ -576,6 +576,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
                 wheel_hold: &BTreeSet::new(),
                 editing_app: None,
                 overridden: None,
+                has_custom_bindings: false,
                 press_force: None,
                 extra_actions: &[],
                 hidden_actions: &[],

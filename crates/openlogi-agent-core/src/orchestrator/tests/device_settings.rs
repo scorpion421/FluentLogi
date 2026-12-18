@@ -1685,3 +1685,100 @@ fn page_turns_need_pages_and_a_removed_page_falls_back_to_the_first() {
     orch.config.set_keypad_pages("keypad", page(1));
     assert_eq!(orch.keypad_page("keypad"), page(1));
 }
+
+#[test]
+fn a_0x1b04_keyboard_seeds_host_default_controls_and_respects_overrides_and_suppression() {
+    use openlogi_core::app::ForegroundApp;
+    use openlogi_core::binding::Cid;
+
+    let mx_mechanical = || {
+        let mut kbd = keyboard_with_unit("mx-mech", 1, 7, true);
+        kbd.capabilities = Some(Capabilities {
+            buttons: true,
+            backlight: true,
+            os_layout: true,
+            ..Capabilities::default()
+        });
+        kbd
+    };
+
+    // 1. Fresh out-of-the-box config: host-executed special keys (Calculator,
+    //    Mic Mute, Screen Snip, Dictation, Emoji, Brightness, Show Desktop,
+    //    Search, Lock) are automatically diverted and dispatched, while
+    //    firmware-native keys (Backlight, Media/Volume, Home/End) stay
+    //    undiverted in firmware.
+    let mut orch = orchestrator(Config::default());
+    orch.devices = vec![mx_mechanical()];
+
+    let spec = sole_keyboard_spec(&orch).expect("0x1b04 keyboard publishes host-default spec");
+    assert_eq!(
+        spec.bindings.get(&ButtonId::control(0x000a)),
+        Some(&Binding::Single(Action::OpenCalculator))
+    );
+    assert_eq!(
+        spec.bindings.get(&ButtonId::control(0x011c)),
+        Some(&Binding::Single(Action::ToggleMicMute))
+    );
+    assert_eq!(
+        spec.bindings.get(&ButtonId::control(0x010a)),
+        Some(&Binding::Single(Action::CaptureRegion))
+    );
+    assert!(spec.wanted.contains_key(&0x000a));
+    assert!(spec.wanted.contains_key(&0x011c));
+    for firmware_cid in [0x00e2_u16, 0x00e3, 0x00e5, 0x00e7, 0x00e8, 0x00e9, 0x0118] {
+        assert!(
+            !spec.wanted.contains_key(&firmware_cid),
+            "firmware-native CID {firmware_cid:#06x} must stay undiverted by default"
+        );
+    }
+
+    // 2. Explicit user customization, explicit Action::None suppression, and
+    //    per-application overrides all take precedence over seeded host defaults.
+    let mut custom = Config::default();
+    custom.set_binding(
+        "mx-mech",
+        ButtonId::control(0x000a),
+        Binding::Single(Action::Copy),
+    );
+    custom.set_binding(
+        "mx-mech",
+        ButtonId::control(0x006f),
+        Binding::Single(Action::None),
+    );
+    custom.set_per_app_binding(
+        "mx-mech",
+        "exe:calc.exe",
+        ButtonId::control(0x011c),
+        Some(Action::Paste),
+    );
+    let mut orch = orchestrator(custom);
+    orch.devices = vec![mx_mechanical()];
+    orch.set_current_app(Some(ForegroundApp::unnamed("exe:calc.exe".into())));
+
+    let spec = sole_keyboard_spec(&orch).expect("customized 0x1b04 keyboard spec");
+    assert_eq!(
+        spec.bindings.get(&ButtonId::control(0x000a)),
+        Some(&Binding::Single(Action::Copy)),
+        "user global binding wins over host default"
+    );
+    assert_eq!(
+        spec.bindings.get(&ButtonId::control(0x006f)),
+        Some(&Binding::Single(Action::None)),
+        "explicit Do Nothing suppression stays diverted and silent"
+    );
+    assert!(spec.wanted.contains_key(&0x006f));
+    assert_eq!(
+        spec.bindings.get(&ButtonId::control(0x011c)),
+        Some(&Binding::Single(Action::Paste)),
+        "active per-app override wins over host default"
+    );
+    assert_eq!(
+        spec.wanted.len(),
+        Cid::HOST_DEFAULT_CIDS.len(),
+        "no extra keys diverted unless explicitly bound"
+    );
+
+    // 3. Disabling the keyboard stands down all host-default diversions.
+    orch.config.set_device_enabled("mx-mech", false);
+    assert!(sole_keyboard_spec(&orch).is_none());
+}

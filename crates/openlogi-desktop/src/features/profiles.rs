@@ -141,6 +141,8 @@ pub(crate) fn button_profile_scope_bar(
     let reset_key = key.clone();
     let remove_all_key = key.clone();
     let editing_app = state.editing_app().map(str::to_string);
+    let can_reset_default =
+        editing_app.is_none() && state.has_custom_bindings_in_current_scope(false);
     let saved: Vec<&str> = state.app_profiles().map(|(app, _)| app).collect();
     let (profiles, coverage) = scope_profiles(state, &saved, editing_app.as_deref());
     let recent_apps: Vec<(String, String)> = state
@@ -163,13 +165,18 @@ pub(crate) fn button_profile_scope_bar(
         },
     );
 
-    Some(ProfileScopeShell::new(
-        "button-profile",
-        model,
-        catalog.clone(),
-        icons.clone(),
-        actions,
-    ))
+    Some(
+        ProfileScopeShell::new(
+            "button-profile",
+            model,
+            catalog.clone(),
+            icons.clone(),
+            actions,
+        )
+        .when_reset_default(can_reset_default, |window, cx| {
+            confirm_reset_scope_bindings(false, window, cx);
+        }),
+    )
 }
 
 /// Build the Actions Ring workspace's independent profile selector.
@@ -368,6 +375,52 @@ fn profile_scope_model(
         profiles,
         choices,
     }
+}
+
+/// Open a confirmation dialog to reset every customized binding in the
+/// currently open editing scope (Default profile factory reset, G-Shift layer
+/// reset, open App profile reset, or global F-row fallback reset).
+pub(crate) fn confirm_reset_scope_bindings(global_f_row: bool, window: &mut Window, cx: &mut App) {
+    let app_name = if global_f_row {
+        None
+    } else {
+        AppState::try_read(cx).and_then(|state| {
+            if state.binding_layer() == crate::state::BindingLayer::GShift {
+                Some(tr!("actions.g_shift").to_string())
+            } else {
+                state.editing_app().map(|app| profile_name(state, app))
+            }
+        })
+    };
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let (title, description, ok_text) = if let Some(name) = &app_name {
+            (
+                tr!("profiles.reset_profile_question", app => name.clone()),
+                tr!("profiles.reset_buttons_description"),
+                tr!("profiles.reset_profile"),
+            )
+        } else {
+            (
+                tr!("profiles.reset_all_bindings_question"),
+                tr!("profiles.reset_all_bindings_description"),
+                tr!("profiles.reset_all_bindings"),
+            )
+        };
+        alert
+            .title(title)
+            .description(description)
+            .button_props(
+                DialogButtonProps::default()
+                    .ok_text(ok_text)
+                    .ok_variant(ButtonVariant::Danger)
+                    .cancel_text(tr!("common.cancel"))
+                    .show_cancel(true),
+            )
+            .on_ok(move |_event, _window, cx| {
+                AppState::apply(cx, |state| state.reset_current_scope_bindings(global_f_row));
+                true
+            })
+    });
 }
 
 /// Profile inheritance and active-app context shown above the device canvas.

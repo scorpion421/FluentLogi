@@ -8,7 +8,7 @@ use super::value::Binding;
 
 /// Sensible defaults for a fresh device so the panel isn't empty on first run.
 ///
-/// A G-series button (`G6`–`G9`) gets [`Action::None`] here: its stock
+/// A G-series button (`G6`-`G9`) gets [`Action::None`] here: its stock
 /// function differs per model, so a caller that can see one asks
 /// [`default_binding_on`] with the device's layout.
 ///
@@ -22,12 +22,12 @@ use super::value::Binding;
 /// truth for it. It is retained only so the per-button-`Action` callers (the
 /// hook map, scroll defaults, labels) stay total.
 ///
-/// [`ButtonId::Thumbwheel`] — the wheel's capacitive tap — is deliberately
+/// [`ButtonId::Thumbwheel`] - the wheel's capacitive tap - is deliberately
 /// inert. The mouse model surfaces the wheel as one paired rotation control,
 /// so the tap has no GUI hotspot to discover or clear it, while the firmware
 /// reports a tap from incidental thumb contact (including mid-roll, from the
 /// ridges alone). Seeding it with a real action therefore fired that action
-/// for users who only changed the rotation bindings or the sensitivity — the
+/// for users who only changed the rotation bindings or the sensitivity - the
 /// two settings that divert the wheel over `0x2150` in the first place. A tap
 /// bound explicitly in the config still dispatches; only the seed is inert.
 #[must_use]
@@ -50,7 +50,7 @@ pub fn default_binding(button: ButtonId) -> Action {
         ButtonId::WheelTiltLeft => Action::HorizontalScrollLeft,
         #[expect(
             clippy::match_same_arms,
-            reason = "see the left tilt above — same control pair, mirrored direction"
+            reason = "see the left tilt above - same control pair, mirrored direction"
         )]
         ButtonId::WheelTiltRight => Action::HorizontalScrollRight,
         // Preserve native side-button events unless explicitly rebound.
@@ -83,11 +83,14 @@ pub fn default_binding(button: ButtonId) -> Action {
             reason = "the layout owns a G button's default; unrelated to the keyboard arm"
         )]
         ButtonId::G6 | ButtonId::G7 | ButtonId::G8 | ButtonId::G9 => Action::None,
-        // Keyboard keys stay on their native firmware function until the user
-        // explicitly binds them; an unbound key is never diverted, so a
-        // `None` default keeps the projection total without capturing anything.
+        // Keyboard `0x1b04` controls stay absent from the generic mouse-button
+        // projection here (`Action::None`), while `Orchestrator::keyboard_specs_for`
+        // seeds host-executed special keys from `Cid::host_defaults` on real
+        // `0x1b04` keyboards so controls like Calculator, Mic Mute, Emoji,
+        // Dictation, Screen Snip, Show Desktop, Search, and Lock work out of
+        // the box without bloating `config.toml` or diverting mouse plans.
         // Keypad grid keys stay on their own firmware function whatever the
-        // binding says — they report through a vendor report, not a divert —
+        // binding says - they report through a vendor report, not a divert -
         // and seed the same inert default.
         // A G-series keyboard's gaming keys run nothing until bound: the
         // whole cluster is taken only on the user's explicit opt-in.
@@ -125,15 +128,15 @@ pub fn default_gesture_binding(direction: GestureDirection) -> Action {
 /// The canonical default [`Binding`] for a fresh button in the merged model.
 ///
 /// [`ButtonId::GestureButton`] defaults to [`Binding::Gesture`] populated from
-/// [`default_gesture_binding`] — preserving the existing per-direction swipe
-/// behavior — so the GUI mode toggle and the runtime agree it starts in gesture
+/// [`default_gesture_binding`] - preserving the existing per-direction swipe
+/// behavior - so the GUI mode toggle and the runtime agree it starts in gesture
 /// mode. Every other button defaults to [`Binding::Single`] of its
 /// [`default_binding`].
 ///
 /// This is the seed when a button is first promoted to a gesture binding (see
 /// [`Config::set_gesture_direction`](crate::config::Config::set_gesture_direction)),
 /// so a freshly-customized gesture button always carries a full default
-/// direction map — including a [`GestureDirection::Click`] — rather than a sparse
+/// direction map - including a [`GestureDirection::Click`] - rather than a sparse
 /// map whose click would project to a no-op [`Action::None`].
 #[must_use]
 pub fn default_binding_for(button: ButtonId) -> Binding {
