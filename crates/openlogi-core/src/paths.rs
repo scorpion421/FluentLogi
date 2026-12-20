@@ -42,6 +42,10 @@ pub const CONFIG_FILE: &str = "config.toml";
 pub const PORTABLE_MARKER_FILE: &str = "fluentlogi-installation.json";
 /// Subdirectory holding user-editable `*.toml` translation catalogs.
 pub const LOCALES_DIR_NAME: &str = "locales";
+/// Subdirectory under [`data_dir`] holding user-supplied hardware images and
+/// visual layout overrides. Deliberately separated from `data_dir()/assets`
+/// so clearing the downloaded Logitech asset cache never deletes user files.
+pub const CUSTOM_HARDWARE_DIR_NAME: &str = "custom_hardware";
 
 /// Which of the two side-by-side installs a process belongs to.
 ///
@@ -371,6 +375,24 @@ pub fn data_dir() -> Result<PathBuf, PathsError> {
     }
 }
 
+/// Directory for user-supplied custom hardware images and visual layout
+/// overrides (`layout.toml`, `stage.{png,webp}`, `hero.{png,webp}`,
+/// `side.{png,webp}`).
+///
+/// Kept strictly outside `data_dir()/assets` so `Settings -> Assets -> Clear
+/// cache` never removes user customizations, and strictly separated between
+/// portable and installed distributions:
+///
+/// - Portable mode: `<portable_root>\data\custom_hardware` (zero writes outside
+///   the portable directory; preserved across `-portable.zip` updates).
+/// - Windows (installed): `%APPDATA%\FluentLogi\data\custom_hardware` (isolated
+///   from `%LocalAppData%\Programs\FluentLogi` `.msi` upgrades).
+/// - Unix: `$XDG_DATA_HOME/fluentlogi/custom_hardware`, default
+///   `~/.local/share/fluentlogi/custom_hardware`.
+pub fn custom_hardware_dir() -> Result<PathBuf, PathsError> {
+    Ok(data_dir()?.join(CUSTOM_HARDWARE_DIR_NAME))
+}
+
 /// Directory for logs and other rebuildable process state - the agent's
 /// rotated log files live here.
 ///
@@ -582,5 +604,26 @@ mod portable_tests {
             rendered.ends_with(r"\FluentLogi"),
             "Windows config dir should end with \\FluentLogi: {rendered}"
         );
+    }
+
+    #[test]
+    fn custom_hardware_dir_is_a_sibling_of_assets_under_data_dir() {
+        let data = data_dir().expect("data dir");
+        let custom = custom_hardware_dir().expect("custom hardware dir");
+        let assets = data.join("assets");
+        assert_eq!(custom, data.join(CUSTOM_HARDWARE_DIR_NAME));
+        assert_ne!(custom, assets);
+        assert!(
+            !custom.starts_with(&assets),
+            "custom_hardware_dir must never live inside data_dir()/assets"
+        );
+        #[cfg(target_os = "windows")]
+        {
+            let rendered = custom.to_string_lossy();
+            assert!(
+                !rendered.contains('/'),
+                "Windows custom hardware path must not contain forward slashes: {rendered}"
+            );
+        }
     }
 }

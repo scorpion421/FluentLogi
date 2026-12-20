@@ -11,6 +11,7 @@
 //! [`spread_at_offsets`]), so no two leaders cross.
 
 use super::{CALLOUT_BAND_H, KEY_CALLOUT_H, KEY_CALLOUT_TOP_LOWER, KEY_CALLOUT_TOP_UPPER};
+use crate::services::custom_hardware::CustomKeyBand;
 use crate::ui::callouts::{spread_at_offsets, spread_in_order};
 
 /// Narrowest a band card gets on a standard or wide row.
@@ -90,16 +91,43 @@ enum Column {
     Right,
 }
 
+/// Optional per-marker overrides applied by the Keyboard Layout Studio.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct CalloutMarkerOverride {
+    pub(super) band: Option<CustomKeyBand>,
+    pub(super) card_offset_frac: Option<f32>,
+    pub(super) elbow_frac: Option<f32>,
+}
+
 /// Lay out a card and a leader for each key marker (fractions of the
 /// `img_w` x `img_h` render) in the perimeter bands around the board.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "convenience wrapper used by unit tests; render uses callout_layout_with_overrides"
+    )
+)]
 pub(super) fn callout_layout(markers: &[(f32, f32)], img_w: f32, img_h: f32) -> CalloutLayout {
-    let bands = bands(markers);
+    callout_layout_with_overrides(markers, &[], img_w, img_h)
+}
+
+/// Like [`callout_layout`], honoring optional Layout Studio band assignments,
+/// manual rail card offsets, and leader-line elbow bends while keeping every
+/// unpinned card spaced automatically with zero crossings.
+pub(super) fn callout_layout_with_overrides(
+    markers: &[(f32, f32)],
+    overrides: &[CalloutMarkerOverride],
+    img_w: f32,
+    img_h: f32,
+) -> CalloutLayout {
+    let bands = bands_with_overrides(markers, overrides);
     let image_left = if bands.contains(&Band::Beside(Column::Left)) {
         SIDE_BAND_W
     } else {
         0.
     };
-    let pane_w = img_w + side_bands_width(markers);
+    let pane_w = img_w + side_bands_width_with_overrides(markers, overrides);
     let pane_h = CALLOUT_BAND_H
         + img_h
         + if bands.contains(&Band::Bottom) {
@@ -128,26 +156,49 @@ pub(super) fn callout_layout(markers: &[(f32, f32)], img_w: f32, img_h: f32) -> 
     };
     let in_band =
         |band: Band| -> Vec<usize> { (0..markers.len()).filter(|&i| bands[i] == band).collect() };
-    place_band_cards(&mut layout, in_band(Band::Top), &keys, img_w, img_h, false);
+    place_band_cards(
+        &mut layout,
+        in_band(Band::Top),
+        &keys,
+        overrides,
+        img_w,
+        img_h,
+        false,
+    );
     place_band_cards(
         &mut layout,
         in_band(Band::Bottom),
         &keys,
+        overrides,
         img_w,
         img_h,
         true,
     );
     for column in [Column::Right, Column::Left] {
         let beside = in_band(Band::Beside(column));
-        place_side_cards(&mut layout, beside, &keys, column, img_w, img_h);
+        place_side_cards(&mut layout, beside, &keys, overrides, column, img_w, img_h);
     }
     layout
 }
 
 /// How much wider than the render the pane gets for the cards beside the
 /// board: one band per side that has a key down its edge.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "convenience wrapper used by unit tests; render uses side_bands_width_with_overrides"
+    )
+)]
 pub(super) fn side_bands_width(markers: &[(f32, f32)]) -> f32 {
-    let bands = bands(markers);
+    side_bands_width_with_overrides(markers, &[])
+}
+
+pub(super) fn side_bands_width_with_overrides(
+    markers: &[(f32, f32)],
+    overrides: &[CalloutMarkerOverride],
+) -> f32 {
+    let bands = bands_with_overrides(markers, overrides);
     [Column::Left, Column::Right]
         .into_iter()
         .filter(|&column| bands.contains(&Band::Beside(column)))
@@ -157,12 +208,41 @@ pub(super) fn side_bands_width(markers: &[(f32, f32)]) -> f32 {
 
 /// Extra vertical height reserved below the keyboard render when any keys route
 /// into the bottom callout band.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "convenience wrapper used by unit tests; render uses bottom_band_height_with_overrides"
+    )
+)]
 pub(super) fn bottom_band_height(markers: &[(f32, f32)]) -> f32 {
-    if bands(markers).contains(&Band::Bottom) {
+    bottom_band_height_with_overrides(markers, &[])
+}
+
+pub(super) fn bottom_band_height_with_overrides(
+    markers: &[(f32, f32)],
+    overrides: &[CalloutMarkerOverride],
+) -> f32 {
+    if bands_with_overrides(markers, overrides).contains(&Band::Bottom) {
         CALLOUT_BAND_H
     } else {
         0.
     }
+}
+
+fn bands_with_overrides(markers: &[(f32, f32)], overrides: &[CalloutMarkerOverride]) -> Vec<Band> {
+    let mut resolved = bands(markers);
+    for (idx, band) in resolved.iter_mut().enumerate() {
+        if let Some(ov_band) = overrides.get(idx).and_then(|ov| ov.band) {
+            *band = match ov_band {
+                CustomKeyBand::Top => Band::Top,
+                CustomKeyBand::Bottom => Band::Bottom,
+                CustomKeyBand::Left => Band::Beside(Column::Left),
+                CustomKeyBand::Right => Band::Beside(Column::Right),
+            };
+        }
+    }
+    resolved
 }
 
 /// Classify each marker into one of the four perimeter bands around the board:
@@ -248,10 +328,15 @@ fn bands(markers: &[(f32, f32)]) -> Vec<Band> {
 /// keyboard width so they never overhang left/right side columns, and all
 /// angled leader segments in the band share one minimum slope so adjacent
 /// leaders never cross even at narrow window widths.
+#[expect(
+    clippy::too_many_lines,
+    reason = "computes collision-free band lanes, pinned studio offsets, and leader elbows"
+)]
 fn place_band_cards(
     layout: &mut CalloutLayout,
     mut band: Vec<usize>,
     keys: &[(f32, f32)],
+    overrides: &[CalloutMarkerOverride],
     img_w: f32,
     img_h: f32,
     is_bottom: bool,
@@ -271,7 +356,7 @@ fn place_band_cards(
     );
     // Strictly alternating lanes - every single row - spread exactly as
     // they always have.
-    let centres = if lanes.windows(2).all(|pair| pair[0] != pair[1]) {
+    let mut centres = if lanes.windows(2).all(|pair| pair[0] != pair[1]) {
         spread_in_order(&xs, apart, lo, hi)
     } else {
         let offsets: Vec<f32> = std::iter::once(0.)
@@ -286,6 +371,11 @@ fn place_band_cards(
             .collect();
         spread_at_offsets(&xs, &offsets, lo, hi)
     };
+    for (&i, cx) in band.iter().zip(centres.iter_mut()) {
+        if let Some(frac) = overrides.get(i).and_then(|ov| ov.card_offset_frac) {
+            *cx = (layout.image_left + frac.clamp(0.0, 1.0) * img_w).clamp(lo, hi);
+        }
+    }
     if is_bottom {
         let board_bottom = CALLOUT_BAND_H + img_h;
         let near_top = board_bottom + (CALLOUT_BAND_H - KEY_CALLOUT_TOP_LOWER - KEY_CALLOUT_H);
@@ -308,7 +398,11 @@ fn place_band_cards(
             let (kx, ky) = keys[i];
             let start = (cx, card_top);
             let offset = (kx - cx).abs();
-            layout.leaders[i] = if offset < 0.5 {
+            let elbow_override = overrides.get(i).and_then(|ov| ov.elbow_frac);
+            layout.leaders[i] = if let Some(ef) = elbow_override {
+                let bend_y = ky + ef.clamp(0.05, 0.95) * (card_top - ky);
+                vec![start, (cx, bend_y), (kx, bend_y), (kx, ky)]
+            } else if offset < 0.5 {
                 vec![start, (kx, ky)]
             } else {
                 let run_end = (run_y - offset / tan_angle).max(ky);
@@ -338,7 +432,11 @@ fn place_band_cards(
             let (kx, ky) = keys[i];
             let start = (cx, card_top + KEY_CALLOUT_H);
             let offset = (kx - cx).abs();
-            layout.leaders[i] = if offset < 0.5 {
+            let elbow_override = overrides.get(i).and_then(|ov| ov.elbow_frac);
+            layout.leaders[i] = if let Some(ef) = elbow_override {
+                let bend_y = start.1 + ef.clamp(0.05, 0.95) * (ky - start.1);
+                vec![start, (cx, bend_y), (kx, bend_y), (kx, ky)]
+            } else if offset < 0.5 {
                 vec![start, (kx, ky)]
             } else {
                 let run_end = (run_y + offset / tan_angle).min(ky);
@@ -410,6 +508,7 @@ fn place_side_cards(
     layout: &mut CalloutLayout,
     mut beside: Vec<usize>,
     keys: &[(f32, f32)],
+    overrides: &[CalloutMarkerOverride],
     column: Column,
     img_w: f32,
     img_h: f32,
@@ -422,12 +521,14 @@ fn place_side_cards(
     };
     beside.sort_by(|&a, &b| keys[a].1.total_cmp(&keys[b].1));
     let ys: Vec<f32> = beside.iter().map(|&i| keys[i].1).collect();
-    let centres = spread_in_order(
-        &ys,
-        KEY_CALLOUT_H + SIDE_CARD_GAP,
-        CALLOUT_BAND_H + KEY_CALLOUT_H / 2.,
-        CALLOUT_BAND_H + img_h - KEY_CALLOUT_H / 2.,
-    );
+    let lo_y = CALLOUT_BAND_H + KEY_CALLOUT_H / 2.;
+    let hi_y = CALLOUT_BAND_H + img_h - KEY_CALLOUT_H / 2.;
+    let mut centres = spread_in_order(&ys, KEY_CALLOUT_H + SIDE_CARD_GAP, lo_y, hi_y);
+    for (&i, cy) in beside.iter().zip(centres.iter_mut()) {
+        if let Some(frac) = overrides.get(i).and_then(|ov| ov.card_offset_frac) {
+            *cy = (CALLOUT_BAND_H + frac.clamp(0.0, 1.0) * img_h).clamp(lo_y, hi_y);
+        }
+    }
     for (&i, cy) in beside.iter().zip(centres) {
         let (kx, ky) = keys[i];
         layout.cards[i] = CardRect {
@@ -439,7 +540,11 @@ fn place_side_cards(
             width: SIDE_CARD_W,
         };
         let rise = (cy - ky).abs();
-        layout.leaders[i] = if rise < 0.5 {
+        let elbow_override = overrides.get(i).and_then(|ov| ov.elbow_frac);
+        layout.leaders[i] = if let Some(ef) = elbow_override {
+            let bend_x = edge + ef.clamp(0.05, 0.95) * (kx - edge);
+            vec![(edge, cy), (bend_x, cy), (bend_x, ky), (kx, ky)]
+        } else if rise < 0.5 {
             vec![(edge, cy), (kx, ky)]
         } else {
             let run_end = edge - outward * SIDE_STUB;

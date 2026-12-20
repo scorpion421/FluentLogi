@@ -4,8 +4,9 @@ use std::mem;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, RenderOnce, SharedString, Size,
+    AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle, Focusable,
+    Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton as GpuiMouseButton,
+    ParentElement, Pixels, Point, Render, RenderOnce, SharedString, Size,
     StatefulInteractiveElement as _, Styled, Subscription, Window, canvas, div, hsla,
     prelude::FluentBuilder as _, px, rgb, size,
 };
@@ -22,16 +23,21 @@ use openlogi_core::binding::{
 use super::editor_mode::{EditorMode, PickerDrafts};
 use super::force_sensing::{ForceSensingFacts, ForceSensingSlider, PressForce};
 use super::geometry::{
-    LABEL_H, LabelDistribution, asset_dimensions_for_png, asset_has_button_labels,
-    asset_hotspots_for_png_with_primary, fallback_hotspots_with_primary, labels_fit,
-    labels_from_hotspots, side_view_width,
+    LABEL_H, LabelDistribution, apply_custom_mouse_hotspots, asset_dimensions_for_png,
+    asset_has_button_labels, asset_hotspots_for_png_with_primary, fallback_hotspots_with_primary,
+    labels_fit, labels_from_hotspots_with_overrides, side_view_width,
 };
 use super::hotspots::{Hotspot, MOUSE_MODEL_SIZE, MouseControlId};
 use super::inspector::{
     ActionPickerContext, BindingInspectorData, ExpandedPowerTool, MouseLongPressArm, ShortcutError,
     binding_inspector,
 };
-use super::leader_lines::{Geometry as LeaderGeometry, Label, paint as paint_leader_lines};
+use super::leader_lines::{Geometry as LeaderGeometry, Label, Side, paint as paint_leader_lines};
+use super::studio::{
+    MouseStudioDrag, MouseStudioGeometry, MouseStudioState, elbow_handles_layer,
+    mouse_studio_inspector, mouse_studio_toolbar, spawn_image_picker,
+    trigger_custom_hardware_reload,
+};
 use super::thumbwheel::ThumbwheelDirection;
 use crate::app::{glow_canvas, keyboard_glow};
 use crate::features::binding_editor::{Recording, RecordsShortcut, ShortcutRecorder};
@@ -40,8 +46,13 @@ use crate::features::profiles::{profile_canvas_status, profile_name};
 use crate::features::workflow_editor::{
     WorkflowDraft, WorkflowStepKind, move_step_down, move_step_up, remove_step, upsert_step,
 };
-use crate::services::assets::{GlowGeometry, ResolvedAsset};
+use crate::services::assets::{GlowGeometry, ResolvedAsset, read_image_dimensions_pub};
+use crate::services::custom_hardware::{
+    self, CustomHardwareLayout, CustomImageSlot, CustomMouseSide, HardwareScope,
+    encode_mouse_control,
+};
 use crate::state::{AppState, BindingLayer, DeviceKey, DeviceRecord, StateEvent};
+use crate::ui::layout_studio::{StudioOverlayState, paint_studio_overlays, snap_anchor_point};
 use crate::ui::theme::{self, ACCENT_BLUE};
 
 const SIDE_GAP: f32 = 24.;
@@ -116,6 +127,7 @@ struct MouseWorkspaceData<'a> {
     virtual_thumbwheel: bool,
     supports_primary_clicks: bool,
     show_primary_clicks: bool,
+    developer_mode: bool,
     wheel_hold: &'a BTreeSet<ButtonId>,
     editing_app: Option<String>,
     overridden: Option<&'a BTreeMap<ButtonId, Action>>,
@@ -172,6 +184,7 @@ impl<'a> MouseWorkspaceData<'a> {
                     .is_some_and(|capabilities| capabilities.virtual_thumbwheel),
                 supports_primary_clicks,
                 show_primary_clicks,
+                developer_mode: state.app_settings().developer_mode,
                 wheel_hold: state.wheel_hold_buttons(),
                 editing_app: if state.binding_layer() == BindingLayer::GShift {
                     let key = if state.current_gaming_layout().is_some() {
@@ -213,6 +226,7 @@ impl<'a> MouseWorkspaceData<'a> {
             virtual_thumbwheel: false,
             supports_primary_clicks: false,
             show_primary_clicks: false,
+            developer_mode: false,
             wheel_hold: &NO_WHEEL_HOLD,
             editing_app: None,
             overridden: None,
@@ -243,6 +257,8 @@ pub struct MouseModelView {
     /// The canvas area as last laid out, which the model and its cards fit
     /// inside. `None` until the first frame measures it.
     canvas_room: Option<Size<Pixels>>,
+    /// Active Visual Hardware Layout Studio session when editing this mouse.
+    studio: Option<MouseStudioState>,
     _state_obs: Subscription,
 }
 
@@ -324,6 +340,7 @@ impl MouseModelView {
                     | StateEvent::BindingsChanged(_)
                     | StateEvent::LightingChanged(_)
                     | StateEvent::ForceSensingChanged(_)
+                    | StateEvent::SettingsChanged
             )
         });
         Self {
@@ -342,6 +359,7 @@ impl MouseModelView {
             workflow_draft: WorkflowDraft::default(),
             shortcut_record_focus: cx.focus_handle(),
             canvas_room: None,
+            studio: None,
             _state_obs: state_obs,
         }
     }
@@ -664,6 +682,7 @@ impl MouseModelView {
             self.current_binding_scope = Some(binding_scope);
             self.hovered = None;
             self.mode = EditorMode::Idle;
+            self.studio = None;
             self.workflow_steps.clear();
             self.workflow_draft = WorkflowDraft::default();
             return;
@@ -684,12 +703,550 @@ impl MouseModelView {
         }
     }
 
+    /// Open the interactive Visual Hardware Layout Studio for the active mouse.
+    pub(super) fn enter_studio(&mut self, cx: &mut Context<Self>) {
+        let (depot_or_model, config_key, display_name, active_scope, active_layout) =
+            if let Some(record) = AppState::try_read(cx).and_then(AppState::current_record) {
+                let depot_or_model = record
+                    .asset
+                    .as_ref()
+                    .map(|a| a.depot.as_str())
+                    .filter(|d| !d.trim().is_empty())
+                    .unwrap_or(record.model_key.as_str())
+                    .to_owned();
+                let config_key = record.is_persistent().then(|| record.config_key.clone());
+                let display_name = record.model_name.clone();
+                let active_scope = record
+                    .asset
+                    .as_ref()
+                    .and_then(|a| a.custom_scope_slug.clone());
+                let active_layout = record
+                    .asset
+                    .as_ref()
+                    .and_then(|a| a.custom_layout.as_deref().cloned());
+                (
+                    depot_or_model,
+                    config_key,
+                    display_name,
+                    active_scope,
+                    active_layout,
+                )
+            } else {
+                (
+                    "fallback_mouse".to_owned(),
+                    None,
+                    "Mouse".to_owned(),
+                    None,
+                    None,
+                )
+            };
+        self.studio = Some(MouseStudioState::open(
+            &depot_or_model,
+            config_key.as_deref(),
+            display_name,
+            active_scope.as_deref(),
+            active_layout.as_ref(),
+        ));
+        cx.notify();
+    }
+
+    pub(super) fn exit_studio(&mut self, cx: &mut Context<Self>) {
+        self.studio = None;
+        cx.notify();
+    }
+
+    pub(super) fn toggle_studio_guides(&mut self, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio {
+            studio.snap.smart_guides = !studio.snap.smart_guides;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn toggle_studio_grid(&mut self, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio {
+            studio.snap.show_grid = !studio.snap.show_grid;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_studio_unit_scope(&mut self, unit: bool, cx: &mut Context<Self>) {
+        let Some(studio) = &mut self.studio else {
+            return;
+        };
+        let next = if unit {
+            let Some(unit_slug) = studio.unit_slug.as_deref() else {
+                return;
+            };
+            let raw = unit_slug.trim_start_matches("unit_");
+            HardwareScope::Unit(raw.to_owned())
+        } else {
+            let raw = studio.model_slug.trim_start_matches("depot_");
+            HardwareScope::Model(raw.to_owned())
+        };
+        if studio.scope == next {
+            return;
+        }
+        studio.scope = next;
+        let slug = studio.active_slug();
+        if let Ok(root) = studio.resolved_root()
+            && let Some(existing) = custom_hardware::load_layout(&root, &slug)
+        {
+            studio.draft = existing;
+            studio.history.clear();
+            studio.dirty = false;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn auto_align_studio_cards(&mut self, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio {
+            studio.push_undo();
+            studio.draft.clear_manual_card_spacing();
+            studio.status_notice = Some(tr!("developer.spacing_aligned_notice"));
+            cx.notify();
+        }
+    }
+
+    pub(super) fn studio_undo(&mut self, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio
+            && let Some(prev) = studio.history.undo(studio.draft.clone())
+        {
+            studio.draft = prev;
+            studio.dirty = true;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn studio_redo(&mut self, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio
+            && let Some(next) = studio.history.redo(studio.draft.clone())
+        {
+            studio.draft = next;
+            studio.dirty = true;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn select_studio_control(
+        &mut self,
+        control: MouseControlId,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(studio) = &mut self.studio {
+            studio.selected = Some(control);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn arm_studio_place(&mut self, control: MouseControlId, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio {
+            studio.selected = Some(control);
+            studio.place_armed = if studio.place_armed == Some(control) {
+                None
+            } else {
+                Some(control)
+            };
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_studio_control_side(
+        &mut self,
+        control: MouseControlId,
+        side: Option<CustomMouseSide>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(studio) = &mut self.studio {
+            studio.push_undo();
+            let entry = studio
+                .draft
+                .mouse_controls
+                .entry(encode_mouse_control(control))
+                .or_default();
+            entry.side = side;
+            entry.card_y_frac = None;
+            studio.draft.prune_empty();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn reset_studio_control(&mut self, control: MouseControlId, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio {
+            studio.push_undo();
+            studio
+                .draft
+                .mouse_controls
+                .remove(&encode_mouse_control(control));
+            cx.notify();
+        }
+    }
+
+    pub(super) fn reset_studio_elbow(&mut self, control: MouseControlId, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio {
+            studio.push_undo();
+            if let Some(ov) = studio
+                .draft
+                .mouse_controls
+                .get_mut(&encode_mouse_control(control))
+            {
+                ov.elbow_x_frac = None;
+            }
+            studio.draft.prune_empty();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn start_studio_anchor_drag(
+        &mut self,
+        control: MouseControlId,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(studio) = &mut self.studio {
+            studio.push_undo();
+            studio.selected = Some(control);
+            studio.place_armed = None;
+            studio.drag = Some(MouseStudioDrag::Anchor { control });
+            cx.notify();
+        }
+    }
+
+    pub(super) fn start_studio_draw_line(
+        &mut self,
+        control: MouseControlId,
+        side: Side,
+        label_y: f32,
+        pos: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(studio) = &mut self.studio {
+            studio.selected = Some(control);
+            studio.place_armed = None;
+            let cursor_mouse_px = studio.geometry.map_or((0.0, label_y), |g| {
+                let (xf, yf) = g.window_to_image_frac(pos);
+                (xf * g.mouse_w, yf * g.mouse_h)
+            });
+            studio.drag = Some(MouseStudioDrag::DrawLine {
+                control,
+                side,
+                label_y,
+                cursor_mouse_px,
+            });
+            cx.notify();
+        }
+    }
+
+    pub(super) fn start_studio_card_drag(
+        &mut self,
+        control: MouseControlId,
+        _side: Side,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(studio) = &mut self.studio {
+            studio.push_undo();
+            studio.selected = Some(control);
+            studio.place_armed = None;
+            studio.drag = Some(MouseStudioDrag::Card { control });
+            cx.notify();
+        }
+    }
+
+    pub(super) fn start_studio_elbow_drag(
+        &mut self,
+        control: MouseControlId,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(studio) = &mut self.studio {
+            studio.push_undo();
+            studio.selected = Some(control);
+            studio.drag = Some(MouseStudioDrag::Elbow { control });
+            cx.notify();
+        }
+    }
+
+    pub(super) fn handle_studio_canvas_down(
+        &mut self,
+        pos: Point<Pixels>,
+        modifiers: gpui::Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(studio) = &mut self.studio else {
+            return;
+        };
+        let Some(control) = studio.place_armed.take() else {
+            return;
+        };
+        let Some(geom) = studio.geometry else {
+            return;
+        };
+        let (raw_x, raw_y) = geom.window_to_image_frac(pos);
+        let peers = studio.peer_fractions(control);
+        let snapped = snap_anchor_point(
+            raw_x,
+            raw_y,
+            &peers,
+            geom.mouse_w,
+            geom.mouse_h,
+            studio.snap,
+            modifiers.shift,
+        );
+        studio.push_undo();
+        let entry = studio
+            .draft
+            .mouse_controls
+            .entry(encode_mouse_control(control))
+            .or_default();
+        entry.x_frac = Some(snapped.x_frac);
+        entry.y_frac = Some(snapped.y_frac);
+        entry.hidden = false;
+        studio.selected = Some(control);
+        cx.notify();
+    }
+
+    pub(super) fn update_studio_pointer(
+        &mut self,
+        pos: Point<Pixels>,
+        modifiers: gpui::Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(studio) = &mut self.studio
+            && studio.update_drag(pos, modifiers)
+        {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn finish_studio_pointer(&mut self, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio
+            && studio.finish_drag()
+        {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn handle_studio_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio
+            && studio.handle_key_down(event)
+        {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn prompt_import_studio_image(
+        &mut self,
+        slot: CustomImageSlot,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(studio) = &self.studio else {
+            return;
+        };
+        let Ok(root) = studio.resolved_root() else {
+            return;
+        };
+        let slug = studio.active_slug();
+        let view = cx.entity();
+        spawn_image_picker(&view, slug, slot, root, cx);
+    }
+
+    pub(super) fn finish_import_studio_image(
+        &mut self,
+        slot: CustomImageSlot,
+        result: anyhow::Result<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(studio) = &mut self.studio else {
+            return;
+        };
+        match result {
+            Ok(filename) => {
+                studio.push_undo();
+                studio.draft.set_image_filename(slot, Some(filename));
+                studio.status_notice = Some(tr!("developer.image_imported_notice"));
+                crate::services::assets::clear_scaled_image_cache();
+            }
+            Err(error) => {
+                studio.status_notice =
+                    Some(tr!("developer.operation_failed", error => error.to_string()));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn clear_studio_image(&mut self, slot: CustomImageSlot, cx: &mut Context<Self>) {
+        let Some(studio) = &mut self.studio else {
+            return;
+        };
+        studio.push_undo();
+        studio.draft.set_image_filename(slot, None);
+        if let Ok(root) = studio.resolved_root() {
+            let slug = studio.active_slug();
+            let _ = custom_hardware::remove_image_files(&root, &slug, slot);
+        }
+        crate::services::assets::clear_scaled_image_cache();
+        cx.notify();
+    }
+
+    pub(super) fn reset_studio_markers_only(&mut self, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio {
+            studio.push_undo();
+            studio.draft.mouse_controls.clear();
+            studio.status_notice = Some(tr!("developer.markers_reset_notice"));
+            cx.notify();
+        }
+    }
+
+    pub(super) fn reset_studio_device_factory(&mut self, cx: &mut Context<Self>) {
+        let Some(studio) = &mut self.studio else {
+            return;
+        };
+        let slug = studio.active_slug();
+        let res = studio
+            .resolved_root()
+            .and_then(|root| custom_hardware::reset_target(&root, &slug));
+        match res {
+            Ok(()) => {
+                let display_name = studio.display_name.clone();
+                studio.draft = CustomHardwareLayout {
+                    display_name: Some(display_name),
+                    ..CustomHardwareLayout::default()
+                };
+                studio.history.clear();
+                studio.dirty = false;
+                studio.status_notice = Some(tr!("developer.factory_restored_notice"));
+                trigger_custom_hardware_reload(cx);
+            }
+            Err(error) => {
+                studio.status_notice =
+                    Some(tr!("developer.operation_failed", error => error.to_string()));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn save_studio_layout(&mut self, cx: &mut Context<Self>) {
+        let Some(studio) = &mut self.studio else {
+            return;
+        };
+        let slug = studio.active_slug();
+        let res = studio
+            .resolved_root()
+            .and_then(|root| custom_hardware::save_layout(&root, &slug, &studio.draft));
+        match res {
+            Ok(()) => {
+                studio.dirty = false;
+                studio.status_notice = Some(tr!("developer.layout_saved_notice"));
+                trigger_custom_hardware_reload(cx);
+            }
+            Err(error) => {
+                studio.status_notice =
+                    Some(tr!("developer.operation_failed", error => error.to_string()));
+            }
+        }
+        cx.notify();
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "captures the current stage bounds, rendered dimensions, and label positions"
+    )]
+    fn record_studio_geometry(
+        &mut self,
+        canvas_bounds: Bounds<Pixels>,
+        mouse_top: f32,
+        mouse_left: f32,
+        mouse_w: f32,
+        mouse_h: f32,
+        hotspots: &[Hotspot],
+        labels: &[Label],
+    ) {
+        if let Some(studio) = &mut self.studio {
+            studio.geometry = Some(MouseStudioGeometry {
+                canvas_bounds,
+                mouse_top,
+                mouse_left,
+                mouse_w,
+                mouse_h,
+                card_edge_inset: CARD_EDGE_INSET,
+            });
+            studio.last_hotspots = hotspots.to_vec();
+            studio.last_labels = labels.to_vec();
+        }
+    }
+
+    /// Build a live preview `ResolvedAsset` when Studio imported a new stage or
+    /// side image that has not yet been committed to `AppState`.
+    fn studio_preview_asset(&self, base: Option<&ResolvedAsset>) -> Option<ResolvedAsset> {
+        let studio = self.studio.as_ref()?;
+        let root = studio.resolved_root().ok()?;
+        let slug = studio.active_slug();
+        let stage = studio
+            .draft
+            .stage_image
+            .as_deref()
+            .and_then(|name| custom_hardware::resolve_image_path(&root, &slug, name))
+            .and_then(|path| {
+                read_image_dimensions_pub(&path)
+                    .ok()
+                    .map(|dims| (path, dims))
+            });
+        let side = studio
+            .draft
+            .side_image
+            .as_deref()
+            .and_then(|name| custom_hardware::resolve_image_path(&root, &slug, name))
+            .and_then(|path| {
+                read_image_dimensions_pub(&path)
+                    .ok()
+                    .map(
+                        |(png_width, png_height)| crate::services::assets::SideView {
+                            image_path: path,
+                            png_width,
+                            png_height,
+                        },
+                    )
+            });
+        let mut preview = if let Some(existing) = base {
+            existing.clone()
+        } else {
+            let (path, (png_width, png_height)) = stage.clone()?;
+            ResolvedAsset {
+                depot: studio.model_slug.trim_start_matches("depot_").to_owned(),
+                display_name: studio.display_name.clone(),
+                kind: Some(openlogi_core::device::DeviceKind::Mouse),
+                image_path: path.clone(),
+                hero_image_path: Some(path),
+                glow: None,
+                metadata: openlogi_assets::Metadata::default(),
+                png_width,
+                png_height,
+                side_view: None,
+                custom_layout: None,
+                custom_scope_slug: None,
+            }
+        };
+        if let Some((path, (png_width, png_height))) = stage {
+            preview.image_path = path;
+            preview.png_width = png_width;
+            preview.png_height = png_height;
+        }
+        if let Some(side_view) = side {
+            preview.side_view = Some(side_view);
+        }
+        preview.custom_layout = Some(Arc::new(studio.draft.clone()));
+        Some(preview)
+    }
+
     /// Lay the model and its cards out in the canvas area as last measured,
     /// or before the first measurement, the viewport less the chrome around
     /// the tab. The cards are sized for what `value` says each control does.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "fits mouse hotspots and labels using active asset, gaming layout, custom overrides, and measured viewport"
+    )]
     fn fitted_layout(
         &self,
         asset: Option<&ResolvedAsset>,
+        custom: Option<&CustomHardwareLayout>,
+        studio_mode: bool,
         layout: Option<&GamingLayout>,
         thumbwheel: bool,
         show_primary_clicks: bool,
@@ -706,6 +1263,8 @@ impl MouseModelView {
         let values = ValueMetrics::measure(
             model_hotspots(
                 asset,
+                custom,
+                studio_mode,
                 layout,
                 thumbwheel,
                 show_primary_clicks,
@@ -717,6 +1276,8 @@ impl MouseModelView {
         );
         model_layout(
             asset,
+            custom,
+            studio_mode,
             layout,
             size(f32::from(room.width), f32::from(room.height)),
             f32::from(viewport.width),
@@ -867,6 +1428,7 @@ impl Render for MouseModelView {
             virtual_thumbwheel,
             supports_primary_clicks,
             show_primary_clicks,
+            developer_mode,
             wheel_hold,
             editing_app,
             overridden,
@@ -874,6 +1436,17 @@ impl Render for MouseModelView {
             extra_actions,
             hidden_actions,
         } = MouseWorkspaceData::read(cx).unwrap_or_else(MouseWorkspaceData::empty);
+
+        let studio_mode = self.studio.is_some();
+        let preview_asset = self.studio_preview_asset(asset);
+        let effective_asset = preview_asset.as_ref().or(asset);
+        let effective_custom: Option<CustomHardwareLayout> = self
+            .studio
+            .as_ref()
+            .map(|s| s.draft.clone())
+            .or_else(|| asset.and_then(|a| a.custom_layout.as_deref().cloned()));
+        let effective_show_primary =
+            show_primary_clicks || (studio_mode && supports_primary_clicks);
 
         let gesture_buttons: Vec<ButtonId> = gesture_maps
             .keys()
@@ -896,33 +1469,57 @@ impl Render for MouseModelView {
             hotspots,
             labels,
         } = self.fitted_layout(
-            asset,
+            effective_asset,
+            effective_custom.as_ref(),
+            studio_mode,
             layout,
             thumbwheel,
-            show_primary_clicks,
+            effective_show_primary,
             value,
             window,
         );
 
-        let selected = self.mode.control();
+        let selected = if let Some(studio) = &self.studio {
+            studio.selected
+        } else {
+            self.mode.control()
+        };
         let highlight = self.hovered.or(active).or(selected);
         let view = cx.entity();
         let hovered = self.hovered;
+        let pal = theme::palette(cx);
         let profile_status = profile_canvas_status(cx);
+        let studio_toolbar = mouse_studio_toolbar(developer_mode, self.studio.as_ref(), &view, pal);
+        let studio_overlay = self.studio.as_ref().map(MouseStudioState::overlay_state);
 
         let hotspots_outer = hotspots.clone();
         let labels_outer = labels.clone();
-        let leader_canvas = leader_canvas(hotspots, labels, highlight, mouse_left, mouse_w);
-        let breathing_art = breathing_art(asset, mouse_left, mouse_w, mouse_h, glow);
+        let leader_canvas = leader_canvas(
+            hotspots,
+            labels,
+            highlight,
+            mouse_left,
+            mouse_w,
+            mouse_h,
+            studio_overlay,
+        );
+        let breathing_art = breathing_art(effective_asset, mouse_left, mouse_w, mouse_h, glow);
         let model = ModelRect {
             left: mouse_left,
             width: mouse_w,
             height: mouse_h,
             card,
         };
-        let hotspots_layer =
-            hotspots_layer(&hotspots_outer, model, hovered, active, selected, &view);
-        let model_band = div()
+        let hotspots_layer = hotspots_layer(
+            &hotspots_outer,
+            model,
+            hovered,
+            active,
+            selected,
+            studio_mode,
+            &view,
+        );
+        let mut model_band = div()
             .child(breathing_art)
             .child(leader_canvas)
             .children(labels_outer.iter().enumerate().map(|(idx, label)| {
@@ -934,35 +1531,79 @@ impl Render for MouseModelView {
                     hovered == Some(label.id) || active == Some(label.id),
                     model,
                     selected == Some(label.id),
+                    studio_mode,
                     &view,
                 )
             }))
             .child(hotspots_layer);
-        let canvas = model_canvas(model_band, canvas_w, canvas_h, mouse_top, mouse_h);
-
-        let inspector = binding_inspector(
-            BindingInspectorData {
-                selected: self.mode.selection(),
-                bindings,
-                layout,
-                gesture_maps,
-                dpi_gestures,
-                thumbwheel_tap,
-                virtual_thumbwheel,
-                supports_primary_clicks,
-                show_primary_clicks,
-                wheel_hold,
-                editing_app: editing_app.as_deref(),
-                overridden,
-                has_custom_bindings,
-                press_force: PressForce::of(force_sensing.as_ref(), self.press_force()),
-                extra_actions,
-                hidden_actions,
+        if studio_mode {
+            model_band = model_band.child(elbow_handles_layer(
+                &hotspots_outer,
+                &labels_outer,
+                mouse_left,
+                mouse_w,
+                CARD_EDGE_INSET,
+                &view,
+            ));
+        }
+        let geom_view = view.clone();
+        let hotspots_for_geom = hotspots_outer.clone();
+        let labels_for_geom = labels_outer.clone();
+        let canvas = model_canvas(model_band, canvas_w, canvas_h, mouse_top, mouse_h).when(
+            studio_mode,
+            |el| {
+                el.on_prepaint(move |bounds, _window, cx| {
+                    geom_view.update(cx, |this, _| {
+                        this.record_studio_geometry(
+                            bounds,
+                            mouse_top,
+                            mouse_left,
+                            mouse_w,
+                            mouse_h,
+                            &hotspots_for_geom,
+                            &labels_for_geom,
+                        );
+                    });
+                })
             },
-            self.action_picker_context(&view),
-            cx,
         );
-        workspace_layout(canvas, profile_status, inspector, &self.focus_handle, view)
+
+        let inspector: AnyElement = if let Some(studio) = &self.studio {
+            mouse_studio_inspector(studio, &hotspots_outer, &view, pal).into_any_element()
+        } else {
+            binding_inspector(
+                BindingInspectorData {
+                    selected: self.mode.selection(),
+                    bindings,
+                    layout,
+                    gesture_maps,
+                    dpi_gestures,
+                    thumbwheel_tap,
+                    virtual_thumbwheel,
+                    supports_primary_clicks,
+                    show_primary_clicks,
+                    wheel_hold,
+                    editing_app: editing_app.as_deref(),
+                    overridden,
+                    has_custom_bindings,
+                    press_force: PressForce::of(force_sensing.as_ref(), self.press_force()),
+                    extra_actions,
+                    hidden_actions,
+                },
+                self.action_picker_context(&view),
+                cx,
+            )
+            .into_any_element()
+        };
+        workspace_layout(
+            canvas,
+            profile_status,
+            studio_toolbar,
+            inspector,
+            studio_mode,
+            &self.focus_handle,
+            view,
+        )
     }
 }
 
@@ -996,10 +1637,17 @@ fn model_canvas(
 fn workspace_layout(
     canvas: impl IntoElement,
     profile_status: Option<gpui::Div>,
+    studio_toolbar: Option<gpui::Div>,
     inspector: impl IntoElement,
+    studio_mode: bool,
     focus_handle: &FocusHandle,
     view: Entity<MouseModelView>,
 ) -> impl IntoElement {
+    let view_key = view.clone();
+    let view_down = view.clone();
+    let view_move = view.clone();
+    let view_up = view.clone();
+    let view_up_out = view.clone();
     h_flex()
         .flex_1()
         .min_h_0()
@@ -1007,6 +1655,11 @@ fn workspace_layout(
         .items_stretch()
         .tab_group()
         .track_focus(focus_handle)
+        .when(studio_mode, |root| {
+            root.on_key_down(move |event, _, cx| {
+                view_key.update(cx, |this, cx| this.handle_studio_key_down(event, cx));
+            })
+        })
         .child(
             v_flex()
                 .flex_1()
@@ -1014,6 +1667,7 @@ fn workspace_layout(
                 .h_full()
                 .overflow_hidden()
                 .children(profile_status)
+                .children(studio_toolbar)
                 .child(
                     div()
                         .flex_1()
@@ -1021,6 +1675,33 @@ fn workspace_layout(
                         .w_full()
                         .overflow_hidden()
                         .p_4()
+                        .when(studio_mode, |stage| {
+                            stage
+                                .on_mouse_down(GpuiMouseButton::Left, move |event, _, cx| {
+                                    view_down.update(cx, |this, cx| {
+                                        this.handle_studio_canvas_down(
+                                            event.position,
+                                            event.modifiers,
+                                            cx,
+                                        );
+                                    });
+                                })
+                                .on_mouse_move(move |event, _, cx| {
+                                    view_move.update(cx, |this, cx| {
+                                        this.update_studio_pointer(
+                                            event.position,
+                                            event.modifiers,
+                                            cx,
+                                        );
+                                    });
+                                })
+                                .on_mouse_up(GpuiMouseButton::Left, move |_, _, cx| {
+                                    view_up.update(cx, MouseModelView::finish_studio_pointer);
+                                })
+                                .on_mouse_up_out(GpuiMouseButton::Left, move |_, _, cx| {
+                                    view_up_out.update(cx, MouseModelView::finish_studio_pointer);
+                                })
+                        })
                         .child(
                             div()
                                 .size_full()
@@ -1060,8 +1741,14 @@ struct ModelLayout {
 /// model takes the rest and is scaled to fit it in both axes. A tall mouse is
 /// bound by the room's height; a wide keyboard is bound by its width and drops
 /// the label gutter so it remains centred.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "computes mouse model dimensions, overridden hotspots, and label cards in one pure geometry pass"
+)]
 fn model_layout(
     asset: Option<&ResolvedAsset>,
+    custom: Option<&CustomHardwareLayout>,
+    studio_mode: bool,
     layout: Option<&GamingLayout>,
     room: Size<f32>,
     viewport_w: f32,
@@ -1088,6 +1775,8 @@ fn model_layout(
     let (mouse_w, mouse_h) = model_size(asset, target_h, max_image_w);
     let hotspots = model_hotspots(
         asset,
+        custom,
+        studio_mode,
         layout,
         thumbwheel,
         show_primary_clicks,
@@ -1095,8 +1784,9 @@ fn model_layout(
     );
     let card = card_size(card_w, values, hotspots.len(), label_distribution, room_h);
     let labels = if has_labels {
-        labels_from_hotspots(
+        labels_from_hotspots_with_overrides(
             &hotspots,
+            custom,
             mouse_w,
             mouse_h,
             room_h,
@@ -1194,12 +1884,14 @@ fn model_size(asset: Option<&ResolvedAsset>, target_h: f32, max_w: f32) -> (f32,
 /// coordinates are scaled to that size.
 fn model_hotspots(
     asset: Option<&ResolvedAsset>,
+    custom: Option<&CustomHardwareLayout>,
+    include_hidden: bool,
     layout: Option<&GamingLayout>,
     thumbwheel: bool,
     show_primary_clicks: bool,
     (w, h): (f32, f32),
 ) -> Vec<Hotspot> {
-    if let Some(a) = asset {
+    let base = if let Some(a) = asset {
         asset_hotspots_for_png_with_primary(a, layout, w, h, show_primary_clicks)
     } else {
         let scale = w / MOUSE_MODEL_SIZE.0;
@@ -1213,7 +1905,8 @@ fn model_hotspots(
                 ..hs
             })
             .collect()
-    }
+    };
+    apply_custom_mouse_hotspots(base, custom, w, h, include_hidden)
 }
 
 fn leader_canvas(
@@ -1222,11 +1915,13 @@ fn leader_canvas(
     highlight: Option<MouseControlId>,
     mouse_left: f32,
     mouse_w: f32,
+    mouse_h: f32,
+    studio_overlay: Option<StudioOverlayState>,
 ) -> impl IntoElement {
     canvas(
-        move |_bounds, _, _| (hotspots, labels, highlight),
+        move |_bounds, _, _| (hotspots, labels, highlight, studio_overlay),
         move |bounds, payload, window, _app| {
-            let (hotspots, labels, highlight) = payload;
+            let (hotspots, labels, highlight, studio_overlay) = payload;
             paint_leader_lines(
                 bounds,
                 LeaderGeometry {
@@ -1239,6 +1934,16 @@ fn leader_canvas(
                 highlight,
                 window,
             );
+            if let Some(overlay) = studio_overlay {
+                paint_studio_overlays(
+                    bounds,
+                    gpui::point(px(mouse_left), px(0.)),
+                    mouse_w,
+                    mouse_h,
+                    &overlay,
+                    window,
+                );
+            }
         },
     )
     .size_full()
@@ -1307,6 +2012,7 @@ fn hotspots_layer(
     hovered: Option<MouseControlId>,
     active: Option<MouseControlId>,
     selected: Option<MouseControlId>,
+    studio_mode: bool,
     view: &Entity<MouseModelView>,
 ) -> impl IntoElement {
     div()
@@ -1322,6 +2028,7 @@ fn hotspots_layer(
                 hovered,
                 active,
                 selected == Some(hotspot.id),
+                studio_mode,
                 view,
             )
         }))
@@ -1389,6 +2096,7 @@ fn hotspot_control(
     hovered: Option<MouseControlId>,
     active: Option<MouseControlId>,
     selected: bool,
+    studio_mode: bool,
     view: &Entity<MouseModelView>,
 ) -> gpui::Div {
     let view = view.clone();
@@ -1398,6 +2106,7 @@ fn hotspot_control(
         hovered: hovered == Some(hotspot.id) || active == Some(hotspot.id),
         view,
         selected,
+        studio_mode,
     };
     div()
         .absolute()
@@ -1415,6 +2124,7 @@ struct HotspotTrigger {
     hovered: bool,
     view: Entity<MouseModelView>,
     selected: bool,
+    studio_mode: bool,
 }
 
 impl RenderOnce for HotspotTrigger {
@@ -1422,8 +2132,11 @@ impl RenderOnce for HotspotTrigger {
         let pal = theme::palette(cx);
         let highlighted = self.hovered || self.selected;
         let selected = self.selected;
+        let studio_mode = self.studio_mode;
         let view = self.view;
         let click_view = view.clone();
+        let drag_view = view.clone();
+        let reset_view = view.clone();
         let hotspot = self.hotspot;
         let btn = hotspot.id;
 
@@ -1441,11 +2154,19 @@ impl RenderOnce for HotspotTrigger {
             .h(px(hotspot.h))
             .child(
                 div()
-                    .w(px(HOTSPOT_DOT))
-                    .h(px(HOTSPOT_DOT))
+                    .w(px(if studio_mode {
+                        HOTSPOT_DOT + 2.
+                    } else {
+                        HOTSPOT_DOT
+                    }))
+                    .h(px(if studio_mode {
+                        HOTSPOT_DOT + 2.
+                    } else {
+                        HOTSPOT_DOT
+                    }))
                     .rounded_full()
                     .border_1()
-                    .border_color(if highlighted {
+                    .border_color(if highlighted || studio_mode {
                         gpui::Hsla::from(rgb(ACCENT_BLUE))
                     } else {
                         hsla(0., 0., 0.95, 0.85)
@@ -1457,11 +2178,27 @@ impl RenderOnce for HotspotTrigger {
                     }),
             )
             .focus_visible(move |style| style.rounded_full().focus_ring(pal))
+            .when(studio_mode, |el| {
+                el.on_mouse_down(GpuiMouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    drag_view.update(cx, |this, cx| {
+                        this.start_studio_anchor_drag(btn, cx);
+                    });
+                })
+                .on_mouse_down(GpuiMouseButton::Right, move |_, _, cx| {
+                    cx.stop_propagation();
+                    reset_view.update(cx, |this, cx| {
+                        this.reset_studio_control(btn, cx);
+                    });
+                })
+            })
             .on_click(move |_event, _window, cx| {
-                click_view.update(cx, |this, cx| {
-                    this.select(btn);
-                    cx.notify();
-                });
+                if !studio_mode {
+                    click_view.update(cx, |this, cx| {
+                        this.select(btn);
+                        cx.notify();
+                    });
+                }
             })
             .on_hover(move |hovered, _window, cx| {
                 set_control_hovered(&view, btn, *hovered, cx);

@@ -560,6 +560,12 @@ impl Runtime {
     /// worst case is the wipe missing a file that was about to be re-fetched
     /// anyway.
     fn on_asset_command(&mut self, cmd: AssetCommand, cx: &AsyncApp) {
+        if cmd == AssetCommand::ReloadCustomHardware {
+            assets::clear_scaled_image_cache();
+            self.resolver = assets::AssetResolver::new();
+            self.refresh_devices(cx);
+            return;
+        }
         let (models, asset_source) = cx.update(|cx| {
             let state = AppState::global(cx);
             let state = state.read(cx);

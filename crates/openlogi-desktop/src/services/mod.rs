@@ -1,6 +1,7 @@
 //! Settings-app infrastructure services.
 
 pub mod assets;
+pub mod custom_hardware;
 pub(crate) mod device_reads;
 pub mod diagnostics;
 pub(crate) mod disable_keys_reads;

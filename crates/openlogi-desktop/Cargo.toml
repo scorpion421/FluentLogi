@@ -32,7 +32,9 @@ anyhow = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-image = { version = "0.25", default-features = false, features = ["png"] }
+toml = { workspace = true }
+atomic-write-file = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
 rust-i18n = "4"
 # The raw, un-negotiated system locale for the diagnostics report; locale
 # *negotiation* lives in openlogi-ui.

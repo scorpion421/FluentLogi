@@ -605,6 +605,10 @@ pub struct AppSettings {
     /// Personalized system tray menu layout and left-click action.
     #[serde(default, skip_serializing_if = "TrayMenuConfig::is_default")]
     pub tray_menu: TrayMenuConfig,
+    /// Whether Developer Mode and the interactive Hardware Layout Studio are
+    /// enabled across `Buttons`, `Keys`, and `Settings -> Developer`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub developer_mode: bool,
 }
 
 const SENSITIVITY_MIN: u8 = 1;
@@ -866,6 +870,7 @@ impl Default for AppSettings {
             hud_advanced_mode: false,
             hud_custom_rules: Vec::new(),
             tray_menu: TrayMenuConfig::default(),
+            developer_mode: false,
         }
     }
 }
@@ -1551,5 +1556,26 @@ mod tests {
             VerticalScrollSensitivity::from_rounded(f32::INFINITY),
             VerticalScrollSensitivity::MAX
         );
+    }
+
+    #[test]
+    fn developer_mode_defaults_off_and_roundtrips_cleanly() {
+        let default = AppSettings::default();
+        assert!(!default.developer_mode);
+        let serialized_default = toml::to_string(&default).expect("serialize default settings");
+        assert!(
+            !serialized_default.contains("developer_mode"),
+            "default developer_mode = false must be omitted from config.toml"
+        );
+
+        let enabled = AppSettings {
+            developer_mode: true,
+            ..AppSettings::default()
+        };
+        let serialized_enabled = toml::to_string(&enabled).expect("serialize enabled settings");
+        assert!(serialized_enabled.contains("developer_mode = true"));
+        let parsed: AppSettings =
+            toml::from_str(&serialized_enabled).expect("parse enabled settings");
+        assert!(parsed.developer_mode);
     }
 }

@@ -186,6 +186,17 @@ impl AppState {
         self.persist_config("device view mode");
         StateEvent::SettingsChanged.into()
     }
+    /// Persist whether Developer Mode and the interactive Hardware Layout
+    /// Studio are enabled across `Buttons`, `Keys`, and `Settings -> Developer`.
+    pub fn commit_developer_mode(&mut self, enabled: bool) -> StateEvents {
+        if self.config.app_settings.developer_mode == enabled {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.developer_mode = enabled);
+        self.persist_config("developer mode setting");
+        StateEvent::SettingsChanged.into()
+    }
     /// Whether OpenLogi manages `key` (capture + volatile re-apply).
     #[must_use]
     pub fn device_enabled(&self, key: &str) -> bool {

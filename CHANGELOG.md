@@ -5,6 +5,20 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-20
+
+Added an opt-in Developer Mode with a full Visual Hardware Layout Studio for custom hardware images, magnetic hotspot alignment, interactive leader-line drawing, and shareable `.zip` hardware packs, and calibrated out-of-the-box `MX Master 3S` primary-click leader lines.
+
+### Added
+
+- **Opt-in `Settings -> Developer` page with Portable and Installed isolation**: Added a dedicated Developer settings page featuring a master Developer Mode switch, a live storage badge showing whether FluentLogi is running in Portable (`<app_dir>\data\custom_hardware\`) or Installed (`%APPDATA%\FluentLogi\data\custom_hardware\`) mode, a one-click folder opener, `.zip` hardware pack import and export, per-device and global factory layout reset controls, and a connected hardware diagnostics inspector. Custom hardware files are stored outside `data/assets/` with strictly relative filenames so clearing the asset cache never deletes user photos and portable folders stay fully relocatable across drives and updates.
+- **Custom hardware image import (`PNG` and `WebP`)**: Users can replace `Stage`, `Hero`, and `Side` hardware renders for any supported or unlisted Logitech mouse or keyboard directly from the Layout Studio, with dimension validation, atomic writes, instant live texture cache reloads without restarting the app, and an optional toggle to preserve or hide the stock keyboard backlight glow mask.
+- **Interactive Visual Hardware Layout Studio for Mouse `Buttons` and Keyboard `Keys`**: Added an interactive **Edit layout** workspace across both mouse and keyboard tabs with model-wide (`depot_*`) and unit-specific (`unit_*`) scopes. Users can drag button and keycap anchor dots with `4 px` magnetic Smart Guides and an optional `0.5%` snap grid (`Shift` temporarily bypasses snapping; `Arrow` / `Shift+Arrow` nudges precisely), draw leader lines directly from callout cards onto physical controls (including previously unplaced `HID++ 0x1b04` keys), drag callout cards between sides or four keyboard perimeter bands with equal-spacing snapping and one-click **Auto-align spacing**, drag leader-line elbow handles (right-click resets to auto), undo and redo changes (`Ctrl+Z` / `Ctrl+Y`), and reset individual markers, markers only, or the entire device layout back to factory defaults without touching button or key bindings.
+
+### Fixed
+
+- **Out-of-the-box `MX Master 3S` primary click leader alignment**: Derived `Left Click` and `Right Click` hotspot anchor positions relative to the scroll-wheel axis so angled three-quarter renders such as `MX Master 3S` place both primary click dots cleanly on their physical button plates out of the box, while top-down mouse renders remain symmetric.
+
 ## [0.8.1] - 2026-12-20
 
 Unified the visual presentation of extended `HID++ 0x1b04` keyboard keys with standard function-row keys by replacing on-keycap overlay pills with a symmetric four-side perimeter callout layout around the keyboard.

@@ -312,6 +312,45 @@ pub(super) fn key_surface_with_extended(
     KeySurface::Photo(slots)
 }
 
+/// Apply user-saved or active Studio keycap coordinate and visibility overrides
+/// from `custom` onto `slots` (promoting `InspectorOnly` keys onto the photo
+/// when `placed == Some(true)` or hiding callouts back to `InspectorOnly` when
+/// `placed == Some(false)`).
+pub(super) fn apply_custom_keyboard_layout(
+    mut slots: Vec<KeySlotLayout>,
+    custom: Option<&crate::services::custom_hardware::CustomHardwareLayout>,
+) -> Vec<KeySlotLayout> {
+    let Some(custom) = custom else {
+        return slots;
+    };
+    if custom.keyboard_controls.is_empty() {
+        return slots;
+    }
+    for slot in &mut slots {
+        let key = crate::services::custom_hardware::encode_key_target(&slot.target);
+        if let Some(ov) = custom.keyboard_controls.get(&key) {
+            if let Some(xf) = ov.x_frac {
+                slot.point.x_frac = xf.clamp(0.01, 0.99);
+            }
+            if let Some(yf) = ov.y_frac {
+                slot.point.y_frac = yf.clamp(0.01, 0.99);
+            }
+            if let Some(placed) = ov.placed {
+                slot.placement = if placed {
+                    if slot.placement == KeyPlacement::InspectorOnly {
+                        KeyPlacement::ExtendedCallout
+                    } else {
+                        slot.placement
+                    }
+                } else {
+                    KeyPlacement::InspectorOnly
+                };
+            }
+        }
+    }
+    slots
+}
+
 /// Calibrated keycap coordinates for extended `0x1b04` hardware keys on
 /// full-size and compact 75% MX keyboards, rendered as outer perimeter callout
 /// badges with leader lines. Unknown keyboards safely fall back to
@@ -893,6 +932,8 @@ mod extended_key_tests {
             png_width: 1000,
             png_height: 400,
             side_view: None,
+            custom_layout: None,
+            custom_scope_slug: None,
         }
     }
 

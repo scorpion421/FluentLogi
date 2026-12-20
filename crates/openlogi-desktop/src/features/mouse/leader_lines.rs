@@ -30,6 +30,9 @@ pub struct Label {
     /// Y of the label anchor, in mouse-canvas coords (i.e. relative to the
     /// canvas's top-left, not the mouse silhouette's top-left).
     pub y: f32,
+    /// Optional user-defined elbow turn position as a fraction of `mouse_w`
+    /// from the Layout Studio (`None` = automatic 45-degree routing).
+    pub elbow_x_frac: Option<f32>,
 }
 
 /// Geometry the view supplies once per render. `mouse_origin` is the
@@ -90,12 +93,13 @@ fn paint_one(
     // coordinate systems again.
     let mouse_screen = canvas_screen_origin + mouse_origin_local;
 
-    let points = route(
+    let points = route_with_elbow(
         hotspot.center(),
         label.side,
         label.y,
         mouse_w,
         card_edge_inset,
+        label.elbow_x_frac,
     );
     let width = if highlight { px(2.) } else { px(1.) };
     let mut path = PathBuilder::stroke(width);
@@ -130,20 +134,34 @@ pub fn route(
     mouse_w: f32,
     card_edge_inset: f32,
 ) -> Vec<(f32, f32)> {
+    route_with_elbow((hx, hy), side, label_y, mouse_w, card_edge_inset, None)
+}
+
+/// Like [`route`], optionally overriding the leader elbow's horizontal turn
+/// position (`elbow_x_frac * mouse_w`) when customized in the Layout Studio.
+pub fn route_with_elbow(
+    (hx, hy): (f32, f32),
+    side: Side,
+    label_y: f32,
+    mouse_w: f32,
+    card_edge_inset: f32,
+    elbow_x_frac: Option<f32>,
+) -> Vec<(f32, f32)> {
+    let anchor_x = match side {
+        Side::Left => -card_edge_inset,
+        Side::Right => mouse_w + card_edge_inset,
+    };
     let rise = (label_y - hy).abs();
-    if rise < 0.5 {
-        let anchor_x = match side {
-            Side::Left => -card_edge_inset,
-            Side::Right => mouse_w + card_edge_inset,
-        };
+    if rise < 0.5 && elbow_x_frac.is_none() {
         return vec![(hx, hy), (anchor_x, label_y)];
     }
-    let (turn_x, anchor_x) = match side {
-        Side::Left => ((hx - rise).max((-STUB).min(hx)), -card_edge_inset),
-        Side::Right => (
-            (hx + rise).min((mouse_w + STUB).max(hx)),
-            mouse_w + card_edge_inset,
-        ),
+    let turn_x = if let Some(frac) = elbow_x_frac {
+        (frac * mouse_w).clamp(-card_edge_inset + 4.0, mouse_w + card_edge_inset - 4.0)
+    } else {
+        match side {
+            Side::Left => (hx - rise).max((-STUB).min(hx)),
+            Side::Right => (hx + rise).min((mouse_w + STUB).max(hx)),
+        }
     };
     vec![(hx, hy), (turn_x, label_y), (anchor_x, label_y)]
 }

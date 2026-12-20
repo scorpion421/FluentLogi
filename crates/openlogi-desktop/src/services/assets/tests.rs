@@ -10,6 +10,7 @@ fn resolver_over(roots: &[&Path], index: Option<Index>) -> AssetResolver {
     AssetResolver {
         read_roots: roots.iter().map(|root| root.to_path_buf()).collect(),
         write_root: roots[roots.len() - 1].to_path_buf(),
+        custom_root: None,
         has_bundle: roots.len() > 1,
         index,
         resolved: RefCell::default(),
@@ -502,6 +503,7 @@ fn resolves_depot_with_named_manifest_and_non_standard_render() {
     let resolver = AssetResolver {
         read_roots: vec![root.path().to_path_buf()],
         write_root: root.path().to_path_buf(),
+        custom_root: None,
         has_bundle: false,
         index: None,
         resolved: RefCell::default(),
@@ -984,6 +986,7 @@ fn resolves_camera_depot_without_hotspot_metadata() {
     let resolver = AssetResolver {
         read_roots: vec![root.path().to_path_buf()],
         write_root: root.path().to_path_buf(),
+        custom_root: None,
         has_bundle: false,
         index: None,
         resolved: RefCell::default(),
@@ -1031,6 +1034,7 @@ fn metadata_publishing_depot_without_cached_metadata_still_misses() {
     let resolver = AssetResolver {
         read_roots: vec![root.path().to_path_buf()],
         write_root: root.path().to_path_buf(),
+        custom_root: None,
         has_bundle: false,
         index: None,
         resolved: RefCell::default(),
@@ -1068,6 +1072,7 @@ fn depot_without_any_render_still_misses() {
     let resolver = AssetResolver {
         read_roots: vec![root.path().to_path_buf()],
         write_root: root.path().to_path_buf(),
+        custom_root: None,
         has_bundle: false,
         index: None,
         resolved: RefCell::default(),
@@ -1750,4 +1755,101 @@ fn ready_image_requests_do_not_read_source() {
         "repeated Ready requests must not re-read or hash the source file"
     );
     assert_eq!(cache.decode_count(&png_path), 1);
+}
+
+#[test]
+fn custom_hardware_overlay_replaces_existing_render_and_synthesizes_unlisted_device() {
+    use crate::services::custom_hardware::{
+        self, CustomHardwareLayout, CustomImageSlot, MouseControlOverride,
+    };
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let custom_root = tmp.path().join("custom_hardware");
+    let src_png = tmp.path().join("custom_stage.png");
+    let img = image::RgbaImage::from_pixel(640, 400, image::Rgba([40, 120, 220, 255]));
+    img.save(&src_png).expect("save custom stage png");
+
+    let resolver = AssetResolver::empty().with_custom_root(custom_root.clone());
+    let slug = custom_hardware::model_scope_slug("mx_master_3s");
+
+    // 1. Without a custom layout on disk, the stock base asset passes through untouched.
+    let stock_base = ResolvedAsset {
+        depot: "mx_master_3s".to_owned(),
+        display_name: "MX Master 3S".to_owned(),
+        kind: Some(DeviceKind::Mouse),
+        image_path: tmp.path().join("stock.png"),
+        hero_image_path: Some(tmp.path().join("stock.png")),
+        glow: None,
+        metadata: Metadata::default(),
+        png_width: 300,
+        png_height: 500,
+        side_view: None,
+        custom_layout: None,
+        custom_scope_slug: None,
+    };
+    let untouched = resolver
+        .apply_custom_overlay(
+            Some(stock_base.clone()),
+            &slug,
+            None,
+            "MX Master 3S",
+            Some(DeviceKind::Mouse),
+        )
+        .expect("stock base preserved when no custom layout exists");
+    assert_eq!(untouched.png_width, 300);
+    assert!(untouched.custom_layout.is_none());
+
+    // 2. Import a custom stage PNG and save layout.toml; verify overlay replaces
+    // image path, dimensions, layout overrides, and clears stock glow by default.
+    let rel_stage =
+        custom_hardware::import_image(&custom_root, &slug, CustomImageSlot::Stage, &src_png)
+            .expect("import stage png");
+    let mut layout = CustomHardwareLayout {
+        display_name: Some("MX Master 3S Custom".to_owned()),
+        stage_image: Some(rel_stage),
+        keep_keyboard_glow: false,
+        ..CustomHardwareLayout::default()
+    };
+    layout.mouse_controls.insert(
+        "left_click".to_owned(),
+        MouseControlOverride {
+            x_frac: Some(0.52),
+            y_frac: Some(0.21),
+            ..MouseControlOverride::default()
+        },
+    );
+    custom_hardware::save_layout(&custom_root, &slug, &layout).expect("save layout");
+
+    let overlaid = resolver
+        .apply_custom_overlay(
+            Some(stock_base),
+            &slug,
+            None,
+            "MX Master 3S",
+            Some(DeviceKind::Mouse),
+        )
+        .expect("custom overlay resolves");
+    assert_eq!((overlaid.png_width, overlaid.png_height), (640, 400));
+    assert!(overlaid.image_path.ends_with("stage.png"));
+    assert!(
+        overlaid.glow.is_none(),
+        "stock glow mask clears when custom stage replaces the image"
+    );
+    assert_eq!(overlaid.custom_scope_slug.as_deref(), Some(slug.as_str()));
+    assert!(
+        overlaid
+            .custom_layout
+            .as_ref()
+            .is_some_and(|l| l.mouse_controls.contains_key("left_click"))
+    );
+
+    // 3. Even when `base` is None (unlisted/offline device), a custom stage image
+    // synthesizes a complete ResolvedAsset.
+    let synth = resolver
+        .apply_custom_overlay(None, &slug, None, "Fallback Mouse", Some(DeviceKind::Mouse))
+        .expect("custom stage synthesizes asset for unlisted device");
+    assert_eq!(synth.display_name, "MX Master 3S Custom");
+    assert_eq!((synth.png_width, synth.png_height), (640, 400));
+    assert_eq!(synth.kind, Some(DeviceKind::Mouse));
+    assert!(synth.hero_image_path.is_some());
 }

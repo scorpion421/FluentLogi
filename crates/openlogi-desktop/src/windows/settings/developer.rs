@@ -1,0 +1,461 @@
+//! Developer settings page: opt-in Hardware Layout Studio toggle, Portable vs
+//! Installed custom hardware storage status, `.zip` pack import/export, per-device
+//! and global reset controls, and live HID++ hardware diagnostics.
+
+use gpui::{App, PathPromptOptions, prelude::FluentBuilder as _};
+
+use super::assets::{action_button, send_asset_command};
+use super::{
+    AppState, AssetCommand, Entity, IconName, ParentElement, SettingField, SettingGroup,
+    SettingItem, SettingPage, SettingsView, SharedString, Styled, div, h_flex, v_flex,
+};
+use crate::services::custom_hardware::{self, CustomHardwareSummary};
+use crate::ui::components::info_bar;
+use crate::ui::theme::{self, Typography as _};
+
+/// Inline Fluent 2 status notice shown after importing, exporting, or resetting
+/// custom hardware packs on the Developer settings page.
+#[derive(Clone)]
+pub(super) struct DeveloperBanner {
+    pub(super) title: SharedString,
+    pub(super) message: SharedString,
+}
+
+/// Snapshot of customized targets currently stored in `custom_hardware_dir()`.
+#[must_use]
+pub(super) fn load_entries() -> Vec<CustomHardwareSummary> {
+    custom_hardware::custom_hardware_root()
+        .map(|root| custom_hardware::list_entries(&root))
+        .unwrap_or_default()
+}
+
+pub(super) fn developer_page(
+    view: &Entity<SettingsView>,
+    entries: &[CustomHardwareSummary],
+    banner: Option<DeveloperBanner>,
+    cx: &App,
+) -> SettingPage {
+    let storage_mode = if openlogi_core::paths::is_portable() {
+        tr!("developer.storage_mode_portable")
+    } else {
+        tr!("developer.storage_mode_installed")
+    };
+    let storage_path = custom_hardware::custom_hardware_root().map_or_else(
+        |_| "data/custom_hardware".to_owned(),
+        |p| p.display().to_string(),
+    );
+    let storage_desc: SharedString = format!("{storage_mode}: {storage_path}").into();
+
+    let import_view = view.clone();
+    let mut studio_group = SettingGroup::new()
+        .title(tr!("developer.studio_group_title"))
+        .description(tr!("developer.studio_group_description"))
+        .item(
+            SettingItem::new(
+                tr!("developer.enable_developer_mode"),
+                SettingField::switch(
+                    |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().developer_mode),
+                    |enabled, cx| {
+                        AppState::apply(cx, |state| state.commit_developer_mode(enabled));
+                    },
+                ),
+            )
+            .description(tr!("developer.enable_developer_mode_description")),
+        )
+        .item(
+            SettingItem::new(
+                tr!("developer.storage_location"),
+                SettingField::render(move |_, _, cx| {
+                    let pal = theme::palette(cx);
+                    action_button("developer-open-custom-dir", tr!("common.open"), pal, |_| {
+                        custom_hardware::reveal_custom_hardware_in_file_manager();
+                    })
+                }),
+            )
+            .description(storage_desc),
+        )
+        .item(
+            SettingItem::new(
+                tr!("developer.import_pack"),
+                SettingField::render(move |_, _, cx| {
+                    let pal = theme::palette(cx);
+                    let view = import_view.clone();
+                    action_button(
+                        "developer-import-pack",
+                        tr!("developer.import_pack_button"),
+                        pal,
+                        move |cx| {
+                            trigger_import_pack(&view, cx);
+                        },
+                    )
+                }),
+            )
+            .description(tr!("developer.import_pack_description")),
+        );
+
+    if let Some(banner) = banner {
+        let dismiss_a = view.clone();
+        let dismiss_b = view.clone();
+        studio_group = studio_group.item(SettingItem::render(move |_, _, cx| {
+            let pal = theme::palette(cx);
+            let dismiss_a = dismiss_a.clone();
+            let dismiss_b = dismiss_b.clone();
+            info_bar(
+                "developer-info-bar",
+                pal,
+                banner.title.clone(),
+                banner.message.clone(),
+                tr!("common.done"),
+                move |_, _, cx| {
+                    dismiss_a.update(cx, SettingsView::dismiss_developer_banner);
+                },
+                move |_, _, cx| {
+                    dismiss_b.update(cx, SettingsView::dismiss_developer_banner);
+                },
+            )
+        }));
+    }
+
+    let layouts_group = custom_layouts_group(view, entries);
+    let inspector_group = hardware_inspector_group(cx);
+
+    SettingPage::new(tr!("developer.page_title"))
+        .icon(IconName::Cpu)
+        .description(tr!("developer.page_description"))
+        .resettable(false)
+        .group(studio_group)
+        .group(layouts_group)
+        .group(inspector_group)
+}
+
+fn custom_layouts_group(
+    view: &Entity<SettingsView>,
+    entries: &[CustomHardwareSummary],
+) -> SettingGroup {
+    let mut group = SettingGroup::new()
+        .title(tr!("developer.custom_layouts_group_title"))
+        .description(tr!("developer.custom_layouts_group_description"));
+
+    if entries.is_empty() {
+        return group.item(
+            SettingItem::new(
+                tr!("developer.no_custom_layouts"),
+                SettingField::render(|_, _, _| div()),
+            )
+            .description(tr!("developer.no_custom_layouts_description")),
+        );
+    }
+
+    for (idx, entry) in entries.iter().enumerate() {
+        let slug = entry.slug.clone();
+        let export_slug = slug.clone();
+        let reset_slug = slug.clone();
+        let display_name = entry.display_name.clone();
+        let scope_label = if entry.is_unit_scope {
+            tr!("developer.scope_unit")
+        } else {
+            tr!("developer.scope_model")
+        };
+        let mut details = vec![scope_label.to_string()];
+        if entry.has_stage_image || entry.has_hero_image || entry.has_side_image {
+            details.push(tr!("developer.badge_custom_image").to_string());
+        }
+        if entry.override_count > 0 {
+            details.push(
+                tr!(
+                    "developer.badge_adjusted_controls",
+                    count => entry.override_count.to_string()
+                )
+                .to_string(),
+            );
+        }
+        let kb = entry.total_bytes.div_ceil(1024);
+        details.push(format!("{kb} KB"));
+        let description: SharedString = details.join(" - ").into();
+
+        let export_view = view.clone();
+        let reset_view = view.clone();
+        let reset_name = display_name.clone();
+        group = group.item(
+            SettingItem::new(
+                SharedString::from(display_name),
+                SettingField::render(move |_, _, cx| {
+                    let pal = theme::palette(cx);
+                    let export_view = export_view.clone();
+                    let reset_view = reset_view.clone();
+                    let export_slug = export_slug.clone();
+                    let reset_slug = reset_slug.clone();
+                    let reset_name = reset_name.clone();
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(action_button(
+                            format!("developer-export-{idx}"),
+                            tr!("developer.export_pack_button"),
+                            pal,
+                            move |cx| {
+                                trigger_export_pack(&export_view, export_slug.clone(), cx);
+                            },
+                        ))
+                        .child(action_button(
+                            format!("developer-reset-{idx}"),
+                            tr!("developer.reset_device_button"),
+                            pal,
+                            move |cx| {
+                                reset_single_target(&reset_view, &reset_slug, &reset_name, cx);
+                            },
+                        ))
+                }),
+            )
+            .description(description),
+        );
+    }
+
+    let reset_all_view = view.clone();
+    group.item(
+        SettingItem::new(
+            tr!("developer.reset_all_title"),
+            SettingField::render(move |_, _, cx| {
+                let pal = theme::palette(cx);
+                let view = reset_all_view.clone();
+                action_button(
+                    "developer-reset-all",
+                    tr!("developer.reset_all_button"),
+                    pal,
+                    move |cx| {
+                        reset_all_targets(&view, cx);
+                    },
+                )
+            }),
+        )
+        .description(tr!("developer.reset_all_description")),
+    )
+}
+
+fn hardware_inspector_group(cx: &App) -> SettingGroup {
+    let mut group = SettingGroup::new()
+        .title(tr!("developer.inspector_group_title"))
+        .description(tr!("developer.inspector_group_description"));
+
+    let devices = AppState::try_read(cx)
+        .map(|state| state.devices().to_vec())
+        .unwrap_or_default();
+
+    if devices.is_empty() {
+        return group.item(
+            SettingItem::new(
+                tr!("developer.inspector_no_devices"),
+                SettingField::render(|_, _, _| div()),
+            )
+            .description(tr!("developer.inspector_no_devices_description")),
+        );
+    }
+
+    for record in devices {
+        let depot = record
+            .asset
+            .as_ref()
+            .map(|a| a.depot.as_str())
+            .filter(|d| !d.is_empty())
+            .unwrap_or(record.model_key.as_str())
+            .to_owned();
+        let dims = record.asset.as_ref().map_or_else(
+            || "fallback".to_owned(),
+            |a| format!("{}x{} px", a.png_width, a.png_height),
+        );
+        let cids_summary = if record.divertable_cids.is_empty() {
+            "0 CIDs".to_owned()
+        } else {
+            let preview: Vec<String> = record
+                .divertable_cids
+                .iter()
+                .take(6)
+                .map(|cid| format!("0x{cid:04x}"))
+                .collect();
+            let suffix = if record.divertable_cids.len() > 6 {
+                ", ..."
+            } else {
+                ""
+            };
+            format!(
+                "{} CIDs ({}{suffix})",
+                record.divertable_cids.len(),
+                preview.join(", ")
+            )
+        };
+        let custom_tag = record
+            .asset
+            .as_ref()
+            .and_then(|a| a.custom_scope_slug.clone());
+        let subtitle: SharedString = format!(
+            "depot: {depot} | key: {} | image: {dims} | {cids_summary}",
+            record.config_key
+        )
+        .into();
+
+        group = group.item(
+            SettingItem::new(
+                SharedString::from(record.display_name),
+                SettingField::render(move |_, _, cx| {
+                    let pal = theme::palette(cx);
+                    v_flex()
+                        .items_end()
+                        .when_some(custom_tag.clone(), |col, slug| {
+                            col.child(
+                                div()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(pal.control_radius)
+                                    .border_1()
+                                    .border_color(pal.border)
+                                    .bg(pal.muted)
+                                    .text_caption()
+                                    .text_color(pal.text_primary)
+                                    .child(slug),
+                            )
+                        })
+                }),
+            )
+            .description(subtitle),
+        );
+    }
+
+    group
+}
+
+fn trigger_import_pack(view: &Entity<SettingsView>, cx: &mut App) {
+    let receiver = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some(tr!("developer.import_pack_prompt")),
+    });
+    let view = view.downgrade();
+    cx.spawn(async move |cx| {
+        let Ok(Ok(Some(paths))) = receiver.await else {
+            return;
+        };
+        let Some(src_zip) = paths.into_iter().next() else {
+            return;
+        };
+        let result = custom_hardware::custom_hardware_root()
+            .and_then(|root| custom_hardware::import_pack_zip(&root, &src_zip, None));
+        cx.update(|cx| match result {
+            Ok(slug) => {
+                send_asset_command(cx, AssetCommand::ReloadCustomHardware);
+                let _ = view.update(cx, |this, cx| {
+                    this.refresh_developer_entries(cx);
+                    this.set_developer_banner(
+                        tr!("developer.import_pack"),
+                        tr!("developer.import_pack_success", target => slug),
+                        cx,
+                    );
+                });
+            }
+            Err(error) => {
+                let _ = view.update(cx, |this, cx| {
+                    this.set_developer_banner(
+                        tr!("developer.import_pack"),
+                        tr!("developer.operation_failed", error => error.to_string()),
+                        cx,
+                    );
+                });
+            }
+        });
+    })
+    .detach();
+}
+
+fn trigger_export_pack(view: &Entity<SettingsView>, slug: String, cx: &mut App) {
+    let initial_dir = custom_hardware::custom_hardware_root()
+        .ok()
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let suggested = format!("{slug}.fluentlogi-hardware.zip");
+    let receiver = cx.prompt_for_new_path(&initial_dir, Some(&suggested));
+    let view = view.downgrade();
+    cx.spawn(async move |cx| {
+        let Ok(Ok(Some(dest_zip))) = receiver.await else {
+            return;
+        };
+        let result = custom_hardware::custom_hardware_root()
+            .and_then(|root| custom_hardware::export_pack_zip(&root, &slug, &dest_zip));
+        cx.update(|cx| match result {
+            Ok(()) => {
+                let _ = view.update(cx, |this, cx| {
+                    this.set_developer_banner(
+                        tr!("developer.export_pack_button"),
+                        tr!(
+                            "developer.export_pack_success",
+                            path => dest_zip.display().to_string()
+                        ),
+                        cx,
+                    );
+                });
+            }
+            Err(error) => {
+                let _ = view.update(cx, |this, cx| {
+                    this.set_developer_banner(
+                        tr!("developer.export_pack_button"),
+                        tr!("developer.operation_failed", error => error.to_string()),
+                        cx,
+                    );
+                });
+            }
+        });
+    })
+    .detach();
+}
+
+fn reset_single_target(view: &Entity<SettingsView>, slug: &str, display_name: &str, cx: &mut App) {
+    let result = custom_hardware::custom_hardware_root()
+        .and_then(|root| custom_hardware::reset_target(&root, slug));
+    match result {
+        Ok(()) => {
+            send_asset_command(cx, AssetCommand::ReloadCustomHardware);
+            view.update(cx, |this, cx| {
+                this.refresh_developer_entries(cx);
+                this.set_developer_banner(
+                    tr!("developer.reset_device_button"),
+                    tr!("developer.reset_device_success", device => display_name.to_owned()),
+                    cx,
+                );
+            });
+        }
+        Err(error) => {
+            view.update(cx, |this, cx| {
+                this.set_developer_banner(
+                    tr!("developer.reset_device_button"),
+                    tr!("developer.operation_failed", error => error.to_string()),
+                    cx,
+                );
+            });
+        }
+    }
+}
+
+fn reset_all_targets(view: &Entity<SettingsView>, cx: &mut App) {
+    let result =
+        custom_hardware::custom_hardware_root().and_then(|root| custom_hardware::reset_all(&root));
+    match result {
+        Ok(()) => {
+            send_asset_command(cx, AssetCommand::ReloadCustomHardware);
+            view.update(cx, |this, cx| {
+                this.refresh_developer_entries(cx);
+                this.set_developer_banner(
+                    tr!("developer.reset_all_title"),
+                    tr!("developer.reset_all_success"),
+                    cx,
+                );
+            });
+        }
+        Err(error) => {
+            view.update(cx, |this, cx| {
+                this.set_developer_banner(
+                    tr!("developer.reset_all_title"),
+                    tr!("developer.operation_failed", error => error.to_string()),
+                    cx,
+                );
+            });
+        }
+    }
+}

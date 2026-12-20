@@ -699,6 +699,8 @@ fn legacy_asset(
         png_width: png.0,
         png_height: png.1,
         side_view: None,
+        custom_layout: None,
+        custom_scope_slug: None,
     }
 }
 
@@ -736,6 +738,8 @@ fn asset_with_controls(controls: &[(u16, f32, f32)]) -> ResolvedAsset {
         png_width: 1872,
         png_height: 728,
         side_view: None,
+        custom_layout: None,
+        custom_scope_slug: None,
     }
 }
 
@@ -783,6 +787,8 @@ fn keypad_marker_asset() -> ResolvedAsset {
         png_width: 935,
         png_height: 1105,
         side_view: None,
+        custom_layout: None,
+        custom_scope_slug: None,
     }
 }
 
@@ -1297,7 +1303,7 @@ fn open_application_editor_binds_the_selected_key(cx: &mut gpui::TestAppContext)
         cx.update(|_, cx| bound_action(AppState::try_read(cx).unwrap(), trigger))
     }
 
-    let _locale = LOCALE_LOCK.lock().unwrap();
+    let _locale = crate::i18n::LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     let (view, cx) = keys_tab(cx);
     // Slot 1 of the fallback F-row is F1.
@@ -1378,7 +1384,7 @@ fn custom_shortcut_editor_binds_the_selected_key(cx: &mut gpui::TestAppContext) 
         cx.update(|_, cx| bound_action(AppState::try_read(cx).unwrap(), trigger))
     }
 
-    let _locale = LOCALE_LOCK.lock().unwrap();
+    let _locale = crate::i18n::LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     let (view, cx) = keys_tab(cx);
     // Slot 1 of the fallback F-row is F1.
@@ -1439,7 +1445,7 @@ fn custom_shortcut_save_reports_missing_key(cx: &mut gpui::TestAppContext) {
         redraw(cx);
     }
 
-    let _locale = LOCALE_LOCK.lock().unwrap();
+    let _locale = crate::i18n::LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     let (view, cx) = keys_tab(cx);
     let f1 = key_slots(None, None)[1].target.clone();
@@ -1912,4 +1918,72 @@ fn extended_keys_render_as_perimeter_callouts_and_select_on_click(cx: &mut gpui:
     harness.read_with(cx, |h, cx| {
         assert_eq!(h.keys.read(cx).selected_key, Some(24));
     });
+}
+
+#[gpui::test]
+fn keyboard_layout_studio_opens_in_developer_mode_and_saves_and_resets(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::services::custom_hardware;
+
+    let _locale = crate::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let custom_root = tmp.path().join("custom_hardware");
+
+    let (view, vcx) = keys_tab(cx);
+    vcx.update(|_, cx| {
+        AppState::apply(cx, |state| state.commit_developer_mode(true));
+    });
+    vcx.simulate_resize(gpui::size(px(1280.), px(820.)));
+    redraw(vcx);
+
+    assert!(
+        vcx.debug_bounds("keys-enter-studio").is_some(),
+        "Edit layout button must show on Keyboard tab when developer_mode is enabled"
+    );
+
+    let slug = view.update(vcx, |view, cx| {
+        view.enter_studio(cx);
+        let studio = view.studio.as_mut().expect("keyboard studio opened");
+        studio.root_override = Some(custom_root.clone());
+        let slug = studio.active_slug();
+        studio.draft.keyboard_controls.insert(
+            "fn:F1".to_owned(),
+            custom_hardware::KeyboardControlOverride {
+                x_frac: Some(0.12),
+                y_frac: Some(0.18),
+                band: Some(custom_hardware::CustomKeyBand::Top),
+                ..custom_hardware::KeyboardControlOverride::default()
+            },
+        );
+        view.save_studio_layout(cx);
+        slug
+    });
+    redraw(vcx);
+
+    assert!(
+        vcx.debug_bounds("keys-studio-toolbar").is_some(),
+        "Keyboard Studio toolbar must render"
+    );
+    assert!(
+        vcx.debug_bounds("keys-studio-inspector").is_some(),
+        "Keyboard Studio inspector must render"
+    );
+    assert!(
+        custom_root.join(&slug).join("layout.toml").is_file(),
+        "save_studio_layout must persist layout.toml into the custom hardware root"
+    );
+
+    view.update(vcx, |view, cx| {
+        view.reset_studio_device_factory(cx);
+    });
+    assert!(
+        !custom_root.join(&slug).exists(),
+        "reset_studio_device_factory must remove the custom keyboard directory cleanly"
+    );
+
+    drop(view);
+    vcx.update(|window, _| window.remove_window());
+    vcx.run_until_parked();
 }

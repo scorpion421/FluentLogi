@@ -9,7 +9,7 @@ use crate::ui::theme::FocusRingStyle as _;
 use crate::ui::theme::{self, ACCENT_BLUE, PressableStyle as _, Typography as _};
 use gpui::{
     App, ElementId, Entity, Hsla, IndentAdjustment, InteractiveElement, IntoElement, LineFragment,
-    ParentElement, Pixels, Refineable as _, RenderOnce, SharedString,
+    MouseButton, ParentElement, Pixels, Refineable as _, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, rems,
     rgb, svg,
 };
@@ -141,6 +141,10 @@ fn card_chrome_w(rem: Pixels) -> f32 {
 
 /// Position a selectable control card at the label's slot in the side gutter.
 /// Selection updates the fixed inspector; labels never own editor overlays.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "renders one positioned mouse callout card with optional Studio handles"
+)]
 pub(super) fn label_control(
     idx: usize,
     label: Label,
@@ -148,6 +152,7 @@ pub(super) fn label_control(
     highlighted: bool,
     model: ModelRect,
     selected: bool,
+    studio_mode: bool,
     view: &Entity<MouseModelView>,
 ) -> gpui::Div {
     let card = model.card;
@@ -157,6 +162,9 @@ pub(super) fn label_control(
     };
     let view = view.clone();
     let control = label.id;
+    let side = label.side;
+    let label_y = label.y;
+    let port_view = view.clone();
     let trigger = LabelTrigger {
         id: ("label-trigger", idx).into(),
         label,
@@ -164,6 +172,7 @@ pub(super) fn label_control(
         value_lines: card.value_lines,
         highlighted,
         selected,
+        studio_mode,
         view,
     };
     div()
@@ -174,6 +183,33 @@ pub(super) fn label_control(
         .h(px(card.h))
         .debug_selector(move || format!("label-card-{control:?}"))
         .child(trigger)
+        .when(studio_mode, |container| {
+            let port_left = match side {
+                Side::Left => card.w - 6.0,
+                Side::Right => -6.0,
+            };
+            container.child(
+                div()
+                    .id(("mouse-card-port", idx))
+                    .debug_selector(move || format!("mouse-card-port-{control:?}"))
+                    .absolute()
+                    .left(px(port_left))
+                    .top(px(card.h / 2. - 6.0))
+                    .w(px(12.0))
+                    .h(px(12.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(ACCENT_BLUE))
+                    .bg(rgb(0x000f_172a))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                        cx.stop_propagation();
+                        port_view.update(cx, |this, cx| {
+                            this.start_studio_draw_line(control, side, label_y, event.position, cx);
+                        });
+                    }),
+            )
+        })
 }
 
 pub(super) struct BindingLabel {
@@ -241,6 +277,7 @@ struct LabelTrigger {
     value_lines: usize,
     highlighted: bool,
     selected: bool,
+    studio_mode: bool,
     view: Entity<MouseModelView>,
 }
 
@@ -248,10 +285,14 @@ impl RenderOnce for LabelTrigger {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let highlighted = self.highlighted || self.selected;
         let selected = self.selected;
+        let studio_mode = self.studio_mode;
         let btn = self.label.id;
+        let side = self.label.side;
         let value_lines = self.value_lines;
         let view = self.view;
         let click_view = view.clone();
+        let drag_view = view.clone();
+        let reset_view = view.clone();
         let pal = theme::palette(cx);
         let binding_color = if highlighted {
             rgb(ACCENT_BLUE).into()
@@ -305,11 +346,27 @@ impl RenderOnce for LabelTrigger {
                     .row(btn, binding_color, value_lines, pal)
                     .debug_selector(move || format!("label-value-row-{btn:?}")),
             )
+            .when(studio_mode, |el| {
+                el.on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    drag_view.update(cx, |this, cx| {
+                        this.start_studio_card_drag(btn, side, cx);
+                    });
+                })
+                .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                    cx.stop_propagation();
+                    reset_view.update(cx, |this, cx| {
+                        this.reset_studio_control(btn, cx);
+                    });
+                })
+            })
             .on_click(move |_event, _window, cx| {
-                click_view.update(cx, |this, cx| {
-                    this.select(btn);
-                    cx.notify();
-                });
+                if !studio_mode {
+                    click_view.update(cx, |this, cx| {
+                        this.select(btn);
+                        cx.notify();
+                    });
+                }
             })
             .on_hover(move |hovered, _window, cx| {
                 set_control_hovered(&view, btn, *hovered, cx);

@@ -267,6 +267,9 @@ pub enum AssetCommand {
     Refresh,
     /// Delete the per-user cache, then re-fetch.
     ClearCache,
+    /// Rebuild the asset resolver and scaled image cache immediately after
+    /// saving, importing, or resetting files under `data/custom_hardware/`.
+    ReloadCustomHardware,
 }
 
 /// Global handle the Settings window uses to push [`AssetCommand`]s into the

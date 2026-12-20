@@ -41,11 +41,18 @@ use openlogi_core::device::{DeviceKind, DeviceModelInfo};
 use tracing::{debug, warn};
 use walkdir::WalkDir;
 
-pub(crate) use self::images::{ScaledImage, contain_fit_bounds, refresh_scaled_image_cache};
-use self::images::{
-    buttons_image_for, clear_scaled_image_cache, find_variant_in_manifest, is_drawable_image,
-    load_manifest, metadata_for, read_image_dimensions, side_image_for, variant_image_for,
+pub(crate) use self::images::{
+    ScaledImage, clear_scaled_image_cache, contain_fit_bounds, refresh_scaled_image_cache,
 };
+use self::images::{
+    buttons_image_for, find_variant_in_manifest, is_drawable_image, load_manifest, metadata_for,
+    read_image_dimensions, side_image_for, variant_image_for,
+};
+
+/// Read PNG or WebP pixel dimensions from the leading file header bytes.
+pub(crate) fn read_image_dimensions_pub(path: &Path) -> std::io::Result<(u32, u32)> {
+    read_image_dimensions(path)
+}
 pub(crate) use self::paths::user_cache_root;
 use self::paths::{bundle_assets_root, load_index};
 
@@ -150,6 +157,12 @@ pub struct ResolvedAsset {
     pub png_height: u32,
     /// G-series side render, drawn beside the main one.
     pub side_view: Option<SideView>,
+    /// Optional user-defined hardware layout overlay loaded from
+    /// `data/custom_hardware/<slug>/layout.toml`.
+    pub custom_layout: Option<Arc<crate::services::custom_hardware::CustomHardwareLayout>>,
+    /// Active custom hardware directory slug (`depot_*` or `unit_*`) when an
+    /// overlay is applied.
+    pub custom_scope_slug: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -232,6 +245,9 @@ pub struct AssetResolver {
     /// disk changes only through a download or a cleared cache, and the
     /// runtime answers both by building a new resolver.
     resolved: RefCell<HashMap<AssetKey, ResolvedAsset>>,
+    /// Root directory for user-supplied custom hardware packs (`data/custom_hardware`).
+    /// `None` in isolated/empty test resolvers so tests never read host state.
+    custom_root: Option<PathBuf>,
 }
 
 impl AssetResolver {
@@ -246,7 +262,16 @@ impl AssetResolver {
             has_bundle: false,
             index: None,
             resolved: RefCell::default(),
+            custom_root: None,
         }
+    }
+
+    /// Attach a custom hardware directory to an isolated test resolver.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_custom_root(mut self, root: PathBuf) -> Self {
+        self.custom_root = Some(root);
+        self
     }
 
     pub fn new() -> Self {
@@ -266,6 +291,7 @@ impl AssetResolver {
             has_bundle,
             index,
             resolved: RefCell::default(),
+            custom_root: openlogi_core::paths::custom_hardware_dir().ok(),
         }
     }
 
@@ -280,6 +306,112 @@ impl AssetResolver {
             has_bundle: false,
             index: None,
             resolved: RefCell::default(),
+            custom_root: None,
+        }
+    }
+
+    /// Apply any matching custom hardware overlay from `data/custom_hardware/`
+    /// on top of `base` (checking unit-specific scope first, then model/depot
+    /// scope). Even when `base` is `None` (unlisted/offline device), a custom
+    /// stage image synthesizes a valid [`ResolvedAsset`].
+    #[must_use]
+    pub fn apply_custom_overlay(
+        &self,
+        base: Option<ResolvedAsset>,
+        model_slug: &str,
+        unit_slug: Option<&str>,
+        fallback_name: &str,
+        fallback_kind: Option<DeviceKind>,
+    ) -> Option<ResolvedAsset> {
+        let Some(root) = self.custom_root.as_deref() else {
+            return base;
+        };
+        let Some((scope_slug, layout)) = unit_slug
+            .and_then(|slug| {
+                crate::services::custom_hardware::load_layout(root, slug)
+                    .map(|layout| (slug.to_owned(), layout))
+            })
+            .or_else(|| {
+                crate::services::custom_hardware::load_layout(root, model_slug)
+                    .map(|layout| (model_slug.to_owned(), layout))
+            })
+        else {
+            return base;
+        };
+
+        let custom_stage = layout
+            .stage_image
+            .as_deref()
+            .and_then(|name| {
+                crate::services::custom_hardware::resolve_image_path(root, &scope_slug, name)
+            })
+            .and_then(|path| read_image_dimensions(&path).ok().map(|dims| (path, dims)));
+        let custom_hero = layout
+            .hero_image
+            .as_deref()
+            .and_then(|name| {
+                crate::services::custom_hardware::resolve_image_path(root, &scope_slug, name)
+            })
+            .filter(|path| is_drawable_image(path));
+        let custom_side = layout
+            .side_image
+            .as_deref()
+            .and_then(|name| {
+                crate::services::custom_hardware::resolve_image_path(root, &scope_slug, name)
+            })
+            .and_then(|path| {
+                read_image_dimensions(&path)
+                    .ok()
+                    .map(|(png_width, png_height)| SideView {
+                        image_path: path,
+                        png_width,
+                        png_height,
+                    })
+            });
+
+        let layout_arc = Arc::new(layout);
+        if let Some(mut asset) = base {
+            if let Some((stage_path, (png_width, png_height))) = custom_stage {
+                if custom_hero.is_none() {
+                    asset.hero_image_path = Some(stage_path.clone());
+                }
+                asset.image_path = stage_path;
+                asset.png_width = png_width;
+                asset.png_height = png_height;
+                if !layout_arc.keep_keyboard_glow {
+                    asset.glow = None;
+                }
+            }
+            if let Some(hero_path) = custom_hero {
+                asset.hero_image_path = Some(hero_path);
+            }
+            if let Some(side) = custom_side {
+                asset.side_view = Some(side);
+            }
+            asset.custom_layout = Some(layout_arc);
+            asset.custom_scope_slug = Some(scope_slug);
+            Some(asset)
+        } else {
+            let (stage_path, (png_width, png_height)) = custom_stage?;
+            let hero_image_path = custom_hero.or_else(|| Some(stage_path.clone()));
+            Some(ResolvedAsset {
+                depot: model_slug.trim_start_matches("depot_").to_owned(),
+                display_name: layout_arc
+                    .display_name
+                    .clone()
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| fallback_name.to_owned()),
+                kind: fallback_kind,
+                image_path: stage_path,
+                hero_image_path,
+                glow: None,
+                metadata: Metadata::default(),
+                png_width,
+                png_height,
+                side_view: custom_side,
+                custom_layout: Some(layout_arc),
+                custom_scope_slug: Some(scope_slug),
+            })
         }
     }
 
@@ -503,6 +635,8 @@ impl AssetResolver {
                 png_width,
                 png_height,
                 side_view,
+                custom_layout: None,
+                custom_scope_slug: None,
             });
         }
         debug!(depot, "asset cache miss across all roots");
@@ -556,6 +690,8 @@ impl AssetResolver {
                 png_width,
                 png_height,
                 side_view: None,
+                custom_layout: None,
+                custom_scope_slug: None,
             });
         }
         debug!(depot, "standalone asset cache miss across all roots");

@@ -16,6 +16,8 @@ fn g913_asset(depot: &str, display_name: &str) -> ResolvedAsset {
         png_width: 3600,
         png_height: 1125,
         side_view: None,
+        custom_layout: None,
+        custom_scope_slug: None,
     }
 }
 

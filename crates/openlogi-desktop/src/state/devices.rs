@@ -444,6 +444,7 @@ pub(super) fn build_device_list(
     for camera in cameras {
         list.push(camera_record(camera, resolver));
     }
+    apply_custom_hardware_overlays(&mut list, resolver);
     apply_custom_names(&mut list, config);
     sort_device_list(&mut list);
     list
@@ -525,6 +526,29 @@ fn collapse_duplicate_pairings(list: &mut Vec<DeviceRecord>, config: &Config) ->
         keep
     });
     folded_keys
+}
+
+fn apply_custom_hardware_overlays(list: &mut [DeviceRecord], resolver: &AssetResolver) {
+    for record in list {
+        let model_base = record
+            .asset
+            .as_ref()
+            .map(|a| a.depot.as_str())
+            .filter(|d| !d.trim().is_empty())
+            .unwrap_or(record.model_key.as_str());
+        let model_slug = crate::services::custom_hardware::model_scope_slug(model_base);
+        let unit_slug = record
+            .is_persistent()
+            .then(|| crate::services::custom_hardware::unit_scope_slug(&record.config_key));
+        let base = record.asset.take();
+        record.asset = resolver.apply_custom_overlay(
+            base,
+            &model_slug,
+            unit_slug.as_deref(),
+            &record.display_name,
+            Some(record.kind),
+        );
+    }
 }
 
 fn apply_custom_names(list: &mut [DeviceRecord], config: &Config) {

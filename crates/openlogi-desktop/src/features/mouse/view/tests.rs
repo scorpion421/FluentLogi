@@ -881,8 +881,8 @@ fn active_thumbwheel_directions_highlight_the_paired_control() {
 
 #[test]
 fn fallback_model_only_adds_thumbwheel_when_capability_is_measured() {
-    let without = model_hotspots(None, None, false, false, MOUSE_MODEL_SIZE);
-    let with = model_hotspots(None, None, true, false, MOUSE_MODEL_SIZE);
+    let without = model_hotspots(None, None, false, None, false, false, MOUSE_MODEL_SIZE);
+    let with = model_hotspots(None, None, false, None, true, false, MOUSE_MODEL_SIZE);
     assert_eq!(
         without
             .iter()
@@ -1209,7 +1209,17 @@ fn a_crowded_side_keeps_every_card_on_the_canvas() {
     let room = size(416., 526.);
     let g502 = GamingLayout::for_model_key("0407f");
     for widest in [80., 400.] {
-        let layout = model_layout(None, g502, room, 960., false, false, values(widest));
+        let layout = model_layout(
+            None,
+            None,
+            false,
+            g502,
+            room,
+            960.,
+            false,
+            false,
+            values(widest),
+        );
         assert_eq!(layout.labels.len(), 9);
         assert_eq!(layout.card.value_lines, 1);
         assert!(layout.mouse_h < 9. * LABEL_H, "model {}", layout.mouse_h);
@@ -1225,6 +1235,8 @@ fn a_shrunk_fallback_model_keeps_its_cards_apart() {
     let target_h = MOUSE_MODEL_SIZE.1 * 0.776;
     let layout = model_layout(
         None,
+        None,
+        false,
         None,
         size(MODEL_CONTENT_MAX_W, target_h),
         1200.,
@@ -1250,6 +1262,8 @@ const WIDEST_ENGLISH_VALUE: f32 = 143.;
 fn english_values_fit_on_one_line_beside_a_model_that_fits_the_room() {
     let layout = model_layout(
         None,
+        None,
+        false,
         None,
         DEFAULT_ROOM,
         1256.,
@@ -1284,7 +1298,17 @@ fn english_values_fit_on_one_line_beside_a_model_that_fits_the_room() {
 /// the room allows, and the taller cards still fit beside the model.
 #[test]
 fn a_value_too_long_for_the_widest_card_wraps_to_two_lines() {
-    let layout = model_layout(None, None, DEFAULT_ROOM, 1256., true, false, values(267.));
+    let layout = model_layout(
+        None,
+        None,
+        false,
+        None,
+        DEFAULT_ROOM,
+        1256.,
+        true,
+        false,
+        values(267.),
+    );
     let two_sided_w = (DEFAULT_ROOM.width - MODEL_MIN_IMAGE_W) / 2. - SIDE_GAP;
     assert!(
         (layout.card.w - two_sided_w).abs() < 0.01,
@@ -1328,7 +1352,17 @@ fn the_longest_translated_value_wraps_to_three_lines(cx: &mut TestAppContext) {
     let cx = cx.add_empty_window();
     let (layout, lines_needed) = cx.update(|window, _| {
         let values = ValueMetrics::measure(shown, window);
-        let layout = model_layout(None, None, DEFAULT_ROOM, 1256., true, false, values);
+        let layout = model_layout(
+            None,
+            None,
+            false,
+            None,
+            DEFAULT_ROOM,
+            1256.,
+            true,
+            false,
+            values,
+        );
         // How the value text wraps the longest value at the card's width.
         let wrapped = window
             .text_system()
@@ -1689,4 +1723,83 @@ fn thumbwheel_tap_section_hides_when_device_lacks_single_tap_unless_already_boun
         check_with(cx, false, true),
         "a migrated non-default tap binding stays visible on a non-tap wheel so it can be reset"
     );
+}
+
+#[gpui::test]
+fn mouse_layout_studio_opens_in_developer_mode_and_saves_and_resets(cx: &mut TestAppContext) {
+    use crate::services::custom_hardware;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let custom_root = tmp.path().join("custom_hardware");
+
+    cx.update(|cx| {
+        let resolver = AssetResolver::new();
+        let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let inventory = crate::state::tests::direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+        let mut config = Config::ephemeral();
+        config.app_settings.developer_mode = true;
+        let state = cx.new(|_| {
+            AppState::new(Sources {
+                inventories: &[inventory],
+                ..Sources::in_memory(config, &resolver, commands)
+            })
+        });
+        AppState::set_global(state, cx);
+    });
+
+    let (view, vcx) = cx.add_window_view(MouseModelView::new);
+    vcx.simulate_resize(size(px(1200.), px(900.)));
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert!(
+        vcx.debug_bounds("mouse-enter-studio").is_some(),
+        "Edit layout button must show on Mouse tab when developer_mode is enabled"
+    );
+
+    let slug = view.update(vcx, |view, cx| {
+        view.enter_studio(cx);
+        let studio = view.studio.as_mut().expect("mouse studio opened");
+        studio.root_override = Some(custom_root.clone());
+        let slug = studio.active_slug();
+        studio.draft.mouse_controls.insert(
+            custom_hardware::encode_mouse_control(MouseControlId::Button(ButtonId::LeftClick)),
+            custom_hardware::MouseControlOverride {
+                x_frac: Some(0.51),
+                y_frac: Some(0.22),
+                ..custom_hardware::MouseControlOverride::default()
+            },
+        );
+        view.save_studio_layout(cx);
+        slug
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert!(
+        vcx.debug_bounds("mouse-studio-toolbar").is_some(),
+        "Mouse Studio toolbar must render"
+    );
+    assert!(
+        vcx.debug_bounds("mouse-studio-inspector").is_some(),
+        "Mouse Studio inspector must render"
+    );
+    assert!(
+        custom_root.join(&slug).join("layout.toml").is_file(),
+        "save_studio_layout must persist layout.toml into the custom hardware root"
+    );
+
+    view.update(vcx, |view, cx| {
+        view.reset_studio_device_factory(cx);
+    });
+    assert!(
+        !custom_root.join(&slug).exists(),
+        "reset_studio_device_factory must remove the custom device directory cleanly"
+    );
+
+    drop(view);
+    vcx.update(|window, _| window.remove_window());
+    vcx.run_until_parked();
 }

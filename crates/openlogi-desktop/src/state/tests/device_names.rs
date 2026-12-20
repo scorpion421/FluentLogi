@@ -201,6 +201,8 @@ fn persist_identities_keeps_persisted_product_name_without_resolved_asset() {
         png_width: 640,
         png_height: 480,
         side_view: None,
+        custom_layout: None,
+        custom_scope_slug: None,
     });
     records[0].model_name = "MX Vertical Ergonomic".to_string();
     let changed = super::super::inventory::persist_identities(&mut config, &records);

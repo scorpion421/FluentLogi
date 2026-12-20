@@ -9,6 +9,9 @@ use openlogi_core::binding::{ButtonId, GamingLayout};
 use super::hotspots::{Hotspot, MOUSE_MODEL_SIZE, MouseControlId};
 use super::leader_lines::{self, Label, Side};
 use crate::services::assets::{ResolvedAsset, SIDE_VIEW_KEY};
+use crate::services::custom_hardware::{
+    CustomHardwareLayout, CustomMouseSide, decode_mouse_control, encode_mouse_control,
+};
 use crate::ui::callouts::{self, spread_in_order};
 
 const FRONT_VIEW_KEY: &str = "device_image";
@@ -71,9 +74,13 @@ pub fn asset_dimensions_for_png(asset: &ResolvedAsset, target_h: f32, max_w: f32
 /// other label-less devices don't, so the model can hand them the full width.
 pub fn asset_has_button_labels(asset: &ResolvedAsset, layout: Option<&GamingLayout>) -> bool {
     asset
-        .metadata
-        .assignments()
-        .any(|a| map_slot_name(&a.slot_name).is_some())
+        .custom_layout
+        .as_ref()
+        .is_some_and(|custom| !custom.mouse_controls.is_empty())
+        || asset
+            .metadata
+            .assignments()
+            .any(|a| map_slot_name(&a.slot_name).is_some())
         || layout.is_some_and(|layout| {
             [FRONT_VIEW_KEY, SIDE_VIEW_KEY]
                 .into_iter()
@@ -240,9 +247,11 @@ pub fn asset_hotspots_for_png_with_primary(
         main_w
     };
     let bbox_x_offset = side_w + (main_w - bbox_w_rendered) / 2.;
-    for (button, x_frac, y_frac) in [
-        (ButtonId::LeftClick, 0.36_f32, 0.22_f32),
-        (ButtonId::RightClick, 0.64_f32, 0.22_f32),
+    let (left_xy, right_xy) =
+        primary_click_fractions(&hotspots, bbox_x_offset, bbox_w_rendered, mouse_h);
+    for (button, (x_frac, y_frac)) in [
+        (ButtonId::LeftClick, left_xy),
+        (ButtonId::RightClick, right_xy),
     ] {
         let id = MouseControlId::Button(button);
         if !hotspots.iter().any(|h| h.id == id) {
@@ -258,6 +267,38 @@ pub fn asset_hotspots_for_png_with_primary(
         }
     }
     hotspots
+}
+
+/// Derive calibrated `(x_frac, y_frac)` coordinates for primary `LeftClick`
+/// and `RightClick` plates relative to the scroll wheel's `MiddleClick`
+/// marker so both symmetrical top-down renders (`wheel_x ~ 50%`) and angled
+/// 3/4 perspective renders (like `MX Master 3S` `side_core.png` with
+/// `wheel = (71%, 15%)`) land cleanly on the physical button plates.
+fn primary_click_fractions(
+    hotspots: &[Hotspot],
+    bbox_x_offset: f32,
+    bbox_w_rendered: f32,
+    mouse_h: f32,
+) -> ((f32, f32), (f32, f32)) {
+    let Some((wx, wy)) = hotspots
+        .iter()
+        .find(|h| h.id == MouseControlId::Button(ButtonId::MiddleClick))
+        .map(Hotspot::center)
+        .filter(|_| bbox_w_rendered > 1.0 && mouse_h > 1.0)
+    else {
+        return ((0.36, 0.22), (0.64, 0.22));
+    };
+    let wheel_x = ((wx - bbox_x_offset) / bbox_w_rendered).clamp(0.20, 0.85);
+    let wheel_y = (wy / mouse_h).clamp(0.08, 0.45);
+    let tilt = (wheel_x - 0.50).clamp(-0.30, 0.30);
+    let left_offset = (0.14 + 0.24 * tilt.max(0.0)).min((wheel_x - 0.06).max(0.05) * 0.61);
+    let right_offset = (0.14 + 0.24 * (-tilt).max(0.0)).min((0.94 - wheel_x).max(0.05) * 0.61);
+    let base_y = (wheel_y + 0.04).clamp(0.12, 0.32);
+    let left_x = (wheel_x - left_offset).clamp(0.06, 0.94);
+    let right_x = (wheel_x + right_offset).clamp(0.06, 0.94);
+    let left_y = (base_y + tilt * 0.10).clamp(0.10, 0.36);
+    let right_y = (base_y - tilt * 0.02).clamp(0.10, 0.36);
+    ((left_x, left_y), (right_x, right_y))
 }
 
 #[expect(
@@ -322,8 +363,97 @@ fn main_view_hotspots(asset: &ResolvedAsset, mouse_w: f32, mouse_h: f32) -> Vec<
 /// least `mouse_h`: a model shrunk to fit a narrow window leaves height
 /// beside it that a crowded side needs (see [`place_side`]). Every card is
 /// `card_h` tall.
+/// Apply user-saved or in-progress Studio hotspot position overrides (in
+/// normalized `0.0..=1.0` full-render coordinates) on top of `hotspots`.
+pub fn apply_custom_mouse_hotspots(
+    mut hotspots: Vec<Hotspot>,
+    custom: Option<&CustomHardwareLayout>,
+    mouse_w: f32,
+    mouse_h: f32,
+    include_hidden: bool,
+) -> Vec<Hotspot> {
+    let Some(custom) = custom else {
+        return hotspots;
+    };
+    if custom.mouse_controls.is_empty() {
+        return hotspots;
+    }
+
+    for hotspot in &mut hotspots {
+        let key = encode_mouse_control(hotspot.id);
+        if let Some(ov) = custom.mouse_controls.get(&key) {
+            let (mut cx, mut cy) = hotspot.center();
+            if let Some(xf) = ov.x_frac {
+                cx = xf.clamp(0.01, 0.99) * mouse_w;
+            }
+            if let Some(yf) = ov.y_frac {
+                cy = yf.clamp(0.01, 0.99) * mouse_h;
+            }
+            hotspot.x = cx - hotspot.w * 0.5;
+            hotspot.y = cy - hotspot.h * 0.5;
+        }
+    }
+
+    if !include_hidden {
+        hotspots.retain(|hotspot| {
+            let key = encode_mouse_control(hotspot.id);
+            !custom.mouse_controls.get(&key).is_some_and(|ov| ov.hidden)
+        });
+    }
+
+    // Also include extra controls placed explicitly by the user in Layout Studio.
+    for (key, ov) in &custom.mouse_controls {
+        if ov.hidden && !include_hidden {
+            continue;
+        }
+        let (Some(xf), Some(yf)) = (ov.x_frac, ov.y_frac) else {
+            continue;
+        };
+        let Some(id) = decode_mouse_control(key) else {
+            continue;
+        };
+        if !hotspots.iter().any(|h| h.id == id) {
+            let cx = xf.clamp(0.01, 0.99) * mouse_w;
+            let cy = yf.clamp(0.01, 0.99) * mouse_h;
+            hotspots.push(Hotspot {
+                id,
+                x: cx - ASSET_HOTSPOT / 2.,
+                y: cy - ASSET_HOTSPOT / 2.,
+                w: ASSET_HOTSPOT,
+                h: ASSET_HOTSPOT,
+            });
+        }
+    }
+
+    hotspots
+}
+
+#[cfg(test)]
 pub fn labels_from_hotspots(
     hotspots: &[Hotspot],
+    mouse_w: f32,
+    mouse_h: f32,
+    room_h: f32,
+    distribution: LabelDistribution,
+    card_h: f32,
+) -> Vec<Label> {
+    labels_from_hotspots_with_overrides(
+        hotspots,
+        None,
+        mouse_w,
+        mouse_h,
+        room_h,
+        distribution,
+        card_h,
+    )
+}
+
+/// Like [`labels_from_hotspots`], honoring optional Layout Studio side, pinned
+/// rail Y position, and custom leader-line elbow overrides while keeping every
+/// unpinned card uniformly spaced via [`place_side`].
+pub fn labels_from_hotspots_with_overrides(
+    hotspots: &[Hotspot],
+    custom: Option<&CustomHardwareLayout>,
     mouse_w: f32,
     mouse_h: f32,
     room_h: f32,
@@ -336,10 +466,18 @@ pub fn labels_from_hotspots(
 
     let mut labels: Vec<Label> = hotspots
         .iter()
-        .map(|hotspot| Label {
-            id: hotspot.id,
-            side: Side::Left,
-            y: 0.,
+        .map(|hotspot| {
+            let elbow_x_frac = custom.and_then(|c| {
+                c.mouse_controls
+                    .get(&encode_mouse_control(hotspot.id))
+                    .and_then(|ov| ov.elbow_x_frac)
+            });
+            Label {
+                id: hotspot.id,
+                side: Side::Left,
+                y: 0.,
+                elbow_x_frac,
+            }
         })
         .collect();
     if distribution == LabelDistribution::BothSides {
@@ -354,6 +492,24 @@ pub fn labels_from_hotspots(
         }
     }
 
+    // Apply explicit user side overrides when BothSides has room.
+    if let Some(custom) = custom
+        && distribution == LabelDistribution::BothSides
+    {
+        for label in &mut labels {
+            if let Some(side) = custom
+                .mouse_controls
+                .get(&encode_mouse_control(label.id))
+                .and_then(|ov| ov.side)
+            {
+                label.side = match side {
+                    CustomMouseSide::Left => Side::Left,
+                    CustomMouseSide::Right => Side::Right,
+                };
+            }
+        }
+    }
+
     for side in [Side::Left, Side::Right] {
         let on_side: Vec<usize> = labels
             .iter()
@@ -365,6 +521,18 @@ pub fn labels_from_hotspots(
         place_side(&mut labels, hotspots, &grouped, mouse_h, room_h, card_h);
         if side_leaders_cross(hotspots, &labels, &grouped, mouse_w) {
             place_side(&mut labels, hotspots, &by_height, mouse_h, room_h, card_h);
+        }
+    }
+
+    if let Some(custom) = custom {
+        for label in &mut labels {
+            if let Some(yf) = custom
+                .mouse_controls
+                .get(&encode_mouse_control(label.id))
+                .and_then(|ov| ov.card_y_frac)
+            {
+                label.y = (yf * mouse_h).clamp(-room_h * 0.25, mouse_h + room_h * 0.25);
+            }
         }
     }
 
@@ -628,6 +796,8 @@ mod tests {
                 png_width: 936,
                 png_height: 2700,
             }),
+            custom_layout: None,
+            custom_scope_slug: None,
         }
     }
 
@@ -1071,6 +1241,8 @@ mod tests {
             png_width: png.0,
             png_height: png.1,
             side_view: None,
+            custom_layout: None,
+            custom_scope_slug: None,
         }
     }
 
@@ -1114,5 +1286,79 @@ mod tests {
         let bbox_w = 300. * 900. / 1228.;
         let expected = (300. - bbox_w) / 2. + 0.25 * bbox_w;
         assert!((cx - expected).abs() < 1., "cx={cx}");
+    }
+
+    #[test]
+    fn primary_clicks_follow_angled_mx_master_3s_wheel_axis() {
+        // Reproduces MX Master 3S (`side_core.png`, 636x1024) where the
+        // 3/4-angled scroll wheel sits at (71%, 15%). LeftClick must land on
+        // the left button plate (~52%) and RightClick right of the wheel (~85%).
+        let asset = mouse_asset(
+            (636, 1024),
+            (636, 1024),
+            &[
+                ("SLOT_NAME_MIDDLE_BUTTON", 71., 15.),
+                ("SLOT_NAME_MODESHIFT_BUTTON", 81., 34.),
+            ],
+        );
+        let (w, h) = (300., 483.);
+        let hotspots = asset_hotspots_for_png_with_primary(&asset, None, w, h, true);
+        let left = hotspots
+            .iter()
+            .find(|h| h.id == MouseControlId::Button(ButtonId::LeftClick))
+            .expect("left click hotspot")
+            .center();
+        let right = hotspots
+            .iter()
+            .find(|h| h.id == MouseControlId::Button(ButtonId::RightClick))
+            .expect("right click hotspot")
+            .center();
+        let wheel = hotspots
+            .iter()
+            .find(|h| h.id == MouseControlId::Button(ButtonId::MiddleClick))
+            .expect("middle click hotspot")
+            .center();
+
+        assert!(
+            left.0 > 0.45 * w && left.0 < wheel.0,
+            "left click should sit on the left button plate, left_x={}",
+            left.0 / w
+        );
+        assert!(
+            right.0 > wheel.0 && right.0 < 0.92 * w,
+            "right click should sit on the right button plate, right_x={}",
+            right.0 / w
+        );
+        assert!(
+            (left.1 / h - 0.21).abs() < 0.03 && (right.1 / h - 0.19).abs() < 0.03,
+            "primary clicks should stay on the top button plates: left_y={}, right_y={}",
+            left.1 / h,
+            right.1 / h
+        );
+    }
+
+    #[test]
+    fn primary_clicks_stay_symmetric_on_top_down_mouse_renders() {
+        let asset = mouse_asset(
+            (600, 1000),
+            (600, 1000),
+            &[("SLOT_NAME_MIDDLE_BUTTON", 50., 18.)],
+        );
+        let (w, h) = (300., 500.);
+        let hotspots = asset_hotspots_for_png_with_primary(&asset, None, w, h, true);
+        let left = hotspots
+            .iter()
+            .find(|h| h.id == MouseControlId::Button(ButtonId::LeftClick))
+            .expect("left click hotspot")
+            .center();
+        let right = hotspots
+            .iter()
+            .find(|h| h.id == MouseControlId::Button(ButtonId::RightClick))
+            .expect("right click hotspot")
+            .center();
+        assert!((left.0 / w - 0.36).abs() < 0.01, "left_x={}", left.0 / w);
+        assert!((right.0 / w - 0.64).abs() < 0.01, "right_x={}", right.0 / w);
+        assert!((left.1 / h - 0.22).abs() < 0.01, "left_y={}", left.1 / h);
+        assert!((right.1 / h - 0.22).abs() < 0.01, "right_y={}", right.1 / h);
     }
 }

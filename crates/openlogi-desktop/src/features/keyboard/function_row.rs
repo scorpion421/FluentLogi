@@ -32,10 +32,11 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, FontWeight, Hsla,
-    InteractiveElement, IntoElement, ParentElement, PathBuilder, Pixels, Refineable as _, Render,
-    RenderOnce, Role, ScrollHandle, SharedString, Size, StatefulInteractiveElement as _, Styled,
-    Subscription, TextStyle, Window, canvas, div, hsla, linear_color_stop, linear_gradient, point,
-    prelude::FluentBuilder as _, px, rems, rgb, size, svg,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton as GpuiMouseButton, ParentElement,
+    PathBuilder, Pixels, Point, Refineable as _, Render, RenderOnce, Role, ScrollHandle,
+    SharedString, Size, StatefulInteractiveElement as _, Styled, Subscription, TextStyle, Window,
+    canvas, div, hsla, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px,
+    rems, rgb, size, svg,
 };
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::tooltip::Tooltip;
@@ -68,12 +69,16 @@ use crate::features::profiles::{profile_canvas_status, profile_name};
 use crate::features::workflow_editor::{
     WorkflowDraft, WorkflowStepKind, move_step_down, move_step_up, remove_step, upsert_step,
 };
-use crate::services::assets::{GlowGeometry, ResolvedAsset};
+use crate::services::assets::{GlowGeometry, ResolvedAsset, read_image_dimensions_pub};
+use crate::services::custom_hardware::{
+    self, CustomHardwareLayout, CustomImageSlot, CustomKeyBand, HardwareScope, encode_key_target,
+};
 use crate::state::{
     AppState, BindingLayer, DeviceKey, DeviceRecord, GamingKeys, Load, StateEvent, StateEvents,
 };
 use crate::ui::action::localized_action_label;
 use crate::ui::components::{MenuRow, Pill, Toggle, control_button, control_input};
+use crate::ui::layout_studio::{StudioOverlayState, paint_studio_overlays, snap_anchor_point};
 use crate::ui::theme::{
     self, ACCENT_BLUE, DETAIL_RAIL_W, NAV_RAIL_W, Palette, PressableStyle as _, Typography as _,
 };
@@ -84,19 +89,26 @@ mod callout_layout;
 mod gaming;
 mod key_points;
 mod keypad;
+mod studio;
 
 use callout_layout::{
-    CalloutLayout, CardRect, bottom_band_height, callout_layout, side_bands_width,
+    CalloutLayout, CardRect, bottom_band_height_with_overrides, callout_layout_with_overrides,
+    side_bands_width_with_overrides,
 };
 use gaming::gaming_bar;
 pub(crate) use key_points::KeyTarget;
 #[cfg(test)]
 use key_points::{EVEN_SPACING_END, EVEN_SPACING_START, key_x_fractions};
 use key_points::{
-    KeyPlacement, KeySlotLayout, KeySurface, StoredAs, key_surface, key_surface_with_extended,
-    keypad_canvas, shows_g_keys,
+    KeyPlacement, KeySlotLayout, KeySurface, StoredAs, apply_custom_keyboard_layout, key_surface,
+    key_surface_with_extended, keypad_canvas, shows_g_keys,
 };
 use keypad::{KeypadPane, KeypadPhotoPane, LastPage, keypad_page_bar, keypad_photo_render_size};
+use studio::{
+    KeyStudioDrag, KeyStudioGeometry, KeyStudioState, callout_overrides_for_slots,
+    infer_band_from_card, keyboard_elbow_handles_layer, keys_studio_inspector, keys_studio_toolbar,
+    spawn_image_picker, trigger_custom_hardware_reload,
+};
 
 /// Narrowest width of the docked Fluent 2 inspector rail beside the device:
 /// matches the mouse Buttons inspector (`328 px`) with room for key icons and
@@ -329,6 +341,10 @@ pub struct FunctionRowView {
     workspace_room: Option<Size<Pixels>>,
     canvas_room: Option<Size<Pixels>>,
     overview_scroll: ScrollHandle,
+    /// Focus handle for keyboard shortcuts (Arrow nudge, Ctrl+Z/Y) in Studio mode.
+    focus_handle: FocusHandle,
+    /// Active Visual Hardware Layout Studio session when editing this keyboard.
+    studio: Option<KeyStudioState>,
     _state_obs: Subscription,
 }
 
@@ -352,6 +368,7 @@ impl FunctionRowView {
                     | StateEvent::LightingChanged(_)
                     | StateEvent::DisableKeysChanged(_)
                     | StateEvent::DeviceConfigChanged(_)
+                    | StateEvent::SettingsChanged
             )
         });
         Self {
@@ -371,6 +388,8 @@ impl FunctionRowView {
             workspace_room: None,
             canvas_room: None,
             overview_scroll: ScrollHandle::new(),
+            focus_handle: cx.focus_handle(),
+            studio: None,
             _state_obs: state_obs,
         }
     }
@@ -595,6 +614,7 @@ impl FunctionRowView {
             if self.edit_scope.device != scope.device {
                 self.move_keypad_page(KeypadPage::FIRST);
                 self.g_profile = GKeyProfile::M1;
+                self.studio = None;
             }
             self.drop_editor();
             self.edit_scope = scope;
@@ -1276,6 +1296,525 @@ impl FunctionRowView {
         }
         cx.notify();
     }
+
+    pub(super) fn enter_studio(&mut self, cx: &mut Context<Self>) {
+        let (depot_or_model, config_key, display_name, active_scope, active_layout) =
+            if let Some(record) = AppState::try_read(cx).and_then(AppState::current_record) {
+                let depot_or_model = record
+                    .asset
+                    .as_ref()
+                    .map(|a| a.depot.as_str())
+                    .filter(|d| !d.trim().is_empty())
+                    .unwrap_or(record.model_key.as_str())
+                    .to_owned();
+                let config_key = record.is_persistent().then(|| record.config_key.clone());
+                let display_name = record.model_name.clone();
+                let active_scope = record
+                    .asset
+                    .as_ref()
+                    .and_then(|a| a.custom_scope_slug.clone());
+                let active_layout = record
+                    .asset
+                    .as_ref()
+                    .and_then(|a| a.custom_layout.as_deref().cloned());
+                (
+                    depot_or_model,
+                    config_key,
+                    display_name,
+                    active_scope,
+                    active_layout,
+                )
+            } else {
+                (
+                    "fallback_keyboard".to_owned(),
+                    None,
+                    "Keyboard".to_owned(),
+                    None,
+                    None,
+                )
+            };
+        self.studio = Some(KeyStudioState::open(
+            &depot_or_model,
+            config_key.as_deref(),
+            display_name,
+            active_scope.as_deref(),
+            active_layout.as_ref(),
+        ));
+        cx.notify();
+    }
+
+    pub(super) fn exit_studio(&mut self, cx: &mut Context<Self>) {
+        self.studio = None;
+        cx.notify();
+    }
+
+    pub(super) fn toggle_studio_guides(&mut self, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio {
+            studio.snap.smart_guides = !studio.snap.smart_guides;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn toggle_studio_grid(&mut self, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio {
+            studio.snap.show_grid = !studio.snap.show_grid;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_studio_unit_scope(&mut self, unit: bool, cx: &mut Context<Self>) {
+        let Some(studio) = &mut self.studio else {
+            return;
+        };
+        let next = if unit {
+            let Some(unit_slug) = studio.unit_slug.as_deref() else {
+                return;
+            };
+            HardwareScope::Unit(unit_slug.trim_start_matches("unit_").to_owned())
+        } else {
+            HardwareScope::Model(studio.model_slug.trim_start_matches("depot_").to_owned())
+        };
+        if studio.scope == next {
+            return;
+        }
+        studio.scope = next;
+        let slug = studio.active_slug();
+        if let Ok(root) = studio.resolved_root()
+            && let Some(existing) = custom_hardware::load_layout(&root, &slug)
+        {
+            studio.draft = existing;
+            studio.history.clear();
+            studio.dirty = false;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn auto_align_studio_cards(&mut self, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio {
+            studio.push_undo();
+            studio.draft.clear_manual_card_spacing();
+            studio.status_notice = Some(tr!("developer.spacing_aligned_notice"));
+            cx.notify();
+        }
+    }
+
+    pub(super) fn studio_undo(&mut self, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio
+            && let Some(prev) = studio.history.undo(studio.draft.clone())
+        {
+            studio.draft = prev;
+            studio.dirty = true;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn studio_redo(&mut self, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio
+            && let Some(next) = studio.history.redo(studio.draft.clone())
+        {
+            studio.draft = next;
+            studio.dirty = true;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn select_studio_key(&mut self, key_id: String, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio {
+            studio.selected_key_id = Some(key_id);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn arm_studio_place(&mut self, key_id: String, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio {
+            studio.selected_key_id = Some(key_id.clone());
+            studio.place_armed_key_id = if studio.place_armed_key_id.as_deref() == Some(&key_id) {
+                None
+            } else {
+                Some(key_id)
+            };
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_studio_key_placed(
+        &mut self,
+        key_id: String,
+        placed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(studio) = &mut self.studio {
+            studio.push_undo();
+            let entry = studio.draft.keyboard_controls.entry(key_id).or_default();
+            entry.placed = Some(placed);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_studio_key_band(
+        &mut self,
+        key_id: String,
+        band: Option<CustomKeyBand>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(studio) = &mut self.studio {
+            studio.push_undo();
+            let entry = studio.draft.keyboard_controls.entry(key_id).or_default();
+            entry.band = band;
+            entry.card_offset_frac = None;
+            studio.draft.prune_empty();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_studio_keep_glow(&mut self, keep: bool, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio {
+            studio.push_undo();
+            studio.draft.keep_keyboard_glow = keep;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn reset_studio_key(&mut self, key_id: String, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio {
+            studio.push_undo();
+            studio.draft.keyboard_controls.remove(&key_id);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn reset_studio_elbow(&mut self, key_id: String, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio {
+            studio.push_undo();
+            if let Some(ov) = studio.draft.keyboard_controls.get_mut(&key_id) {
+                ov.elbow_frac = None;
+            }
+            studio.draft.prune_empty();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn start_studio_anchor_drag(&mut self, key_id: String, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio {
+            studio.push_undo();
+            studio.selected_key_id = Some(key_id.clone());
+            studio.place_armed_key_id = None;
+            studio.drag = Some(KeyStudioDrag::Anchor { key_id });
+            cx.notify();
+        }
+    }
+
+    pub(super) fn start_studio_draw_line(
+        &mut self,
+        key_id: String,
+        card_anchor_pane: (f32, f32),
+        pos: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(studio) = &mut self.studio {
+            studio.selected_key_id = Some(key_id.clone());
+            studio.place_armed_key_id = None;
+            let cursor_pane = studio
+                .geometry
+                .map_or(card_anchor_pane, |g| g.window_to_pane_px(pos));
+            studio.drag = Some(KeyStudioDrag::DrawLine {
+                key_id,
+                card_anchor_pane,
+                cursor_pane,
+            });
+            cx.notify();
+        }
+    }
+
+    pub(super) fn start_studio_card_drag(&mut self, key_id: String, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio {
+            studio.push_undo();
+            studio.selected_key_id = Some(key_id.clone());
+            studio.place_armed_key_id = None;
+            studio.drag = Some(KeyStudioDrag::Card { key_id });
+            cx.notify();
+        }
+    }
+
+    pub(super) fn start_studio_elbow_drag(
+        &mut self,
+        key_id: String,
+        band: CustomKeyBand,
+        start_pane: (f32, f32),
+        end_pane: (f32, f32),
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(studio) = &mut self.studio {
+            studio.push_undo();
+            studio.selected_key_id = Some(key_id.clone());
+            studio.drag = Some(KeyStudioDrag::Elbow {
+                key_id,
+                band,
+                start_pane,
+                end_pane,
+            });
+            cx.notify();
+        }
+    }
+
+    pub(super) fn handle_studio_canvas_down(
+        &mut self,
+        pos: Point<Pixels>,
+        modifiers: gpui::Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(studio) = &mut self.studio else {
+            return;
+        };
+        let Some(key_id) = studio.place_armed_key_id.take() else {
+            return;
+        };
+        let Some(geom) = studio.geometry else {
+            return;
+        };
+        let (raw_x, raw_y) = geom.window_to_image_frac(pos);
+        let peers = studio.peer_fractions(&key_id);
+        let snapped = snap_anchor_point(
+            raw_x,
+            raw_y,
+            &peers,
+            geom.img_w,
+            geom.img_h,
+            studio.snap,
+            modifiers.shift,
+        );
+        studio.push_undo();
+        let entry = studio
+            .draft
+            .keyboard_controls
+            .entry(key_id.clone())
+            .or_default();
+        entry.x_frac = Some(snapped.x_frac);
+        entry.y_frac = Some(snapped.y_frac);
+        entry.placed = Some(true);
+        studio.selected_key_id = Some(key_id);
+        cx.notify();
+    }
+
+    pub(super) fn update_studio_pointer(
+        &mut self,
+        pos: Point<Pixels>,
+        modifiers: gpui::Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(studio) = &mut self.studio
+            && studio.update_drag(pos, modifiers)
+        {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn finish_studio_pointer(&mut self, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio
+            && studio.finish_drag()
+        {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn handle_studio_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio
+            && studio.handle_key_down(event)
+        {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn prompt_import_studio_image(
+        &mut self,
+        slot: CustomImageSlot,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(studio) = &self.studio else {
+            return;
+        };
+        let Ok(root) = studio.resolved_root() else {
+            return;
+        };
+        let slug = studio.active_slug();
+        let view = cx.entity();
+        spawn_image_picker(view, slug, slot, root, cx);
+    }
+
+    pub(super) fn finish_import_studio_image(
+        &mut self,
+        slot: CustomImageSlot,
+        result: anyhow::Result<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(studio) = &mut self.studio else {
+            return;
+        };
+        match result {
+            Ok(filename) => {
+                studio.push_undo();
+                studio.draft.set_image_filename(slot, Some(filename));
+                studio.status_notice = Some(tr!("developer.image_imported_notice"));
+                crate::services::assets::clear_scaled_image_cache();
+            }
+            Err(error) => {
+                studio.status_notice =
+                    Some(tr!("developer.operation_failed", error => error.to_string()));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn clear_studio_image(&mut self, slot: CustomImageSlot, cx: &mut Context<Self>) {
+        let Some(studio) = &mut self.studio else {
+            return;
+        };
+        studio.push_undo();
+        studio.draft.set_image_filename(slot, None);
+        if let Ok(root) = studio.resolved_root() {
+            let slug = studio.active_slug();
+            let _ = custom_hardware::remove_image_files(&root, &slug, slot);
+        }
+        crate::services::assets::clear_scaled_image_cache();
+        cx.notify();
+    }
+
+    pub(super) fn reset_studio_markers_only(&mut self, cx: &mut Context<Self>) {
+        if let Some(studio) = &mut self.studio {
+            studio.push_undo();
+            studio.draft.keyboard_controls.clear();
+            studio.status_notice = Some(tr!("developer.markers_reset_notice"));
+            cx.notify();
+        }
+    }
+
+    pub(super) fn reset_studio_device_factory(&mut self, cx: &mut Context<Self>) {
+        let Some(studio) = &mut self.studio else {
+            return;
+        };
+        let slug = studio.active_slug();
+        let res = studio
+            .resolved_root()
+            .and_then(|root| custom_hardware::reset_target(&root, &slug));
+        match res {
+            Ok(()) => {
+                let display_name = studio.display_name.clone();
+                studio.draft = CustomHardwareLayout {
+                    display_name: Some(display_name),
+                    ..CustomHardwareLayout::default()
+                };
+                studio.history.clear();
+                studio.dirty = false;
+                studio.status_notice = Some(tr!("developer.factory_restored_notice"));
+                trigger_custom_hardware_reload(cx);
+            }
+            Err(error) => {
+                studio.status_notice =
+                    Some(tr!("developer.operation_failed", error => error.to_string()));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn save_studio_layout(&mut self, cx: &mut Context<Self>) {
+        let Some(studio) = &mut self.studio else {
+            return;
+        };
+        let slug = studio.active_slug();
+        let res = studio
+            .resolved_root()
+            .and_then(|root| custom_hardware::save_layout(&root, &slug, &studio.draft));
+        match res {
+            Ok(()) => {
+                studio.dirty = false;
+                studio.status_notice = Some(tr!("developer.layout_saved_notice"));
+                trigger_custom_hardware_reload(cx);
+            }
+            Err(error) => {
+                studio.status_notice =
+                    Some(tr!("developer.operation_failed", error => error.to_string()));
+            }
+        }
+        cx.notify();
+    }
+
+    fn record_studio_geometry(
+        &mut self,
+        pane_bounds: Bounds<Pixels>,
+        image_left: f32,
+        img_w: f32,
+        img_h: f32,
+        callout_slots: &[KeySlot],
+        layout: &CalloutLayout,
+    ) {
+        if let Some(studio) = &mut self.studio {
+            studio.geometry = Some(KeyStudioGeometry {
+                pane_bounds,
+                image_left,
+                img_w,
+                img_h,
+            });
+            studio.last_points = callout_slots
+                .iter()
+                .map(|slot| (encode_key_target(&slot.target), slot.x_frac, slot.y_frac))
+                .collect();
+            studio.last_cards = callout_slots
+                .iter()
+                .zip(&layout.cards)
+                .map(|(slot, card)| {
+                    let cx = card.left + card.width * 0.5;
+                    let cy = card.top + KEY_CALLOUT_H * 0.5;
+                    let band = infer_band_from_card(*card, image_left, img_w, img_h);
+                    (encode_key_target(&slot.target), cx, cy, band)
+                })
+                .collect();
+        }
+    }
+
+    fn studio_preview_asset(&self, base: Option<&ResolvedAsset>) -> Option<ResolvedAsset> {
+        let studio = self.studio.as_ref()?;
+        let root = studio.resolved_root().ok()?;
+        let slug = studio.active_slug();
+        let stage = studio
+            .draft
+            .stage_image
+            .as_deref()
+            .and_then(|name| custom_hardware::resolve_image_path(&root, &slug, name))
+            .and_then(|path| {
+                read_image_dimensions_pub(&path)
+                    .ok()
+                    .map(|dims| (path, dims))
+            });
+        let mut preview = if let Some(existing) = base {
+            existing.clone()
+        } else {
+            let (path, (png_width, png_height)) = stage.clone()?;
+            ResolvedAsset {
+                depot: studio.model_slug.trim_start_matches("depot_").to_owned(),
+                display_name: studio.display_name.clone(),
+                kind: Some(openlogi_core::device::DeviceKind::Keyboard),
+                image_path: path.clone(),
+                hero_image_path: Some(path),
+                glow: None,
+                metadata: openlogi_assets::Metadata::default(),
+                png_width,
+                png_height,
+                side_view: None,
+                custom_layout: None,
+                custom_scope_slug: None,
+            }
+        };
+        if let Some((path, (png_width, png_height))) = stage {
+            preview.image_path = path;
+            preview.png_width = png_width;
+            preview.png_height = png_height;
+            if !studio.draft.keep_keyboard_glow {
+                preview.glow = None;
+            }
+        }
+        preview.custom_layout = Some(Arc::new(studio.draft.clone()));
+        Some(preview)
+    }
 }
 
 impl RecordsShortcut for FunctionRowView {
@@ -1315,14 +1854,32 @@ impl Render for FunctionRowView {
         let _search = self.ensure_action_search(window, cx);
         let state = AppState::try_read(cx);
         let asset = state.and_then(|state| state.current_record()?.asset.as_ref());
+        let developer_mode = state.is_some_and(|s| s.app_settings().developer_mode);
+        let studio_mode = self.studio.is_some();
+        let preview_asset = self.studio_preview_asset(asset);
+        let effective_asset = preview_asset.as_ref().or(asset);
+        let effective_custom: Option<CustomHardwareLayout> = self
+            .studio
+            .as_ref()
+            .map(|s| s.draft.clone())
+            .or_else(|| asset.and_then(|a| a.custom_layout.as_deref().cloned()));
         // Without a record there is no device surface to trust, and the F-row
         // fallback is as honest as anything that shows.
         let known_keypad = state.and_then(AppState::current_keypad);
-        let glow = state.and_then(|state| {
-            state
-                .current_record()
-                .and_then(|record| keyboard_glow(state, record))
-        });
+        let glow = if studio_mode
+            && self
+                .studio
+                .as_ref()
+                .is_some_and(|s| s.draft.stage_image.is_some() && !s.draft.keep_keyboard_glow)
+        {
+            None
+        } else {
+            state.and_then(|state| {
+                state
+                    .current_record()
+                    .and_then(|record| keyboard_glow(state, record))
+            })
+        };
         let edits_profiles = state.is_some_and(keys_tab_edits_app_profiles);
 
         let viewport = window.viewport_size();
@@ -1336,8 +1893,9 @@ impl Render for FunctionRowView {
         let workspace_h = f32::from(workspace_size.height);
         let stacked = workspace_w < STACKED_WORKSPACE_MAX_W;
 
-        let image_path = asset.map(|asset| asset.image_path.clone());
-        let (surface, gaming, has_extended_cids) = device_keys(state, asset, known_keypad);
+        let image_path = effective_asset.map(|asset| asset.image_path.clone());
+        let (surface, gaming, has_extended_cids) =
+            device_keys(state, effective_asset, known_keypad, studio_mode);
         let extended_toggle =
             has_extended_cids.then(|| state.is_some_and(AppState::current_show_extended_keys));
         let keypad = matches!(surface, KeySurface::Keypad(_));
@@ -1346,14 +1904,16 @@ impl Render for FunctionRowView {
         // portrait render, and the keys sit under the user's eyes already.
         let keypad_photo = matches!(surface, KeySurface::Photo(_)) && known_keypad.is_some();
         // The schematic keeps photo and keycaps on one alignment line.
-        let photo = asset
+        let photo = effective_asset
             .filter(|asset| asset.png_height > 0)
             .map_or((0., 0.), |asset| {
                 asset_dimensions_for_png(asset, keypad_canvas().1, 360.)
             });
         let last_page = self.sync_edit_scope(state);
         let pal = theme::palette(cx);
-        let slots = self.edited_slots(surface.slots(), state, gaming);
+        let surface_slots =
+            apply_custom_keyboard_layout(surface.slots(), effective_custom.as_ref());
+        let slots = self.edited_slots(surface_slots, state, gaming);
         let ideal_panel_w = inspector_width(&slots, window);
         let panel_w = if stacked {
             workspace_w
@@ -1375,19 +1935,28 @@ impl Render for FunctionRowView {
         let stage_w = f32::from(stage_room.width);
         let stage_h = f32::from(stage_room.height);
 
+        let callout_slots_preview: Vec<KeySlot> = slots
+            .iter()
+            .filter(|slot| slot.placement.uses_callout())
+            .cloned()
+            .collect();
+        let callout_overrides =
+            callout_overrides_for_slots(&callout_slots_preview, effective_custom.as_ref());
         let render_size = if keypad_photo {
-            keypad_photo_render_size(asset, stage_h + KEYS_VERTICAL_RESERVE)
+            keypad_photo_render_size(effective_asset, stage_h + KEYS_VERTICAL_RESERVE)
         } else {
-            let markers: Vec<(f32, f32)> = slots
+            let markers: Vec<(f32, f32)> = callout_slots_preview
                 .iter()
-                .filter(|slot| slot.placement.uses_callout())
                 .map(|slot| (slot.x_frac, slot.y_frac))
                 .collect();
             stage_keyboard_render_size(
-                asset,
+                effective_asset,
                 stage_h,
-                stage_keyboard_max_width(stage_w, side_bands_width(&markers)),
-                bottom_band_height(&markers),
+                stage_keyboard_max_width(
+                    stage_w,
+                    side_bands_width_with_overrides(&markers, &callout_overrides),
+                ),
+                bottom_band_height_with_overrides(&markers, &callout_overrides),
             )
         };
 
@@ -1449,6 +2018,14 @@ impl Render for FunctionRowView {
         let view = cx.entity();
         let active_readout_idx = hovered.or(selected);
         let readout = key_readout_bar(&slots, active_readout_idx, &pal);
+        let studio_overlay = self.studio.as_ref().map(KeyStudioState::overlay_state);
+        let studio_selected_idx = self.studio.as_ref().and_then(|studio| {
+            let wanted = studio.selected_key_id.as_deref()?;
+            slots
+                .iter()
+                .find(|s| encode_key_target(&s.target) == wanted)
+                .map(|s| s.idx)
+        });
         let device = if keypad {
             KeypadPane::new(slots.clone(), image_path, photo, view.clone())
                 .selected(selected)
@@ -1461,39 +2038,54 @@ impl Render for FunctionRowView {
                 .into_any_element()
         } else {
             KeyboardPane::new(slots.clone(), image_path, glow, render_size, view.clone())
-                .selected(selected)
+                .selected(studio_selected_idx.or(selected))
                 .hovered(hovered)
+                .custom_layout(effective_custom)
+                .studio_mode(studio_mode)
+                .studio_overlay(studio_overlay)
                 .into_any_element()
         };
         let global_f_row = !slots.is_empty()
             && slots
                 .iter()
                 .all(|slot| matches!(slot.target, KeyTarget::FunctionKey(_)));
-        let inspector = self.inspector(
-            selected,
-            &slots,
-            global_f_row,
-            extended_toggle,
-            &view,
-            &pal,
-            cx,
-        );
+        let inspector = if let Some(studio) = &self.studio {
+            Inspector::Overview(keys_studio_inspector(studio, &slots, &view, &pal))
+        } else {
+            self.inspector(
+                selected,
+                &slots,
+                global_f_row,
+                extended_toggle,
+                &view,
+                &pal,
+                cx,
+            )
+        };
         let page_bar = self.device_bar(keypad || keypad_photo, last_page, gaming, &view, &pal, cx);
         let status_bar = if edits_profiles {
             profile_canvas_status(cx)
         } else {
             None
         };
+        let studio_toolbar = if keypad || keypad_photo {
+            None
+        } else {
+            keys_studio_toolbar(developer_mode, self.studio.as_ref(), &view, pal)
+        };
 
         keys_workspace_layout(
             device,
             readout,
             status_bar,
+            studio_toolbar,
             page_bar,
             inspector,
             panel_w,
             stacked,
             workspace_h,
+            studio_mode,
+            &self.focus_handle,
             pal,
             &view,
         )
@@ -1505,22 +2097,31 @@ impl Render for FunctionRowView {
 /// the right (or stacked cleanly top-over-bottom in ultra-narrow windows).
 #[expect(
     clippy::too_many_arguments,
-    reason = "composes measured stage, optional status/device bars, and docked inspector rail"
+    clippy::too_many_lines,
+    reason = "composes measured stage, optional status/device/studio bars, and docked inspector rail"
 )]
 fn keys_workspace_layout(
     device: AnyElement,
     readout: gpui::Div,
     status_bar: Option<gpui::Div>,
+    studio_toolbar: Option<gpui::Div>,
     page_bar: Option<AnyElement>,
     inspector: Inspector,
     panel_w: f32,
     stacked: bool,
     workspace_h: f32,
+    studio_mode: bool,
+    focus_handle: &FocusHandle,
     pal: Palette,
     view: &Entity<FunctionRowView>,
 ) -> gpui::Div {
     let view_for_workspace = view.clone();
     let view_for_stage = view.clone();
+    let view_key = view.clone();
+    let view_down = view.clone();
+    let view_move = view.clone();
+    let view_up = view.clone();
+    let view_up_out = view.clone();
     let stage = v_flex()
         .when(!stacked, |col| col.flex_1().min_w_0().h_full())
         .when(stacked, |col| {
@@ -1530,6 +2131,7 @@ fn keys_workspace_layout(
         })
         .overflow_hidden()
         .children(status_bar)
+        .children(studio_toolbar)
         .when_some(page_bar, |col, bar| {
             col.child(div().flex_shrink_0().w_full().px_4().pt_3().child(bar))
         })
@@ -1540,6 +2142,25 @@ fn keys_workspace_layout(
                 .w_full()
                 .overflow_hidden()
                 .debug_selector(|| "key-canvas-room".into())
+                .when(studio_mode, |stage_div| {
+                    stage_div
+                        .on_mouse_down(GpuiMouseButton::Left, move |event, _, cx| {
+                            view_down.update(cx, |this, cx| {
+                                this.handle_studio_canvas_down(event.position, event.modifiers, cx);
+                            });
+                        })
+                        .on_mouse_move(move |event, _, cx| {
+                            view_move.update(cx, |this, cx| {
+                                this.update_studio_pointer(event.position, event.modifiers, cx);
+                            });
+                        })
+                        .on_mouse_up(GpuiMouseButton::Left, move |_, _, cx| {
+                            view_up.update(cx, FunctionRowView::finish_studio_pointer);
+                        })
+                        .on_mouse_up_out(GpuiMouseButton::Left, move |_, _, cx| {
+                            view_up_out.update(cx, FunctionRowView::finish_studio_pointer);
+                        })
+                })
                 .on_prepaint(move |bounds, _window, cx| {
                     view_for_stage.update(cx, |view, cx| {
                         view.set_canvas_room(bounds.size, cx);
@@ -1594,11 +2215,18 @@ fn keys_workspace_layout(
             .child(rail)
     };
 
-    container.on_prepaint(move |bounds, _window, cx| {
-        view_for_workspace.update(cx, |view, cx| {
-            view.set_workspace_room(bounds.size, cx);
-        });
-    })
+    container
+        .track_focus(focus_handle)
+        .when(studio_mode, |root| {
+            root.on_key_down(move |event, _, cx| {
+                view_key.update(cx, |this, cx| this.handle_studio_key_down(event, cx));
+            })
+        })
+        .on_prepaint(move |bounds, _window, cx| {
+            view_for_workspace.update(cx, |view, cx| {
+                view.set_workspace_room(bounds.size, cx);
+            });
+        })
 }
 
 fn render_inspector_content(inspector: Inspector) -> AnyElement {
@@ -1737,6 +2365,7 @@ fn device_keys(
     state: Option<&AppState>,
     asset: Option<&ResolvedAsset>,
     keypad: Option<&KeypadDescriptor>,
+    studio_mode: bool,
 ) -> (KeySurface, Option<GamingKeys>, bool) {
     let gaming = state
         .and_then(AppState::current_gaming_keys)
@@ -1744,7 +2373,7 @@ fn device_keys(
     let divertable_cids = state
         .and_then(AppState::current_record)
         .map_or(&[][..], |record| record.divertable_cids.as_slice());
-    let show_extended = state.is_some_and(AppState::current_show_extended_keys);
+    let show_extended = studio_mode || state.is_some_and(AppState::current_show_extended_keys);
     let bound_cids = state
         .map(AppState::current_bound_control_cids)
         .unwrap_or_default();
@@ -2466,6 +3095,9 @@ struct KeyboardPane {
     render_size: (f32, f32),
     selected: Option<usize>,
     hovered: Option<usize>,
+    custom_layout: Option<CustomHardwareLayout>,
+    studio_mode: bool,
+    studio_overlay: Option<StudioOverlayState>,
     view: Entity<FunctionRowView>,
 }
 
@@ -2484,6 +3116,9 @@ impl KeyboardPane {
             render_size,
             selected: None,
             hovered: None,
+            custom_layout: None,
+            studio_mode: false,
+            studio_overlay: None,
             view,
         }
     }
@@ -2499,20 +3134,40 @@ impl KeyboardPane {
         self.hovered = hovered.into();
         self
     }
+
+    #[must_use]
+    fn custom_layout(mut self, custom: Option<CustomHardwareLayout>) -> Self {
+        self.custom_layout = custom;
+        self
+    }
+
+    #[must_use]
+    fn studio_mode(mut self, enabled: bool) -> Self {
+        self.studio_mode = enabled;
+        self
+    }
+
+    #[must_use]
+    fn studio_overlay(mut self, overlay: Option<StudioOverlayState>) -> Self {
+        self.studio_overlay = overlay;
+        self
+    }
 }
 
 impl RenderOnce for KeyboardPane {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "composes the keyboard image, glow mask, leader canvas, studio overlays, and key targets"
+    )]
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (img_w, img_h) = self.render_size;
         let img_path = self.image_path;
         let view_clone = self.view;
         let selected = self.selected;
         let hovered = self.hovered;
+        let studio_mode = self.studio_mode;
+        let studio_overlay = self.studio_overlay;
         let pal = theme::palette(cx);
-        // Both standard depot keys and calibrated extended hardware keys render
-        // as outer perimeter callout badges with clean leader lines around the
-        // keyboard photo; uncalibrated keys on unknown keyboards stay in the
-        // inspector rail (`InspectorOnly`).
         let callout_slots: Vec<KeySlot> = self
             .slots
             .iter()
@@ -2523,17 +3178,39 @@ impl RenderOnce for KeyboardPane {
             .iter()
             .map(|slot| (slot.x_frac, slot.y_frac))
             .collect();
-        let layout = callout_layout(&markers, img_w, img_h);
+        let overrides = callout_overrides_for_slots(&callout_slots, self.custom_layout.as_ref());
+        let layout = callout_layout_with_overrides(&markers, &overrides, img_w, img_h);
         let image_left = layout.image_left;
         let callout_selected =
             selected.and_then(|idx| callout_slots.iter().position(|slot| slot.idx == idx));
         let callout_hovered =
             hovered.and_then(|idx| callout_slots.iter().position(|slot| slot.idx == idx));
 
+        let geom_view = view_clone.clone();
+        let geom_slots = callout_slots.clone();
+        let geom_layout = layout.clone();
+        let elbow_layer = studio_mode.then(|| {
+            keyboard_elbow_handles_layer(&callout_slots, &layout, img_w, img_h, &view_clone)
+        });
+
         div()
             .relative()
             .w(px(layout.pane_w))
             .h(px(layout.pane_h))
+            .when(studio_mode, |pane| {
+                pane.on_prepaint(move |bounds, _window, cx| {
+                    geom_view.update(cx, |v, _| {
+                        v.record_studio_geometry(
+                            bounds,
+                            image_left,
+                            img_w,
+                            img_h,
+                            &geom_slots,
+                            &geom_layout,
+                        );
+                    });
+                })
+            })
             .child(
                 div()
                     .absolute()
@@ -2541,10 +3218,6 @@ impl RenderOnce for KeyboardPane {
                     .left(px(image_left))
                     .w(px(img_w))
                     .h(px(img_h))
-                    // The keyboard's RGB paints *behind* the render, so the opaque
-                    // keys occlude it and the colour only reads through the
-                    // inter-key gaps - same treatment as the home gallery and the
-                    // mouse model.
                     .when_some(self.glow, |this, (geom, color)| {
                         this.child(glow_canvas(geom, color))
                     })
@@ -2554,6 +3227,10 @@ impl RenderOnce for KeyboardPane {
                 &layout,
                 callout_selected,
                 callout_hovered,
+                image_left,
+                img_w,
+                img_h,
+                studio_overlay,
             ))
             .children({
                 let view_for_callouts = view_clone.clone();
@@ -2567,10 +3244,12 @@ impl RenderOnce for KeyboardPane {
                             card: cards[callout_pos],
                             slot,
                             highlighted,
+                            studio_mode,
                             view: view_for_callouts.clone(),
                         }
                     })
             })
+            .children(elbow_layer)
             // Click-targets overlay: clean keycap dots/rings on the photo for
             // every perimeter callout key.
             .child(
@@ -2584,8 +3263,14 @@ impl RenderOnce for KeyboardPane {
                         let highlighted = key_is_highlighted(slot.idx, selected, hovered);
                         if slot.placement.uses_callout() {
                             Some(
-                                key_click_target(slot, highlighted, (img_w, img_h), &view_clone)
-                                    .into_any_element(),
+                                key_click_target(
+                                    slot,
+                                    highlighted,
+                                    studio_mode,
+                                    (img_w, img_h),
+                                    &view_clone,
+                                )
+                                .into_any_element(),
                             )
                         } else {
                             None
@@ -2669,16 +3354,30 @@ struct KeyCallout {
     slot: KeySlot,
     card: CardRect,
     highlighted: bool,
+    studio_mode: bool,
     view: Entity<FunctionRowView>,
 }
 
 impl RenderOnce for KeyCallout {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "renders one positioned keyboard callout pill with Studio drag and draw-line handlers"
+    )]
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = theme::palette(cx);
         let idx = self.slot.idx;
+        let studio_mode = self.studio_mode;
+        let key_id = encode_key_target(&self.slot.target);
         let CardRect { left, top, width } = self.card;
         let view_hover = self.view.clone();
-        let view_click = self.view;
+        let view_click = self.view.clone();
+        let view_drag = self.view.clone();
+        let view_line = self.view.clone();
+        let view_reset = self.view;
+        let k_drag = key_id.clone();
+        let k_line = key_id.clone();
+        let k_reset = key_id;
+        let card_anchor = (left + width * 0.5, top + KEY_CALLOUT_H * 0.5);
         let highlighted = self.highlighted;
         let is_mode_key = matches!(self.slot.target, KeyTarget::ModeKey(_));
         let customized = self.slot.bound && !is_mode_key;
@@ -2755,11 +3454,36 @@ impl RenderOnce for KeyCallout {
             .cursor_pointer()
             .pressable_fill(highlighted, pal)
             .child(badge)
+            .when(studio_mode, |el| {
+                el.on_mouse_down(GpuiMouseButton::Left, move |event, _, cx| {
+                    cx.stop_propagation();
+                    if event.modifiers.alt {
+                        view_line.update(cx, |v, vcx| {
+                            v.start_studio_draw_line(
+                                k_line.clone(),
+                                card_anchor,
+                                event.position,
+                                vcx,
+                            );
+                        });
+                    } else {
+                        view_drag.update(cx, |v, vcx| {
+                            v.start_studio_card_drag(k_drag.clone(), vcx);
+                        });
+                    }
+                })
+                .on_mouse_down(GpuiMouseButton::Right, move |_, _, cx| {
+                    cx.stop_propagation();
+                    view_reset.update(cx, |v, vcx| v.reset_studio_key(k_reset.clone(), vcx));
+                })
+            })
             .on_hover(move |hovered, _window, cx| {
                 view_hover.update(cx, |v, vcx| v.update_key_hover(idx, *hovered, vcx));
             })
             .on_click(move |_ev, _window, cx| {
-                view_click.update(cx, |v, vcx| v.click_key(idx, vcx));
+                if !studio_mode {
+                    view_click.update(cx, |v, vcx| v.click_key(idx, vcx));
+                }
             })
     }
 }
@@ -2770,15 +3494,21 @@ impl RenderOnce for KeyCallout {
 fn key_click_target(
     slot: KeySlot,
     highlighted: bool,
+    studio_mode: bool,
     (img_w, img_h): (f32, f32),
     view: &Entity<FunctionRowView>,
 ) -> impl IntoElement {
     let idx = slot.idx;
+    let key_id = encode_key_target(&slot.target);
+    let k_drag = key_id.clone();
+    let k_reset = key_id;
     let x_frac = slot.x_frac;
     let y_frac = slot.y_frac;
     let customized = slot.bound && !matches!(slot.target, KeyTarget::ModeKey(_));
     let view_hover = view.clone();
     let view_click = view.clone();
+    let view_drag = view.clone();
+    let view_reset = view.clone();
     let left = key_target_left_px(x_frac, img_w, KEY_TARGET_W);
     let top = key_target_top_px(y_frac, img_h, KEY_TARGET_H);
 
@@ -2817,20 +3547,38 @@ fn key_click_target(
                     .bg(theme::accent_tint()),
             )
         })
-        .when(!highlighted && customized, |el| {
+        .when(!highlighted && (customized || studio_mode), |el| {
             el.child(
                 div()
-                    .w(px(KEY_BOUND_DOT))
-                    .h(px(KEY_BOUND_DOT))
+                    .w(px(if studio_mode { 10. } else { KEY_BOUND_DOT }))
+                    .h(px(if studio_mode { 10. } else { KEY_BOUND_DOT }))
                     .rounded_full()
-                    .bg(gpui::Hsla::from(rgb(ACCENT_BLUE))),
+                    .border_1()
+                    .border_color(gpui::Hsla::from(rgb(ACCENT_BLUE)))
+                    .bg(if studio_mode {
+                        hsla(0., 0., 0.15, 0.9)
+                    } else {
+                        gpui::Hsla::from(rgb(ACCENT_BLUE))
+                    }),
             )
+        })
+        .when(studio_mode, |el| {
+            el.on_mouse_down(GpuiMouseButton::Left, move |_, _, cx| {
+                cx.stop_propagation();
+                view_drag.update(cx, |v, vcx| v.start_studio_anchor_drag(k_drag.clone(), vcx));
+            })
+            .on_mouse_down(GpuiMouseButton::Right, move |_, _, cx| {
+                cx.stop_propagation();
+                view_reset.update(cx, |v, vcx| v.reset_studio_key(k_reset.clone(), vcx));
+            })
         })
         .on_hover(move |hovered, _window, cx| {
             view_hover.update(cx, |v, vcx| v.update_key_hover(idx, *hovered, vcx));
         })
         .on_click(move |_ev, _window, cx| {
-            view_click.update(cx, |v, vcx| v.click_key(idx, vcx));
+            if !studio_mode {
+                view_click.update(cx, |v, vcx| v.click_key(idx, vcx));
+            }
         })
 }
 
@@ -2886,13 +3634,27 @@ fn keyboard_leader_canvas(
     layout: &CalloutLayout,
     selected: Option<usize>,
     hovered: Option<usize>,
+    image_left: f32,
+    img_w: f32,
+    img_h: f32,
+    studio_overlay: Option<StudioOverlayState>,
 ) -> impl IntoElement {
     let leaders = layout.leaders.clone();
     canvas(
-        move |_bounds, _, _| (leaders, selected, hovered),
+        move |_bounds, _, _| (leaders, selected, hovered, studio_overlay),
         move |bounds, payload, window, _app| {
-            let (leaders, selected, hovered) = payload;
+            let (leaders, selected, hovered, studio_overlay) = payload;
             paint_keyboard_leaders(bounds, &leaders, selected, hovered, window);
+            if let Some(overlay) = studio_overlay {
+                paint_studio_overlays(
+                    bounds,
+                    point(px(image_left), px(CALLOUT_BAND_H)),
+                    img_w,
+                    img_h,
+                    &overlay,
+                    window,
+                );
+            }
         },
     )
     .absolute()

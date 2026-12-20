@@ -53,6 +53,7 @@ use crate::windows::{self, AuxWindow};
 mod about;
 mod appearance;
 mod assets;
+mod developer;
 // Event-tap enumeration is a macOS (`CGEventTap`) concept; the Diagnostics page
 // that surfaces it is macOS-only.
 #[cfg(target_os = "macos")]
@@ -89,6 +90,11 @@ pub enum SettingsPage {
     #[cfg(target_os = "linux")]
     Permissions,
     Receivers,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "deep-link target for the Developer settings page")
+    )]
+    Developer,
     About,
 }
 
@@ -107,7 +113,8 @@ impl SettingsPage {
             Self::Permissions => 3 + tray_offset,
             // Appearance and Assets sit between Updates/Permissions and Receivers.
             Self::Receivers => 5 + tray_offset + permissions_offset,
-            Self::About => 6 + tray_offset + permissions_offset,
+            Self::Developer => 6 + tray_offset + permissions_offset,
+            Self::About => 7 + tray_offset + permissions_offset,
         }
     }
 }
@@ -232,6 +239,10 @@ pub struct SettingsView {
     profile_io_overwrite: bool,
     /// Latest inline confirmation or error for templates or profile export/import.
     profile_banner: Option<ProfileBanner>,
+    /// Cached summary list of customized hardware packs under `data/custom_hardware`.
+    developer_entries: Vec<crate::services::custom_hardware::CustomHardwareSummary>,
+    /// Latest inline confirmation or error on the Developer settings page.
+    developer_banner: Option<developer::DeveloperBanner>,
     /// Shared app-wide updater, surfaced on the Updates page. A launch-time
     /// check result is already visible when the window opens.
     updater: Entity<Updater>,
@@ -291,6 +302,7 @@ impl SettingsView {
     pub(crate) fn select_page(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
         self.initial_page = page;
         self.nav_generation = self.nav_generation.wrapping_add(1);
+        self.developer_entries = developer::load_entries();
         self.refresh_registration_status(cx);
         cx.notify();
     }
@@ -387,6 +399,8 @@ impl SettingsView {
             profile_io_json: false,
             profile_io_overwrite: false,
             profile_banner: None,
+            developer_entries: developer::load_entries(),
+            developer_banner: None,
             updater,
             updater_obs,
             copied: false,
@@ -951,6 +965,26 @@ impl SettingsView {
         self.profile_banner = None;
         cx.notify();
     }
+
+    pub(super) fn refresh_developer_entries(&mut self, cx: &mut Context<Self>) {
+        self.developer_entries = developer::load_entries();
+        cx.notify();
+    }
+
+    pub(super) fn set_developer_banner(
+        &mut self,
+        title: SharedString,
+        message: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        self.developer_banner = Some(developer::DeveloperBanner { title, message });
+        cx.notify();
+    }
+
+    pub(super) fn dismiss_developer_banner(&mut self, cx: &mut Context<Self>) {
+        self.developer_banner = None;
+        cx.notify();
+    }
 }
 
 impl AuxWindow for SettingsView {
@@ -1096,6 +1130,12 @@ impl SettingsView {
                 self.asset_cache_desc.clone(),
             ))
             .page(receivers::receivers_page(&receivers))
+            .page(developer::developer_page(
+                &view,
+                &self.developer_entries,
+                self.developer_banner.clone(),
+                cx,
+            ))
             .page(about::about_page(view, self.copied));
         #[cfg(target_os = "macos")]
         let settings = settings.page(diagnostics::diagnostics_page());
@@ -1599,6 +1639,60 @@ mod tests {
             visual.debug_bounds("tray-live-preview").is_some(),
             "Live Fluent 2 tray menu mini-preview must render"
         );
+        rust_i18n::set_locale("en");
+    }
+
+    #[gpui::test]
+    fn developer_page_renders_controls_and_persists_toggle(cx: &mut TestAppContext) {
+        use gpui::{AppContext as _, px, size};
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::theme::register_builtin_themes(cx);
+            let (commands, _) = tokio::sync::mpsc::unbounded_channel();
+            let state = cx.new(|_| {
+                AppState::new(Sources::in_memory(
+                    Config::ephemeral(),
+                    &AssetResolver::new(),
+                    commands,
+                ))
+            });
+            AppState::set_global(state, cx);
+        });
+
+        let handle = cx.open_window(size(px(920.), px(640.)), |window, cx| {
+            let settings = cx.new(|cx| SettingsView::new(SettingsPage::Developer, window, cx));
+            gpui_kit::component::Root::new(settings, window, cx)
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert!(
+            visual.debug_bounds("developer-open-custom-dir").is_some(),
+            "Developer page must render Open folder button for custom_hardware"
+        );
+        assert!(
+            visual.debug_bounds("developer-import-pack").is_some(),
+            "Developer page must render Import hardware pack (.zip) button"
+        );
+
+        visual.update(|_, cx| {
+            assert!(
+                !AppState::try_read(cx)
+                    .unwrap()
+                    .app_settings()
+                    .developer_mode
+            );
+            AppState::apply(cx, |state| state.commit_developer_mode(true));
+            assert!(
+                AppState::try_read(cx)
+                    .unwrap()
+                    .app_settings()
+                    .developer_mode
+            );
+        });
         rust_i18n::set_locale("en");
     }
 }
