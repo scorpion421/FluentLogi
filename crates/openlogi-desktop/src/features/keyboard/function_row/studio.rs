@@ -460,16 +460,44 @@ pub(super) fn callout_overrides_for_slots(
     reason = "declarative GPUI toolbar composing scope, snapping, undo/redo, and save actions"
 )]
 pub(super) fn keys_studio_toolbar(
-    developer_mode: bool,
+    studio_allowed: bool,
     studio: Option<&KeyStudioState>,
     view: &Entity<FunctionRowView>,
     pal: Palette,
 ) -> Option<gpui::Div> {
-    if !developer_mode && studio.is_none() {
+    if !studio_allowed {
         return None;
     }
+
+    let studio_active = studio.is_some();
+    let toggle_view = view.clone();
+    let studio_toggle = h_flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .text_caption()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if studio_active {
+                    pal.text_primary
+                } else {
+                    pal.text_muted
+                })
+                .child(tr!("developer.design_editor")),
+        )
+        .child(
+            div().debug_selector(|| "keys-enter-studio".into()).child(
+                Toggle::new("keys-studio-switch")
+                    .selected(studio_active)
+                    .accessibility_label(tr!("developer.design_editor"))
+                    .on_change(move |checked, _, cx| {
+                        let checked = *checked;
+                        toggle_view.update(cx, |v, cx| v.set_studio_active(checked, cx));
+                    }),
+            ),
+        );
+
     let Some(studio) = studio else {
-        let enter_view = view.clone();
         return Some(
             h_flex()
                 .flex_shrink_0()
@@ -477,16 +505,7 @@ pub(super) fn keys_studio_toolbar(
                 .px_4()
                 .pt_2()
                 .justify_end()
-                .child(
-                    control_button("keys-enter-studio")
-                        .debug_selector(|| "keys-enter-studio".into())
-                        .outline()
-                        .icon(IconName::Settings)
-                        .label(tr!("developer.edit_layout"))
-                        .on_click(move |_, _, cx| {
-                            enter_view.update(cx, FunctionRowView::enter_studio);
-                        }),
-                ),
+                .child(studio_toggle),
         );
     };
 
@@ -637,7 +656,8 @@ pub(super) fn keys_studio_toolbar(
                                     .on_click(move |_, _, cx| {
                                         v_save.update(cx, FunctionRowView::save_studio_layout);
                                     }),
-                            ),
+                            )
+                            .child(studio_toggle),
                     ),
             )
             .when_some(studio.status_notice.clone(), |bar, notice| {

@@ -24,8 +24,9 @@ use super::editor_mode::{EditorMode, PickerDrafts};
 use super::force_sensing::{ForceSensingFacts, ForceSensingSlider, PressForce};
 use super::geometry::{
     LABEL_H, LabelDistribution, apply_custom_mouse_hotspots, asset_dimensions_for_png,
-    asset_has_button_labels, asset_hotspots_for_png_with_primary, fallback_hotspots_with_primary,
-    labels_fit, labels_from_hotspots_with_overrides, side_view_width,
+    asset_has_button_labels, asset_hotspots_for_png_with_primary, busier_side_count,
+    fallback_hotspots_with_primary, labels_fit_side_count, labels_from_hotspots_with_overrides,
+    side_view_width,
 };
 use super::hotspots::{Hotspot, MOUSE_MODEL_SIZE, MouseControlId};
 use super::inspector::{
@@ -56,21 +57,33 @@ use crate::ui::layout_studio::{StudioOverlayState, paint_studio_overlays, snap_a
 use crate::ui::theme::{self, ACCENT_BLUE};
 
 const SIDE_GAP: f32 = 24.;
-/// The narrowest a label card gets, however short its values.
+/// The narrowest a label card gets at standard two-sided or one-sided widths.
 const LABEL_MIN_W: f32 = 156.;
-/// Below this content width the labels all go on the left: two columns of
-/// cards would squeeze the render.
+/// Compact label card minimum used in medium windows (`524..700 px`) so the
+/// layout keeps balanced left/right columns while the 320 px inspector is docked.
+const LABEL_COMPACT_MIN_W: f32 = 148.;
+/// Above this content width the render keeps its full [`MODEL_MIN_IMAGE_W`]
+/// floor alongside two full-width card columns.
 const TWO_SIDED_LABEL_MIN_W: f32 = 700.;
-/// The narrowest the render gets to make room for cards wide enough for
-/// their values.
+/// The narrowest the render gets at standard content widths (`>= 700 px`).
 const MODEL_MIN_IMAGE_W: f32 = 240.;
+/// Compact render width floor used in medium two-sided windows (`524..700 px`)
+/// before wrapping all cards onto the left column.
+const MODEL_COMPACT_IMAGE_W: f32 = 180.;
+/// Below this content width two card columns would squeeze the mouse render too
+/// tightly, so labels wrap cleanly into [`LabelDistribution::LeftOnly`].
+const TWO_SIDED_COMPACT_MIN_W: f32 = 2. * (LABEL_COMPACT_MIN_W + SIDE_GAP) + MODEL_COMPACT_IMAGE_W;
 /// The widest a label card gets: two columns of them in the widest content
 /// still leave the render [`MODEL_MIN_IMAGE_W`]. A value longer than its card
 /// wraps instead.
 const LABEL_MAX_W: f32 = (MODEL_CONTENT_MAX_W - MODEL_MIN_IMAGE_W) / 2. - SIDE_GAP;
 const _: () = assert!(
     TWO_SIDED_LABEL_MIN_W >= 2. * (LABEL_MIN_W + SIDE_GAP) + MODEL_MIN_IMAGE_W,
-    "two columns of the narrowest cards must leave the render its minimum width"
+    "two columns of standard cards must leave the render its full minimum width"
+);
+const _: () = assert!(
+    TWO_SIDED_COMPACT_MIN_W < TWO_SIDED_LABEL_MIN_W,
+    "compact two-sided threshold must sit below standard two-sided threshold"
 );
 
 const CARD_EDGE_INSET: f32 = SIDE_GAP;
@@ -127,7 +140,7 @@ struct MouseWorkspaceData<'a> {
     virtual_thumbwheel: bool,
     supports_primary_clicks: bool,
     show_primary_clicks: bool,
-    developer_mode: bool,
+    studio_allowed: bool,
     wheel_hold: &'a BTreeSet<ButtonId>,
     editing_app: Option<String>,
     overridden: Option<&'a BTreeMap<ButtonId, Action>>,
@@ -184,7 +197,7 @@ impl<'a> MouseWorkspaceData<'a> {
                     .is_some_and(|capabilities| capabilities.virtual_thumbwheel),
                 supports_primary_clicks,
                 show_primary_clicks,
-                developer_mode: state.app_settings().developer_mode,
+                studio_allowed: state.app_settings().is_device_layout_studio_allowed(),
                 wheel_hold: state.wheel_hold_buttons(),
                 editing_app: if state.binding_layer() == BindingLayer::GShift {
                     let key = if state.current_gaming_layout().is_some() {
@@ -226,7 +239,7 @@ impl<'a> MouseWorkspaceData<'a> {
             virtual_thumbwheel: false,
             supports_primary_clicks: false,
             show_primary_clicks: false,
-            developer_mode: false,
+            studio_allowed: false,
             wheel_hold: &NO_WHEEL_HOLD,
             editing_app: None,
             overridden: None,
@@ -755,6 +768,16 @@ impl MouseModelView {
         cx.notify();
     }
 
+    pub(super) fn set_studio_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if active {
+            if self.studio.is_none() {
+                self.enter_studio(cx);
+            }
+        } else if self.studio.is_some() {
+            self.exit_studio(cx);
+        }
+    }
+
     pub(super) fn toggle_studio_guides(&mut self, cx: &mut Context<Self>) {
         if let Some(studio) = &mut self.studio {
             studio.snap.smart_guides = !studio.snap.smart_guides;
@@ -997,6 +1020,7 @@ impl MouseModelView {
             .or_default();
         entry.x_frac = Some(snapped.x_frac);
         entry.y_frac = Some(snapped.y_frac);
+        entry.elbow_x_frac = None;
         entry.hidden = false;
         studio.selected = Some(control);
         cx.notify();
@@ -1428,7 +1452,7 @@ impl Render for MouseModelView {
             virtual_thumbwheel,
             supports_primary_clicks,
             show_primary_clicks,
-            developer_mode,
+            studio_allowed,
             wheel_hold,
             editing_app,
             overridden,
@@ -1437,6 +1461,9 @@ impl Render for MouseModelView {
             hidden_actions,
         } = MouseWorkspaceData::read(cx).unwrap_or_else(MouseWorkspaceData::empty);
 
+        if !studio_allowed && self.studio.is_some() {
+            self.studio = None;
+        }
         let studio_mode = self.studio.is_some();
         let preview_asset = self.studio_preview_asset(asset);
         let effective_asset = preview_asset.as_ref().or(asset);
@@ -1489,7 +1516,7 @@ impl Render for MouseModelView {
         let hovered = self.hovered;
         let pal = theme::palette(cx);
         let profile_status = profile_canvas_status(cx);
-        let studio_toolbar = mouse_studio_toolbar(developer_mode, self.studio.as_ref(), &view, pal);
+        let studio_toolbar = mouse_studio_toolbar(studio_allowed, self.studio.as_ref(), &view, pal);
         let studio_overlay = self.studio.as_ref().map(MouseStudioState::overlay_state);
 
         let hotspots_outer = hotspots.clone();
@@ -1782,7 +1809,8 @@ fn model_layout(
         show_primary_clicks,
         (mouse_w, mouse_h),
     );
-    let card = card_size(card_w, values, hotspots.len(), label_distribution, room_h);
+    let busier_side = busier_side_count(&hotspots, custom, label_distribution);
+    let card = card_size(card_w, values, busier_side, room_h);
     let labels = if has_labels {
         labels_from_hotspots_with_overrides(
             &hotspots,
@@ -1819,33 +1847,41 @@ fn model_layout(
 }
 
 /// Which sides the label cards take in `content_w`, and how wide they are:
-/// `needed_w`, what the widest value needs on one line, kept between
-/// [`LABEL_MIN_W`] and [`LABEL_MAX_W`] and narrow enough to leave the render
-/// [`MODEL_MIN_IMAGE_W`].
+/// `needed_w`, what the widest value needs on one line, kept within card bounds
+/// and narrow enough to leave the render its width floor. Medium windows
+/// (`524..700 px`) smoothly interpolate from [`MODEL_COMPACT_IMAGE_W`] up to
+/// [`MODEL_MIN_IMAGE_W`] so two-sided callouts stay balanced instead of
+/// snapping prematurely into one column.
 fn label_columns(content_w: f32, needed_w: f32) -> (LabelDistribution, f32) {
-    let (distribution, columns) = if content_w >= TWO_SIDED_LABEL_MIN_W {
-        (LabelDistribution::BothSides, 2.)
+    if content_w >= TWO_SIDED_LABEL_MIN_W {
+        let room_w = (content_w - MODEL_MIN_IMAGE_W) / 2. - SIDE_GAP;
+        (
+            LabelDistribution::BothSides,
+            needed_w.min(room_w).clamp(LABEL_MIN_W, LABEL_MAX_W),
+        )
+    } else if content_w >= TWO_SIDED_COMPACT_MIN_W {
+        let t = (content_w - TWO_SIDED_COMPACT_MIN_W)
+            / (TWO_SIDED_LABEL_MIN_W - TWO_SIDED_COMPACT_MIN_W);
+        let min_image_w = MODEL_COMPACT_IMAGE_W + t * (MODEL_MIN_IMAGE_W - MODEL_COMPACT_IMAGE_W);
+        let room_w = (content_w - min_image_w) / 2. - SIDE_GAP;
+        (
+            LabelDistribution::BothSides,
+            needed_w.min(room_w).clamp(LABEL_COMPACT_MIN_W, LABEL_MAX_W),
+        )
     } else {
-        (LabelDistribution::LeftOnly, 1.)
-    };
-    let room_w = (content_w - MODEL_MIN_IMAGE_W) / columns - SIDE_GAP;
-    (
-        distribution,
-        needed_w.min(room_w).clamp(LABEL_MIN_W, LABEL_MAX_W),
-    )
+        let room_w = content_w - MODEL_MIN_IMAGE_W - SIDE_GAP;
+        (
+            LabelDistribution::LeftOnly,
+            needed_w.min(room_w).clamp(LABEL_MIN_W, LABEL_MAX_W),
+        )
+    }
 }
 
 /// The cards `card_w` wide, with as many value lines as the longest value
-/// needs at that width - up to [`MAX_VALUE_LINES`] - as long as `count`
+/// needs at that width - up to [`MAX_VALUE_LINES`] - as long as `busier_side`
 /// cards that tall still fit `room_h` with their gaps. Past that a value
 /// keeps the lines that fit and ends in an ellipsis.
-fn card_size(
-    card_w: f32,
-    values: ValueMetrics,
-    count: usize,
-    distribution: LabelDistribution,
-    room_h: f32,
-) -> CardSize {
+fn card_size(card_w: f32, values: ValueMetrics, busier_side: usize, room_h: f32) -> CardSize {
     let needed = values
         .lines_at(card_w - values.chrome_w)
         .unwrap_or(MAX_VALUE_LINES);
@@ -1863,7 +1899,7 @@ fn card_size(
         })
     })
     .take(needed)
-    .take_while(|card| card.value_lines == 1 || labels_fit(count, distribution, card.h, room_h))
+    .take_while(|card| card.value_lines == 1 || labels_fit_side_count(busier_side, card.h, room_h))
     .last()
     .unwrap_or(one_line)
 }

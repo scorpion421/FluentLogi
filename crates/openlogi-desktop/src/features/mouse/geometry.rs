@@ -42,7 +42,7 @@ pub enum LabelDistribution {
 
 /// Scale the device image to *fit inside* a `max_w` × `target_h` box while
 /// preserving the **actual PNG's** aspect ratio. A tall device (a mouse) is
-/// bound by the height; a wide one (a keyboard) is bound by the width — which
+/// bound by the height; a wide one (a keyboard) is bound by the width - which
 /// is what stops a wide keyboard render from overflowing the panel (#272).
 ///
 /// The metadata's `origin` reports the silhouette bbox inside the PNG, which
@@ -51,7 +51,7 @@ pub enum LabelDistribution {
 /// vertically and pulls every hotspot off the rendered button.
 #[expect(
     clippy::cast_precision_loss,
-    reason = "device images are < 4096 px on either axis — well within f32 mantissa"
+    reason = "device images are < 4096 px on either axis - well within f32 mantissa"
 )]
 pub fn asset_dimensions_for_png(asset: &ResolvedAsset, target_h: f32, max_w: f32) -> (f32, f32) {
     if asset.png_height == 0 {
@@ -91,7 +91,7 @@ pub fn asset_has_button_labels(asset: &ResolvedAsset, layout: Option<&GamingLayo
 
 #[expect(
     clippy::cast_precision_loss,
-    reason = "device images are < 4096 px on either axis — well within f32 mantissa"
+    reason = "device images are < 4096 px on either axis - well within f32 mantissa"
 )]
 pub fn side_view_width(asset: &ResolvedAsset, mouse_h: f32) -> f32 {
     asset.side_view.as_ref().map_or(0., |side| {
@@ -118,7 +118,7 @@ fn gaming_controls(image: &ImageEntry, layout: &GamingLayout) -> Vec<(ButtonId, 
 
 #[expect(
     clippy::cast_precision_loss,
-    reason = "device images are < 4096 px on either axis — well within f32 mantissa"
+    reason = "device images are < 4096 px on either axis - well within f32 mantissa"
 )]
 fn gaming_hotspots(
     image: &ImageEntry,
@@ -163,7 +163,7 @@ fn gaming_hotspots(
 /// ```
 ///
 /// The `hotspot.y` line only holds if `origin.height` actually equals the
-/// PNG's height — some depots (seen on the M720 Triathlon: `origin` is a
+/// PNG's height - some depots (seen on the M720 Triathlon: `origin` is a
 /// stale `396×396` placeholder reused across every image entry, against a
 /// real `1228×1920` PNG) violate that, and trusting `origin.width` there
 /// crushes every hotspot into a narrow sliver instead of spreading them
@@ -172,7 +172,7 @@ fn gaming_hotspots(
 /// is untrustworthy, so we fall back to treating it as the full PNG (no
 /// crop) rather than compressing hotspots with a bogus width.
 ///
-/// Primary left/right clicks deliberately have no entry — Logi never
+/// Primary left/right clicks deliberately have no entry - Logi never
 /// exposes them as remappable (and Options+ doesn't either), so we don't
 /// invent markers for them.
 ///
@@ -303,7 +303,7 @@ fn primary_click_fractions(
 
 #[expect(
     clippy::cast_precision_loss,
-    reason = "device images are < 4096 px on either axis — well within f32 mantissa"
+    reason = "device images are < 4096 px on either axis - well within f32 mantissa"
 )]
 fn main_view_hotspots(asset: &ResolvedAsset, mouse_w: f32, mouse_h: f32) -> Vec<Hotspot> {
     let png_w = asset.png_width as f32;
@@ -448,9 +448,83 @@ pub fn labels_from_hotspots(
     )
 }
 
+/// Standard horizontal gap between the mouse silhouette edge and a side card.
+const LEADER_CARD_INSET: f32 = 24.;
+/// Minimum clearance radius around another control's hotspot marker dot that an
+/// unrelated leader trace tries not to skewer.
+const DOT_CLEARANCE_RADIUS: f32 = 6.5;
+
+/// Semantic side preference for controls that physically sit left or right of
+/// the main scroll-wheel axis even on 3/4-angled product renders (such as
+/// `LeftClick` at `x = 52%` on `MX Master 3S`).
+const fn natural_control_side(id: MouseControlId) -> Option<Side> {
+    match id {
+        MouseControlId::Button(ButtonId::LeftClick | ButtonId::WheelTiltLeft) => Some(Side::Left),
+        MouseControlId::Button(ButtonId::RightClick | ButtonId::WheelTiltRight) => {
+            Some(Side::Right)
+        }
+        _ => None,
+    }
+}
+
+/// Resolve which [`Side`] each hotspot takes for `distribution`, honoring
+/// natural left/right primary-click semantics in `BothSides` and explicit user
+/// Layout Studio side overrides on top.
+fn resolve_sides(
+    hotspots: &[Hotspot],
+    custom: Option<&CustomHardwareLayout>,
+    distribution: LabelDistribution,
+) -> Vec<Side> {
+    let mut sides = vec![Side::Left; hotspots.len()];
+    if distribution == LabelDistribution::BothSides {
+        let mut horizontal_order: Vec<usize> = (0..hotspots.len()).collect();
+        horizontal_order
+            .sort_by(|&a, &b| hotspots[a].center().0.total_cmp(&hotspots[b].center().0));
+        for index in horizontal_order
+            .into_iter()
+            .skip(left_side_count(hotspots.len(), distribution))
+        {
+            sides[index] = Side::Right;
+        }
+        for (idx, hotspot) in hotspots.iter().enumerate() {
+            if let Some(natural) = natural_control_side(hotspot.id) {
+                sides[idx] = natural;
+            }
+        }
+        if let Some(custom) = custom {
+            for (idx, hotspot) in hotspots.iter().enumerate() {
+                if let Some(side) = custom
+                    .mouse_controls
+                    .get(&encode_mouse_control(hotspot.id))
+                    .and_then(|ov| ov.side)
+                {
+                    sides[idx] = match side {
+                        CustomMouseSide::Left => Side::Left,
+                        CustomMouseSide::Right => Side::Right,
+                    };
+                }
+            }
+        }
+    }
+    sides
+}
+
+/// Number of cards placed on the busier side for `distribution` and `custom`.
+pub fn busier_side_count(
+    hotspots: &[Hotspot],
+    custom: Option<&CustomHardwareLayout>,
+    distribution: LabelDistribution,
+) -> usize {
+    let sides = resolve_sides(hotspots, custom, distribution);
+    let left = sides.iter().filter(|&&s| s == Side::Left).count();
+    let right = sides.len() - left;
+    left.max(right)
+}
+
 /// Like [`labels_from_hotspots`], honoring optional Layout Studio side, pinned
 /// rail Y position, and custom leader-line elbow overrides while keeping every
-/// unpinned card uniformly spaced via [`place_side`].
+/// card collision-free and uncrossing leader traces across both `BothSides`
+/// and narrow `LeftOnly` responsive wraps.
 pub fn labels_from_hotspots_with_overrides(
     hotspots: &[Hotspot],
     custom: Option<&CustomHardwareLayout>,
@@ -464,51 +538,33 @@ pub fn labels_from_hotspots_with_overrides(
         return Vec::new();
     }
 
+    let both_sides = resolve_sides(hotspots, custom, LabelDistribution::BothSides);
+    let sides = resolve_sides(hotspots, custom, distribution);
     let mut labels: Vec<Label> = hotspots
         .iter()
-        .map(|hotspot| {
-            let elbow_x_frac = custom.and_then(|c| {
-                c.mouse_controls
-                    .get(&encode_mouse_control(hotspot.id))
-                    .and_then(|ov| ov.elbow_x_frac)
-            });
+        .enumerate()
+        .map(|(idx, hotspot)| {
+            let side = sides[idx];
+            // Keep custom horizontal elbows only when the card is still on the
+            // same side for which the elbow was authored; wrapping a right-side
+            // card onto the left column must route cleanly leftward.
+            let elbow_x_frac = (side == both_sides[idx])
+                .then(|| {
+                    custom.and_then(|c| {
+                        c.mouse_controls
+                            .get(&encode_mouse_control(hotspot.id))
+                            .and_then(|ov| ov.elbow_x_frac)
+                    })
+                })
+                .flatten();
             Label {
                 id: hotspot.id,
-                side: Side::Left,
+                side,
                 y: 0.,
                 elbow_x_frac,
             }
         })
         .collect();
-    if distribution == LabelDistribution::BothSides {
-        let mut horizontal_order: Vec<usize> = (0..hotspots.len()).collect();
-        horizontal_order
-            .sort_by(|&a, &b| hotspots[a].center().0.total_cmp(&hotspots[b].center().0));
-        for index in horizontal_order
-            .into_iter()
-            .skip(left_side_count(hotspots.len(), distribution))
-        {
-            labels[index].side = Side::Right;
-        }
-    }
-
-    // Apply explicit user side overrides when BothSides has room.
-    if let Some(custom) = custom
-        && distribution == LabelDistribution::BothSides
-    {
-        for label in &mut labels {
-            if let Some(side) = custom
-                .mouse_controls
-                .get(&encode_mouse_control(label.id))
-                .and_then(|ov| ov.side)
-            {
-                label.side = match side {
-                    CustomMouseSide::Left => Side::Left,
-                    CustomMouseSide::Right => Side::Right,
-                };
-            }
-        }
-    }
 
     for side in [Side::Left, Side::Right] {
         let on_side: Vec<usize> = labels
@@ -516,31 +572,76 @@ pub fn labels_from_hotspots_with_overrides(
             .enumerate()
             .filter_map(|(index, label)| (label.side == side).then_some(index))
             .collect();
-        let by_height = height_order(hotspots, &on_side);
-        let grouped = with_navigation_pair(by_height.clone(), &labels);
-        place_side(&mut labels, hotspots, &grouped, mouse_h, room_h, card_h);
-        if side_leaders_cross(hotspots, &labels, &grouped, mouse_w) {
-            place_side(&mut labels, hotspots, &by_height, mouse_h, room_h, card_h);
+        if on_side.is_empty() {
+            continue;
         }
-    }
 
-    if let Some(custom) = custom {
-        for label in &mut labels {
-            if let Some(yf) = custom
-                .mouse_controls
-                .get(&encode_mouse_control(label.id))
-                .and_then(|ov| ov.card_y_frac)
-            {
-                label.y = (yf * mouse_h).clamp(-room_h * 0.25, mouse_h + room_h * 0.25);
+        // In BothSides, honor user-dragged `card_y_frac` targets while still
+        // spreading cards by `card_h + LABEL_GAP` so vertical window shrinks
+        // never let cards overlap.
+        let pinned_targets: Option<Vec<(usize, f32)>> = (distribution
+            == LabelDistribution::BothSides)
+            .then(|| {
+                let c = custom?;
+                let any_pinned = on_side.iter().any(|&i| {
+                    c.mouse_controls
+                        .get(&encode_mouse_control(labels[i].id))
+                        .and_then(|ov| ov.card_y_frac)
+                        .is_some()
+                });
+                any_pinned.then(|| {
+                    let mut pairs: Vec<(usize, f32)> = on_side
+                        .iter()
+                        .map(|&i| {
+                            let target_y = c
+                                .mouse_controls
+                                .get(&encode_mouse_control(labels[i].id))
+                                .and_then(|ov| ov.card_y_frac)
+                                .map_or_else(|| hotspots[i].center().1, |yf| yf * mouse_h);
+                            (i, target_y)
+                        })
+                        .collect();
+                    pairs.sort_by(|a, b| a.1.total_cmp(&b.1));
+                    pairs
+                })
+            })
+            .flatten();
+
+        if let Some(pairs) = pinned_targets {
+            let order: Vec<usize> = pairs.iter().map(|&(i, _)| i).collect();
+            let ideal: Vec<f32> = pairs.iter().map(|&(_, y)| y).collect();
+            place_side_with_ideals(&mut labels, &order, &ideal, mouse_h, room_h, card_h);
+        } else {
+            let by_height = height_order(hotspots, &on_side);
+            let grouped = with_navigation_pair(by_height.clone(), &labels);
+            place_side(&mut labels, hotspots, &grouped, mouse_h, room_h, card_h);
+            let grouped_cost = side_routing_cost(hotspots, &labels, &grouped, mouse_w);
+            let mut active_order = grouped;
+            if grouped_cost.0 > 0 {
+                let mut height_labels = labels.clone();
+                place_side(
+                    &mut height_labels,
+                    hotspots,
+                    &by_height,
+                    mouse_h,
+                    room_h,
+                    card_h,
+                );
+                let height_cost = side_routing_cost(hotspots, &height_labels, &by_height, mouse_w);
+                if height_cost <= grouped_cost {
+                    labels = height_labels;
+                    active_order = by_height;
+                }
             }
+            uncross_side_labels(&mut labels, hotspots, &mut active_order, mouse_w);
         }
     }
 
     labels
 }
 
-/// How many of `count` labels go on the left: all of them, or the leftmost
-/// half (rounded up) when both sides hold labels. The left is the busier side.
+/// How many of `count` labels go on the left by pure horizontal split: all of
+/// them, or the leftmost half (rounded up) when both sides hold labels.
 fn left_side_count(count: usize, distribution: LabelDistribution) -> usize {
     match distribution {
         LabelDistribution::LeftOnly => count,
@@ -548,14 +649,14 @@ fn left_side_count(count: usize, distribution: LabelDistribution) -> usize {
     }
 }
 
-/// Whether `count` labels of `card_h` fit `room_h` with every gap between
-/// them kept, on their busier side.
+/// Whether `side_count` stacked labels of `card_h` fit `room_h` with every gap
+/// between them kept.
 #[expect(
     clippy::cast_precision_loss,
-    reason = "a side holds a handful of cards — well within f32 mantissa"
+    reason = "a side holds a handful of cards - well within f32 mantissa"
 )]
-pub fn labels_fit(count: usize, distribution: LabelDistribution, card_h: f32, room_h: f32) -> bool {
-    let side = left_side_count(count, distribution) as f32;
+pub fn labels_fit_side_count(side_count: usize, card_h: f32, room_h: f32) -> bool {
+    let side = side_count as f32;
     side * card_h + (side - 1.).max(0.) * LABEL_GAP <= room_h
 }
 
@@ -591,10 +692,6 @@ fn with_navigation_pair(mut order: Vec<usize>, labels: &[Label]) -> Vec<usize> {
 /// the model's height reaches past its top and bottom into `room_h`, only as
 /// far as it needs; one that does not fit `room_h` either closes its gaps, so
 /// every card stays on screen.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "a side holds a handful of cards — well within f32 mantissa"
-)]
 fn place_side(
     labels: &mut [Label],
     hotspots: &[Hotspot],
@@ -604,6 +701,21 @@ fn place_side(
     card_h: f32,
 ) {
     let ideal: Vec<f32> = order.iter().map(|&i| hotspots[i].center().1).collect();
+    place_side_with_ideals(labels, order, &ideal, mouse_h, room_h, card_h);
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a side holds a handful of cards - well within f32 mantissa"
+)]
+fn place_side_with_ideals(
+    labels: &mut [Label],
+    order: &[usize],
+    ideal: &[f32],
+    mouse_h: f32,
+    room_h: f32,
+    card_h: f32,
+) {
     let pitch = card_h + LABEL_GAP;
     let span = order.len().saturating_sub(1) as f32 * pitch;
     let overhang = ((span - (mouse_h - card_h)) / 2.).clamp(0., ((room_h - mouse_h) / 2.).max(0.));
@@ -613,38 +725,115 @@ fn place_side(
         0 | 1 => pitch,
         count => pitch.min((hi - lo) / (count - 1) as f32),
     };
-    let ys = spread_in_order(&ideal, spacing, lo, hi);
+    let ys = spread_in_order(ideal, spacing, lo, hi);
     for (&index, y) in order.iter().zip(ys) {
         labels[index].y = y;
     }
 }
 
-/// Whether any two leaders of `order` cross. Only the part over the model
-/// and the first [`leader_lines::STUB`] of the gutter can cross; past that
-/// every leader runs straight at its own card's height.
-fn side_leaders_cross(
+/// Planar 2-opt uncrossing over a side's fixed sorted card rail positions.
+/// Repeatedly swaps card slot assignments whenever a swap strictly reduces
+/// `(line_crossings, dot_collisions)`, guaranteeing termination in a handful of
+/// micro-steps with zero crossings across angled 3/4 renders and one-column
+/// `LeftOnly` responsive wraps.
+fn uncross_side_labels(
+    labels: &mut [Label],
+    hotspots: &[Hotspot],
+    order: &mut [usize],
+    mouse_w: f32,
+) {
+    if order.len() < 2 {
+        return;
+    }
+    let mut slot_ys: Vec<f32> = order.iter().map(|&i| labels[i].y).collect();
+    slot_ys.sort_by(f32::total_cmp);
+    for (&idx, &y) in order.iter().zip(&slot_ys) {
+        labels[idx].y = y;
+    }
+
+    let mut best_cost = side_routing_cost(hotspots, labels, order, mouse_w);
+    while best_cost.0 > 0 || best_cost.1 > 0 {
+        let mut improved = false;
+        'search: for gap in 1..order.len() {
+            for p in 0..order.len() - gap {
+                let q = p + gap;
+                order.swap(p, q);
+                labels[order[p]].y = slot_ys[p];
+                labels[order[q]].y = slot_ys[q];
+                let cand = side_routing_cost(hotspots, labels, order, mouse_w);
+                if cand < best_cost {
+                    best_cost = cand;
+                    improved = true;
+                    break 'search;
+                }
+                order.swap(p, q);
+                labels[order[p]].y = slot_ys[p];
+                labels[order[q]].y = slot_ys[q];
+            }
+        }
+        if !improved {
+            break;
+        }
+    }
+}
+
+/// Evaluate `(line_crossings, dot_collisions)` for one side's leader routes.
+fn side_routing_cost(
     hotspots: &[Hotspot],
     labels: &[Label],
     order: &[usize],
     mouse_w: f32,
-) -> bool {
+) -> (usize, usize) {
     let routes: Vec<Vec<(f32, f32)>> = order
         .iter()
         .map(|&i| {
-            leader_lines::route(
+            leader_lines::route_with_elbow(
                 hotspots[i].center(),
                 labels[i].side,
                 labels[i].y,
                 mouse_w,
-                leader_lines::STUB,
+                LEADER_CARD_INSET,
+                labels[i].elbow_x_frac,
             )
         })
         .collect();
-    routes.iter().enumerate().any(|(a, route)| {
-        routes[a + 1..]
-            .iter()
-            .any(|other| callouts::routes_cross(route, other))
-    })
+    let mut crossings = 0_usize;
+    for (a, route) in routes.iter().enumerate() {
+        for other in &routes[a + 1..] {
+            if callouts::routes_cross(route, other) {
+                crossings += 1;
+            }
+        }
+    }
+    let mut dot_hits = 0_usize;
+    for (&owner_idx, route) in order.iter().zip(&routes) {
+        for (other_idx, other_hs) in hotspots.iter().enumerate() {
+            if other_idx == owner_idx {
+                continue;
+            }
+            let center = other_hs.center();
+            if route
+                .windows(2)
+                .any(|seg| point_hits_segment(center, seg[0], seg[1], DOT_CLEARANCE_RADIUS))
+            {
+                dot_hits += 1;
+            }
+        }
+    }
+    (crossings, dot_hits)
+}
+
+fn point_hits_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32), radius: f32) -> bool {
+    let dx = b.0 - a.0;
+    let dy = b.1 - a.1;
+    let len_sq = dx * dx + dy * dy;
+    if len_sq <= 1e-4 {
+        return false;
+    }
+    let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len_sq).clamp(0.0, 1.0);
+    let proj_x = a.0 + t * dx;
+    let proj_y = a.1 + t * dy;
+    (p.0 - proj_x).powi(2) + (p.1 - proj_y).powi(2) < radius * radius
 }
 
 /// The fallback silhouette's hotspots for a device without an image. A
@@ -830,7 +1019,7 @@ mod tests {
         assert!(asset_hotspots_for_png(&asset, None, w, h).is_empty());
     }
 
-    /// The G203 LIGHTSYNC depot (G HUB) marks G1–G6 in pixels and gives each
+    /// The G203 LIGHTSYNC depot (G HUB) marks G1-G6 in pixels and gives each
     /// assignment a fractional pixel `label`. Under the standard layout its
     /// render marks the buttons the fallback silhouette offered.
     #[test]
@@ -1270,7 +1459,7 @@ mod tests {
     fn a_correct_origin_still_applies_the_horizontal_crop() {
         // A depot whose `origin.height` genuinely matches the PNG (Logi pads
         // transparent strips on the sides only) must still get the crop
-        // correction — the fallback must not fire on valid data. The marker
+        // correction - the fallback must not fire on valid data. The marker
         // sits off-centre: a centred one lands on the same pixel with or
         // without the crop, so it could not catch a broken correction.
         let asset = mouse_asset(
@@ -1358,7 +1547,93 @@ mod tests {
             .center();
         assert!((left.0 / w - 0.36).abs() < 0.01, "left_x={}", left.0 / w);
         assert!((right.0 / w - 0.64).abs() < 0.01, "right_x={}", right.0 / w);
-        assert!((left.1 / h - 0.22).abs() < 0.01, "left_y={}", left.1 / h);
+        assert!(
+            (left.1 / h - 0.22).abs() < 0.01,
+            "left_y={}",
+            left_y_check(left.1, h)
+        );
         assert!((right.1 / h - 0.22).abs() < 0.01, "right_y={}", right.1 / h);
+    }
+
+    const fn left_y_check(y: f32, h: f32) -> f32 {
+        y / h
+    }
+
+    #[test]
+    fn angled_mx_master_3s_with_primary_clicks_never_crosses_in_both_sides_or_left_only() {
+        use crate::services::custom_hardware::{CustomHardwareLayout, MouseControlOverride};
+
+        let mut custom = CustomHardwareLayout::default();
+        custom.mouse_controls.insert(
+            encode_mouse_control(MouseControlId::Button(ButtonId::GestureButton)),
+            MouseControlOverride {
+                elbow_x_frac: Some(0.08),
+                ..MouseControlOverride::default()
+            },
+        );
+
+        for (w, h, room_h) in [(180., 360., 520.), (220., 410., 480.), (300., 540., 620.)] {
+            let mk = |id: MouseControlId, xf: f32, yf: f32| hotspot(id, xf * w - 5., yf * h - 5.);
+            let hotspots = [
+                mk(ButtonId::MiddleClick.into(), 0.707, 0.184),
+                mk(ButtonId::RightClick.into(), 0.850, 0.195),
+                mk(ButtonId::LeftClick.into(), 0.520, 0.211),
+                mk(ButtonId::DpiToggle.into(), 0.796, 0.374),
+                mk(ButtonId::Forward.into(), 0.373, 0.451),
+                mk(MouseControlId::ThumbwheelRotation, 0.496, 0.468),
+                mk(ButtonId::Back.into(), 0.429, 0.562),
+                mk(ButtonId::GestureButton.into(), 0.080, 0.611),
+            ];
+
+            for distribution in [LabelDistribution::BothSides, LabelDistribution::LeftOnly] {
+                let labels = labels_from_hotspots_with_overrides(
+                    &hotspots,
+                    Some(&custom),
+                    w,
+                    h,
+                    room_h,
+                    distribution,
+                    LABEL_H,
+                );
+                assert_eq!(labels.len(), 8);
+                if distribution == LabelDistribution::BothSides {
+                    assert_eq!(
+                        label_for(&labels, ButtonId::LeftClick).side,
+                        Side::Left,
+                        "LeftClick must stay on Side::Left on angled 3/4 renders"
+                    );
+                    assert_eq!(
+                        label_for(&labels, ButtonId::RightClick).side,
+                        Side::Right,
+                        "RightClick must stay on Side::Right on angled 3/4 renders"
+                    );
+                }
+                for side in [Side::Left, Side::Right] {
+                    let routes: Vec<_> = hotspots
+                        .iter()
+                        .zip(&labels)
+                        .filter(|(_, l)| l.side == side)
+                        .map(|(hs, l)| {
+                            leader_lines::route_with_elbow(
+                                hs.center(),
+                                side,
+                                l.y,
+                                w,
+                                24.,
+                                l.elbow_x_frac,
+                            )
+                        })
+                        .collect();
+                    for (a, ra) in routes.iter().enumerate() {
+                        for rb in &routes[a + 1..] {
+                            assert!(
+                                !callouts::routes_cross(ra, rb),
+                                "leaders crossed at ({w}x{h}, {distribution:?}, {side:?}): {ra:?} vs {rb:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

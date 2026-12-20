@@ -50,7 +50,7 @@ pub struct Geometry {
 
 /// Paint every leader line. Hotspot coords are mouse-local; label `y`
 /// is canvas-local. Everything is converted to window-absolute before
-/// being handed to `PathBuilder` — `paint_path` expects absolute coords
+/// being handed to `PathBuilder` - `paint_path` expects absolute coords
 /// and there is no implicit canvas-to-window transform.
 pub fn paint(
     canvas_bounds: Bounds<Pixels>,
@@ -116,7 +116,7 @@ fn paint_one(
         if highlight {
             window.paint_path(built, rgb(ACCENT_BLUE));
         } else {
-            // Muted gray — readable against the dark background without
+            // Muted gray - readable against the dark background without
             // competing with the highlighted line.
             window.paint_path(built, hsla(0., 0., 0.55, 0.35));
         }
@@ -139,6 +139,9 @@ pub fn route(
 
 /// Like [`route`], optionally overriding the leader elbow's horizontal turn
 /// position (`elbow_x_frac * mouse_w`) when customized in the Layout Studio.
+/// Custom elbows preserve a minimum angled chamfer from the hotspot and a
+/// horizontal entry stub into the card so leaders never collapse into 90-degree
+/// vertical walls or double back across the card side.
 pub fn route_with_elbow(
     (hx, hy): (f32, f32),
     side: Side,
@@ -152,11 +155,25 @@ pub fn route_with_elbow(
         Side::Right => mouse_w + card_edge_inset,
     };
     let rise = (label_y - hy).abs();
-    if rise < 0.5 && elbow_x_frac.is_none() {
+    if rise < 0.5 {
         return vec![(hx, hy), (anchor_x, label_y)];
     }
     let turn_x = if let Some(frac) = elbow_x_frac {
-        (frac * mouse_w).clamp(-card_edge_inset + 4.0, mouse_w + card_edge_inset - 4.0)
+        let min_stub = 6.0_f32.min(card_edge_inset * 0.5);
+        let min_dx = (rise * 0.25).clamp(6.0, 28.0);
+        let raw = frac * mouse_w;
+        match side {
+            Side::Left => {
+                let lo = -card_edge_inset + min_stub;
+                let hi = (hx - min_dx).max(lo);
+                raw.clamp(lo, hi)
+            }
+            Side::Right => {
+                let hi = mouse_w + card_edge_inset - min_stub;
+                let lo = (hx + min_dx).min(hi);
+                raw.clamp(lo, hi)
+            }
+        }
     } else {
         match side {
             Side::Left => (hx - rise).max((-STUB).min(hx)),
@@ -191,6 +208,27 @@ mod tests {
         assert_eq!(
             route((20., 200.), Side::Left, 100., 300., 24.),
             [(20., 200.), (-STUB, 100.), (-24., 100.)]
+        );
+    }
+
+    #[test]
+    fn custom_elbow_never_collapses_into_vertical_wall_or_backwards_hook() {
+        // Reproduces Gesture Button at (8.0%, 61.1%) on a 220 px mouse with an
+        // elbow saved at 8.0% (`turn_x == hx`), which previously drew a 90-degree
+        // vertical wall straight down and sliced across Back's leader.
+        let left_pts = route_with_elbow((17.6, 250.5), Side::Left, 380.0, 220.0, 24.0, Some(0.08));
+        assert_eq!(left_pts.len(), 3);
+        assert!(
+            left_pts[1].0 <= 17.6 - 20.0 && left_pts[1].0 >= -18.0,
+            "left custom elbow must maintain an angled chamfer and card stub: {left_pts:?}"
+        );
+
+        let right_pts =
+            route_with_elbow((190.0, 80.0), Side::Right, 180.0, 220.0, 24.0, Some(0.50));
+        assert_eq!(right_pts.len(), 3);
+        assert!(
+            right_pts[1].0 >= 190.0 + 20.0 && right_pts[1].0 <= 238.0,
+            "right custom elbow must never fold backwards left of the hotspot: {right_pts:?}"
         );
     }
 }

@@ -29,6 +29,10 @@ pub(super) fn load_entries() -> Vec<CustomHardwareSummary> {
         .unwrap_or_default()
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "declarative Fluent 2 Developer settings page composing switches, storage, pack import, and status banner"
+)]
 pub(super) fn developer_page(
     view: &Entity<SettingsView>,
     entries: &[CustomHardwareSummary],
@@ -45,6 +49,8 @@ pub(super) fn developer_page(
         |p| p.display().to_string(),
     );
     let storage_desc: SharedString = format!("{storage_mode}: {storage_path}").into();
+
+    let developer_mode = AppState::try_read(cx).is_some_and(|s| s.app_settings().developer_mode);
 
     let import_view = view.clone();
     let mut studio_group = SettingGroup::new()
@@ -64,32 +70,63 @@ pub(super) fn developer_page(
         )
         .item(
             SettingItem::new(
+                tr!("developer.allow_device_studio"),
+                SettingField::switch(
+                    |cx| {
+                        AppState::try_read(cx)
+                            .is_some_and(|s| s.app_settings().allow_device_layout_studio)
+                    },
+                    |allowed, cx| {
+                        AppState::apply(cx, |state| {
+                            state.commit_allow_device_layout_studio(allowed)
+                        });
+                    },
+                ),
+            )
+            .disabled(!developer_mode)
+            .description(tr!("developer.allow_device_studio_description")),
+        )
+        .item(
+            SettingItem::new(
                 tr!("developer.storage_location"),
-                SettingField::render(move |_, _, cx| {
+                SettingField::render(move |options, _, cx| {
                     let pal = theme::palette(cx);
-                    action_button("developer-open-custom-dir", tr!("common.open"), pal, |_| {
-                        custom_hardware::reveal_custom_hardware_in_file_manager();
-                    })
+                    let disabled = options.is_disabled();
+                    action_button(
+                        "developer-open-custom-dir",
+                        tr!("common.open"),
+                        pal,
+                        move |_| {
+                            if !disabled {
+                                custom_hardware::reveal_custom_hardware_in_file_manager();
+                            }
+                        },
+                    )
                 }),
             )
+            .disabled(!developer_mode)
             .description(storage_desc),
         )
         .item(
             SettingItem::new(
                 tr!("developer.import_pack"),
-                SettingField::render(move |_, _, cx| {
+                SettingField::render(move |options, _, cx| {
                     let pal = theme::palette(cx);
                     let view = import_view.clone();
+                    let disabled = options.is_disabled();
                     action_button(
                         "developer-import-pack",
                         tr!("developer.import_pack_button"),
                         pal,
                         move |cx| {
-                            trigger_import_pack(&view, cx);
+                            if !disabled {
+                                trigger_import_pack(&view, cx);
+                            }
                         },
                     )
                 }),
             )
+            .disabled(!developer_mode)
             .description(tr!("developer.import_pack_description")),
         );
 
@@ -116,16 +153,17 @@ pub(super) fn developer_page(
         }));
     }
 
-    let layouts_group = custom_layouts_group(view, entries);
-    let inspector_group = hardware_inspector_group(cx);
-
-    SettingPage::new(tr!("developer.page_title"))
+    let mut page = SettingPage::new(tr!("developer.page_title"))
         .icon(IconName::Cpu)
         .description(tr!("developer.page_description"))
         .resettable(false)
-        .group(studio_group)
-        .group(layouts_group)
-        .group(inspector_group)
+        .group(studio_group);
+    if developer_mode {
+        page = page
+            .group(custom_layouts_group(view, entries))
+            .group(hardware_inspector_group(cx));
+    }
+    page
 }
 
 fn custom_layouts_group(

@@ -1980,6 +1980,39 @@ fn keyboard_layout_studio_opens_in_developer_mode_and_saves_and_resets(
         "reset_studio_device_factory must remove the custom keyboard directory cleanly"
     );
 
+    // Disabling allow_device_layout_studio or developer_mode in Settings must
+    // immediately close an active Keyboard Layout Studio session.
+    vcx.update(|_, cx| {
+        AppState::apply(cx, |state| state.commit_allow_device_layout_studio(false));
+    });
+    redraw(vcx);
+    assert!(
+        vcx.debug_bounds("keys-studio-toolbar").is_none()
+            && vcx.debug_bounds("keys-studio-inspector").is_none()
+            && vcx.debug_bounds("keys-enter-studio").is_none(),
+        "disabling allow_device_layout_studio must immediately exit Keyboard Layout Studio"
+    );
+
+    vcx.update(|_, cx| {
+        AppState::apply(cx, |state| state.commit_allow_device_layout_studio(true));
+    });
+    redraw(vcx);
+    assert!(vcx.debug_bounds("keys-enter-studio").is_some());
+    view.update(vcx, |view, cx| view.set_studio_active(true, cx));
+    redraw(vcx);
+    assert!(vcx.debug_bounds("keys-studio-toolbar").is_some());
+
+    vcx.update(|_, cx| {
+        AppState::apply(cx, |state| state.commit_developer_mode(false));
+    });
+    redraw(vcx);
+    assert!(
+        vcx.debug_bounds("keys-studio-toolbar").is_none()
+            && vcx.debug_bounds("keys-studio-inspector").is_none()
+            && vcx.debug_bounds("keys-enter-studio").is_none(),
+        "disabling developer_mode must immediately exit Keyboard Layout Studio"
+    );
+
     drop(view);
     vcx.update(|window, _| window.remove_window());
     vcx.run_until_parked();

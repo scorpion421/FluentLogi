@@ -322,9 +322,22 @@ fn place_band_cards(
     if band.is_empty() {
         return;
     }
-    band.sort_by(|&a, &b| keys[a].0.total_cmp(&keys[b].0));
-    let xs: Vec<f32> = band.iter().map(|&i| keys[i].0).collect();
-    let (width, clearance) = band_card_geometry(&xs, img_w);
+    let target_x = |i: usize| -> f32 {
+        overrides
+            .get(i)
+            .and_then(|ov| ov.card_offset_frac)
+            .map_or(keys[i].0, |frac| {
+                layout.image_left + frac.clamp(0.0, 1.0) * img_w
+            })
+    };
+    band.sort_by(|&a, &b| {
+        target_x(a)
+            .total_cmp(&target_x(b))
+            .then_with(|| keys[a].0.total_cmp(&keys[b].0))
+    });
+    let xs: Vec<f32> = band.iter().map(|&i| target_x(i)).collect();
+    let key_xs: Vec<f32> = band.iter().map(|&i| keys[i].0).collect();
+    let (width, clearance) = band_card_geometry(&key_xs, img_w);
     let apart = width / 2. + clearance;
     let ordered: Vec<(f32, f32)> = band.iter().map(|&i| keys[i]).collect();
     let lanes = band_lanes(&ordered, apart, ROW_BAND * img_h, is_bottom);
@@ -333,8 +346,9 @@ fn place_band_cards(
         layout.image_left + img_w - width / 2.,
     );
     // Strictly alternating lanes - every single row - spread exactly as
-    // they always have.
-    let mut centres = if lanes.windows(2).all(|pair| pair[0] != pair[1]) {
+    // they always have, while honoring user-dragged `card_offset_frac` targets
+    // without allowing badges to overlap when the window shrinks.
+    let centres = if lanes.windows(2).all(|pair| pair[0] != pair[1]) {
         spread_in_order(&xs, apart, lo, hi)
     } else {
         let offsets: Vec<f32> = std::iter::once(0.)
@@ -349,11 +363,6 @@ fn place_band_cards(
             .collect();
         spread_at_offsets(&xs, &offsets, lo, hi)
     };
-    for (&i, cx) in band.iter().zip(centres.iter_mut()) {
-        if let Some(frac) = overrides.get(i).and_then(|ov| ov.card_offset_frac) {
-            *cx = (layout.image_left + frac.clamp(0.0, 1.0) * img_w).clamp(lo, hi);
-        }
-    }
     if is_bottom {
         let board_bottom = CALLOUT_BAND_H + img_h;
         let near_top = board_bottom + (CALLOUT_BAND_H - KEY_CALLOUT_TOP_LOWER - KEY_CALLOUT_H);
@@ -497,16 +506,23 @@ fn place_side_cards(
         Column::Right => (layout.image_left + img_w + SIDE_GAP, 1.),
         Column::Left => (layout.image_left - SIDE_GAP, -1.),
     };
-    beside.sort_by(|&a, &b| keys[a].1.total_cmp(&keys[b].1));
-    let ys: Vec<f32> = beside.iter().map(|&i| keys[i].1).collect();
+    let target_y = |i: usize| -> f32 {
+        overrides
+            .get(i)
+            .and_then(|ov| ov.card_offset_frac)
+            .map_or(keys[i].1, |frac| {
+                CALLOUT_BAND_H + frac.clamp(0.0, 1.0) * img_h
+            })
+    };
+    beside.sort_by(|&a, &b| {
+        target_y(a)
+            .total_cmp(&target_y(b))
+            .then_with(|| keys[a].1.total_cmp(&keys[b].1))
+    });
+    let ys: Vec<f32> = beside.iter().map(|&i| target_y(i)).collect();
     let lo_y = CALLOUT_BAND_H + KEY_CALLOUT_H / 2.;
     let hi_y = CALLOUT_BAND_H + img_h - KEY_CALLOUT_H / 2.;
-    let mut centres = spread_in_order(&ys, KEY_CALLOUT_H + SIDE_CARD_GAP, lo_y, hi_y);
-    for (&i, cy) in beside.iter().zip(centres.iter_mut()) {
-        if let Some(frac) = overrides.get(i).and_then(|ov| ov.card_offset_frac) {
-            *cy = (CALLOUT_BAND_H + frac.clamp(0.0, 1.0) * img_h).clamp(lo_y, hi_y);
-        }
-    }
+    let centres = spread_in_order(&ys, KEY_CALLOUT_H + SIDE_CARD_GAP, lo_y, hi_y);
     for (&i, cy) in beside.iter().zip(centres) {
         let (kx, ky) = keys[i];
         layout.cards[i] = CardRect {

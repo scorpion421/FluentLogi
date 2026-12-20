@@ -1348,6 +1348,16 @@ impl FunctionRowView {
         cx.notify();
     }
 
+    pub(super) fn set_studio_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if active {
+            if self.studio.is_none() {
+                self.enter_studio(cx);
+            }
+        } else if self.studio.is_some() {
+            self.exit_studio(cx);
+        }
+    }
+
     pub(super) fn toggle_studio_guides(&mut self, cx: &mut Context<Self>) {
         if let Some(studio) = &mut self.studio {
             studio.snap.smart_guides = !studio.snap.smart_guides;
@@ -1854,7 +1864,11 @@ impl Render for FunctionRowView {
         let _search = self.ensure_action_search(window, cx);
         let state = AppState::try_read(cx);
         let asset = state.and_then(|state| state.current_record()?.asset.as_ref());
-        let developer_mode = state.is_some_and(|s| s.app_settings().developer_mode);
+        let studio_allowed =
+            state.is_some_and(|s| s.app_settings().is_device_layout_studio_allowed());
+        if !studio_allowed && self.studio.is_some() {
+            self.studio = None;
+        }
         let studio_mode = self.studio.is_some();
         let preview_asset = self.studio_preview_asset(asset);
         let effective_asset = preview_asset.as_ref().or(asset);
@@ -2071,7 +2085,7 @@ impl Render for FunctionRowView {
         let studio_toolbar = if keypad || keypad_photo {
             None
         } else {
-            keys_studio_toolbar(developer_mode, self.studio.as_ref(), &view, pal)
+            keys_studio_toolbar(studio_allowed, self.studio.as_ref(), &view, pal)
         };
 
         keys_workspace_layout(

@@ -27,7 +27,7 @@ use crate::services::custom_hardware::{
     self, CustomHardwareLayout, CustomImageSlot, CustomMouseSide, HardwareScope,
     encode_mouse_control, model_scope_slug, unit_scope_slug,
 };
-use crate::ui::components::{Pill, control_button};
+use crate::ui::components::{Pill, Toggle, control_button};
 use crate::ui::layout_studio::{
     StudioHistory, StudioOverlayState, StudioSnapConfig, snap_anchor_point, snap_rail_offset,
 };
@@ -249,6 +249,7 @@ impl MouseStudioState {
                     .or_default();
                 entry.x_frac = Some(snapped.x_frac);
                 entry.y_frac = Some(snapped.y_frac);
+                entry.elbow_x_frac = None;
                 entry.hidden = false;
                 self.dirty = true;
                 true
@@ -351,6 +352,7 @@ impl MouseStudioState {
                 .or_default();
             entry.x_frac = Some((cursor_mouse_px.0 / geom.mouse_w.max(1.0)).clamp(0.01, 0.99));
             entry.y_frac = Some((cursor_mouse_px.1 / geom.mouse_h.max(1.0)).clamp(0.01, 0.99));
+            entry.elbow_x_frac = None;
             entry.hidden = false;
             self.selected = Some(control);
             self.dirty = true;
@@ -432,17 +434,44 @@ impl MouseStudioState {
     reason = "declarative GPUI toolbar composing scope, snapping, undo/redo, and save actions"
 )]
 pub(super) fn mouse_studio_toolbar(
-    developer_mode: bool,
+    studio_allowed: bool,
     studio: Option<&MouseStudioState>,
     view: &Entity<MouseModelView>,
     pal: Palette,
 ) -> Option<gpui::Div> {
-    if !developer_mode && studio.is_none() {
+    if !studio_allowed {
         return None;
     }
 
+    let studio_active = studio.is_some();
+    let toggle_view = view.clone();
+    let studio_toggle = h_flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .text_caption()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if studio_active {
+                    pal.text_primary
+                } else {
+                    pal.text_muted
+                })
+                .child(tr!("developer.design_editor")),
+        )
+        .child(
+            div().debug_selector(|| "mouse-enter-studio".into()).child(
+                Toggle::new("mouse-studio-switch")
+                    .selected(studio_active)
+                    .accessibility_label(tr!("developer.design_editor"))
+                    .on_change(move |checked, _, cx| {
+                        let checked = *checked;
+                        toggle_view.update(cx, |v, cx| v.set_studio_active(checked, cx));
+                    }),
+            ),
+        );
+
     let Some(studio) = studio else {
-        let enter_view = view.clone();
         return Some(
             h_flex()
                 .flex_shrink_0()
@@ -450,16 +479,7 @@ pub(super) fn mouse_studio_toolbar(
                 .px_4()
                 .pt_2()
                 .justify_end()
-                .child(
-                    control_button("mouse-enter-studio")
-                        .debug_selector(|| "mouse-enter-studio".into())
-                        .outline()
-                        .icon(IconName::Settings)
-                        .label(tr!("developer.edit_layout"))
-                        .on_click(move |_, _, cx| {
-                            enter_view.update(cx, MouseModelView::enter_studio);
-                        }),
-                ),
+                .child(studio_toggle),
         );
     };
 
@@ -609,7 +629,8 @@ pub(super) fn mouse_studio_toolbar(
                                     .on_click(move |_, _, cx| {
                                         v_save.update(cx, MouseModelView::save_studio_layout);
                                     }),
-                            ),
+                            )
+                            .child(studio_toggle),
                     ),
             )
             .when_some(studio.status_notice.clone(), |bar, notice| {

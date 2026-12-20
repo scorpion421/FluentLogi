@@ -1799,7 +1799,64 @@ fn mouse_layout_studio_opens_in_developer_mode_and_saves_and_resets(cx: &mut Tes
         "reset_studio_device_factory must remove the custom device directory cleanly"
     );
 
+    // Turning off allow_device_layout_studio in Settings -> Developer must
+    // immediately exit the active Mouse Layout Studio session.
+    vcx.update(|_, cx| {
+        AppState::apply(cx, |state| state.commit_allow_device_layout_studio(false));
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        vcx.debug_bounds("mouse-studio-toolbar").is_none()
+            && vcx.debug_bounds("mouse-studio-inspector").is_none()
+            && vcx.debug_bounds("mouse-enter-studio").is_none(),
+        "disabling allow_device_layout_studio must immediately exit Mouse Layout Studio"
+    );
+
+    // Re-enabling permission restores the per-device Design editor switch, and
+    // turning off the master developer_mode switch also exits Studio immediately.
+    vcx.update(|_, cx| {
+        AppState::apply(cx, |state| state.commit_allow_device_layout_studio(true));
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(vcx.debug_bounds("mouse-enter-studio").is_some());
+    view.update(vcx, |view, cx| view.set_studio_active(true, cx));
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(vcx.debug_bounds("mouse-studio-toolbar").is_some());
+
+    vcx.update(|_, cx| {
+        AppState::apply(cx, |state| state.commit_developer_mode(false));
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        vcx.debug_bounds("mouse-studio-toolbar").is_none()
+            && vcx.debug_bounds("mouse-studio-inspector").is_none()
+            && vcx.debug_bounds("mouse-enter-studio").is_none(),
+        "disabling developer_mode must immediately exit Mouse Layout Studio"
+    );
+
     drop(view);
     vcx.update(|window, _| window.remove_window());
     vcx.run_until_parked();
+}
+
+#[test]
+fn medium_inspector_window_keeps_balanced_two_sided_mouse_labels() {
+    // Reproduces a ~1320 px desktop window with the 320 px Studio/Binding
+    // inspector docked (`room.width ~ 620 px`), which previously collapsed all
+    // 8 controls onto the left column.
+    let layout = model_layout(
+        None,
+        None,
+        false,
+        None,
+        size(620., 480.),
+        1320.,
+        true,
+        true,
+        values(120.),
+    );
+    assert!(layout.labels.iter().any(|l| l.side == Side::Left));
+    assert!(layout.labels.iter().any(|l| l.side == Side::Right));
+    assert!(layout.canvas_w <= 620.01, "canvas_w={}", layout.canvas_w);
+    assert_cards_on_the_canvas(&layout);
 }

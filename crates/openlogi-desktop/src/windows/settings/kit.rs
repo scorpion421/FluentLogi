@@ -267,6 +267,14 @@ impl SettingItem {
     }
 
     #[must_use]
+    pub const fn disabled(mut self, disabled: bool) -> Self {
+        match &mut self {
+            Self::Item { disabled: d, .. } | Self::Element { disabled: d, .. } => *d = disabled,
+        }
+        self
+    }
+
+    #[must_use]
     pub fn keywords<I, S>(mut self, keywords: I) -> Self
     where
         I: IntoIterator<Item = S>,

@@ -5,6 +5,19 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.2] - 2026-12-20
+
+Separated Developer settings from per-device Design Editor control, fixed active Design Editor sessions staying open when disabled in Settings, and eliminated crossing or 90-degree vertical callout leader lines during window resizing and layout wraps.
+
+### Added
+
+- **Two-tier Developer settings and per-device Design Editor switch**: Split **Settings -> Developer** into a master **Enable developer settings** switch (controlling custom hardware pack tools and live diagnostics) and a separate **Allow design editor on devices** permission switch, paired with a persistent **Design editor** on/off switch directly on mouse **Buttons** and keyboard **Keys** pages so users can toggle layout editing right on the device.
+
+### Fixed
+
+- **Immediate exit from Design Editor when disabled in Settings**: Turning off either **Enable developer settings** or **Allow design editor on devices** in **Settings -> Developer** now closes any active Design Editor session across open mouse and keyboard views immediately instead of leaving the workspace in editing mode.
+- **Responsive resize and layout-wrap callout leader routing**: Kept balanced two-sided mouse callout columns active across medium desktop windows with a docked inspector, pinned primary `Left Click` and `Right Click` cards to their physical sides on angled three-quarter renders such as `MX Master 3S`, prevented custom leader elbows from collapsing into 90-degree vertical walls, and added automatic planar uncrossing plus collision-free card spreading when resizing windows or wrapping to a single column.
+
 ## [0.9.1] - 2026-12-20
 
 Fixed a cold-start hardware race condition and Windows `0x2121 HiResWheel` teardown regression that caused hyper-fast 8x-12x native scrolling, unreactive mouse/keyboard bindings, and missing status popups after startup or portable updates.

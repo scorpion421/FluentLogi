@@ -605,10 +605,16 @@ pub struct AppSettings {
     /// Personalized system tray menu layout and left-click action.
     #[serde(default, skip_serializing_if = "TrayMenuConfig::is_default")]
     pub tray_menu: TrayMenuConfig,
-    /// Whether Developer Mode and the interactive Hardware Layout Studio are
-    /// enabled across `Buttons`, `Keys`, and `Settings -> Developer`.
+    /// Whether Developer settings (custom hardware pack management, live HID++
+    /// inspector, and optional device Design Editor permission) are enabled.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub developer_mode: bool,
+    /// Whether devices show the on-device Design Editor switch when
+    /// [`Self::developer_mode`] is enabled. Defaults to `true` so turning on
+    /// Developer settings permits the Design Editor out of the box, while
+    /// allowing developers to disable the on-device editor independently.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub allow_device_layout_studio: bool,
 }
 
 const SENSITIVITY_MIN: u8 = 1;
@@ -787,6 +793,13 @@ impl AppSettings {
         self == &Self::default()
     }
 
+    /// Whether the interactive Hardware Design Editor toggle is permitted on
+    /// device workspaces (`Buttons` and `Keys`).
+    #[must_use]
+    pub const fn is_device_layout_studio_allowed(&self) -> bool {
+        self.developer_mode && self.allow_device_layout_studio
+    }
+
     /// Effective app-wide smooth-scrolling policy, resolving legacy
     /// `smooth_scroll = true` to [`SmoothWheelPolicy::selective_with_defaults`]
     /// when [`Self::smooth_scroll_policy`] is `None`.
@@ -871,6 +884,7 @@ impl Default for AppSettings {
             hud_custom_rules: Vec::new(),
             tray_menu: TrayMenuConfig::default(),
             developer_mode: false,
+            allow_device_layout_studio: true,
         }
     }
 }
@@ -1562,20 +1576,44 @@ mod tests {
     fn developer_mode_defaults_off_and_roundtrips_cleanly() {
         let default = AppSettings::default();
         assert!(!default.developer_mode);
+        assert!(default.allow_device_layout_studio);
+        assert!(!default.is_device_layout_studio_allowed());
         let serialized_default = toml::to_string(&default).expect("serialize default settings");
         assert!(
             !serialized_default.contains("developer_mode"),
             "default developer_mode = false must be omitted from config.toml"
+        );
+        assert!(
+            !serialized_default.contains("allow_device_layout_studio"),
+            "default allow_device_layout_studio = true must be omitted from config.toml"
         );
 
         let enabled = AppSettings {
             developer_mode: true,
             ..AppSettings::default()
         };
+        assert!(enabled.is_device_layout_studio_allowed());
         let serialized_enabled = toml::to_string(&enabled).expect("serialize enabled settings");
         assert!(serialized_enabled.contains("developer_mode = true"));
         let parsed: AppSettings =
             toml::from_str(&serialized_enabled).expect("parse enabled settings");
         assert!(parsed.developer_mode);
+        assert!(parsed.allow_device_layout_studio);
+        assert!(parsed.is_device_layout_studio_allowed());
+
+        let studio_forbidden = AppSettings {
+            developer_mode: true,
+            allow_device_layout_studio: false,
+            ..AppSettings::default()
+        };
+        assert!(!studio_forbidden.is_device_layout_studio_allowed());
+        let serialized_forbidden =
+            toml::to_string(&studio_forbidden).expect("serialize studio_forbidden");
+        assert!(serialized_forbidden.contains("allow_device_layout_studio = false"));
+        let parsed_forbidden: AppSettings =
+            toml::from_str(&serialized_forbidden).expect("parse studio_forbidden");
+        assert!(parsed_forbidden.developer_mode);
+        assert!(!parsed_forbidden.allow_device_layout_studio);
+        assert!(!parsed_forbidden.is_device_layout_studio_allowed());
     }
 }
