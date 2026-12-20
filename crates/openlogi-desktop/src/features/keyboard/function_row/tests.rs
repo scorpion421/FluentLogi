@@ -499,9 +499,18 @@ fn the_board_scales_responsively_from_compact_stages_to_fullscreen() {
     assert_approx_eq(stage_keyboard_max_width(220., side), KEYBOARD_MIN_IMG_W);
 
     let mx = legacy_asset(&[], 0., (1872, 728), (1872, 728));
-    let (full_w, full_h) = stage_keyboard_render_size(Some(&mx), 1100., KEYBOARD_STAGE_MAX_W);
+    let (full_w, full_h) = stage_keyboard_render_size(Some(&mx), 1100., KEYBOARD_STAGE_MAX_W, 0.);
     assert_approx_eq(full_w, KEYBOARD_STAGE_MAX_W);
     assert!((full_h - KEYBOARD_STAGE_MAX_W * 728. / 1872.).abs() < 0.01);
+
+    // With a bottom callout band active, fullscreen keeps full max width while
+    // a compact-height stage shrinks cleanly to leave room for top + bottom bands.
+    let (full_bot_w, _) =
+        stage_keyboard_render_size(Some(&mx), 1100., KEYBOARD_STAGE_MAX_W, CALLOUT_BAND_H);
+    assert_approx_eq(full_bot_w, KEYBOARD_STAGE_MAX_W);
+    let (_, short_no_bot_h) = stage_keyboard_render_size(Some(&mx), 480., 1000., 0.);
+    let (_, short_with_bot_h) = stage_keyboard_render_size(Some(&mx), 480., 1000., CALLOUT_BAND_H);
+    assert!(short_with_bot_h < short_no_bot_h);
 }
 
 #[test]
@@ -1656,5 +1665,251 @@ fn switching_the_app_profile_drops_a_draft_for_the_old_one(cx: &mut gpui::TestAp
             // The key stays selected: only the draft belonged to the profile.
             assert_eq!(view.selected_key, Some(0));
         });
+    });
+}
+
+fn mx_mechanical_36_asset() -> ResolvedAsset {
+    const BASE_CONTROLS: [(u16, f32, f32); 23] = [
+        (0x00c7, 5.4, 10.9),
+        (0x00c8, 9.8, 10.9),
+        (0x00e2, 14.2, 10.9),
+        (0x00e3, 18.5, 10.9),
+        (0x0103, 23.0, 10.9),
+        (0x0108, 27.5, 10.9),
+        (0x010a, 31.9, 10.9),
+        (0x011c, 36.4, 10.6),
+        (0x00e4, 40.9, 10.7),
+        (0x00e5, 45.25, 10.7),
+        (0x00e6, 49.8, 10.7),
+        (0x00e7, 54.2, 10.7),
+        (0x00e8, 58.6, 10.7),
+        (0x00e9, 63.0, 10.7),
+        (0x000a, 82.4, 10.8),
+        (0x006e, 86.8, 10.8),
+        (0x00d4, 91.1, 10.8),
+        (0x006f, 95.5, 10.8),
+        (0x0116, 68.3, 25.3),
+        (0x0118, 72.7, 25.3),
+        (0x0119, 72.6, 40.0),
+        (0x011a, 77.1, 25.3),
+        (0x011b, 77.0, 40.0),
+    ];
+    ResolvedAsset {
+        depot: "mx_mechanical".to_string(),
+        display_name: "MX Mechanical".to_string(),
+        ..asset_with_controls(&BASE_CONTROLS)
+    }
+}
+
+#[test]
+fn mx_mechanical_and_mini_extended_keys_form_clean_four_side_perimeter_callouts() {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let all_13: [u16; 13] = [
+        0x010b, 0x010c, 0x010d, 0x010e, 0x010f, 0x0110, 0x0111, 0x0112, 0x0113, 0x0114, 0x0115,
+        0x0117, 0x011e,
+    ];
+    let asset = mx_mechanical_36_asset();
+    let slots = key_surface_with_extended(
+        Some(&asset),
+        None,
+        None,
+        &all_13,
+        true,
+        &std::collections::HashSet::new(),
+    )
+    .slots();
+    assert_eq!(slots.len(), 36);
+    assert!(slots.iter().all(|slot| slot.placement.uses_callout()));
+
+    let markers: Vec<(f32, f32)> = slots
+        .iter()
+        .map(|slot| (slot.point.x_frac, slot.point.y_frac))
+        .collect();
+    for img_w in [380.0_f32, 520., 700., 960., 1320.] {
+        let img_h = (img_w * 728. / 1872.).max(KEYBOARD_MIN_IMG_H);
+        let layout = callout_layout(&markers, img_w, img_h);
+        assert_clean_callouts(&layout);
+        assert!(layout.image_left > 0., "left column reserves space");
+        assert!(
+            layout.pane_h > CALLOUT_BAND_H + img_h,
+            "bottom band reserves space below keyboard"
+        );
+        // Grave, Tab, Caps Lock, Left Shift sit in the left column.
+        for cid in [0x010b_u16, 0x010c, 0x010d, 0x010e] {
+            let idx = slots
+                .iter()
+                .position(|s| s.target == KeyTarget::Control(ButtonId::control(cid)))
+                .unwrap();
+            assert!(
+                layout.cards[idx].left < layout.image_left,
+                "cid 0x{cid:04x} should sit in the left column"
+            );
+        }
+        // Bottom-row modifiers and Right Shift sit in the bottom band.
+        for cid in [0x010f_u16, 0x0110, 0x0111, 0x0112, 0x0113, 0x0114, 0x0115] {
+            let idx = slots
+                .iter()
+                .position(|s| s.target == KeyTarget::Control(ButtonId::control(cid)))
+                .unwrap();
+            assert!(
+                layout.cards[idx].top >= CALLOUT_BAND_H + img_h,
+                "cid 0x{cid:04x} should sit in the bottom band"
+            );
+        }
+        // Delete and Backslash sit in the top band alongside Ins/Home/End/PgUp/PgDn.
+        for cid in [0x0117_u16, 0x011e] {
+            let idx = slots
+                .iter()
+                .position(|s| s.target == KeyTarget::Control(ButtonId::control(cid)))
+                .unwrap();
+            assert!(
+                layout.cards[idx].top < CALLOUT_BAND_H,
+                "cid 0x{cid:04x} should sit in the top band"
+            );
+        }
+    }
+
+    // Compact 75% MX Mechanical Mini: 12 top + 4 right + 11 extended = 27 clean callouts.
+    let mini_top: Vec<(f32, f32)> = [
+        25.9_f32, 32., 38.15, 44.4, 50.5, 56.7, 63., 69., 75.2, 81.3, 87.35, 93.6,
+    ]
+    .into_iter()
+    .map(|x| (x / 100. + 0.02, 0.133))
+    .collect();
+    let mini_right: Vec<(f32, f32)> = [25.3_f32, 39.7, 54., 68.7]
+        .into_iter()
+        .map(|y| (0.956, y / 100. + 0.023))
+        .collect();
+    let mini_ext: [(f32, f32); 11] = [
+        (0.038, 0.285),
+        (0.052, 0.425),
+        (0.895, 0.425),
+        (0.060, 0.568),
+        (0.075, 0.712),
+        (0.835, 0.712),
+        (0.044, 0.856),
+        (0.112, 0.856),
+        (0.180, 0.856),
+        (0.632, 0.856),
+        (0.765, 0.856),
+    ];
+    let mut mini_markers = mini_top;
+    mini_markers.extend(mini_right);
+    mini_markers.extend(mini_ext);
+    for img_w in [380.0_f32, 700., 1320.] {
+        let img_h = (img_w * 728. / 1872.).max(KEYBOARD_MIN_IMG_H);
+        let layout = callout_layout(&mini_markers, img_w, img_h);
+        assert_clean_callouts(&layout);
+        // All 4 right-edge nav keys stay in the right column.
+        for idx in 12..16 {
+            assert!(
+                layout.cards[idx].left >= layout.image_left + img_w,
+                "mini right-edge key {idx} must stay in right column"
+            );
+        }
+    }
+}
+
+struct PerimeterPaneHarness {
+    slots: Vec<KeySlot>,
+    keys: Entity<FunctionRowView>,
+}
+
+impl Render for PerimeterPaneHarness {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected = self.keys.read(cx).selected_key;
+        let hovered = self.keys.read(cx).hovered_key;
+        v_flex().size_full().items_center().justify_center().child(
+            KeyboardPane::new(
+                self.slots.clone(),
+                None,
+                None,
+                (960., 374.),
+                self.keys.clone(),
+            )
+            .selected(selected)
+            .hovered(hovered),
+        )
+    }
+}
+
+#[gpui::test]
+fn extended_keys_render_as_perimeter_callouts_and_select_on_click(cx: &mut gpui::TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    install_state(cx);
+
+    let all_13: [u16; 13] = [
+        0x010b, 0x010c, 0x010d, 0x010e, 0x010f, 0x0110, 0x0111, 0x0112, 0x0113, 0x0114, 0x0115,
+        0x0117, 0x011e,
+    ];
+    let asset = mx_mechanical_36_asset();
+    let layouts = key_surface_with_extended(
+        Some(&asset),
+        None,
+        None,
+        &all_13,
+        true,
+        &std::collections::HashSet::new(),
+    )
+    .slots();
+    let slots = key_slots_from_layouts(
+        layouts,
+        None,
+        KeyEditScope {
+            page: KeypadPage::FIRST,
+            g_profile: GKeyProfile::M1,
+            gaming_mode: GamingKeyMode::default(),
+        },
+    );
+    assert_eq!(slots.len(), 36);
+
+    let (harness, cx) = cx.add_window_view(|_, cx| PerimeterPaneHarness {
+        slots: slots.clone(),
+        keys: cx.new(FunctionRowView::new),
+    });
+    cx.simulate_resize(gpui::size(px(1280.), px(820.)));
+    settle(cx);
+
+    for idx in 0..36 {
+        let callout_sel: &'static str = format!("key-callout-{idx}").leak();
+        let target_sel: &'static str = format!("key-target-{idx}").leak();
+        let legacy_sel: &'static str = format!("key-extended-target-{idx}").leak();
+        assert!(
+            cx.debug_bounds(callout_sel).is_some(),
+            "missing perimeter callout {callout_sel}"
+        );
+        assert!(
+            cx.debug_bounds(target_sel).is_some(),
+            "missing keycap target {target_sel}"
+        );
+        assert!(
+            cx.debug_bounds(legacy_sel).is_none(),
+            "legacy on-keycap pill {legacy_sel} must not render"
+        );
+    }
+
+    // Verify Left column card (Tab = idx 24) sits to the left of its keycap target,
+    // and Bottom band card (Left Ctrl = idx 27) sits below its keycap target.
+    let tab_callout = cx.debug_bounds("key-callout-24").unwrap();
+    let tab_target = cx.debug_bounds("key-target-24").unwrap();
+    assert!(
+        tab_callout.right() < tab_target.left(),
+        "Tab callout {tab_callout:?} should sit left of its keycap {tab_target:?}"
+    );
+
+    let ctrl_callout = cx.debug_bounds("key-callout-27").unwrap();
+    let ctrl_target = cx.debug_bounds("key-target-27").unwrap();
+    assert!(
+        ctrl_callout.top() > ctrl_target.bottom(),
+        "Left Ctrl callout {ctrl_callout:?} should sit below its keycap {ctrl_target:?}"
+    );
+
+    // Clicking the Left column Tab callout selects slot 24 cleanly.
+    cx.simulate_click(tab_callout.center(), gpui::Modifiers::default());
+    redraw(cx);
+    harness.read_with(cx, |h, cx| {
+        assert_eq!(h.keys.read(cx).selected_key, Some(24));
     });
 }

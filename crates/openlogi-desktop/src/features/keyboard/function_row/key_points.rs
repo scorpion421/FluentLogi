@@ -174,15 +174,24 @@ fn control_legend(button: ButtonId) -> String {
 /// Where a key slot is drawn on the Keys tab.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum KeyPlacement {
-    /// Traditional top/side callout bubble with leader line (`callout_layout`).
+    /// Traditional depot/fallback callout badge with leader line (`callout_layout`).
     #[default]
     Callout,
-    /// Calibrated on-keycap Fluent 2 hotspot directly on the keyboard photo
-    /// (zero crossing leader lines over the typing block).
-    Keycap,
+    /// Calibrated extended `0x1b04` key rendered with an outer perimeter callout
+    /// badge, leader line, and keycap target (grouped under Extended hardware
+    /// keys in the docked overview rail).
+    ExtendedCallout,
     /// Discovered dynamically via `0x1b04` on a keyboard without calibrated
     /// photo coordinates: fully remappable in the right-hand inspector rail.
     InspectorOnly,
+}
+
+impl KeyPlacement {
+    /// Whether this slot participates in the outer perimeter callout cards,
+    /// leader lines, and on-photo keycap hit targets.
+    pub(super) const fn uses_callout(self) -> bool {
+        matches!(self, Self::Callout | Self::ExtendedCallout)
+    }
 }
 
 /// One key the tab shows: its target, legend, marker position as fractions of
@@ -303,9 +312,10 @@ pub(super) fn key_surface_with_extended(
     KeySurface::Photo(slots)
 }
 
-/// Calibrated on-keycap coordinates for extended `0x1b04` hardware keys on
-/// full-size and compact 75% MX keyboards. Unknown keyboards safely fall back
-/// to [`KeyPlacement::InspectorOnly`].
+/// Calibrated keycap coordinates for extended `0x1b04` hardware keys on
+/// full-size and compact 75% MX keyboards, rendered as outer perimeter callout
+/// badges with leader lines. Unknown keyboards safely fall back to
+/// [`KeyPlacement::InspectorOnly`].
 fn extended_key_placement(asset: Option<&ResolvedAsset>, cid: u16) -> (KeyPlacement, KeyPoint) {
     let depot = asset.map(|a| a.depot.to_ascii_lowercase());
     let is_compact_75 = depot
@@ -321,15 +331,15 @@ fn extended_key_placement(asset: Option<&ResolvedAsset>, cid: u16) -> (KeyPlacem
             0x010c => Some((0.041, 0.423)), // Tab
             0x011e => Some((0.639, 0.423)), // Backslash / #
             0x0117 => Some((0.702, 0.423)), // Delete
-            0x010d => Some((0.047, 0.569)), // Caps Lock
-            0x010e => Some((0.058, 0.714)), // Left Shift
-            0x0115 => Some((0.611, 0.714)), // Right Shift
-            0x010f => Some((0.036, 0.859)), // Left Ctrl
-            0x0110 => Some((0.092, 0.859)), // Left Win
-            0x0111 => Some((0.148, 0.859)), // Left Alt
-            0x0112 => Some((0.473, 0.859)), // Right Alt / AltGr
-            0x0113 => Some((0.582, 0.859)), // Right Win
-            0x0114 => Some((0.640, 0.859)), // Right Ctrl
+            0x010d => Some((0.046, 0.569)), // Caps Lock
+            0x010e => Some((0.057, 0.715)), // Left Shift
+            0x0115 => Some((0.611, 0.715)), // Right Shift
+            0x010f => Some((0.035, 0.861)), // Left Ctrl
+            0x0110 => Some((0.091, 0.861)), // Left Win
+            0x0111 => Some((0.146, 0.861)), // Left Alt
+            0x0112 => Some((0.478, 0.861)), // Right Alt / AltGr
+            0x0113 => Some((0.589, 0.861)), // Right Win
+            0x0114 => Some((0.644, 0.861)), // Right Ctrl
             _ => None,
         }
     } else if is_compact_75 {
@@ -352,7 +362,7 @@ fn extended_key_placement(asset: Option<&ResolvedAsset>, cid: u16) -> (KeyPlacem
         None
     };
     match coords {
-        Some((x_frac, y_frac)) => (KeyPlacement::Keycap, KeyPoint { x_frac, y_frac }),
+        Some((x_frac, y_frac)) => (KeyPlacement::ExtendedCallout, KeyPoint { x_frac, y_frac }),
         None => (
             KeyPlacement::InspectorOnly,
             KeyPoint {
@@ -887,7 +897,7 @@ mod extended_key_tests {
     }
 
     #[test]
-    fn mx_mechanical_unlocks_all_13_extended_cids_as_on_keycap_hotspots() {
+    fn mx_mechanical_unlocks_all_13_extended_cids_as_perimeter_callouts() {
         let asset = mx_mechanical_asset();
         let all_13: [u16; 13] = [
             0x010b, 0x010c, 0x010d, 0x010e, 0x010f, 0x0110, 0x0111, 0x0112, 0x0113, 0x0114, 0x0115,
@@ -899,25 +909,27 @@ mod extended_key_tests {
         let hidden = key_surface_with_extended(Some(&asset), None, None, &all_13, false, &empty);
         assert_eq!(hidden.slots().len(), 1);
 
-        // Toggle off, Delete customized -> Delete stays visible as Keycap.
+        // Toggle off, Delete customized -> Delete stays visible as ExtendedCallout.
         let bound = HashSet::from([0x0117_u16]);
         let with_bound =
             key_surface_with_extended(Some(&asset), None, None, &all_13, false, &bound);
         let slots_bound = with_bound.slots();
         assert_eq!(slots_bound.len(), 2);
-        assert_eq!(slots_bound[1].placement, KeyPlacement::Keycap);
+        assert_eq!(slots_bound[1].placement, KeyPlacement::ExtendedCallout);
+        assert!(slots_bound[1].placement.uses_callout());
         assert_eq!(
             slots_bound[1].target,
             KeyTarget::Control(ButtonId::control(0x0117))
         );
 
-        // Toggle on -> all 13 extended keys unlocked as Keycap (zero crossing callout leaders).
+        // Toggle on -> all 13 extended keys unlocked as outer perimeter callouts.
         let shown = key_surface_with_extended(Some(&asset), None, None, &all_13, true, &empty);
         let slots = shown.slots();
         assert_eq!(slots.len(), 1 + all_13.len());
         assert_eq!(slots[0].placement, KeyPlacement::Callout);
         for slot in &slots[1..] {
-            assert_eq!(slot.placement, KeyPlacement::Keycap);
+            assert_eq!(slot.placement, KeyPlacement::ExtendedCallout);
+            assert!(slot.placement.uses_callout());
             assert!(slot.point.x_frac > 0.0 && slot.point.y_frac > 0.0);
         }
     }

@@ -5,6 +5,14 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.1] - 2026-12-20
+
+Unified the visual presentation of extended `HID++ 0x1b04` keyboard keys with standard function-row keys by replacing on-keycap overlay pills with a symmetric four-side perimeter callout layout around the keyboard.
+
+### Changed
+
+- **Four-side perimeter callout badges for extended keyboard keys**: Calibrated extended hardware keys on full-size and compact 75% MX keyboards (`MX Mechanical`, `MX Mechanical Mini`, `MX Keys`, `MX Keys S`, `MX Keys Mini`, and `Craft`) now render with the same outer Fluent 2 callout cards, non-crossing leader lines, and subtle keycap hotspot targets as standard top-row keys, leaving the keyboard photo unobstructed. Left-edge keys (`Grave`, `Tab`, `Caps Lock`, `Left Shift`) align down the left side, lower-row modifiers and `Right Shift` align neatly in a mirrored bottom callout band below the keyboard, `Delete` and `Backslash` join the upper navigation group, and compact 75% right-edge navigation keys remain grouped down the right edge with responsive vertical sizing across compact and fullscreen windows.
+
 ## [0.8.0] - 2026-12-20
 
 Unlocked previously hidden `HID++` hardware capabilities across Logitech keyboards and mice (extended programmable keys, per-device primary mouse clicks, cross-device `MX-Shift`, `Tap & long press` dual bindings, hold actions, and onboard register controls) backed by a multi-layer anti-brick safety architecture and emergency recovery tools.

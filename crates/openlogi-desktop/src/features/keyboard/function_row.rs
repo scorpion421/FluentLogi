@@ -85,7 +85,9 @@ mod gaming;
 mod key_points;
 mod keypad;
 
-use callout_layout::{CalloutLayout, CardRect, callout_layout, side_bands_width};
+use callout_layout::{
+    CalloutLayout, CardRect, bottom_band_height, callout_layout, side_bands_width,
+};
 use gaming::gaming_bar;
 pub(crate) use key_points::KeyTarget;
 #[cfg(test)]
@@ -1378,13 +1380,14 @@ impl Render for FunctionRowView {
         } else {
             let markers: Vec<(f32, f32)> = slots
                 .iter()
-                .filter(|slot| slot.placement == KeyPlacement::Callout)
+                .filter(|slot| slot.placement.uses_callout())
                 .map(|slot| (slot.x_frac, slot.y_frac))
                 .collect();
             stage_keyboard_render_size(
                 asset,
                 stage_h,
                 stage_keyboard_max_width(stage_w, side_bands_width(&markers)),
+                bottom_band_height(&markers),
             )
         };
 
@@ -1830,9 +1833,11 @@ fn stage_keyboard_render_size(
     asset: Option<&ResolvedAsset>,
     stage_h: f32,
     max_w: f32,
+    bottom_band_h: f32,
 ) -> (f32, f32) {
     let target_h =
-        (stage_h - STAGE_INNER_PAD - CALLOUT_BAND_H - KEY_READOUT_RESERVE).max(KEYBOARD_MIN_IMG_H);
+        (stage_h - STAGE_INNER_PAD - CALLOUT_BAND_H - bottom_band_h - KEY_READOUT_RESERVE)
+            .max(KEYBOARD_MIN_IMG_H);
     let Some(asset) = asset.filter(|a| a.png_height > 0) else {
         let aspect = FALLBACK_KEYBOARD_SIZE.0 / FALLBACK_KEYBOARD_SIZE.1;
         let w = max_w
@@ -2504,13 +2509,14 @@ impl RenderOnce for KeyboardPane {
         let selected = self.selected;
         let hovered = self.hovered;
         let pal = theme::palette(cx);
-        // Only depot callout keys participate in leader lines and top/side
-        // callout cards; extended keys sit directly on their physical keycaps
-        // so leader lines never cross over the typing block.
+        // Both standard depot keys and calibrated extended hardware keys render
+        // as outer perimeter callout badges with clean leader lines around the
+        // keyboard photo; uncalibrated keys on unknown keyboards stay in the
+        // inspector rail (`InspectorOnly`).
         let callout_slots: Vec<KeySlot> = self
             .slots
             .iter()
-            .filter(|slot| slot.placement == KeyPlacement::Callout)
+            .filter(|slot| slot.placement.uses_callout())
             .cloned()
             .collect();
         let markers: Vec<(f32, f32)> = callout_slots
@@ -2527,7 +2533,7 @@ impl RenderOnce for KeyboardPane {
         div()
             .relative()
             .w(px(layout.pane_w))
-            .h(px(CALLOUT_BAND_H + img_h))
+            .h(px(layout.pane_h))
             .child(
                 div()
                     .absolute()
@@ -2548,7 +2554,6 @@ impl RenderOnce for KeyboardPane {
                 &layout,
                 callout_selected,
                 callout_hovered,
-                img_h,
             ))
             .children({
                 let view_for_callouts = view_clone.clone();
@@ -2566,8 +2571,8 @@ impl RenderOnce for KeyboardPane {
                         }
                     })
             })
-            // Click-targets overlay: depot callout dots + extended on-keycap
-            // Fluent 2 badges directly over their physical keys.
+            // Click-targets overlay: clean keycap dots/rings on the photo for
+            // every perimeter callout key.
             .child(
                 div()
                     .absolute()
@@ -2577,22 +2582,13 @@ impl RenderOnce for KeyboardPane {
                     .h(px(img_h))
                     .children(self.slots.into_iter().filter_map(|slot| {
                         let highlighted = key_is_highlighted(slot.idx, selected, hovered);
-                        match slot.placement {
-                            KeyPlacement::Callout => Some(
+                        if slot.placement.uses_callout() {
+                            Some(
                                 key_click_target(slot, highlighted, (img_w, img_h), &view_clone)
                                     .into_any_element(),
-                            ),
-                            KeyPlacement::Keycap => Some(
-                                extended_keycap_hotspot(
-                                    slot,
-                                    highlighted,
-                                    (img_w, img_h),
-                                    &view_clone,
-                                    &pal,
-                                )
-                                .into_any_element(),
-                            ),
-                            KeyPlacement::InspectorOnly => None,
+                            )
+                        } else {
+                            None
                         }
                     })),
             )
@@ -2648,7 +2644,7 @@ fn native_key_badge(target: &KeyTarget, label: &SharedString) -> KeyBadge {
         KeyTarget::ModeKey(key) => KeyBadge::Legend(key.label().into()),
         KeyTarget::Control(button) => match button.cid().map(Cid::raw) {
             Some(0x00de) => KeyBadge::Legend("Fn".into()),
-            Some(0x010b) => KeyBadge::Legend("`".into()),
+            Some(0x010b) => KeyBadge::Legend("` ~".into()),
             Some(0x010c) => KeyBadge::Legend("Tab".into()),
             Some(0x010d) => KeyBadge::Legend("Caps".into()),
             Some(0x010e | 0x0115) => KeyBadge::Legend("Shift".into()),
@@ -2657,7 +2653,7 @@ fn native_key_badge(target: &KeyTarget, label: &SharedString) -> KeyBadge {
             Some(0x0111 | 0x0112) => KeyBadge::Legend("Alt".into()),
             Some(0x0116) => KeyBadge::Legend("Ins".into()),
             Some(0x0117) => KeyBadge::Legend("Del".into()),
-            Some(0x011e) => KeyBadge::Legend("#".into()),
+            Some(0x011e) => KeyBadge::Legend("\\ |".into()),
             _ => KeyBadge::Icon(native_key_icon(target)),
         },
         KeyTarget::Grid(_) => KeyBadge::Icon(native_key_icon(target)),
@@ -2838,101 +2834,6 @@ fn key_click_target(
         })
 }
 
-/// On-keycap Fluent 2 hotspot for dynamically discovered extended `0x1b04`
-/// hardware keys (Delete, Caps Lock, Tab, modifiers): sits directly on its
-/// calibrated keycap coordinate without drawing crossing leader lines.
-fn extended_keycap_hotspot(
-    slot: KeySlot,
-    highlighted: bool,
-    (img_w, img_h): (f32, f32),
-    view: &Entity<FunctionRowView>,
-    pal: &Palette,
-) -> impl IntoElement {
-    const BADGE_W: f32 = 28.;
-    const BADGE_H: f32 = 20.;
-    let idx = slot.idx;
-    let customized = slot.bound;
-    let summary = slot.summary();
-    let tooltip = summary.clone();
-    let view_hover = view.clone();
-    let view_click = view.clone();
-    let left = key_target_left_px(slot.x_frac, img_w, BADGE_W);
-    let top = key_target_top_px(slot.y_frac, img_h, BADGE_H);
-
-    let border_color = if highlighted {
-        pal.accent
-    } else if customized {
-        pal.accent.opacity(0.85)
-    } else {
-        pal.border.opacity(0.9)
-    };
-    let fill = if highlighted {
-        theme::accent_tint_for(pal.accent)
-    } else if customized {
-        pal.panel.opacity(0.92)
-    } else {
-        pal.panel.opacity(0.76)
-    };
-    let content_color = if highlighted || customized {
-        pal.accent
-    } else {
-        pal.text_primary
-    };
-
-    let mark = if customized {
-        svg()
-            .path(slot.binding_icon)
-            .size(px(11.))
-            .flex_none()
-            .text_color(content_color)
-            .into_any_element()
-    } else {
-        match native_key_badge(&slot.target, &slot.label) {
-            KeyBadge::Icon(icon) => svg()
-                .path(icon)
-                .size(px(11.))
-                .flex_none()
-                .text_color(content_color)
-                .into_any_element(),
-            KeyBadge::Legend(legend) => div()
-                .text_size(px(9.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(content_color)
-                .whitespace_nowrap()
-                .child(legend)
-                .into_any_element(),
-        }
-    };
-
-    div()
-        .id(("key-extended-target", idx))
-        .debug_selector(move || format!("key-extended-target-{idx}"))
-        .role(Role::Button)
-        .aria_label(summary)
-        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-        .absolute()
-        .top(px(top))
-        .left(px(left))
-        .w(px(BADGE_W))
-        .h(px(BADGE_H))
-        .flex()
-        .items_center()
-        .justify_center()
-        .overflow_hidden()
-        .rounded(pal.control_radius)
-        .border_1()
-        .border_color(border_color)
-        .bg(fill)
-        .cursor_pointer()
-        .child(mark)
-        .on_hover(move |hovered, _window, cx| {
-            view_hover.update(cx, |v, vcx| v.update_key_hover(idx, *hovered, vcx));
-        })
-        .on_click(move |_ev, _window, cx| {
-            view_click.update(cx, |v, vcx| v.click_key(idx, vcx));
-        })
-}
-
 /// What an unbound key does, as its binding line reads: a keyboard key keeps
 /// its own function, the way the panel's Native function row puts it - not
 /// "Off", which reads as if every key were switched off; a keypad grid key
@@ -2985,7 +2886,6 @@ fn keyboard_leader_canvas(
     layout: &CalloutLayout,
     selected: Option<usize>,
     hovered: Option<usize>,
-    img_h: f32,
 ) -> impl IntoElement {
     let leaders = layout.leaders.clone();
     canvas(
@@ -2998,7 +2898,7 @@ fn keyboard_leader_canvas(
     .absolute()
     .inset_0()
     .w(px(layout.pane_w))
-    .h(px(CALLOUT_BAND_H + img_h))
+    .h(px(layout.pane_h))
 }
 
 fn paint_keyboard_leaders(
