@@ -29,6 +29,7 @@ fn inventory(product_id: u16) -> DeviceInventory {
             battery: None,
             model_info: None,
             capabilities: Some(Capabilities::default()),
+            divertable_cids: Vec::new(),
             settings_revision: 0,
             hidpp10: false,
         }],

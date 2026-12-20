@@ -37,6 +37,7 @@ fn snapshot() -> AgentSnapshot {
             hid_open_failures: false,
             secure_input: openlogi_ipc::SecureInput::Off,
             virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
+            panic_safe_mode: false,
         },
         inventory: vec![DeviceInventory {
             receiver: ReceiverInfo {
@@ -56,6 +57,7 @@ fn snapshot() -> AgentSnapshot {
                 capabilities: None,
                 settings_revision: 0,
                 hidpp10: false,
+                divertable_cids: Vec::new(),
             }],
         }],
         standalone: Vec::new(),
@@ -691,6 +693,15 @@ fn press_force_refusals_share_the_existing_codes() {
             },
             "readback_mismatch",
         ),
+        (
+            WriteError::ForbiddenFeature { feature_id: 0x00d0 },
+            "forbidden",
+        ),
+        (
+            WriteError::PersistentDiversionForbidden { cid: 0x00c3 },
+            "forbidden",
+        ),
+        (WriteError::UnconfirmedHostSlot { slot: 2 }, "invalid_value"),
     ] {
         let result = envelope(Err(error.into()));
         assert_eq!(result["ok"], false);

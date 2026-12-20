@@ -27,6 +27,7 @@ mod dpi;
 mod dpi_led;
 mod easy_switch;
 mod error;
+mod factory_reset;
 mod fn_lock;
 mod force_sensing;
 mod haptic;
@@ -37,6 +38,7 @@ mod lighting;
 mod litra;
 mod onboard;
 mod os_layout;
+mod persistent_remap;
 mod pointer_scaling;
 mod report_rate;
 mod sidetone;
@@ -66,6 +68,10 @@ pub use easy_switch::{
     rename_easy_switch_host_on,
 };
 pub use error::{HidppFeatureErrorKind, HidppOperation, WriteError};
+pub use factory_reset::{
+    factory_reset_hardware, factory_reset_hardware_on, sanitize_orphaned_diversions,
+    sanitize_orphaned_diversions_on,
+};
 pub use fn_lock::{get_fn_lock, get_fn_lock_on, set_fn_lock, set_fn_lock_on};
 pub use force_sensing::{get_force_sensing_on, set_force_sensing_on};
 pub use haptic::{
@@ -99,9 +105,13 @@ pub use openlogi_core::hid::{
     EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInfo, HostOsKind,
 };
 pub use openlogi_core::hid::{
-    ForceSensingInfo, PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel,
+    ForceSensingInfo, HardwareResetReport, PersistentRemapEntry, PersistentRemapSummary,
+    PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel,
 };
 pub use os_layout::{HostOs, OsLayoutOutcome, OsVersion, keep_os_layout_on};
+pub use persistent_remap::{
+    enable_all_keys_by_usage_on, read_persistent_remaps_on, reset_persistent_remaps_on,
+};
 pub use pointer_scaling::{
     PointerScaling, get_pointer_scaling, get_pointer_speed_on, set_pointer_scaling,
     set_pointer_speed_on,
@@ -164,6 +174,7 @@ fn register_feature<F: CreatableFeature + 'static>(
     if F::ID == DisableKeysFeature::ID && !info.typ.is_end_user_configurable() {
         return Err(WriteError::FeatureUnsupported { feature_hex: F::ID });
     }
+    crate::write_guard::assert_writable_feature(F::ID, Some(info.typ))?;
     Ok((device.add_feature::<F>(info.index), info.version))
 }
 

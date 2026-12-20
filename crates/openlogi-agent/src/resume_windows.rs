@@ -22,8 +22,11 @@
 
 use std::ffi::c_void;
 use std::ptr;
+use std::sync::OnceLock;
 
+use openlogi_agent_core::runtime::ActionRequest;
 use openlogi_hid::DeviceIoSignal;
+use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::{
@@ -33,13 +36,33 @@ use windows_sys::Win32::System::Power::{
     DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING, RegisterPowerSettingNotification,
     RegisterSuspendResumeNotification, UnregisterPowerSettingNotification,
 };
+use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DEVICE_NOTIFY_CALLBACK, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HWND_MESSAGE, MSG, PBT_APMRESUMEAUTOMATIC,
-    PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, RegisterClassW,
-    SetWindowLongPtrW, TranslateMessage, UnregisterClassW, WM_POWERBROADCAST, WNDCLASSW,
+    EVENT_SYSTEM_DESKTOPSWITCH, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HWND_MESSAGE, MSG,
+    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE,
+    RegisterClassW, SetWindowLongPtrW, TranslateMessage, UnregisterClassW, WINEVENT_OUTOFCONTEXT,
+    WM_POWERBROADCAST, WNDCLASSW,
 };
 use windows_sys::core::GUID;
+
+static TRIGGER_TX: OnceLock<mpsc::UnboundedSender<ActionRequest>> = OnceLock::new();
+
+/// Connect the agent's action-trigger channel so session-lock and UAC Secure
+/// Desktop transitions immediately flush any held synthetic modifiers/buttons.
+pub fn set_trigger_sender(tx: mpsc::UnboundedSender<ActionRequest>) {
+    let _ = TRIGGER_TX.set(tx);
+}
+
+fn flush_held_inputs(reason: &'static str) {
+    if let Some(tx) = TRIGGER_TX.get() {
+        debug!(
+            reason,
+            "flushing held synthetic inputs on security boundary"
+        );
+        let _ = tx.send(ActionRequest::ReleaseAllHeldInputs);
+    }
+}
 
 /// `DEVICE_NOTIFY_WINDOW_HANDLE` flag for `RegisterPowerSettingNotification`.
 const DEVICE_NOTIFY_WINDOW_HANDLE: u32 = 0;
@@ -52,6 +75,10 @@ static GUID_CONSOLE_DISPLAY_STATE: GUID = GUID {
 };
 /// `WM_WTSSESSION_CHANGE` message identifier.
 const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
+/// `WTS_CONSOLE_DISCONNECT` notification code.
+const WTS_CONSOLE_DISCONNECT: usize = 0x2;
+/// `WTS_SESSION_LOCK` notification code.
+const WTS_SESSION_LOCK: usize = 0x7;
 /// `WTS_SESSION_UNLOCK` notification code.
 const WTS_SESSION_UNLOCK: usize = 0x8;
 /// `NOTIFY_FOR_THIS_SESSION` flag for `WTSRegisterSessionNotification`.
@@ -165,6 +192,20 @@ fn run_power_and_session_loop(signal: DeviceIoSignal) {
         }
 
         let wts_session = register_wts_session_notification(hwnd);
+        let desktop_hook = SetWinEventHook(
+            EVENT_SYSTEM_DESKTOPSWITCH,
+            EVENT_SYSTEM_DESKTOPSWITCH,
+            ptr::null_mut(),
+            Some(on_desktop_switch),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
+        if desktop_hook.is_null() {
+            warn!("SetWinEventHook(EVENT_SYSTEM_DESKTOPSWITCH) failed");
+        } else {
+            info!("desktop-switch / UAC held-input flush hook registered");
+        }
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&raw mut msg, ptr::null_mut(), 0, 0) > 0 {
@@ -172,6 +213,9 @@ fn run_power_and_session_loop(signal: DeviceIoSignal) {
             DispatchMessageW(&raw const msg);
         }
 
+        if !desktop_hook.is_null() {
+            let _ = UnhookWinEvent(desktop_hook);
+        }
         if let Some((wts_module, maybe_unregister)) = wts_session {
             if let Some(unregister) = maybe_unregister {
                 let _ = unregister(hwnd);
@@ -244,6 +288,22 @@ const fn is_session_unlock_event(wparam: WPARAM) -> bool {
     wparam == WTS_SESSION_UNLOCK
 }
 
+const fn is_session_lock_or_disconnect(wparam: WPARAM) -> bool {
+    matches!(wparam, WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT)
+}
+
+unsafe extern "system" fn on_desktop_switch(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    _hwnd: HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _event_thread: u32,
+    _event_time: u32,
+) {
+    flush_held_inputs("desktop switch or UAC Secure Desktop");
+}
+
 unsafe extern "system" fn power_session_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -276,6 +336,8 @@ unsafe extern "system" fn power_session_wnd_proc(
         } else if msg == WM_WTSSESSION_CHANGE && is_session_unlock_event(wparam) {
             debug!("Windows session unlocked - signalling resume");
             let _ = signal.resume();
+        } else if msg == WM_WTSSESSION_CHANGE && is_session_lock_or_disconnect(wparam) {
+            flush_held_inputs("Windows session lock or console disconnect");
         }
     }
     // SAFETY: standard Win32 default message processing.

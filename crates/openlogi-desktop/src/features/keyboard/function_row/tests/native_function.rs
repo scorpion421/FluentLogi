@@ -28,6 +28,7 @@ impl Render for CalculatorInspector {
                     target: KeyTarget::Control(CALCULATOR),
                     x_frac: 0.5,
                     y_frac: 0.1,
+                    placement: KeyPlacement::Callout,
                     binding: "Copy".into(),
                     binding_icon: action_icon_path(&Action::Copy),
                     bound: true,

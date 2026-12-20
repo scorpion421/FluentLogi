@@ -14,7 +14,7 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
-use openlogi_core::binding::{Action, Binding, ButtonId, LONG_PRESS_THRESHOLD};
+use openlogi_core::binding::{Action, Binding, ButtonId};
 use openlogi_hook::EventDevice;
 use tracing::warn;
 
@@ -24,6 +24,10 @@ use super::ActionDispatchTarget;
 const EVENT_QUEUE_CAPACITY: usize = 128;
 /// Bounds how long graceful process exit waits for terminal handlers.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
+/// Default long-press threshold used by unit tests (matches `DEFAULT_LONG_PRESS_THRESHOLD_MS`).
+#[cfg(test)]
+const LONG_PRESS_THRESHOLD: Duration =
+    Duration::from_millis(openlogi_core::binding::DEFAULT_LONG_PRESS_THRESHOLD_MS as u64);
 
 /// Process-unique identity of one HID++ hardware capture incarnation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -213,7 +217,7 @@ impl PressBehavior {
             Some(Binding::LongPress(binding)) => Self::LongPressPending {
                 short: binding.short().clone(),
                 long: binding.long().clone(),
-                deadline: pressed_at + LONG_PRESS_THRESHOLD,
+                deadline: pressed_at + binding.effective_threshold(),
             },
             Some(Binding::WheelHold(binding)) => Self::WheelHoldPending {
                 click: binding.click().clone(),

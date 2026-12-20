@@ -10,8 +10,17 @@ use super::defaults::default_gesture_binding;
 use super::gesture::GestureDirection;
 
 /// How long a physical button must remain down before its independent long
-/// action fires.
+/// action fires when no custom threshold is configured.
 pub const LONG_PRESS_THRESHOLD: Duration = Duration::from_millis(500);
+
+/// Default threshold in milliseconds for [`LongPressBinding`].
+pub const DEFAULT_LONG_PRESS_THRESHOLD_MS: u16 = 500;
+/// Minimum allowed custom long-press threshold in milliseconds.
+pub const MIN_LONG_PRESS_THRESHOLD_MS: u16 = 200;
+/// Maximum allowed custom long-press threshold in milliseconds.
+pub const MAX_LONG_PRESS_THRESHOLD_MS: u16 = 1500;
+/// Standard threshold presets offered in the UI inspector.
+pub const LONG_PRESS_PRESET_THRESHOLDS_MS: [u16; 3] = [250, 500, 750];
 
 /// The mutually exclusive actions of a threshold-based button binding.
 ///
@@ -22,13 +31,48 @@ pub const LONG_PRESS_THRESHOLD: Duration = Duration::from_millis(500);
 pub struct LongPressBinding {
     short: Action,
     long: Action,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    threshold_ms: Option<u16>,
 }
 
 impl LongPressBinding {
-    /// Pair the release-before-threshold action with the threshold action.
+    /// Pair the release-before-threshold action with the threshold action using
+    /// the default 500 ms threshold.
     #[must_use]
     pub const fn new(short: Action, long: Action) -> Self {
-        Self { short, long }
+        Self {
+            short,
+            long,
+            threshold_ms: None,
+        }
+    }
+
+    /// Pair the short and long actions with an optional custom threshold in
+    /// milliseconds (clamped to `200..=1500`, normalizing `500` to `None`).
+    #[must_use]
+    pub const fn with_threshold_ms(short: Action, long: Action, threshold_ms: Option<u16>) -> Self {
+        let normalized = match threshold_ms {
+            Some(ms) => {
+                let clamped = if ms < MIN_LONG_PRESS_THRESHOLD_MS {
+                    MIN_LONG_PRESS_THRESHOLD_MS
+                } else if ms > MAX_LONG_PRESS_THRESHOLD_MS {
+                    MAX_LONG_PRESS_THRESHOLD_MS
+                } else {
+                    ms
+                };
+                if clamped == DEFAULT_LONG_PRESS_THRESHOLD_MS {
+                    None
+                } else {
+                    Some(clamped)
+                }
+            }
+            None => None,
+        };
+        Self {
+            short,
+            long,
+            threshold_ms: normalized,
+        }
     }
 
     /// Action fired by a normal release before the threshold.
@@ -41,6 +85,30 @@ impl LongPressBinding {
     #[must_use]
     pub const fn long(&self) -> &Action {
         &self.long
+    }
+
+    /// Configured custom threshold in milliseconds, if explicitly overridden.
+    #[must_use]
+    pub const fn threshold_ms(&self) -> Option<u16> {
+        self.threshold_ms
+    }
+
+    /// Effective threshold in milliseconds (clamped to `200..=1500`, defaulting
+    /// to `500`).
+    #[must_use]
+    pub const fn effective_threshold_ms(&self) -> u16 {
+        match self.threshold_ms {
+            Some(ms) if ms < MIN_LONG_PRESS_THRESHOLD_MS => MIN_LONG_PRESS_THRESHOLD_MS,
+            Some(ms) if ms > MAX_LONG_PRESS_THRESHOLD_MS => MAX_LONG_PRESS_THRESHOLD_MS,
+            Some(ms) => ms,
+            None => DEFAULT_LONG_PRESS_THRESHOLD_MS,
+        }
+    }
+
+    /// Effective threshold as a [`Duration`].
+    #[must_use]
+    pub const fn effective_threshold(&self) -> Duration {
+        Duration::from_millis(self.effective_threshold_ms() as u64)
     }
 }
 

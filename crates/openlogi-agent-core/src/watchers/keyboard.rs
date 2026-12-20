@@ -70,6 +70,9 @@ pub struct KeyboardSpec {
     pub gaming_mode: GamingKeyMode,
     /// Effective per-key immediate or threshold map (per-app overlay applied).
     pub bindings: BTreeMap<ButtonId, Binding>,
+    /// Secondary `MX-Shift` / `G-Shift` bindings resolved while any device
+    /// holds [`Action::GShift`](openlogi_core::binding::Action::GShift).
+    pub shift_bindings: BTreeMap<ButtonId, Binding>,
 }
 
 /// Read-only, lossless, coalescing view of the keyboard-capture specs: one per
@@ -97,6 +100,7 @@ impl KeyboardTarget {
 struct KeyboardDispatchPlan {
     config_key: String,
     bindings: BTreeMap<ButtonId, Binding>,
+    shift_bindings: BTreeMap<ButtonId, Binding>,
     /// What M1-M3 do; see [`gaming_press`].
     gaming_mode: GamingKeyMode,
     /// The `0x1b04` controls to divert and grid keys to observe, for exactly
@@ -183,6 +187,41 @@ pub fn spawn(
     })
 }
 
+fn track_diverted_shift_edge(button: ButtonId, down: bool) {
+    if let ButtonId::Control(cid) = button {
+        match cid.raw() {
+            0x010e => crate::runtime::set_diverted_shift_bit(
+                crate::runtime::DIVERTED_LEFT_SHIFT_BIT,
+                down,
+            ),
+            0x0115 => crate::runtime::set_diverted_shift_bit(
+                crate::runtime::DIVERTED_RIGHT_SHIFT_BIT,
+                down,
+            ),
+            _ => {}
+        }
+    }
+}
+
+/// Resolve the active binding for a keyboard key press, honoring cross-device
+/// `MX-Shift` and falling back to native key synthesis when a key was diverted
+/// solely for an `MX-Shift` secondary action.
+fn resolve_keyboard_binding(bindings: &KeyboardDispatchPlan, button: ButtonId) -> Option<Binding> {
+    let shifted = crate::runtime::global_shift().is_active();
+    if shifted && let Some(binding) = bindings.shift_bindings.get(&button) {
+        return Some(binding.clone());
+    }
+    if let Some(binding) = bindings.bindings.get(&button) {
+        return Some(binding.clone());
+    }
+    if let ButtonId::Control(cid) = button
+        && bindings.shift_bindings.contains_key(&button)
+    {
+        return cid.native_fallback_action().map(Binding::Single);
+    }
+    None
+}
+
 /// Route one accepted keyboard edge through the shared HID++ lifecycle.
 fn dispatch_input(
     session: &HidppSessionId,
@@ -192,26 +231,44 @@ fn dispatch_input(
 ) {
     match input {
         CapturedInput::ButtonDown(button) => {
-            let binding = bindings.bindings.get(&button);
-            if let Some(binding) = binding {
+            track_diverted_shift_edge(button, true);
+            if bindings
+                .bindings
+                .get(&button)
+                .is_some_and(Binding::is_gshift)
+            {
+                debug!(
+                    key = session.device_key(),
+                    ?button,
+                    "keyboard MX-Shift held"
+                );
+                crate::runtime::global_shift().press(session, button);
+                return;
+            }
+            let resolved = resolve_keyboard_binding(bindings, button);
+            if let Some(binding) = resolved.as_ref() {
                 info!(button = %button, action = %binding.click_action().label(), "keyboard key -> handling binding");
             } else {
                 debug!(?button, "keyboard key with no binding - ignored");
             }
-            dispatcher.try_hidpp_button_down(session, button, binding, None);
+            dispatcher.try_hidpp_button_down(session, button, resolved.as_ref(), None);
         }
         CapturedInput::ButtonUp(button) => {
+            track_diverted_shift_edge(button, false);
+            if crate::runtime::global_shift().release(session, button) {
+                return;
+            }
             dispatcher.try_hidpp_button_up(session, button);
         }
         CapturedInput::ButtonPulse(button) => {
-            dispatcher.dispatch_hidpp_button_pulse(
-                session,
-                button,
-                bindings.bindings.get(&button),
-                None,
-            );
+            let resolved = resolve_keyboard_binding(bindings, button);
+            dispatcher.dispatch_hidpp_button_pulse(session, button, resolved.as_ref(), None);
         }
-        CapturedInput::Interrupted => dispatcher.cancel_hidpp_session(session),
+        CapturedInput::Interrupted => {
+            crate::runtime::global_shift().cancel_session(session);
+            crate::runtime::clear_diverted_shift_bits();
+            dispatcher.cancel_hidpp_session(session);
+        }
         CapturedInput::Gesture(..)
         | CapturedInput::Scroll { .. }
         | CapturedInput::ButtonDiverted(_)
@@ -307,6 +364,7 @@ fn wanted_sessions(
                 KeyboardDispatchPlan {
                     config_key: spec.config_key.clone(),
                     bindings: spec.bindings.clone(),
+                    shift_bindings: spec.shift_bindings.clone(),
                     gaming_mode: spec.gaming_mode,
                     keys: KeyboardWanted {
                         controls: spec.wanted.clone(),
@@ -345,6 +403,7 @@ fn reconcile_session(
     let before = gaming(running.dispatch());
     let action = running.reconcile_with(wanted, |_, _| CaptureSessionStop::Shutdown);
     if action != ReconcileAction::None {
+        crate::runtime::global_shift().cancel_session(running.id());
         dispatcher.cancel_hidpp_session(running.id());
     }
     if action == ReconcileAction::DispatchChanged {

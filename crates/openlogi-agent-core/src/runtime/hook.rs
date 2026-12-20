@@ -67,10 +67,12 @@ impl HookMaps {
     /// The held G-Shift layer's binding for `id`, which replaces the
     /// selected device's own binding and gestures for the press.
     fn shift_binding(&self, id: ButtonId) -> Option<&Binding> {
-        self.selected_device
-            .as_ref()
-            .filter(|device| self.shift_held.contains(*device))
-            .and_then(|_| self.shift_bindings.get(&id))
+        let shifted = crate::runtime::global_shift().is_active()
+            || self
+                .selected_device
+                .as_ref()
+                .is_some_and(|device| self.shift_held.contains(device));
+        shifted.then(|| self.shift_bindings.get(&id)).flatten()
     }
 
     /// The binding for `id` and whether it is a gesture button, honouring a

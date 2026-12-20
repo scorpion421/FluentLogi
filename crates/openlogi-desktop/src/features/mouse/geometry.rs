@@ -200,6 +200,66 @@ pub fn asset_hotspots_for_png(
     hotspots
 }
 
+/// Like [`asset_hotspots_for_png`], additionally exposing calibrated primary
+/// `LeftClick` and `RightClick` top-plate hotspots when `show_primary_clicks`
+/// is enabled on a HID++ `0x1b04`-capable mouse.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "device images are < 4096 px on either axis - well within f32 mantissa"
+)]
+pub fn asset_hotspots_for_png_with_primary(
+    asset: &ResolvedAsset,
+    layout: Option<&GamingLayout>,
+    mouse_w: f32,
+    mouse_h: f32,
+    show_primary_clicks: bool,
+) -> Vec<Hotspot> {
+    let mut hotspots = asset_hotspots_for_png(asset, layout, mouse_w, mouse_h);
+    if !show_primary_clicks {
+        hotspots.retain(|h| {
+            h.id != MouseControlId::Button(ButtonId::LeftClick)
+                && h.id != MouseControlId::Button(ButtonId::RightClick)
+        });
+        return hotspots;
+    }
+    let side_w = side_view_width(asset, mouse_h);
+    let main_w = (mouse_w - side_w).max(1.);
+    let png_w = asset.png_width as f32;
+    let png_h = asset.png_height as f32;
+    let origin_w = asset
+        .metadata
+        .origin()
+        .filter(|o| {
+            png_h > 0. && (o.height as f32 - png_h).abs() <= png_h * ORIGIN_HEIGHT_TOLERANCE
+        })
+        .map_or(png_w, |o| o.width as f32)
+        .min(png_w);
+    let bbox_w_rendered = if png_w > 0. {
+        main_w * origin_w / png_w
+    } else {
+        main_w
+    };
+    let bbox_x_offset = side_w + (main_w - bbox_w_rendered) / 2.;
+    for (button, x_frac, y_frac) in [
+        (ButtonId::LeftClick, 0.36_f32, 0.22_f32),
+        (ButtonId::RightClick, 0.64_f32, 0.22_f32),
+    ] {
+        let id = MouseControlId::Button(button);
+        if !hotspots.iter().any(|h| h.id == id) {
+            let cx = bbox_x_offset + x_frac * bbox_w_rendered;
+            let cy = y_frac * mouse_h;
+            hotspots.push(Hotspot {
+                id,
+                x: cx - ASSET_HOTSPOT / 2.,
+                y: cy - ASSET_HOTSPOT / 2.,
+                w: ASSET_HOTSPOT,
+                h: ASSET_HOTSPOT,
+            });
+        }
+    }
+    hotspots
+}
+
 #[expect(
     clippy::cast_precision_loss,
     reason = "device images are < 4096 px on either axis — well within f32 mantissa"
@@ -433,6 +493,37 @@ pub fn fallback_hotspots(layout: Option<&GamingLayout>, thumbwheel: bool) -> Vec
             && let Some(hotspot) = super::hotspots::gaming_fallback_hotspot(button)
         {
             hotspots.push(hotspot);
+        }
+    }
+    hotspots
+}
+
+/// Like [`fallback_hotspots`], optionally including primary `LeftClick` and
+/// `RightClick` hotspots on the synthetic mouse silhouette when enabled.
+pub fn fallback_hotspots_with_primary(
+    layout: Option<&GamingLayout>,
+    thumbwheel: bool,
+    show_primary_clicks: bool,
+) -> Vec<Hotspot> {
+    let mut hotspots = fallback_hotspots(layout, thumbwheel);
+    if show_primary_clicks {
+        let (mw, mh) = MOUSE_MODEL_SIZE;
+        for (button, x_frac, y_frac) in [
+            (ButtonId::LeftClick, 0.34_f32, 0.22_f32),
+            (ButtonId::RightClick, 0.66_f32, 0.22_f32),
+        ] {
+            let id = MouseControlId::Button(button);
+            if !hotspots.iter().any(|h| h.id == id) {
+                let cx = x_frac * mw;
+                let cy = y_frac * mh;
+                hotspots.push(Hotspot {
+                    id,
+                    x: cx - ASSET_HOTSPOT / 2.,
+                    y: cy - ASSET_HOTSPOT / 2.,
+                    w: ASSET_HOTSPOT,
+                    h: ASSET_HOTSPOT,
+                });
+            }
         }
     }
     hotspots

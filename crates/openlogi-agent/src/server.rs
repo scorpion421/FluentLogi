@@ -24,9 +24,10 @@ use openlogi_core::config::{ConfigFile, ConfigRevision, Lighting};
 use openlogi_core::device::DeviceInventory;
 use openlogi_hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform, HidppOperation,
-    LightCommand, OnboardState, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo,
-    ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
+    ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform, HardwareResetReport,
+    HidppOperation, LightCommand, OnboardState, PersistentRemapSummary, PointerSpeed,
+    ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
+    WriteError,
 };
 use openlogi_ipc::transport;
 use openlogi_ipc::{
@@ -170,6 +171,53 @@ impl AgentServer {
     /// toggling smooth scrolling via global hotkey).
     pub(crate) async fn reload_from_disk(&self) -> Result<(), ConfigReloadError> {
         self.reload(None).await.map(|_| ())
+    }
+
+    /// Execute the emergency panic reset flow: release every held synthetic
+    /// input, clear global MX-Shift, enter panic safe mode (publishing empty
+    /// hook and capture plans), and sanitize every online HID++ route back to
+    /// native firmware reporting.
+    pub(crate) async fn trigger_panic_reset_all(&self) -> Vec<DeviceRoute> {
+        self.dispatcher.cancel_all_buttons();
+        self.action_ring.cancel_any();
+        let routes = {
+            let mut orch = self.orchestrator.lock().await;
+            orch.set_panic_safe_mode(true);
+            orch.announce_panic_safe_mode(true);
+            orch.online_hidpp_routes()
+        };
+        let mut reset_routes = Vec::new();
+        for route in routes {
+            let result = self
+                .shared
+                .device(&route)
+                .run(HidppOperation::FactoryResetHardware, |channel| async move {
+                    openlogi_hid::sanitize_orphaned_diversions_on(&channel, true).await
+                })
+                .await;
+            match result {
+                Ok(_) => reset_routes.push(route),
+                Err(error) => {
+                    warn!(%route, %error, "panic reset sanitizer failed on route");
+                }
+            }
+        }
+        info!(
+            count = reset_routes.len(),
+            "emergency panic reset completed"
+        );
+        reset_routes
+    }
+
+    /// Exit emergency panic safe mode and re-publish active remaps and capture
+    /// plans.
+    pub(crate) async fn exit_panic_safe_mode(&self) {
+        let mut orch = self.orchestrator.lock().await;
+        if orch.is_panic_safe_mode() {
+            orch.set_panic_safe_mode(false);
+            orch.announce_panic_safe_mode(false);
+            info!("exited emergency panic safe mode");
+        }
     }
 }
 
@@ -447,6 +495,10 @@ impl Agent for AgentServer {
     }
 
     async fn switch_host(self, _: Context, route: DeviceRoute, host: u8) -> Result<(), WriteError> {
+        self.orchestrator
+            .lock()
+            .await
+            .validate_host_switch_slot(&route, host)?;
         self.shared
             .device(&route)
             .run(HidppOperation::ChangeHost, |c| async move {
@@ -789,6 +841,66 @@ impl Agent for AgentServer {
             .shared
             .telemetry
             .reset_device(&device_key, drained.as_ref()))
+    }
+
+    async fn factory_reset_hardware(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<HardwareResetReport, WriteError> {
+        self.dispatcher.cancel_all_buttons();
+        let report = self
+            .shared
+            .device(&route)
+            .run(HidppOperation::FactoryResetHardware, |channel| async move {
+                openlogi_hid::factory_reset_hardware_on(&channel).await
+            })
+            .await?;
+        self.orchestrator.lock().await.rearm_route(&route);
+        Ok(report)
+    }
+
+    async fn panic_reset_all(self, _: Context) -> Result<u32, String> {
+        let routes = self.trigger_panic_reset_all().await;
+        Ok(u32::try_from(routes.len()).unwrap_or(u32::MAX))
+    }
+
+    async fn resume_from_panic(self, _: Context) -> Result<(), String> {
+        self.exit_panic_safe_mode().await;
+        Ok(())
+    }
+
+    async fn read_persistent_remaps(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<PersistentRemapSummary, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::ReadPersistentRemaps, |channel| async move {
+                openlogi_hid::read_persistent_remaps_on(&channel).await
+            })
+            .await
+    }
+
+    async fn reset_persistent_remaps(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        host_mask: Option<u8>,
+    ) -> Result<PersistentRemapSummary, WriteError> {
+        let summary = self
+            .shared
+            .device(&route)
+            .run(
+                HidppOperation::ResetPersistentRemaps,
+                |channel| async move {
+                    openlogi_hid::reset_persistent_remaps_on(&channel, host_mask).await
+                },
+            )
+            .await?;
+        self.orchestrator.lock().await.rearm_route(&route);
+        Ok(summary)
     }
 }
 

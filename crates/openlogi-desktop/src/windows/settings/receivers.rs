@@ -233,6 +233,7 @@ mod tests {
                     capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Keyboard)),
                     settings_revision: 0,
                     hidpp10: false,
+                    divertable_cids: Vec::new(),
                 })
                 .collect(),
         }

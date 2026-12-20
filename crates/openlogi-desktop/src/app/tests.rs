@@ -605,6 +605,7 @@ fn connection_icon_preserves_saved_wired_device_without_live_route() {
             light_capabilities: None,
             driver_id: None,
             registry_model_id: None,
+            divertable_cids: Vec::new(),
         },
     );
     let resolver = AssetResolver::new();
@@ -705,6 +706,7 @@ fn disconnected_gaming_keyboards_keep_the_observed_usb_icon() {
                 capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Keyboard)),
                 settings_revision: 0,
                 hidpp10: false,
+                divertable_cids: Vec::new(),
             }],
         };
         let resolver = AssetResolver::new();
@@ -805,6 +807,7 @@ fn disconnected_keyboard_icon_uses_only_unambiguous_saved_links() {
                 light_capabilities: None,
                 driver_id: None,
                 registry_model_id: None,
+                divertable_cids: Vec::new(),
             },
         );
         for link in *links {
@@ -896,6 +899,7 @@ fn keyboard_inventory_for_mode(
             }),
             settings_revision: 0,
             hidpp10: false,
+            divertable_cids: Vec::new(),
         }],
     }
 }
@@ -1151,6 +1155,7 @@ fn record(kind: DeviceKind, capabilities: Option<Capabilities>) -> DeviceRecord 
         battery: None,
         settings_revision: 0,
         stale_pairings: Vec::new(),
+        divertable_cids: Vec::new(),
     }
 }
 
@@ -1321,6 +1326,8 @@ fn tabs_prefer_buttons_when_a_keyboard_kind_measures_a_pointer() {
         xy_stats: false,
         wheel_stats: false,
         button_analytics: false,
+        persistent_remap: false,
+        disable_keys_by_usage: false,
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, caps));
     assert!(
@@ -1368,6 +1375,8 @@ fn tabs_follow_capabilities_not_kind() {
         xy_stats: false,
         wheel_stats: false,
         button_analytics: false,
+        persistent_remap: false,
+        disable_keys_by_usage: false,
     });
     // After 0x0005 kind-correction the record has kind=Mouse, not Keyboard.
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Mouse, caps));
@@ -1462,6 +1471,8 @@ fn keyboard_without_asset_hides_buttons_tab() {
         xy_stats: false,
         wheel_stats: false,
         button_analytics: false,
+        persistent_remap: false,
+        disable_keys_by_usage: false,
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, caps));
     assert!(
@@ -1503,6 +1514,8 @@ fn keyboard_with_buttons_shows_keys_tab() {
         xy_stats: false,
         wheel_stats: false,
         button_analytics: false,
+        persistent_remap: false,
+        disable_keys_by_usage: false,
     });
     let keyboard = record(DeviceKind::Keyboard, caps);
     let tabs = DetailTab::tabs_for(&keyboard);
@@ -1696,6 +1709,7 @@ fn status_with(secure_input: openlogi_ipc::SecureInput) -> openlogi_ipc::AgentSt
         hid_open_failures: false,
         secure_input,
         virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
+        panic_safe_mode: false,
     }
 }
 

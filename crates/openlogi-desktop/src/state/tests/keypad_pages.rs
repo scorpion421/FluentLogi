@@ -46,6 +46,7 @@ fn numpad_state(
             capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Numpad)),
             settings_revision: 0,
             hidpp10: false,
+            divertable_cids: Vec::new(),
         }],
     };
     let resolver = AssetResolver::new();
@@ -107,6 +108,7 @@ fn offline_numpad_state(route_key: &str) -> AppState {
             codename: None,
             driver_id: None,
             registry_model_id: None,
+            divertable_cids: Vec::new(),
         },
     );
     let canonical = PhysicalDeviceKey::parse("serial:keypad-0001").unwrap();

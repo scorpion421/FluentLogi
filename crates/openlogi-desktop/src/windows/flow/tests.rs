@@ -77,6 +77,7 @@ fn snapshot() -> AgentSnapshot {
             hid_open_failures: false,
             secure_input: openlogi_ipc::SecureInput::Off,
             virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
+            panic_safe_mode: false,
         },
         inventory: vec![direct_inventory(MOUSE)],
         standalone: vec![],

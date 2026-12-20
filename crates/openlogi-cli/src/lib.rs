@@ -693,4 +693,64 @@ mod tests {
         Cli::try_parse_from(["openlogi", "fixture", "verify", "one", "two"])
             .expect_err("only one fixture directory may be verified at a time");
     }
+
+    #[test]
+    fn panic_reset_parses_default_and_resume_flag() {
+        let default_cli =
+            Cli::try_parse_from(["fluentlogi", "panic-reset"]).expect("bare panic-reset parses");
+        match default_cli.cmd.expect("subcommand present") {
+            Command::PanicReset(args) => assert!(!args.resume),
+            other => panic!("expected PanicReset, got {other:?}"),
+        }
+
+        let resume_cli = Cli::try_parse_from(["fluentlogi", "panic-reset", "--resume"])
+            .expect("panic-reset --resume parses");
+        match resume_cli.cmd.expect("subcommand present") {
+            Command::PanicReset(args) => assert!(args.resume),
+            other => panic!("expected PanicReset, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn hardware_reset_parses_default_device_all_and_rejects_conflict() {
+        let bare = Cli::try_parse_from(["fluentlogi", "hardware-reset"])
+            .expect("bare hardware-reset parses");
+        match bare.cmd.expect("subcommand present") {
+            Command::HardwareReset(args) => {
+                assert!(args.device.is_none());
+                assert!(!args.all);
+            }
+            other => panic!("expected HardwareReset, got {other:?}"),
+        }
+
+        let targeted =
+            Cli::try_parse_from(["fluentlogi", "hardware-reset", "--device", "MX Master 3S"])
+                .expect("hardware-reset --device parses");
+        match targeted.cmd.expect("subcommand present") {
+            Command::HardwareReset(args) => {
+                assert_eq!(args.device.as_deref(), Some("MX Master 3S"));
+                assert!(!args.all);
+            }
+            other => panic!("expected HardwareReset, got {other:?}"),
+        }
+
+        let all = Cli::try_parse_from(["fluentlogi", "hardware-reset", "--all"])
+            .expect("hardware-reset --all parses");
+        match all.cmd.expect("subcommand present") {
+            Command::HardwareReset(args) => {
+                assert!(args.device.is_none());
+                assert!(args.all);
+            }
+            other => panic!("expected HardwareReset, got {other:?}"),
+        }
+
+        Cli::try_parse_from([
+            "fluentlogi",
+            "hardware-reset",
+            "--device",
+            "MX Master 3S",
+            "--all",
+        ])
+        .expect_err("--device and --all must conflict");
+    }
 }

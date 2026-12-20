@@ -44,8 +44,8 @@ use std::time::{Duration, Instant};
 
 use openlogi_core::hid::{
     BacklightState, DeviceRoute, DisableKeysState, Dpi, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, HardwareTelemetry, LightCommand, PointerSpeed, ReportRateInfo, SidetoneLevel,
-    WriteError,
+    ForceSensingInfo, HardwareResetReport, HardwareTelemetry, LightCommand, PersistentRemapSummary,
+    PointerSpeed, ReportRateInfo, SidetoneLevel, WriteError,
 };
 use openlogi_ipc::client::{self, ConnectError};
 use openlogi_ipc::{
@@ -74,11 +74,12 @@ pub use request::PollEventMonitor;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use request::PreviewTrayFlyout;
 pub use request::{
-    CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, LoadConfig, PairDevice,
-    PairFlowPeer, PreviewCustomToast, PreviewHudOverlay, ReadBacklight, ReadDisableKeys, ReadDpi,
-    ReadEasySwitchHosts, ReadFnLock, ReadForceSensing, ReadHardwareTelemetry, ReadOnboard,
-    ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift, ReloadConfig,
-    RenameEasySwitchHost, RequestAccessibilityPrompt, ResetHardwareRemaps, ResetHardwareTelemetry,
+    CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, FactoryResetHardware,
+    LoadConfig, PairDevice, PairFlowPeer, PreviewCustomToast, PreviewHudOverlay, ReadBacklight,
+    ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadFnLock, ReadForceSensing,
+    ReadHardwareTelemetry, ReadOnboard, ReadPersistentRemaps, ReadPointerSpeed, ReadReportRate,
+    ReadSidetone, ReadSmartShift, ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt,
+    ResetHardwareRemaps, ResetHardwareTelemetry, ResetPersistentRemaps, ResumeFromPanic,
     RetryConnection, SetBacklight, SetDisableKeys, SetDpi, SetFnLock, SetForceSensing,
     SetHotkeyRecording, SetLight, SetLightManualPower, SetLighting, SetPointerSpeed, SetReportRate,
     SetSidetone, SetSmartShift, StartFlowPairing, StartPairing, StopFlowPairing, UnpairDevice,
@@ -269,6 +270,27 @@ pub enum GuiUpdate {
         route: DeviceRoute,
         /// The telemetry snapshot, or why the device could not be read.
         result: Result<HardwareTelemetry, WriteError>,
+    },
+    /// Outcome of a full factory hardware reset (`0x1b04`, `0x1c00`, `0x4521`,
+    /// `0x4522`, `0x2121`, `0x2150`). Answers [`FactoryResetHardware`].
+    HardwareFactoryResetCompleted {
+        key: DeviceKey,
+        route: DeviceRoute,
+        result: Result<HardwareResetReport, WriteError>,
+    },
+    /// Outcome of reading a device's `0x1c00` EEPROM persistent remap table.
+    /// Answers [`ReadPersistentRemaps`].
+    PersistentRemapsLoaded {
+        key: DeviceKey,
+        route: DeviceRoute,
+        result: Result<PersistentRemapSummary, WriteError>,
+    },
+    /// Outcome of resetting a device's `0x1c00` EEPROM persistent remaps.
+    /// Answers [`ResetPersistentRemaps`].
+    PersistentRemapsReset {
+        key: DeviceKey,
+        route: DeviceRoute,
+        result: Result<PersistentRemapSummary, WriteError>,
     },
 }
 
@@ -1324,6 +1346,7 @@ mod tests {
                 hid_open_failures: false,
                 secure_input: openlogi_ipc::SecureInput::Off,
                 virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
+                panic_safe_mode: false,
             },
             inventory: Vec::new(),
             standalone: Vec::new(),

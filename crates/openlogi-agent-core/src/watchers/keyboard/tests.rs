@@ -25,6 +25,7 @@ fn spec_at(config_key: &str, route: DeviceRoute) -> KeyboardSpec {
         gaming: GamingWanted::default(),
         gaming_mode: GamingKeyMode::default(),
         bindings: dispatch(Action::MissionControl).bindings,
+        shift_bindings: BTreeMap::new(),
     }
 }
 
@@ -50,6 +51,7 @@ fn dispatch(action: Action) -> KeyboardDispatchPlan {
     KeyboardDispatchPlan {
         config_key: "keyboard-a".to_owned(),
         bindings: BTreeMap::from([(SEARCH_KEY, Binding::Single(action))]),
+        shift_bindings: BTreeMap::new(),
         gaming_mode: GamingKeyMode::default(),
         keys: KeyboardWanted {
             controls: BTreeMap::from([(0x00d4, SEARCH_KEY)]),

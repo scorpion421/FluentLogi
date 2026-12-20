@@ -12,7 +12,9 @@
 use std::sync::Arc;
 
 use openlogi_core::device::{DeviceInventory, LightState, StandaloneDevice};
-use openlogi_core::hid::{FnLockState, LightCommand, OnboardState, PairingError, WriteError};
+use openlogi_core::hid::{
+    FnLockState, HardwareResetReport, LightCommand, OnboardState, PairingError, WriteError,
+};
 
 use crate::probe_cache::FileProbeCacheStore;
 use crate::transport::native_backend;
@@ -59,6 +61,23 @@ pub fn device_io_gate() -> DeviceIoGate {
 /// Read the sensor DPI of the device `route` reaches.
 pub async fn get_dpi(route: &DeviceRoute) -> Result<Dpi, WriteError> {
     device::get_dpi(&*native_backend(), route).await
+}
+
+/// Reset all mutable hardware state on the device `route` reaches back to
+/// factory defaults (`0x1b04`, `0x1c00`, `0x4521`, `0x4522`, `0x2121`, `0x2150`).
+pub async fn factory_reset_hardware(
+    route: &DeviceRoute,
+) -> Result<HardwareResetReport, WriteError> {
+    device::factory_reset_hardware(&*native_backend(), route).await
+}
+
+/// Clear orphaned `0x1b04` / wheel diversions (and optionally disabled keys) on
+/// the device `route` reaches.
+pub async fn sanitize_orphaned_diversions(
+    route: &DeviceRoute,
+    unlock_disabled_keys: bool,
+) -> Result<u16, WriteError> {
+    device::sanitize_orphaned_diversions(&*native_backend(), route, unlock_disabled_keys).await
 }
 
 /// Read the DPI range and capabilities of the device `route` reaches.

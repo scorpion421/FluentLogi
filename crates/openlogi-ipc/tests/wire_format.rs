@@ -49,12 +49,12 @@ use openlogi_core::hid::{
     BacklightChange, BacklightControls, BacklightDuration, BacklightEffect, BacklightEffects,
     BacklightMode, BacklightState, BacklightStatus, Click, DeviceRoute, DisableKeysMask,
     DisableKeysState, Dpi, DpiCapabilities, DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState,
-    ForceSensingInfo, HardwareTelemetry, HardwareTelemetryCounters, HidppFeatureErrorKind,
-    HidppOperation, HostConnection, HostOsInfo, HostOsKind, LightCommand, OnboardMode,
-    OnboardProfile, OnboardState, PasskeyMethod, ProfileIndex, ReceiverSelector, ReportRate,
-    ReportRateInfo, ScrollReportingTarget, ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage,
-    SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TelemetrySwitch, TunableTorque,
-    WriteError,
+    ForceSensingInfo, HardwareResetReport, HardwareTelemetry, HardwareTelemetryCounters,
+    HidppFeatureErrorKind, HidppOperation, HostConnection, HostOsInfo, HostOsKind, LightCommand,
+    OnboardMode, OnboardProfile, OnboardState, PasskeyMethod, PersistentRemapEntry,
+    PersistentRemapSummary, ProfileIndex, ReceiverSelector, ReportRate, ReportRateInfo,
+    ScrollReportingTarget, ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage, SmartShiftMode,
+    SmartShiftStatus, SmartShiftThreshold, TelemetrySwitch, TunableTorque, WriteError,
 };
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
@@ -123,7 +123,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 55);
+    assert_eq!(PROTOCOL_VERSION, 56);
 }
 
 #[test]
@@ -798,8 +798,9 @@ fn agent_status() {
             display_name: "A".into(),
         })),
         virtual_keyboard: VirtualKeyboardStatus::Active,
+        panic_safe_mode: false,
     };
-    assert_wire(&status, "010001010705302e362e36010001010161014102");
+    assert_wire(&status, "010001010705302e362e3601000101016101410200");
 
     assert_wire(&InventoryHealth::Scanning, "00");
     assert_wire(&InventoryHealth::Ready, "01");
@@ -827,6 +828,7 @@ fn agent_snapshot() {
             hid_open_failures: false,
             secure_input: SecureInput::Off,
             virtual_keyboard: VirtualKeyboardStatus::Unsupported,
+            panic_safe_mode: false,
         },
         inventory: Vec::new(),
         standalone: Vec::new(),
@@ -844,7 +846,7 @@ fn agent_snapshot() {
     };
     assert_wire(
         &snapshot,
-        "010001010705302e362e360100000000000000000000000000\
+        "010001010705302e362e36010000000000000000000000000000\
          e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     );
 
@@ -855,7 +857,7 @@ fn agent_snapshot() {
     };
     assert_wire(
         &observed,
-        "03010001010705302e362e360100000000000000000000000000\
+        "03010001010705302e362e36010000000000000000000000000000\
          e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     );
 }
@@ -1109,14 +1111,77 @@ fn device_inventory() {
                 xy_stats: true,
                 wheel_stats: true,
                 button_analytics: true,
+                persistent_remap: true,
+                disable_keys_by_usage: false,
             }),
             settings_revision: 7,
             hidpp10: false,
+            divertable_cids: vec![0x0117],
         }],
     }];
     assert_wire(
         &inventory,
-        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b0101010000010101010100010101010101010000000100000000010101010700",
+        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b0101010000010101010100010101010101010000000100000000010101010100070001fb1701",
+    );
+}
+
+#[test]
+fn v080_safety_and_extended_controls_wire_format() {
+    let route = DeviceRoute::Bolt {
+        receiver_uid: "F00DCAFE".into(),
+        slot: 1,
+    };
+    assert_wire(
+        &AgentRequest::FactoryResetHardware {
+            route: route.clone(),
+        },
+        "480008463030444341464501",
+    );
+    assert_wire(&AgentRequest::PanicResetAll {}, "49");
+    assert_wire(&AgentRequest::ResumeFromPanic {}, "4a");
+    assert_wire(
+        &AgentRequest::ReadPersistentRemaps {
+            route: route.clone(),
+        },
+        "4b0008463030444341464501",
+    );
+    assert_wire(
+        &AgentRequest::ResetPersistentRemaps {
+            route,
+            host: Some(1),
+        },
+        "4c00084630304443414645010101",
+    );
+    assert_wire(&HidppOperation::FactoryResetHardware, "21");
+    assert_wire(&HidppOperation::ReadPersistentRemaps, "22");
+    assert_wire(&HidppOperation::ResetPersistentRemaps, "23");
+    assert_wire(&HidppOperation::SetDisableKeysByUsage, "24");
+    assert_wire(&WriteError::ForbiddenFeature { feature_id: 0x00d0 }, "20d0");
+    assert_wire(
+        &WriteError::PersistentDiversionForbidden { cid: 0x0117 },
+        "21fb1701",
+    );
+    assert_wire(&WriteError::UnconfirmedHostSlot { slot: 2 }, "2202");
+    assert_wire(
+        &HardwareResetReport {
+            cids_reset: 4,
+            persistent_remaps_reset: true,
+            disable_keys_cleared: true,
+            wheels_restored: true,
+        },
+        "04010101",
+    );
+    assert_wire(
+        &PersistentRemapSummary {
+            supported: true,
+            host_count: 3,
+            active_remaps: vec![PersistentRemapEntry {
+                host: 0,
+                cid: 0x00c3,
+                action_summary: "Copy".into(),
+            }],
+        },
+        "01030100c304436f7079",
     );
 }
 

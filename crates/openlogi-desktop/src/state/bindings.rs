@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use openlogi_core::binding::{
     Action, Binding, ButtonId, GamingLayout, GestureDirection, KeypadPage, LongPressBinding,
-    WheelHoldBinding,
+    PRIMARY_CLICK_CANDIDATES, WarningTier, WheelHoldBinding, atomic_swap_primary_click_actions,
+    atomic_swap_primary_clicks, default_binding_on, ensures_reachable_left_click,
+    warning_tier_for_button,
 };
 use openlogi_core::bindings::{
     bindings_for, button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for,
@@ -400,6 +402,10 @@ impl AppState {
     /// map for the currently selected device - in whichever profile
     /// [`AppState::editing_app`] has open.
     ///
+    /// Enforces the Stage 0 `Last-Left-Click-Standing` invariant on primary
+    /// click candidates and arms the 15-second automatic revert countdown when
+    /// modifying a Tier 2 critical control to a non-default binding.
+    ///
     /// In the global profile a long-press button keeps its long action and a
     /// wheel-hold button keeps holding the wheel: the picked action replaces
     /// only the short or click action.
@@ -408,13 +414,12 @@ impl AppState {
     /// error instead of crashing the UI thread.
     pub fn commit_binding(&mut self, button: ButtonId, action: Action) -> StateEvents {
         let events = self.for_current_device(StateEvent::BindingsChanged);
-        self.bindings.button_bindings.insert(button, action.clone());
-
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
             .map(str::to_string)
         else {
+            self.bindings.button_bindings.insert(button, action);
             debug!(
                 ?button,
                 "no persistent device key - binding kept in memory only"
@@ -423,10 +428,47 @@ impl AppState {
         };
         let app = self.editing_app().map(str::to_string);
         let gshift = self.binding_layer() == BindingLayer::GShift;
+        let layout = self.current_gaming_layout();
+
+        // Stage 0 invariant: Last-Left-Click-Standing.
+        if PRIMARY_CLICK_CANDIDATES.contains(&button) {
+            let mut candidate = self.effective_bindings_for_safety(&key, app.as_deref(), gshift);
+            let next_binding = if app.is_some() || gshift {
+                Binding::Single(action.clone())
+            } else {
+                match candidate.get(&button) {
+                    Some(Binding::LongPress(lp)) => {
+                        Binding::LongPress(LongPressBinding::with_threshold_ms(
+                            action.clone(),
+                            lp.long().clone(),
+                            lp.threshold_ms(),
+                        ))
+                    }
+                    Some(Binding::WheelHold(_)) => {
+                        Binding::WheelHold(WheelHoldBinding::horizontal_scroll(action.clone()))
+                    }
+                    _ => Binding::Single(action.clone()),
+                }
+            };
+            candidate.insert(button, next_binding);
+            if !self.candidate_preserves_left_click(&key, &candidate) {
+                self.safety.last_left_click_blocked =
+                    Some(tr!("safety.last_left_click_blocked").to_string());
+                return events;
+            }
+        }
+        self.safety.last_left_click_blocked = None;
+
+        let previous_config = (*self.config).clone();
+        let is_default_action = match button {
+            ButtonId::Control(_) => false,
+            other => action == default_binding_on(layout, other),
+        };
+        let needs_revert_countdown =
+            !is_default_action && warning_tier_for_button(button) == WarningTier::CautionRevert15s;
+
+        self.bindings.button_bindings.insert(button, action.clone());
         self.config.edit(|config| {
-            // A per-app entry is `Action`-valued, so an override always
-            // replaces the whole button - which is exactly what picking one
-            // action means, and why gesture mode is not offered in this scope.
             if let Some(app) = app {
                 config.set_per_app_binding(&key, &app, button, Some(action));
             } else if gshift {
@@ -434,7 +476,11 @@ impl AppState {
             } else {
                 let binding = match config.stored_bindings(&key).get(&button) {
                     Some(Binding::LongPress(binding)) => {
-                        Binding::LongPress(LongPressBinding::new(action, binding.long().clone()))
+                        Binding::LongPress(LongPressBinding::with_threshold_ms(
+                            action,
+                            binding.long().clone(),
+                            binding.threshold_ms(),
+                        ))
                     }
                     Some(Binding::WheelHold(_)) => {
                         Binding::WheelHold(WheelHoldBinding::horizontal_scroll(action))
@@ -444,9 +490,236 @@ impl AppState {
                 config.set_binding(&key, button, binding);
             }
         });
-        // The agent owns the hook; have it rebuild its live map from config.
-        self.persist_and_reload("binding");
+        if self.persist_and_reload("binding") && needs_revert_countdown {
+            let _ = self.arm_safety_revert(previous_config);
+        }
         events
+    }
+
+    /// Return all `0x1b04` CIDs that currently have a saved custom binding on
+    /// the active device across Default, G-Shift/MX-Shift, or per-app scopes.
+    #[must_use]
+    pub fn current_bound_control_cids(&self) -> std::collections::HashSet<u16> {
+        let mut cids = std::collections::HashSet::new();
+        for button in self.bindings.button_bindings.keys() {
+            if let Some(cid) = button.cid() {
+                cids.insert(cid.raw());
+            }
+        }
+        if let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            && let Some(device) = self.config.devices.get(key)
+        {
+            for button in device.bindings.keys() {
+                if let Some(cid) = button.cid() {
+                    cids.insert(cid.raw());
+                }
+            }
+            for button in device.gshift_bindings.keys() {
+                if let Some(cid) = button.cid() {
+                    cids.insert(cid.raw());
+                }
+            }
+            for overrides in device.per_app_bindings.values() {
+                for button in overrides.keys() {
+                    if let Some(cid) = button.cid() {
+                        cids.insert(cid.raw());
+                    }
+                }
+            }
+        }
+        cids
+    }
+
+    /// Return the full stored [`Binding`] for `button` in the active device's
+    /// global profile (or `Binding::Single` in an app/G-Shift layer).
+    #[must_use]
+    pub fn current_full_binding(&self, button: ButtonId) -> Option<Binding> {
+        let key = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)?;
+        if self.binding_layer() == BindingLayer::GShift {
+            return self
+                .config
+                .gshift_overrides(key)
+                .and_then(|map| map.get(&button))
+                .cloned()
+                .map(Binding::Single);
+        }
+        if let Some(app) = self.editing_app() {
+            return self
+                .config
+                .per_app_overrides(key, app)
+                .and_then(|map| map.get(&button))
+                .cloned()
+                .map(Binding::Single);
+        }
+        self.config.stored_bindings(key).get(&button).cloned()
+    }
+
+    /// Commit a `Tap & Long Press` binding (short tap action, long press
+    /// action, and optional threshold in ms) for `button` in the global
+    /// profile. Enforces `Last-Left-Click-Standing` and arms the 15s revert
+    /// countdown on Tier 2 controls.
+    pub fn commit_long_press_binding(
+        &mut self,
+        button: ButtonId,
+        short: Action,
+        long: Action,
+        threshold_ms: Option<u16>,
+    ) -> StateEvents {
+        let events = self.for_current_device(StateEvent::BindingsChanged);
+        if self.editing_app().is_some() || self.binding_layer() == BindingLayer::GShift {
+            return events;
+        }
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            return events;
+        };
+        let binding = Binding::LongPress(LongPressBinding::with_threshold_ms(
+            short,
+            long,
+            threshold_ms,
+        ));
+        if PRIMARY_CLICK_CANDIDATES.contains(&button) {
+            let mut candidate = self.effective_bindings_for_safety(&key, None, false);
+            candidate.insert(button, binding.clone());
+            if !self.candidate_preserves_left_click(&key, &candidate) {
+                self.safety.last_left_click_blocked =
+                    Some(tr!("safety.last_left_click_blocked").to_string());
+                return events;
+            }
+        }
+        self.safety.last_left_click_blocked = None;
+        let previous_config = (*self.config).clone();
+        let needs_revert_countdown =
+            warning_tier_for_button(button) == WarningTier::CautionRevert15s;
+
+        self.config.edit(|config| {
+            config.set_binding(&key, button, binding);
+        });
+        self.refresh_binding_projections();
+        if self.persist_and_reload("long-press binding") && needs_revert_countdown {
+            let _ = self.arm_safety_revert(previous_config);
+        }
+        events
+    }
+
+    /// Convert a `LongPress` binding back to `Binding::Single` using its short
+    /// tap action (preserving `Last-Left-Click-Standing`).
+    pub fn convert_binding_to_single(&mut self, button: ButtonId) -> StateEvents {
+        let events = self.for_current_device(StateEvent::BindingsChanged);
+        if self.editing_app().is_some() || self.binding_layer() == BindingLayer::GShift {
+            return events;
+        }
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            return events;
+        };
+        let Some(Binding::LongPress(lp)) = self.config.stored_bindings(&key).get(&button).cloned()
+        else {
+            return events;
+        };
+        let short = lp.short().clone();
+        if PRIMARY_CLICK_CANDIDATES.contains(&button) {
+            let mut candidate = self.effective_bindings_for_safety(&key, None, false);
+            candidate.insert(button, Binding::Single(short.clone()));
+            if !self.candidate_preserves_left_click(&key, &candidate) {
+                self.safety.last_left_click_blocked =
+                    Some(tr!("safety.last_left_click_blocked").to_string());
+                return events;
+            }
+        }
+        self.safety.last_left_click_blocked = None;
+        self.config.edit(|config| {
+            config.set_binding(&key, button, Binding::Single(short));
+        });
+        self.refresh_binding_projections();
+        self.persist_and_reload("single binding");
+        events
+    }
+
+    /// Atomically swap `LeftClick` and `RightClick` in the current editing
+    /// scope (for left-handed users) without ever violating
+    /// `Last-Left-Click-Standing`, and arm the 15-second revert countdown.
+    pub fn swap_primary_clicks(&mut self) -> StateEvents {
+        let events = self.for_current_device(StateEvent::BindingsChanged);
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            return events;
+        };
+        let app = self.editing_app().map(str::to_string);
+        let gshift = self.binding_layer() == BindingLayer::GShift;
+        let previous_config = (*self.config).clone();
+        self.safety.last_left_click_blocked = None;
+
+        self.config.edit(|config| {
+            let dev = config.devices.entry(key.clone()).or_default();
+            dev.show_primary_clicks = true;
+            if let Some(app) = app {
+                let map = dev.per_app_bindings.entry(app).or_default();
+                atomic_swap_primary_click_actions(map);
+            } else if gshift {
+                atomic_swap_primary_click_actions(&mut dev.gshift_bindings);
+            } else {
+                atomic_swap_primary_clicks(&mut dev.bindings);
+            }
+        });
+        self.refresh_binding_projections();
+        if self.persist_and_reload("swap primary clicks") {
+            let _ = self.arm_safety_revert(previous_config);
+        }
+        events
+    }
+
+    fn candidate_preserves_left_click(
+        &self,
+        _key: &str,
+        candidate: &BTreeMap<ButtonId, Binding>,
+    ) -> bool {
+        let is_pointer = self.current_record().is_some_and(|record| {
+            let caps = record.capabilities_or_presumed();
+            caps.pointer
+                || matches!(
+                    record.kind,
+                    openlogi_core::device::DeviceKind::Mouse
+                        | openlogi_core::device::DeviceKind::Trackball
+                )
+        });
+        if !is_pointer {
+            return true;
+        }
+        let no_hw_remaps = BTreeMap::new();
+        ensures_reachable_left_click(
+            &PRIMARY_CLICK_CANDIDATES,
+            |btn| candidate.get(&btn),
+            &no_hw_remaps,
+        )
+    }
+
+    fn effective_bindings_for_safety(
+        &self,
+        key: &str,
+        app: Option<&str>,
+        gshift: bool,
+    ) -> BTreeMap<ButtonId, Binding> {
+        let mut effective = button_bindings_for(&self.config, Some(key), app, None);
+        if gshift && let Some(overrides) = self.config.gshift_overrides(key) {
+            for (btn, act) in overrides {
+                effective.insert(*btn, Binding::Single(act.clone()));
+            }
+        }
+        effective
     }
 
     /// Remove the whole assignment in the open scope. The default scope
@@ -458,14 +731,26 @@ impl AppState {
             return self.clear_app_binding(button);
         }
         let events = self.for_current_device(StateEvent::BindingsChanged);
-        self.bindings.button_bindings.remove(&button);
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
             .map(str::to_string)
         else {
+            self.bindings.button_bindings.remove(&button);
             return events;
         };
+        if PRIMARY_CLICK_CANDIDATES.contains(&button) {
+            let layout = self.current_button_layout();
+            let mut candidate = self.effective_bindings_for_safety(&key, None, false);
+            candidate.insert(button, Binding::Single(default_binding_on(layout, button)));
+            if !self.candidate_preserves_left_click(&key, &candidate) {
+                self.safety.last_left_click_blocked =
+                    Some(tr!("safety.last_left_click_blocked").to_string());
+                return events;
+            }
+        }
+        self.safety.last_left_click_blocked = None;
+        self.bindings.button_bindings.remove(&button);
         self.config.edit(|config| {
             if let Some(device) = config.devices.get_mut(&key) {
                 device.bindings.remove(&button);
@@ -634,9 +919,29 @@ impl AppState {
             return events;
         };
         let app = self.editing_app().map(str::to_string);
-        if app.is_none() && self.binding_layer() == BindingLayer::Normal {
+        let gshift = self.binding_layer() == BindingLayer::GShift;
+        if app.is_none() && !gshift {
             return events;
         }
+        let buttons: Vec<ButtonId> = buttons.into_iter().collect();
+        if !gshift && buttons.iter().any(|b| PRIMARY_CLICK_CANDIDATES.contains(b)) {
+            let base = self.effective_bindings_for_safety(&key, None, false);
+            let layout = self.current_button_layout();
+            let mut candidate = self.effective_bindings_for_safety(&key, app.as_deref(), false);
+            for &button in &buttons {
+                let inherited = base
+                    .get(&button)
+                    .cloned()
+                    .unwrap_or_else(|| Binding::Single(default_binding_on(layout, button)));
+                candidate.insert(button, inherited);
+            }
+            if !self.candidate_preserves_left_click(&key, &candidate) {
+                self.safety.last_left_click_blocked =
+                    Some(tr!("safety.last_left_click_blocked").to_string());
+                return events;
+            }
+        }
+        self.safety.last_left_click_blocked = None;
         self.config.edit(|config| {
             for button in buttons {
                 match &app {

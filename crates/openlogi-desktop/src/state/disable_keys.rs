@@ -710,6 +710,7 @@ mod tests {
                     disable_keys: true,
                     ..Capabilities::default()
                 }),
+                divertable_cids: Vec::new(),
             }],
         }
     }

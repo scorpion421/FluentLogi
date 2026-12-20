@@ -262,12 +262,34 @@ impl ReprogControlsV4 {
     }
 
     /// Apply the full `setCidReporting` packet.
+    ///
+    /// Enforces the protocol safety firewall: `persistently_diverted = Some(true)`
+    /// is always rejected so controls can never go permanently silent in flash.
     pub async fn set_cid_reporting_full(
         &self,
         cid: u16,
         change: CidReportingChange,
     ) -> Result<CidReportingChangeEcho, Hidpp20Error> {
+        if crate::write_guard::assert_no_persistent_diversion(cid, &change).is_err() {
+            tracing::error!(
+                cid = format_args!("{cid:#06x}"),
+                "blocked forbidden persistently_diverted = true write on 0x1b04"
+            );
+            return Err(Hidpp20Error::Feature(
+                hidpp::protocol::v20::ErrorType::InvalidArgument,
+            ));
+        }
         self.inner.set_cid_reporting(ControlId(cid), change).await
+    }
+
+    /// Read v6 feature-level capabilities (such as bulk reset support).
+    pub async fn get_capabilities(&self) -> Result<ReprogControlsCapabilities, Hidpp20Error> {
+        self.inner.get_capabilities().await
+    }
+
+    /// Reset all diverted/remapped control settings in one command (`0x1b04 v6`).
+    pub async fn reset_all_cid_report_settings(&self) -> Result<(), Hidpp20Error> {
+        self.inner.reset_all_cid_report_settings().await
     }
 
     /// Divert `cid`'s reports to software. Raw XY stays off and remapping is

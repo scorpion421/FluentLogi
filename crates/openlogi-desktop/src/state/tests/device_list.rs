@@ -33,6 +33,7 @@ fn receiver_inventory() -> DeviceInventory {
             capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Mouse)),
             settings_revision: 0,
             hidpp10: false,
+            divertable_cids: Vec::new(),
         }],
     }
 }
@@ -58,6 +59,7 @@ pub(crate) fn snapshot_candidate(profile: &DeviceProfile) -> AgentSnapshot {
             hid_open_failures: false,
             secure_input: openlogi_ipc::SecureInput::Off,
             virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
+            panic_safe_mode: false,
         },
         inventory: profile.inventories.clone(),
         standalone: profile.standalone.clone(),
@@ -569,6 +571,7 @@ fn state_with_an_offline_identity(persistence: ConfigPersistence) -> AppState {
             codename: Some("MX Anywhere 3S".to_string()),
             driver_id: None,
             registry_model_id: None,
+            divertable_cids: Vec::new(),
         },
     );
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
@@ -830,6 +833,7 @@ fn keyboard_pairings(slots: &[u8], online_slot: Option<u8>) -> DeviceInventory {
                 capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Keyboard)),
                 settings_revision: 0,
                 hidpp10: false,
+                divertable_cids: Vec::new(),
             })
             .collect(),
     }
@@ -1150,6 +1154,7 @@ fn a_saved_leftover_slot_does_not_return_as_a_placeholder() {
         codename: Some("MX MCHNCL".to_string()),
         driver_id: None,
         registry_model_id: None,
+        divertable_cids: Vec::new(),
     };
     let mut config = Config::ephemeral();
     config.set_device_identity("receiver:ol-bolt-uid-0002:slot:2", identity);

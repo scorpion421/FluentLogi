@@ -700,6 +700,8 @@ mod tests {
                         xy_stats: false,
                         wheel_stats: false,
                         button_analytics: false,
+                        persistent_remap: false,
+                        disable_keys_by_usage: false,
                     }),
                     dpi: Some("1600 dpi (range 200-8000, 5 steps)".to_string()),
                     config_key: "4082d".to_string(),

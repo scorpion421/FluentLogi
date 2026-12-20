@@ -35,6 +35,7 @@ fn snapshot() -> AgentSnapshot {
             hid_open_failures: false,
             secure_input: SecureInput::Off,
             virtual_keyboard: VirtualKeyboardStatus::Active,
+            panic_safe_mode: false,
         },
         inventory: Vec::new(),
         standalone: Vec::new(),
@@ -73,6 +74,7 @@ fn paired(slot: u8, codename: &str, unit: [u8; 4], online: bool) -> PairedDevice
             extended_model_id: 0,
         }),
         capabilities: None,
+        divertable_cids: Vec::new(),
         settings_revision: 0,
         hidpp10: false,
     }

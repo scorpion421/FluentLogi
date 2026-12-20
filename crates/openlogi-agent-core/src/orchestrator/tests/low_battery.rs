@@ -97,6 +97,7 @@ async fn the_notice_prefers_the_persisted_product_name() {
             codename: Some("Synthetic Performance Mouse".to_owned()),
             kind: DeviceKind::Mouse,
             capabilities: openlogi_core::device::Capabilities::default(),
+            divertable_cids: Vec::new(),
             light_capabilities: None,
             driver_id: None,
             registry_model_id: None,

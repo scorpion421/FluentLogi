@@ -31,11 +31,11 @@ pub(super) struct WheelConfiguration {
 }
 
 impl WheelConfiguration {
-    /// Resolve both directional bindings and their shared sensitivity.
-    pub(super) fn for_plan(plan: &DispatchPlan) -> Self {
+    /// Resolve both directional bindings and their shared sensitivity, honoring
+    /// active cross-device `MX-Shift` / `G-Shift` overrides.
+    pub(super) fn for_plan(plan: &DispatchPlan, shifted: bool) -> Self {
         let action = |button| {
-            plan.bindings
-                .get(&button)
+            press_binding(plan, button, shifted)
                 .map_or_else(|| default_binding(button), Binding::click_action)
         };
         Self {
@@ -206,6 +206,7 @@ impl InputDispatcher {
         self.thumbwheel_notches.remove(session);
         self.held_presses.cancel_session(session);
         self.shift_held.0.remove(session);
+        crate::runtime::global_shift().cancel_session(session);
         self.publish_shift(session);
     }
 
@@ -255,8 +256,13 @@ impl InputDispatcher {
     ) -> bool {
         let is_shift = plan.bindings.get(&button).is_some_and(Binding::is_gshift);
         if is_shift {
-            debug!(key = session.device_key(), ?button, "G-Shift held");
+            debug!(
+                key = session.device_key(),
+                ?button,
+                "G-Shift / MX-Shift held"
+            );
             self.shift_held.press(session, button);
+            crate::runtime::global_shift().press(session, button);
             self.publish_shift(session);
         }
         is_shift
@@ -264,7 +270,9 @@ impl InputDispatcher {
 
     /// Release `button` if it is a held G-Shift button; `true` when it was.
     fn end_gshift(&mut self, session: &HidppSessionId, button: ButtonId) -> bool {
-        let released = self.shift_held.release(session, button);
+        let local = self.shift_held.release(session, button);
+        let global = crate::runtime::global_shift().release(session, button);
+        let released = local || global;
         if released {
             self.publish_shift(session);
         }
@@ -281,7 +289,8 @@ impl InputDispatcher {
         button: ButtonId,
         is_gesture: bool,
     ) -> (Option<&'p Binding>, Option<PointerPress>) {
-        let shifted = !is_gesture && self.shift_held.active(session);
+        let shifted = !is_gesture
+            && (self.shift_held.active(session) || crate::runtime::global_shift().is_active());
         let pointer = plan.pointer.as_ref().map(|pointer| {
             if shift_binding(plan, button, shifted).is_some() {
                 pointer.unscoped_press()
@@ -434,7 +443,8 @@ impl InputDispatcher {
         button: ButtonId,
     ) {
         let key = session.device_key();
-        let binding = plan.bindings.get(&button);
+        let shifted = self.shift_held.active(session) || crate::runtime::global_shift().is_active();
+        let binding = press_binding(plan, button, shifted);
         if let Some(binding) = binding {
             debug!(key, ?button, action = %binding.click_action().label(), "HID++ button pulse → binding");
         } else {
@@ -492,7 +502,8 @@ impl InputDispatcher {
         };
         let key = session.device_key();
         let button = rotation.button();
-        let configuration = WheelConfiguration::for_plan(plan);
+        let shifted = self.shift_held.active(session) || crate::runtime::global_shift().is_active();
+        let configuration = WheelConfiguration::for_plan(plan, shifted);
         let action = configuration.action(rotation);
         let wheels = self.wheels.for_session(session);
         match wheels.advance(

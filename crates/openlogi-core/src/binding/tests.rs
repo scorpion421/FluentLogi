@@ -44,12 +44,16 @@ fn catalog_excludes_custom_shortcut() {
     }
 }
 
-/// One-shot sources (Actions Ring slots, swipes) pick from the catalog and
-/// cannot deliver a release.
+/// Catalog excludes actions that last as long as their physical press:
+/// pulse-only surfaces (Actions Ring, Thumbwheel, Gestures) draw directly from
+/// `Action::catalog()`, while press+release controls inject `DpiShift` and
+/// `GShift` through `ActionOffer::extra`.
 #[test]
 fn catalog_excludes_actions_that_last_as_long_as_their_press() {
-    assert!(Action::catalog().iter().all(|action| !action.is_held()));
+    assert!(!Action::catalog().contains(&Action::GShift));
+    assert!(!Action::catalog().contains(&Action::DpiShift));
     assert!(Action::DpiShift.is_held() && Action::GShift.is_held());
+    assert!(Action::catalog().iter().all(|action| !action.is_held()));
 }
 
 #[test]
@@ -264,7 +268,19 @@ fn binding_long_press_requires_exact_short_and_long_fields() {
     let missing_long = "[bindings.Back]\nshort = \"Copy\"";
     toml::from_str::<BindingWrapper>(missing_long).expect_err("a long press needs both halves");
 
-    let unknown = "[bindings.Back]\nshort = \"Copy\"\nlong = \"Paste\"\nthreshold_ms = 900";
+    let with_threshold = "[bindings.Back]\nshort = \"Copy\"\nlong = \"Paste\"\nthreshold_ms = 750";
+    let parsed: BindingWrapper =
+        toml::from_str(with_threshold).expect("optional threshold_ms is valid");
+    assert_eq!(
+        parsed.bindings[&ButtonId::Back],
+        Binding::LongPress(LongPressBinding::with_threshold_ms(
+            Action::Copy,
+            Action::Paste,
+            Some(750),
+        ))
+    );
+
+    let unknown = "[bindings.Back]\nshort = \"Copy\"\nlong = \"Paste\"\nbogus_field = 900";
     toml::from_str::<BindingWrapper>(unknown).expect_err("a long press rejects unknown fields");
 }
 
@@ -411,7 +427,6 @@ fn persisted_action_variant_names_are_stable() {
     let mut actions = Action::catalog();
     actions.extend([
         Action::SetDpiPreset(0),
-        Action::DpiShift,
         Action::CustomShortcut(
             "F1".parse()
                 .unwrap_or_else(|error| panic!("valid shortcut failed: {error}")),
@@ -439,6 +454,8 @@ fn persisted_action_variant_names_are_stable() {
             MouseButton::Left,
         )),
         Action::OpenSubRing("media".into()),
+        Action::DpiShift,
+        Action::GShift,
     ]);
     let mut actual: Vec<String> = actions.into_iter().map(persisted_name).collect();
     actual.sort();
@@ -467,6 +484,7 @@ fn persisted_action_variant_names_are_stable() {
         "EasySwitchChannel3",
         "EmojiPicker",
         "Find",
+        "GShift",
         "HorizontalScrollLeft",
         "HorizontalScrollRight",
         "HoldModifier",

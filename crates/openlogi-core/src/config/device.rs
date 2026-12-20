@@ -111,6 +111,10 @@ pub struct DeviceIdentity {
     /// not a physical-device key and never contains a serial or OS node id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry_model_id: Option<String>,
+    /// Sorted non-reserved divertable `0x1b04` CIDs measured while online so
+    /// offline keyboards retain their full extended key catalog across restarts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub divertable_cids: Vec<u16>,
 }
 
 impl DeviceIdentity {
@@ -433,6 +437,19 @@ pub struct DeviceConfig {
     /// Per-application SmartShift wheel overrides, keyed by application selector.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_app_smartshift: BTreeMap<String, SmartShift>,
+    /// Whether the Keys panel reveals extended `0x1b04` hardware keys (such as
+    /// Delete, Caps Lock, Tab, Ctrl, Shift, Alt, Win).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub show_extended_keys: bool,
+    /// Whether the Buttons panel reveals primary mouse click customization
+    /// (`LeftClick` and `RightClick`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub show_primary_clicks: bool,
+    /// Zero-based Easy-Switch host slots (`0`, `1`, `2`) explicitly confirmed
+    /// as paired on devices that expose `0x1814 ChangeHost` without `0x1815
+    /// HostsInfo`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub confirmed_host_slots: BTreeSet<u8>,
 }
 
 impl DeviceConfig {
@@ -598,6 +615,9 @@ impl Default for DeviceConfig {
             hardware_remap: true,
             per_app_dpi: BTreeMap::new(),
             per_app_smartshift: BTreeMap::new(),
+            show_extended_keys: false,
+            show_primary_clicks: false,
+            confirmed_host_slots: BTreeSet::new(),
         }
     }
 }
@@ -792,6 +812,12 @@ struct RawDeviceConfig {
     per_app_dpi: BTreeMap<String, Dpi>,
     #[serde(default)]
     per_app_smartshift: BTreeMap<String, SmartShift>,
+    #[serde(default)]
+    show_extended_keys: bool,
+    #[serde(default)]
+    show_primary_clicks: bool,
+    #[serde(default)]
+    confirmed_host_slots: BTreeSet<u8>,
 }
 
 impl From<RawDeviceConfig> for DeviceConfig {
@@ -867,6 +893,9 @@ impl From<RawDeviceConfig> for DeviceConfig {
             hardware_remap: raw.hardware_remap,
             per_app_dpi: raw.per_app_dpi,
             per_app_smartshift: raw.per_app_smartshift,
+            show_extended_keys: raw.show_extended_keys,
+            show_primary_clicks: raw.show_primary_clicks,
+            confirmed_host_slots: raw.confirmed_host_slots,
         }
     }
 }

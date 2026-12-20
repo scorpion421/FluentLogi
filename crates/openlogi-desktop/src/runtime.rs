@@ -427,6 +427,27 @@ impl Runtime {
                     });
                 });
             }
+            ipc::GuiUpdate::HardwareFactoryResetCompleted { key, route, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_hardware_factory_reset_completed(&key, &route, result)
+                    });
+                });
+            }
+            ipc::GuiUpdate::PersistentRemapsLoaded { key, route, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_persistent_remaps_loaded(&key, &route, result)
+                    });
+                });
+            }
+            ipc::GuiUpdate::PersistentRemapsReset { key, route, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_persistent_remaps_reset(&key, &route, result)
+                    });
+                });
+            }
         }
     }
 

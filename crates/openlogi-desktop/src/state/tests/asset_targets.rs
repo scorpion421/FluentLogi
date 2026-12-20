@@ -24,6 +24,7 @@ fn known_offline_device_is_an_asset_sync_target() {
             codename: Some("MX Anywhere 3S".to_string()),
             driver_id: None,
             registry_model_id: None,
+            divertable_cids: Vec::new(),
         },
     );
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();

@@ -76,7 +76,10 @@ pub(crate) async fn bootstrap(config: Config) -> Option<Core> {
     let shared = orchestrator.lock().await.shared();
     let inputs = InputServices::start(&shared)?;
     #[cfg(target_os = "windows")]
-    crate::hotkey_windows::spawn(inputs.trigger_tx.clone(), initial_hotkey);
+    {
+        crate::hotkey_windows::spawn(inputs.trigger_tx.clone(), initial_hotkey);
+        crate::resume_windows::set_trigger_sender(inputs.trigger_tx.clone());
+    }
     #[cfg(not(target_os = "windows"))]
     let _ = initial_hotkey;
     let backlight_overlay = BacklightOverlayManager::default();

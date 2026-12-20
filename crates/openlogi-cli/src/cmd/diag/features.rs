@@ -377,6 +377,7 @@ mod tests {
             capabilities: None,
             settings_revision: 0,
             hidpp10: false,
+            divertable_cids: Vec::new(),
         }
     }
 

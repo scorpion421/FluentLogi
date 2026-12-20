@@ -48,6 +48,7 @@ pub(super) fn direct_fixture(open_outcome: OpenOutcome, probe_count: usize) -> D
             }),
             settings_revision: 0,
             hidpp10: false,
+            divertable_cids: Vec::new(),
         }],
     };
     let mut exchanges = Vec::new();
@@ -328,6 +329,7 @@ pub(super) fn bolt_fixture(tag: &str, slots: &[BoltSlot], pass_count: usize) -> 
                     capabilities: None,
                     settings_revision: 0,
                     hidpp10: false,
+                    divertable_cids: Vec::new(),
                 })
                 .collect(),
         },

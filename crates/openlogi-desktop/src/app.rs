@@ -937,19 +937,28 @@ impl AppView {
         } else {
             self.camera_preview
                 .update(cx, |preview, cx| preview.set_target(None, cx));
-            (
-                home::home_header(cx).into_any_element(),
-                if has_device {
-                    home::device_gallery(window, cx).into_any_element()
-                } else {
-                    match status.inventory {
-                        InventoryHealth::Scanning => home::device_scanning_state(cx),
-                        InventoryHealth::Unavailable => home::scanning_unavailable_state(cx),
-                        InventoryHealth::Ready => home::device_empty_state(cx),
-                    }
+            let home_body: gpui::AnyElement = if has_device {
+                home::device_gallery(window, cx).into_any_element()
+            } else {
+                match status.inventory {
+                    InventoryHealth::Scanning => home::device_scanning_state(cx),
+                    InventoryHealth::Unavailable => home::scanning_unavailable_state(cx),
+                    InventoryHealth::Ready => home::device_empty_state(cx),
+                }
+                .into_any_element()
+            };
+            let content = if let Some(banner) = crate::ui::safety::panic_safe_mode_banner(pal, cx) {
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(banner)
+                    .child(div().flex_1().min_h_0().w_full().child(home_body))
                     .into_any_element()
-                },
-            )
+            } else {
+                home_body
+            };
+            (home::home_header(cx).into_any_element(), content)
         };
 
         let has_key_bindings =

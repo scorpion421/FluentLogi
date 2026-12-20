@@ -403,6 +403,19 @@ impl Thumbwheel {
         self.set_reporting(status.mode, status.direction).await
     }
 
+    /// Return the thumb wheel to native HID reporting if it is currently
+    /// diverted, preserving its rotation direction. Returns `Ok(true)` when a
+    /// write was issued, `Ok(false)` when already native.
+    pub async fn restore_native(&self) -> Result<bool, Hidpp20Error> {
+        let status = self.get_status().await?;
+        if status.mode == ReportingMode::Native {
+            return Ok(false);
+        }
+        self.set_reporting(ReportingMode::Native, status.direction)
+            .await?;
+        Ok(true)
+    }
+
     async fn set_reporting(
         &self,
         mode: ReportingMode,

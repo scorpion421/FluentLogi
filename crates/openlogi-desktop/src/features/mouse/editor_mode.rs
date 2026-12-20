@@ -6,7 +6,10 @@ use openlogi_core::binding::{ButtonId, GestureDirection};
 
 use super::force_sensing::ForceSensingSlider;
 use super::hotspots::MouseControlId;
-use super::inspector::{ExpandedPowerTool, InvalidDrafts, ModifiedClickDraft, ShortcutMode};
+use super::inspector::{
+    ExpandedPowerTool, HoldModifierDraft, InvalidDrafts, ModifiedClickDraft, MouseLongPressArm,
+    ShortcutMode,
+};
 use super::thumbwheel::ThumbwheelDirection;
 use crate::features::binding_editor::ShortcutRecorder;
 
@@ -56,6 +59,16 @@ impl EditorMode {
         let mut mode = self.close_picker();
         if let Self::Selected(selection) = &mut mode {
             selection.set_gesture_direction(direction);
+        }
+        mode
+    }
+
+    /// Select which arm (`Short` or `Long`) of a `Tap & long press` binding
+    /// the button inspector edits, closing the picker so drafts stay clean.
+    pub(super) fn select_long_press_arm(self, arm: MouseLongPressArm) -> Self {
+        let mut mode = self.close_picker();
+        if let Some(selection) = mode.selection_mut() {
+            selection.set_long_press_arm(arm);
         }
         mode
     }
@@ -305,11 +318,13 @@ pub(super) enum Selection {
     Button {
         button: ButtonId,
         direction: GestureDirection,
+        long_press_arm: MouseLongPressArm,
     },
     /// The haptic panel: a button that also keeps the press-force slider
     /// while its inspector shows one.
     HapticPanel {
         direction: GestureDirection,
+        long_press_arm: MouseLongPressArm,
         press_force: Option<ForceSensingSlider>,
     },
 }
@@ -323,11 +338,13 @@ impl Selection {
             },
             MouseControlId::Button(ButtonId::HapticPanel) => Self::HapticPanel {
                 direction: GestureDirection::Click,
+                long_press_arm: MouseLongPressArm::Short,
                 press_force: None,
             },
             MouseControlId::Button(button) => Self::Button {
                 button,
                 direction: GestureDirection::Click,
+                long_press_arm: MouseLongPressArm::Short,
             },
         }
     }
@@ -344,8 +361,28 @@ impl Selection {
     pub(super) fn button(&self) -> Option<(ButtonId, GestureDirection)> {
         match self {
             Self::Thumbwheel { .. } => None,
-            Self::Button { button, direction } => Some((*button, *direction)),
+            Self::Button {
+                button, direction, ..
+            } => Some((*button, *direction)),
             Self::HapticPanel { direction, .. } => Some((ButtonId::HapticPanel, *direction)),
+        }
+    }
+
+    pub(super) fn long_press_arm(&self) -> MouseLongPressArm {
+        match self {
+            Self::Thumbwheel { .. } => MouseLongPressArm::Short,
+            Self::Button { long_press_arm, .. } | Self::HapticPanel { long_press_arm, .. } => {
+                *long_press_arm
+            }
+        }
+    }
+
+    fn set_long_press_arm(&mut self, arm: MouseLongPressArm) {
+        match self {
+            Self::Thumbwheel { .. } => {}
+            Self::Button { long_press_arm, .. } | Self::HapticPanel { long_press_arm, .. } => {
+                *long_press_arm = arm;
+            }
         }
     }
 
@@ -415,6 +452,7 @@ pub(super) struct PickerDrafts {
     pub wheel_direction: ThumbwheelDirection,
     pub expanded_tool: Option<ExpandedPowerTool>,
     pub modified_click: ModifiedClickDraft,
+    pub hold_modifier: HoldModifierDraft,
     pub invalid: InvalidDrafts,
 }
 

@@ -19,9 +19,9 @@ use std::future::Future;
 use openlogi_core::config::{ConfigRevision, Lighting};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, HardwareTelemetry, LightCommand, OnboardState,
-    PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
-    WriteError,
+    EasySwitchHosts, FnLockState, ForceSensingInfo, HardwareResetReport, HardwareTelemetry,
+    LightCommand, OnboardState, PersistentRemapSummary, PointerSpeed, ReceiverSelector, ReportRate,
+    ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use openlogi_ipc::{
     AgentClient, ChosenLight, ConfigReloadError, FlowPairTarget, FlowPairingCommandError,
@@ -1251,6 +1251,95 @@ impl Request for SetHotkeyRecording {
     fn deliver(self, _outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {}
 }
 
+/// Full factory hardware reset on one device, answered as
+/// [`GuiUpdate::HardwareFactoryResetCompleted`].
+pub struct FactoryResetHardware {
+    pub key: DeviceKey,
+    pub route: DeviceRoute,
+}
+
+impl Request for FactoryResetHardware {
+    type Answer = Result<HardwareResetReport, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .factory_reset_hardware(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::HardwareFactoryResetCompleted {
+            key: self.key,
+            route: self.route,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Exit emergency panic safe mode and resume custom remaps.
+pub struct ResumeFromPanic;
+
+impl Request for ResumeFromPanic {
+    type Answer = Result<(), String>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client.resume_from_panic(context::current()).await
+    }
+
+    fn deliver(self, _outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {}
+}
+
+/// Read a device's `0x1c00` EEPROM persistent remap summary, answered as
+/// [`GuiUpdate::PersistentRemapsLoaded`].
+pub struct ReadPersistentRemaps {
+    pub key: DeviceKey,
+    pub route: DeviceRoute,
+}
+
+impl Request for ReadPersistentRemaps {
+    type Answer = Result<PersistentRemapSummary, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_persistent_remaps(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::PersistentRemapsLoaded {
+            key: self.key,
+            route: self.route,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Reset a device's `0x1c00` EEPROM persistent remaps for `host_mask`,
+/// answered as [`GuiUpdate::PersistentRemapsReset`].
+pub struct ResetPersistentRemaps {
+    pub key: DeviceKey,
+    pub route: DeviceRoute,
+    pub host_mask: Option<u8>,
+}
+
+impl Request for ResetPersistentRemaps {
+    type Answer = Result<PersistentRemapSummary, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .reset_persistent_remaps(context::current(), self.route.clone(), self.host_mask)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::PersistentRemapsReset {
+            key: self.key,
+            route: self.route,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
 /// The message from the GPUI thread to the client thread: one variant per
 /// request type, so the state tests can see exactly what was sent. Every
 /// request converts into it with `From`, and running it dispatches to the
@@ -1332,6 +1421,10 @@ commands! {
     ReadHardwareTelemetry,
     ResetHardwareTelemetry,
     SetHotkeyRecording,
+    FactoryResetHardware,
+    ResumeFromPanic,
+    ReadPersistentRemaps,
+    ResetPersistentRemaps,
     #[cfg(all(target_os = "macos", debug_assertions))]
     PollEventMonitor,
 }

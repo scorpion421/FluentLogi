@@ -40,7 +40,7 @@ use gpui::{
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    Icon, IconName, Selectable as _,
+    Disableable as _, Icon, IconName, Selectable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{InputEvent, InputState},
@@ -48,12 +48,15 @@ use gpui_kit::component::{
     v_flex,
 };
 use openlogi_core::binding::{
-    Action, ActionRingIcon, ButtonId, Cid, GKeyProfile, KeypadPage, MouseButton, WorkflowStep,
+    Action, ActionRingIcon, Binding, ButtonId, Cid, GKeyProfile, KeypadPage,
+    LONG_PRESS_PRESET_THRESHOLDS_MS, MouseButton, WarningTier, WorkflowStep,
+    warning_tier_for_button,
 };
-use openlogi_core::config::GamingKeyMode;
+use openlogi_core::config::{DisableKey, GamingKeyMode};
 
 use super::editors::{
-    PowerUserKind, text_editor_placeholder, text_editor_seed, workflow_editor_seed,
+    HoldModifierDraft, HoldModifierFlag, KeyboardShortcutMode, PowerUserKind,
+    text_editor_placeholder, text_editor_seed, workflow_editor_seed,
 };
 use crate::app::{glow_canvas, keyboard_glow, keys_tab_edits_app_profiles};
 use crate::features::binding_editor::{
@@ -66,9 +69,11 @@ use crate::features::workflow_editor::{
     WorkflowDraft, WorkflowStepKind, move_step_down, move_step_up, remove_step, upsert_step,
 };
 use crate::services::assets::{GlowGeometry, ResolvedAsset};
-use crate::state::{AppState, DeviceKey, DeviceRecord, GamingKeys, StateEvent, StateEvents};
+use crate::state::{
+    AppState, BindingLayer, DeviceKey, DeviceRecord, GamingKeys, Load, StateEvent, StateEvents,
+};
 use crate::ui::action::localized_action_label;
-use crate::ui::components::{MenuRow, control_button, control_input};
+use crate::ui::components::{MenuRow, Pill, Toggle, control_button, control_input};
 use crate::ui::theme::{
     self, ACCENT_BLUE, DETAIL_RAIL_W, NAV_RAIL_W, Palette, PressableStyle as _, Typography as _,
 };
@@ -85,7 +90,10 @@ use gaming::gaming_bar;
 pub(crate) use key_points::KeyTarget;
 #[cfg(test)]
 use key_points::{EVEN_SPACING_END, EVEN_SPACING_START, key_x_fractions};
-use key_points::{KeySlotLayout, KeySurface, StoredAs, key_surface, keypad_canvas, shows_g_keys};
+use key_points::{
+    KeyPlacement, KeySlotLayout, KeySurface, StoredAs, key_surface, key_surface_with_extended,
+    keypad_canvas, shows_g_keys,
+};
 use keypad::{KeypadPane, KeypadPhotoPane, LastPage, keypad_page_bar, keypad_photo_render_size};
 
 /// Narrowest width of the docked Fluent 2 inspector rail beside the device:
@@ -188,6 +196,15 @@ pub(crate) struct EditorTarget {
     g_profile: GKeyProfile,
 }
 
+/// Which half of a `Tap & long press` binding is currently selected in the
+/// inspector's action catalog.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum LongPressArm {
+    #[default]
+    Short,
+    Long,
+}
+
 /// Single explicit lifecycle enum for the inspector's Power User editor so
 /// drafts, text inputs, workflow steps, and validation errors never span
 /// independent fields.
@@ -198,6 +215,14 @@ pub(crate) enum EditorState {
     CustomShortcut {
         target: EditorTarget,
         input: Option<Entity<InputState>>,
+        mode: KeyboardShortcutMode,
+        mode_seeded: bool,
+        invalid: bool,
+    },
+    HoldModifier {
+        target: EditorTarget,
+        draft: HoldModifierDraft,
+        seeded: bool,
         invalid: bool,
     },
     Text {
@@ -239,6 +264,9 @@ pub(crate) enum EditorTransition<'a> {
         expected_target: &'a KeyTarget,
         raw_text: String,
     },
+    CommitHoldModifier {
+        expected_target: &'a KeyTarget,
+    },
     CommitApplication {
         expected_target: &'a KeyTarget,
         picked: Action,
@@ -266,6 +294,9 @@ pub struct FunctionRowView {
     hovered_key: Option<usize>,
     /// Unified Power User editor state mutated solely through [`Self::transition_editor`].
     editor: EditorState,
+    /// Which arm (`Short` or `Long`) of a `Tap & long press` binding is being
+    /// edited in the selected key's inspector.
+    long_press_arm: LongPressArm,
     /// The keypad binding page the grid keys are being edited on - this
     /// editor's own choice, independent of the page the keypad is showing.
     keypad_page: KeypadPage,
@@ -317,12 +348,15 @@ impl FunctionRowView {
                 StateEvent::ForegroundChanged
                     | StateEvent::BindingsChanged(_)
                     | StateEvent::LightingChanged(_)
+                    | StateEvent::DisableKeysChanged(_)
+                    | StateEvent::DeviceConfigChanged(_)
             )
         });
         Self {
             selected_key: None,
             hovered_key: None,
             editor: EditorState::Closed,
+            long_press_arm: LongPressArm::Short,
             keypad_page: KeypadPage::FIRST,
             g_profile: GKeyProfile::M1,
             selected_profile_card: false,
@@ -345,10 +379,47 @@ impl FunctionRowView {
         // the action catalog search filter for the newly selected key.
         if self.selected_key != idx {
             self.drop_editor();
+            self.long_press_arm = LongPressArm::Short;
             self.clear_search_pending = true;
         }
         self.selected_key = idx;
         cx.notify();
+    }
+
+    pub(crate) fn set_long_press_arm(&mut self, arm: LongPressArm, cx: &mut Context<Self>) {
+        if self.long_press_arm != arm {
+            self.long_press_arm = arm;
+            self.drop_editor();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_shortcut_mode(&mut self, mode: KeyboardShortcutMode, cx: &mut Context<Self>) {
+        if let EditorState::CustomShortcut {
+            mode: current,
+            mode_seeded,
+            ..
+        } = &mut self.editor
+        {
+            *current = mode;
+            *mode_seeded = true;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_hold_modifier(&mut self, flag: HoldModifierFlag, cx: &mut Context<Self>) {
+        if let EditorState::HoldModifier {
+            draft,
+            seeded,
+            invalid,
+            ..
+        } = &mut self.editor
+        {
+            draft.toggle(flag);
+            *seeded = true;
+            *invalid = false;
+            cx.notify();
+        }
     }
 
     /// Close the open editor and discard its drafts. Every change of the key
@@ -472,11 +543,16 @@ impl FunctionRowView {
 
     /// Build the docked Fluent 2 inspector content: either the full key
     /// overview list or the selected key's searchable config / Power User panel.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "inspector threads selection, slots, extended toggle, palette, and GPUI context"
+    )]
     fn inspector(
         &self,
         selected: Option<usize>,
         slots: &[KeySlot],
         global_f_row: bool,
+        extended_toggle: Option<bool>,
         view: &Entity<Self>,
         pal: &Palette,
         cx: &mut Context<Self>,
@@ -493,8 +569,10 @@ impl FunctionRowView {
                 &self.overview_scroll,
                 None,
                 reset_all,
+                extended_toggle,
                 view,
                 pal,
+                cx,
             ))
         }
     }
@@ -616,6 +694,10 @@ impl FunctionRowView {
     }
 
     /// Single transition owner for all [`EditorState`] writes.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "single exhaustive state-machine dispatcher for keyboard editor transitions"
+    )]
     pub(crate) fn transition_editor(&mut self, op: EditorTransition<'_>) -> EditorOutcome {
         match op {
             EditorTransition::Close => {
@@ -638,10 +720,11 @@ impl FunctionRowView {
                     *input = Some(state);
                     EditorOutcome::Applied
                 }
-                EditorState::Closed => EditorOutcome::Refused,
+                EditorState::Closed | EditorState::HoldModifier { .. } => EditorOutcome::Refused,
             },
             EditorTransition::MarkInvalid => match &mut self.editor {
                 EditorState::CustomShortcut { invalid, .. }
+                | EditorState::HoldModifier { invalid, .. }
                 | EditorState::Application { invalid, .. } => {
                     *invalid = true;
                     EditorOutcome::Applied
@@ -659,6 +742,7 @@ impl FunctionRowView {
                 }
                 EditorState::Closed
                 | EditorState::CustomShortcut { .. }
+                | EditorState::HoldModifier { .. }
                 | EditorState::Text { .. }
                 | EditorState::Application { .. } => EditorOutcome::Refused,
             },
@@ -676,6 +760,30 @@ impl FunctionRowView {
                 expected_target,
                 raw_text,
             } => self.commit_editor_text(expected_target, raw_text),
+            EditorTransition::CommitHoldModifier { expected_target } => {
+                let EditorState::HoldModifier { target, draft, .. } = &self.editor else {
+                    return EditorOutcome::Refused;
+                };
+                let (target, draft) = (target.clone(), *draft);
+                if !self.target_matches_live_context(&target)
+                    || target.key_target.as_ref() != Some(expected_target)
+                {
+                    self.editor = EditorState::Closed;
+                    return EditorOutcome::Refused;
+                }
+                if let Some(action) = draft.build() {
+                    self.editor = EditorState::Closed;
+                    EditorOutcome::Commit {
+                        target: expected_target.clone(),
+                        action,
+                    }
+                } else {
+                    if let EditorState::HoldModifier { invalid, .. } = &mut self.editor {
+                        *invalid = true;
+                    }
+                    EditorOutcome::InvalidInput
+                }
+            }
             EditorTransition::CommitApplication {
                 expected_target,
                 picked,
@@ -715,6 +823,14 @@ impl FunctionRowView {
             PowerUserKind::CustomShortcut => EditorState::CustomShortcut {
                 target,
                 input: None,
+                mode: KeyboardShortcutMode::Tap,
+                mode_seeded: false,
+                invalid: false,
+            },
+            PowerUserKind::HoldModifier => EditorState::HoldModifier {
+                target,
+                draft: HoldModifierDraft::default(),
+                seeded: false,
                 invalid: false,
             },
             PowerUserKind::TypeText => EditorState::Text {
@@ -757,6 +873,7 @@ impl FunctionRowView {
         let valid = match &self.editor {
             EditorState::Closed => return EditorOutcome::Refused,
             EditorState::CustomShortcut { target, .. }
+            | EditorState::HoldModifier { target, .. }
             | EditorState::Text { target, .. }
             | EditorState::Application { target, .. }
             | EditorState::Workflow { target, .. } => {
@@ -773,9 +890,35 @@ impl FunctionRowView {
             return EditorOutcome::Refused;
         }
         match &mut self.editor {
-            EditorState::CustomShortcut { target, .. }
-            | EditorState::Text { target, .. }
-            | EditorState::Application { target, .. } => {
+            EditorState::CustomShortcut {
+                target,
+                mode,
+                mode_seeded,
+                ..
+            } => {
+                if !*mode_seeded {
+                    *mode = if matches!(key_target, KeyTarget::FunctionKey(_)) {
+                        KeyboardShortcutMode::Tap
+                    } else {
+                        KeyboardShortcutMode::from_action(current_action)
+                    };
+                    *mode_seeded = true;
+                }
+                target.key_target = Some(key_target);
+            }
+            EditorState::HoldModifier {
+                target,
+                draft,
+                seeded,
+                ..
+            } => {
+                if !*seeded {
+                    *draft = HoldModifierDraft::from_action(current_action);
+                    *seeded = true;
+                }
+                target.key_target = Some(key_target);
+            }
+            EditorState::Text { target, .. } | EditorState::Application { target, .. } => {
                 target.key_target = Some(key_target);
             }
             EditorState::Workflow {
@@ -801,8 +944,8 @@ impl FunctionRowView {
         raw_text: String,
     ) -> EditorOutcome {
         match &self.editor {
-            EditorState::CustomShortcut { target, .. } => {
-                let target = target.clone();
+            EditorState::CustomShortcut { target, mode, .. } => {
+                let (target, mode) = (target.clone(), *mode);
                 if !self.target_matches_live_context(&target)
                     || target.key_target.as_ref() != Some(expected_target)
                 {
@@ -810,10 +953,15 @@ impl FunctionRowView {
                     return EditorOutcome::Refused;
                 }
                 if let Ok(combo) = raw_text.parse::<openlogi_core::binding::KeyCombo>() {
+                    let effective_mode = if matches!(expected_target, KeyTarget::FunctionKey(_)) {
+                        KeyboardShortcutMode::Tap
+                    } else {
+                        mode
+                    };
                     self.editor = EditorState::Closed;
                     EditorOutcome::Commit {
                         target: expected_target.clone(),
-                        action: Action::CustomShortcut(combo),
+                        action: effective_mode.action(combo),
                     }
                 } else {
                     if let EditorState::CustomShortcut { invalid, .. } = &mut self.editor {
@@ -832,6 +980,7 @@ impl FunctionRowView {
                 self.finish_target_commit(&target, expected_target, action)
             }
             EditorState::Closed
+            | EditorState::HoldModifier { .. }
             | EditorState::Application { .. }
             | EditorState::Workflow { .. } => EditorOutcome::Refused,
         }
@@ -898,6 +1047,7 @@ impl FunctionRowView {
         match &self.editor {
             EditorState::Closed => None,
             EditorState::CustomShortcut { .. } => Some(PowerUserKind::CustomShortcut),
+            EditorState::HoldModifier { .. } => Some(PowerUserKind::HoldModifier),
             EditorState::Text { kind, .. } => Some(kind.power_user_kind()),
             EditorState::Application { .. } => Some(PowerUserKind::OpenApplication),
             EditorState::Workflow { .. } => Some(PowerUserKind::Workflow),
@@ -909,6 +1059,7 @@ impl FunctionRowView {
     pub(crate) fn is_editor_invalid(&self) -> bool {
         match &self.editor {
             EditorState::CustomShortcut { invalid, .. }
+            | EditorState::HoldModifier { invalid, .. }
             | EditorState::Application { invalid, .. } => *invalid,
             EditorState::Closed | EditorState::Text { .. } | EditorState::Workflow { .. } => false,
         }
@@ -919,7 +1070,9 @@ impl FunctionRowView {
             EditorState::CustomShortcut { input, .. }
             | EditorState::Text { input, .. }
             | EditorState::Application { input, .. } => input.clone(),
-            EditorState::Closed | EditorState::Workflow { .. } => None,
+            EditorState::Closed
+            | EditorState::HoldModifier { .. }
+            | EditorState::Workflow { .. } => None,
         }
     }
 
@@ -947,6 +1100,7 @@ impl FunctionRowView {
             EditorState::Workflow { steps, .. } => steps,
             EditorState::Closed
             | EditorState::CustomShortcut { .. }
+            | EditorState::HoldModifier { .. }
             | EditorState::Text { .. }
             | EditorState::Application { .. } => &[],
         }
@@ -1181,7 +1335,9 @@ impl Render for FunctionRowView {
         let stacked = workspace_w < STACKED_WORKSPACE_MAX_W;
 
         let image_path = asset.map(|asset| asset.image_path.clone());
-        let (surface, gaming) = device_keys(state, asset, known_keypad);
+        let (surface, gaming, has_extended_cids) = device_keys(state, asset, known_keypad);
+        let extended_toggle =
+            has_extended_cids.then(|| state.is_some_and(AppState::current_show_extended_keys));
         let keypad = matches!(surface, KeySurface::Keypad(_));
         // A keypad on its photo draws its keys on the render itself: the
         // keyboard's callout band cannot lay eleven bubbles across a
@@ -1222,6 +1378,7 @@ impl Render for FunctionRowView {
         } else {
             let markers: Vec<(f32, f32)> = slots
                 .iter()
+                .filter(|slot| slot.placement == KeyPlacement::Callout)
                 .map(|slot| (slot.x_frac, slot.y_frac))
                 .collect();
             stage_keyboard_render_size(
@@ -1242,14 +1399,17 @@ impl Render for FunctionRowView {
         if let (Some(selected_idx), Some(kind)) = (selected, self.active_editor_kind())
             && let Some(slot) = slots.get(selected_idx)
         {
-            let current_action = state.and_then(|state| bound_action(state, &slot.target));
+            let current_action = state
+                .and_then(|state| active_editor_action(state, &slot.target, self.long_press_arm));
             if self.transition_editor(EditorTransition::SyncSlot {
                 key_idx: selected_idx,
                 key_target: slot.target.clone(),
                 current_action: current_action.as_ref(),
             }) == EditorOutcome::Applied
             {
-                if kind == PowerUserKind::Workflow {
+                if kind == PowerUserKind::HoldModifier {
+                    // Pure pill editor without a text InputState.
+                } else if kind == PowerUserKind::Workflow {
                     let (existing_input, placeholder) = match &self.editor {
                         EditorState::Workflow { input, draft, .. } => {
                             (input.clone(), draft.kind.placeholder())
@@ -1306,7 +1466,15 @@ impl Render for FunctionRowView {
             && slots
                 .iter()
                 .all(|slot| matches!(slot.target, KeyTarget::FunctionKey(_)));
-        let inspector = self.inspector(selected, &slots, global_f_row, &view, &pal, cx);
+        let inspector = self.inspector(
+            selected,
+            &slots,
+            global_f_row,
+            extended_toggle,
+            &view,
+            &pal,
+            cx,
+        );
         let page_bar = self.device_bar(keypad || keypad_photo, last_page, gaming, &view, &pal, cx);
         let status_bar = if edits_profiles {
             profile_canvas_status(cx)
@@ -1559,17 +1727,51 @@ fn key_readout_bar(slots: &[KeySlot], active_idx: Option<usize>, pal: &Palette) 
         })
 }
 
-/// The keys the selected device shows, and its gaming cluster when the
-/// render places its G-keys.
+/// The keys the selected device shows, its gaming cluster when the render
+/// places its G-keys, and whether the device exposes dynamically discovered
+/// `0x1b04` extended keys beyond the depot markers.
 fn device_keys(
     state: Option<&AppState>,
     asset: Option<&ResolvedAsset>,
     keypad: Option<&KeypadDescriptor>,
-) -> (KeySurface, Option<GamingKeys>) {
+) -> (KeySurface, Option<GamingKeys>, bool) {
     let gaming = state
         .and_then(AppState::current_gaming_keys)
         .filter(|_| asset.is_some_and(shows_g_keys));
-    (key_surface(asset, keypad, gaming), gaming)
+    let divertable_cids = state
+        .and_then(AppState::current_record)
+        .map_or(&[][..], |record| record.divertable_cids.as_slice());
+    let show_extended = state.is_some_and(AppState::current_show_extended_keys);
+    let bound_cids = state
+        .map(AppState::current_bound_control_cids)
+        .unwrap_or_default();
+
+    let base_surface = key_surface(asset, keypad, gaming);
+    let has_extended = if keypad.is_none() && !divertable_cids.is_empty() {
+        let base_cids: std::collections::HashSet<u16> = match &base_surface {
+            KeySurface::Photo(slots) => slots
+                .iter()
+                .filter_map(|slot| match slot.target {
+                    KeyTarget::Control(button) => button.cid().map(Cid::raw),
+                    _ => None,
+                })
+                .collect(),
+            KeySurface::Keypad(_) => std::collections::HashSet::new(),
+        };
+        divertable_cids.iter().any(|cid| !base_cids.contains(cid))
+    } else {
+        false
+    };
+
+    let surface = key_surface_with_extended(
+        asset,
+        keypad,
+        gaming,
+        divertable_cids,
+        show_extended,
+        &bound_cids,
+    );
+    (surface, gaming, has_extended)
 }
 
 fn binding_line(
@@ -1695,6 +1897,7 @@ struct KeySlot {
     target: KeyTarget,
     x_frac: f32,
     y_frac: f32,
+    placement: KeyPlacement,
     /// What the key does now: the bound action's name, or what it does
     /// unbound (see [`unbound_binding`]).
     binding: SharedString,
@@ -1757,6 +1960,7 @@ fn key_slots_from_layouts(
                     label: layout.legend.into(),
                     x_frac: layout.point.x_frac,
                     y_frac: layout.point.y_frac,
+                    placement: layout.placement,
                     binding: state
                         .and_then(|state| state.current_g_key_profile_name(profile))
                         .map_or_else(
@@ -1784,6 +1988,7 @@ fn key_slots_from_layouts(
                 label: layout.legend.into(),
                 x_frac: layout.point.x_frac,
                 y_frac: layout.point.y_frac,
+                placement: layout.placement,
                 binding,
                 binding_icon,
                 bound: bound.is_some(),
@@ -1841,6 +2046,45 @@ pub(super) fn commit_key_action(
             state.commit_keyboard_binding(trigger.clone(), action)
         }
     }
+}
+
+/// Persist `action` for `target`, updating the active arm of a
+/// `Binding::LongPress` when `long_press_arm` is `Some` and the control is in
+/// `Tap & long press` mode.
+pub(super) fn commit_key_action_with_arm(
+    state: &mut AppState,
+    target: &KeyTarget,
+    action: Option<Action>,
+    long_press_arm: Option<LongPressArm>,
+) -> StateEvents {
+    if let (Some(arm), StoredAs::Device(button)) = (long_press_arm, target.stored_as())
+        && let Some(Binding::LongPress(lp)) = state.current_full_binding(button)
+    {
+        let next = action.unwrap_or(Action::None);
+        let (short, long) = match arm {
+            LongPressArm::Short => (next, lp.long().clone()),
+            LongPressArm::Long => (lp.short().clone(), next),
+        };
+        return state.commit_long_press_binding(button, short, long, lp.threshold_ms());
+    }
+    commit_key_action(state, target, action)
+}
+
+/// Active action edited by the inspector or an open Power User inline editor,
+/// respecting `Binding::LongPress` arm selection on the Default/Normal layer.
+fn active_editor_action(state: &AppState, target: &KeyTarget, arm: LongPressArm) -> Option<Action> {
+    if let StoredAs::Device(button) = target.stored_as()
+        && state.editing_app().is_none()
+        && state.binding_layer() == BindingLayer::Normal
+        && let Some(Binding::LongPress(lp)) = state.current_full_binding(button)
+    {
+        let chosen = match arm {
+            LongPressArm::Short => lp.short(),
+            LongPressArm::Long => lp.long(),
+        };
+        return (*chosen != Action::None).then(|| chosen.clone());
+    }
+    bound_action(state, target)
 }
 
 /// The explicit action in the scope edited by the inspector. In an app profile,
@@ -1913,7 +2157,8 @@ impl RenderOnce for InspectorRow {
 /// callout and physical keycap on the keyboard stage, and clicking selects it.
 #[expect(
     clippy::too_many_lines,
-    reason = "renders docked overview header, optional reset action, scroll list, and fade"
+    clippy::too_many_arguments,
+    reason = "renders docked overview header, optional extended toggle, safety banner, reset action, scroll list, and fade"
 )]
 fn key_overview(
     slots: &[KeySlot],
@@ -1921,12 +2166,23 @@ fn key_overview(
     scroll: &ScrollHandle,
     max_h: Option<f32>,
     reset_all: Option<(bool, bool)>,
+    extended_toggle: Option<bool>,
     view: &Entity<FunctionRowView>,
     pal: &Palette,
+    cx: &App,
 ) -> gpui::Div {
-    let rows = slots
+    let primary_rows: Vec<_> = slots
         .iter()
-        .map(|slot| overview_row(slot, hovered == Some(slot.idx), view, pal));
+        .filter(|slot| slot.placement == KeyPlacement::Callout)
+        .map(|slot| overview_row(slot, hovered == Some(slot.idx), view, pal))
+        .collect();
+    let extended_rows: Vec<_> = slots
+        .iter()
+        .filter(|slot| slot.placement != KeyPlacement::Callout)
+        .map(|slot| overview_row(slot, hovered == Some(slot.idx), view, pal))
+        .collect();
+    let has_extended_rows = !extended_rows.is_empty();
+    let revert_banner = crate::ui::safety::pending_safety_revert_banner(*pal, cx);
     let customized = slots
         .iter()
         .filter(|slot| slot.bound && !matches!(slot.target, KeyTarget::ModeKey(_)))
@@ -1997,6 +2253,52 @@ fn key_overview(
                         ),
                 ),
         )
+        .when_some(revert_banner, |panel, banner| {
+            panel.child(div().flex_shrink_0().px_3().pt_2p5().pb_1().child(banner))
+        })
+        .when_some(extended_toggle, |panel, show_extended| {
+            panel.child(
+                h_flex()
+                    .flex_shrink_0()
+                    .w_full()
+                    .px_4()
+                    .py_2p5()
+                    .gap_2()
+                    .items_center()
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(pal.border)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_body()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_primary)
+                                    .child(tr!("keyboard.extended_keys")),
+                            )
+                            .child(
+                                div()
+                                    .text_caption()
+                                    .text_color(pal.text_muted)
+                                    .child(tr!("keyboard.extended_keys_description")),
+                            ),
+                    )
+                    .child(
+                        Toggle::new("keys-extended-toggle")
+                            .selected(show_extended)
+                            .on_change(move |checked, _, cx| {
+                                let checked = *checked;
+                                AppState::apply(cx, move |state| {
+                                    state.commit_show_extended_keys(checked)
+                                });
+                            }),
+                    ),
+            )
+        })
         .child(
             v_flex()
                 .relative()
@@ -2011,11 +2313,23 @@ fn key_overview(
                         .track_scroll(scroll)
                         .overflow_y_scroll()
                         .px_1p5()
-                        .child(v_flex().pt_1().children(rows).pb(if overflows {
-                            px(OVERVIEW_FADE_H + 4.)
-                        } else {
-                            px(4.)
-                        })),
+                        .child(
+                            v_flex()
+                                .pt_1()
+                                .children(primary_rows)
+                                .when(has_extended_rows, |list| {
+                                    list.child(editor_section(
+                                        tr!("keyboard.extended_keys_section"),
+                                        *pal,
+                                    ))
+                                    .children(extended_rows)
+                                })
+                                .pb(if overflows {
+                                    px(OVERVIEW_FADE_H + 4.)
+                                } else {
+                                    px(4.)
+                                }),
+                        ),
                 )
                 .when(overflows, |list| {
                     list.child(
@@ -2190,49 +2504,30 @@ impl RenderOnce for KeyboardPane {
         let selected = self.selected;
         let hovered = self.hovered;
         let pal = theme::palette(cx);
-        let markers: Vec<(f32, f32)> = self
+        // Only depot callout keys participate in leader lines and top/side
+        // callout cards; extended keys sit directly on their physical keycaps
+        // so leader lines never cross over the typing block.
+        let callout_slots: Vec<KeySlot> = self
             .slots
+            .iter()
+            .filter(|slot| slot.placement == KeyPlacement::Callout)
+            .cloned()
+            .collect();
+        let markers: Vec<(f32, f32)> = callout_slots
             .iter()
             .map(|slot| (slot.x_frac, slot.y_frac))
             .collect();
         let layout = callout_layout(&markers, img_w, img_h);
         let image_left = layout.image_left;
+        let callout_selected =
+            selected.and_then(|idx| callout_slots.iter().position(|slot| slot.idx == idx));
+        let callout_hovered =
+            hovered.and_then(|idx| callout_slots.iter().position(|slot| slot.idx == idx));
 
         div()
             .relative()
             .w(px(layout.pane_w))
             .h(px(CALLOUT_BAND_H + img_h))
-            .child(
-            div()
-                .absolute()
-                .top(px(CALLOUT_BAND_H))
-                .left(px(image_left))
-                .w(px(img_w))
-                .h(px(img_h))
-                // The keyboard's RGB paints *behind* the render, so the opaque
-                // keys occlude it and the colour only reads through the
-                // inter-key gaps - same treatment as the home gallery and the
-                // mouse model.
-                    .when_some(self.glow, |this, (geom, color)| {
-                    this.child(glow_canvas(geom, color))
-                })
-                    .child(image_or_fallback(img_path, img_w, img_h, &pal)),
-            )
-            .child(keyboard_leader_canvas(&layout, selected, hovered, img_h))
-            .children({
-                let view_for_callouts = view_clone.clone();
-                let cards = layout.cards.clone();
-                self.slots.iter().cloned().map(move |slot| {
-                    let highlighted = key_is_highlighted(slot.idx, selected, hovered);
-                    KeyCallout {
-                        card: cards[slot.idx],
-                        slot,
-                        highlighted,
-                        view: view_for_callouts.clone(),
-                    }
-                })
-            })
-            // Click-targets overlay, centered on each key's marker point.
             .child(
                 div()
                     .absolute()
@@ -2240,10 +2535,66 @@ impl RenderOnce for KeyboardPane {
                     .left(px(image_left))
                     .w(px(img_w))
                     .h(px(img_h))
-                    .children(self.slots.into_iter().map(|slot| {
-                    let highlighted = key_is_highlighted(slot.idx, selected, hovered);
-                    key_click_target(slot, highlighted, (img_w, img_h), &view_clone)
-                })),
+                    // The keyboard's RGB paints *behind* the render, so the opaque
+                    // keys occlude it and the colour only reads through the
+                    // inter-key gaps - same treatment as the home gallery and the
+                    // mouse model.
+                    .when_some(self.glow, |this, (geom, color)| {
+                        this.child(glow_canvas(geom, color))
+                    })
+                    .child(image_or_fallback(img_path, img_w, img_h, &pal)),
+            )
+            .child(keyboard_leader_canvas(
+                &layout,
+                callout_selected,
+                callout_hovered,
+                img_h,
+            ))
+            .children({
+                let view_for_callouts = view_clone.clone();
+                let cards = layout.cards.clone();
+                callout_slots
+                    .into_iter()
+                    .enumerate()
+                    .map(move |(callout_pos, slot)| {
+                        let highlighted = key_is_highlighted(slot.idx, selected, hovered);
+                        KeyCallout {
+                            card: cards[callout_pos],
+                            slot,
+                            highlighted,
+                            view: view_for_callouts.clone(),
+                        }
+                    })
+            })
+            // Click-targets overlay: depot callout dots + extended on-keycap
+            // Fluent 2 badges directly over their physical keys.
+            .child(
+                div()
+                    .absolute()
+                    .top(px(CALLOUT_BAND_H))
+                    .left(px(image_left))
+                    .w(px(img_w))
+                    .h(px(img_h))
+                    .children(self.slots.into_iter().filter_map(|slot| {
+                        let highlighted = key_is_highlighted(slot.idx, selected, hovered);
+                        match slot.placement {
+                            KeyPlacement::Callout => Some(
+                                key_click_target(slot, highlighted, (img_w, img_h), &view_clone)
+                                    .into_any_element(),
+                            ),
+                            KeyPlacement::Keycap => Some(
+                                extended_keycap_hotspot(
+                                    slot,
+                                    highlighted,
+                                    (img_w, img_h),
+                                    &view_clone,
+                                    &pal,
+                                )
+                                .into_any_element(),
+                            ),
+                            KeyPlacement::InspectorOnly => None,
+                        }
+                    })),
             )
     }
 }
@@ -2297,10 +2648,16 @@ fn native_key_badge(target: &KeyTarget, label: &SharedString) -> KeyBadge {
         KeyTarget::ModeKey(key) => KeyBadge::Legend(key.label().into()),
         KeyTarget::Control(button) => match button.cid().map(Cid::raw) {
             Some(0x00de) => KeyBadge::Legend("Fn".into()),
+            Some(0x010b) => KeyBadge::Legend("`".into()),
             Some(0x010c) => KeyBadge::Legend("Tab".into()),
             Some(0x010d) => KeyBadge::Legend("Caps".into()),
+            Some(0x010e | 0x0115) => KeyBadge::Legend("Shift".into()),
+            Some(0x010f | 0x0114) => KeyBadge::Legend("Ctrl".into()),
+            Some(0x0110 | 0x0113) => KeyBadge::Legend("Win".into()),
+            Some(0x0111 | 0x0112) => KeyBadge::Legend("Alt".into()),
             Some(0x0116) => KeyBadge::Legend("Ins".into()),
             Some(0x0117) => KeyBadge::Legend("Del".into()),
+            Some(0x011e) => KeyBadge::Legend("#".into()),
             _ => KeyBadge::Icon(native_key_icon(target)),
         },
         KeyTarget::Grid(_) => KeyBadge::Icon(native_key_icon(target)),
@@ -2481,6 +2838,101 @@ fn key_click_target(
         })
 }
 
+/// On-keycap Fluent 2 hotspot for dynamically discovered extended `0x1b04`
+/// hardware keys (Delete, Caps Lock, Tab, modifiers): sits directly on its
+/// calibrated keycap coordinate without drawing crossing leader lines.
+fn extended_keycap_hotspot(
+    slot: KeySlot,
+    highlighted: bool,
+    (img_w, img_h): (f32, f32),
+    view: &Entity<FunctionRowView>,
+    pal: &Palette,
+) -> impl IntoElement {
+    const BADGE_W: f32 = 28.;
+    const BADGE_H: f32 = 20.;
+    let idx = slot.idx;
+    let customized = slot.bound;
+    let summary = slot.summary();
+    let tooltip = summary.clone();
+    let view_hover = view.clone();
+    let view_click = view.clone();
+    let left = key_target_left_px(slot.x_frac, img_w, BADGE_W);
+    let top = key_target_top_px(slot.y_frac, img_h, BADGE_H);
+
+    let border_color = if highlighted {
+        pal.accent
+    } else if customized {
+        pal.accent.opacity(0.85)
+    } else {
+        pal.border.opacity(0.9)
+    };
+    let fill = if highlighted {
+        theme::accent_tint_for(pal.accent)
+    } else if customized {
+        pal.panel.opacity(0.92)
+    } else {
+        pal.panel.opacity(0.76)
+    };
+    let content_color = if highlighted || customized {
+        pal.accent
+    } else {
+        pal.text_primary
+    };
+
+    let mark = if customized {
+        svg()
+            .path(slot.binding_icon)
+            .size(px(11.))
+            .flex_none()
+            .text_color(content_color)
+            .into_any_element()
+    } else {
+        match native_key_badge(&slot.target, &slot.label) {
+            KeyBadge::Icon(icon) => svg()
+                .path(icon)
+                .size(px(11.))
+                .flex_none()
+                .text_color(content_color)
+                .into_any_element(),
+            KeyBadge::Legend(legend) => div()
+                .text_size(px(9.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(content_color)
+                .whitespace_nowrap()
+                .child(legend)
+                .into_any_element(),
+        }
+    };
+
+    div()
+        .id(("key-extended-target", idx))
+        .debug_selector(move || format!("key-extended-target-{idx}"))
+        .role(Role::Button)
+        .aria_label(summary)
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .absolute()
+        .top(px(top))
+        .left(px(left))
+        .w(px(BADGE_W))
+        .h(px(BADGE_H))
+        .flex()
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .rounded(pal.control_radius)
+        .border_1()
+        .border_color(border_color)
+        .bg(fill)
+        .cursor_pointer()
+        .child(mark)
+        .on_hover(move |hovered, _window, cx| {
+            view_hover.update(cx, |v, vcx| v.update_key_hover(idx, *hovered, vcx));
+        })
+        .on_click(move |_ev, _window, cx| {
+            view_click.update(cx, |v, vcx| v.click_key(idx, vcx));
+        })
+}
+
 /// What an unbound key does, as its binding line reads: a keyboard key keeps
 /// its own function, the way the panel's Native function row puts it - not
 /// "Off", which reads as if every key were switched off; a keypad grid key
@@ -2617,48 +3069,108 @@ impl FunctionRowView {
         let target = slot.target.clone();
         let key_name = slot.label.clone();
 
+        let state = AppState::try_read(cx);
+        let can_long_press = matches!(target.stored_as(), StoredAs::Device(_))
+            && state.is_some_and(|s| {
+                s.editing_app().is_none() && s.binding_layer() == BindingLayer::Normal
+            });
+        let full_binding = match target.stored_as() {
+            StoredAs::Device(button) if can_long_press => {
+                state.and_then(|s| s.current_full_binding(button))
+            }
+            _ => None,
+        };
+        let active_long_press = match full_binding {
+            Some(Binding::LongPress(lp)) => Some(lp),
+            _ => None,
+        };
+        let editor_long_press_arm = active_long_press.is_some().then_some(self.long_press_arm);
+
         // If an editor is active, render it instead of the list.
         if !matches!(self.editor, EditorState::Closed) {
             return super::editors::editor_card(
                 target,
                 &self.editor,
                 (self.is_recording_shortcut(), self.shortcut_record_focus()),
+                editor_long_press_arm,
                 view,
                 pal,
             );
         }
 
-        let state = AppState::try_read(cx);
         if let Some(panel) =
             state.and_then(|state| profile_key_panel(state, &target, &key_name, view, &pal))
         {
             return panel;
         }
-        let current = state.and_then(|state| selected_key_action(state, &target));
+        let current = if let Some(lp) = &active_long_press {
+            let arm_action = match self.long_press_arm {
+                LongPressArm::Short => lp.short(),
+                LongPressArm::Long => lp.long(),
+            };
+            (*arm_action != Action::None).then(|| arm_action.clone())
+        } else {
+            state.and_then(|state| selected_key_action(state, &target))
+        };
         let effective = state.and_then(|state| bound_action(state, &target));
-        let uses_default = current.is_none();
+        let uses_default = active_long_press.is_none() && current.is_none();
         let app = state.and_then(|state| binding_app(state, &target));
         let status = key_inspector_status(app.as_deref(), !uses_default, effective.is_some());
         let query = self
             .action_search
             .as_ref()
             .map_or_else(String::new, |s| s.read(cx).value().trim().to_lowercase());
+        let normal_layer = state.is_none_or(|s| s.binding_layer() == BindingLayer::Normal);
 
         let view_for_pick = view.clone();
         let target_for_pick = target.clone();
         let current_for_pick = current.clone();
         let on_pick: PickFn = Rc::new(move |action, _window, cx| {
+            let next = if editor_long_press_arm.is_some() {
+                Some(action)
+            } else {
+                binding_after_pick(current_for_pick.as_ref(), action)
+            };
             AppState::apply(cx, |state| {
-                commit_key_action(
-                    state,
-                    &target_for_pick,
-                    binding_after_pick(current_for_pick.as_ref(), action),
-                )
+                commit_key_action_with_arm(state, &target_for_pick, next, editor_long_press_arm)
             });
             view_for_pick.update(cx, |_, vcx| vcx.notify());
         });
 
         let mut rows = Vec::new();
+        if let Some(banner) = crate::ui::safety::pending_safety_revert_banner(pal, cx) {
+            rows.push(v_flex().px_2().pb_2().child(banner));
+        }
+        if let KeyTarget::Control(button) = target {
+            let tier = warning_tier_for_button(button);
+            if let Some(infobar) = crate::ui::safety::control_warning_infobar(tier, pal) {
+                rows.push(
+                    v_flex()
+                        .px_2()
+                        .pb_2()
+                        .gap_1()
+                        .child(infobar)
+                        .when(tier != WarningTier::None, |box_| {
+                            box_.child(crate::ui::safety::panic_chord_hint(pal))
+                        }),
+                );
+            }
+            if let Some(conflict) = disable_keys_conflict_infobar(state, button, pal) {
+                rows.push(v_flex().px_2().pb_2().child(conflict));
+            }
+        }
+        if let StoredAs::Device(button) = target.stored_as()
+            && can_long_press
+        {
+            rows.push(v_flex().px_2().pb_2().child(long_press_mode_section(
+                button,
+                active_long_press.as_ref(),
+                effective.as_ref(),
+                self.long_press_arm,
+                view,
+                pal,
+            )));
+        }
         // Unbound is not a catalog action. A control rests on its firmware
         // function (#1172); a function key rests on the key itself. The row
         // clears the assignment, inheriting the device default in an app profile.
@@ -2668,7 +3180,9 @@ impl FunctionRowView {
         } else {
             resting
         };
-        if query.is_empty() || resting_label.to_lowercase().contains(&query) {
+        if active_long_press.is_none()
+            && (query.is_empty() || resting_label.to_lowercase().contains(&query))
+        {
             let view_for_native = view.clone();
             let target_for_native = target.clone();
             rows.push(
@@ -2713,8 +3227,16 @@ impl FunctionRowView {
             );
         }
 
-        let catalog_rows =
-            panel_action_rows(&target, current.as_ref(), &query, &on_pick, view, &pal);
+        let catalog_rows = panel_action_rows(
+            &target,
+            current.as_ref(),
+            &query,
+            normal_layer,
+            active_long_press.is_some(),
+            &on_pick,
+            view,
+            &pal,
+        );
         let no_matches = rows.is_empty() && catalog_rows.is_empty();
         rows.extend(catalog_rows);
         if no_matches {
@@ -2904,13 +3426,301 @@ fn profile_key_panel(
     Some(panel)
 }
 
-fn power_user_catalog() -> Vec<(PowerUserKind, SharedString, &'static str)> {
-    let mut actions: Vec<(PowerUserKind, SharedString, &'static str)> = vec![
-        (
-            PowerUserKind::CustomShortcut,
-            tr!("action_ring.custom_shortcut"),
+fn disable_key_for_cid(cid: Cid) -> Option<DisableKey> {
+    match cid.raw() {
+        0x010d => Some(DisableKey::CapsLock),
+        0x0110 | 0x0113 => Some(DisableKey::WindowsCommand),
+        0x0116 => Some(DisableKey::Insert),
+        _ => None,
+    }
+}
+
+/// Fluent 2 `Caution` `InfoBar` shown when the selected hardware key is
+/// currently locked out in firmware via HID++ `0x4521 DisableKeys`, offering a
+/// one-click re-enable action.
+fn disable_keys_conflict_infobar(
+    state: Option<&AppState>,
+    button: ButtonId,
+    pal: Palette,
+) -> Option<gpui::Div> {
+    let state = state?;
+    let dk = disable_key_for_cid(button.cid()?)?;
+    let device_key = state.current_record()?.device_key();
+    let Load::Ready(dk_state) = state.disable_keys_load_for(&device_key) else {
+        return None;
+    };
+    let active_disabled = dk_state.disabled & dk_state.supported;
+    if !active_disabled.contains(dk.mask()) {
+        return None;
+    }
+    let controls_enabled = state.disable_keys_controls_enabled(&device_key);
+    let next_mask = dk_state.disabled & !dk.mask();
+    let caution = rgb(theme::STATUS_CONNECTING);
+    Some(
+        v_flex()
+            .w_full()
+            .gap_2()
+            .rounded(pal.control_radius)
+            .border_1()
+            .border_color(caution)
+            .bg(pal.control)
+            .p_2p5()
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        Icon::new(IconName::TriangleAlert)
+                            .size_3p5()
+                            .flex_none()
+                            .text_color(caution),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_caption()
+                            .text_color(pal.text_primary)
+                            .child(tr!("keyboard.disable_keys_conflict")),
+                    ),
+            )
+            .child(
+                h_flex().w_full().justify_end().child(
+                    control_button("key-disable-keys-reenable")
+                        .outline()
+                        .disabled(!controls_enabled)
+                        .label(tr!("keyboard.reenable_key"))
+                        .on_click(move |_, _, cx| {
+                            AppState::update_disable_keys(cx, next_mask);
+                        }),
+                ),
+            ),
+    )
+}
+
+/// Stage 4 `Single action` | `Tap & long press` segmented mode selector plus
+/// `Short tap` / `Long press` arm cards and `250/500/750 ms` hold-duration
+/// pills for a press+release HID++ keyboard control.
+#[expect(
+    clippy::too_many_lines,
+    reason = "declarative GPUI layout for Single vs Tap & long press mode selector and hold duration pills"
+)]
+fn long_press_mode_section(
+    button: ButtonId,
+    long_press: Option<&openlogi_core::binding::LongPressBinding>,
+    current_single: Option<&Action>,
+    active_arm: LongPressArm,
+    view: &Entity<FunctionRowView>,
+    pal: Palette,
+) -> gpui::Div {
+    let is_long_press = long_press.is_some();
+    let seed_short = current_single.cloned().unwrap_or(Action::None);
+    let view_single = view.clone();
+    let view_lp = view.clone();
+    v_flex()
+        .w_full()
+        .gap_2()
+        .rounded(pal.control_radius)
+        .border_1()
+        .border_color(pal.border)
+        .bg(pal.control)
+        .p_2p5()
+        .child(
+            h_flex()
+                .w_full()
+                .gap_1p5()
+                .child(
+                    Pill::new("key-mode-single", tr!("actions.single_action"))
+                        .selected(!is_long_press)
+                        .on_click(move |_, _, cx| {
+                            AppState::apply(cx, |state| state.convert_binding_to_single(button));
+                            view_single.update(cx, |v, vcx| {
+                                v.set_long_press_arm(LongPressArm::Short, vcx);
+                            });
+                        }),
+                )
+                .child(
+                    Pill::new("key-mode-long-press", tr!("actions.tap_and_long_press"))
+                        .selected(is_long_press)
+                        .on_click(move |_, _, cx| {
+                            if !is_long_press {
+                                let short = seed_short.clone();
+                                AppState::apply(cx, move |state| {
+                                    state.commit_long_press_binding(
+                                        button,
+                                        short,
+                                        Action::None,
+                                        Some(500),
+                                    )
+                                });
+                            }
+                            view_lp.update(cx, |_, vcx| vcx.notify());
+                        }),
+                ),
+        )
+        .when_some(long_press, |section, lp| {
+            let short_label = localized_action_label(lp.short());
+            let long_label = localized_action_label(lp.long());
+            let current_ms = lp.effective_threshold_ms();
+            let short_action = lp.short().clone();
+            let long_action = lp.long().clone();
+            let view_short = view.clone();
+            let view_long = view.clone();
+
+            section
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_1p5()
+                        .child(
+                            v_flex()
+                                .id("key-lp-arm-short")
+                                .flex_1()
+                                .min_w_0()
+                                .p_2()
+                                .gap_0p5()
+                                .rounded(pal.control_radius)
+                                .border_1()
+                                .border_color(if active_arm == LongPressArm::Short {
+                                    pal.accent
+                                } else {
+                                    pal.border
+                                })
+                                .bg(if active_arm == LongPressArm::Short {
+                                    theme::accent_tint_for(pal.accent)
+                                } else {
+                                    pal.panel
+                                })
+                                .cursor_pointer()
+                                .child(
+                                    div()
+                                        .text_caption()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(if active_arm == LongPressArm::Short {
+                                            pal.accent
+                                        } else {
+                                            pal.text_muted
+                                        })
+                                        .child(tr!("actions.short_tap")),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_caption()
+                                        .text_color(pal.text_primary)
+                                        .child(short_label),
+                                )
+                                .on_click(move |_, _, cx| {
+                                    view_short.update(cx, |v, vcx| {
+                                        v.set_long_press_arm(LongPressArm::Short, vcx);
+                                    });
+                                }),
+                        )
+                        .child(
+                            v_flex()
+                                .id("key-lp-arm-long")
+                                .flex_1()
+                                .min_w_0()
+                                .p_2()
+                                .gap_0p5()
+                                .rounded(pal.control_radius)
+                                .border_1()
+                                .border_color(if active_arm == LongPressArm::Long {
+                                    pal.accent
+                                } else {
+                                    pal.border
+                                })
+                                .bg(if active_arm == LongPressArm::Long {
+                                    theme::accent_tint_for(pal.accent)
+                                } else {
+                                    pal.panel
+                                })
+                                .cursor_pointer()
+                                .child(
+                                    div()
+                                        .text_caption()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(if active_arm == LongPressArm::Long {
+                                            pal.accent
+                                        } else {
+                                            pal.text_muted
+                                        })
+                                        .child(tr!("actions.long_press")),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_caption()
+                                        .text_color(pal.text_primary)
+                                        .child(long_label),
+                                )
+                                .on_click(move |_, _, cx| {
+                                    view_long.update(cx, |v, vcx| {
+                                        v.set_long_press_arm(LongPressArm::Long, vcx);
+                                    });
+                                }),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .text_caption()
+                                .text_color(pal.text_muted)
+                                .child(tr!("actions.hold_duration")),
+                        )
+                        .child(h_flex().gap_1().children(
+                            LONG_PRESS_PRESET_THRESHOLDS_MS.into_iter().map(|ms| {
+                                let short_c = short_action.clone();
+                                let long_c = long_action.clone();
+                                Pill::new(("key-lp-ms", usize::from(ms)), format!("{ms} ms"))
+                                    .selected(current_ms == ms)
+                                    .on_click(move |_, _, cx| {
+                                        let s = short_c.clone();
+                                        let l = long_c.clone();
+                                        AppState::apply(cx, move |state| {
+                                            state.commit_long_press_binding(button, s, l, Some(ms))
+                                        });
+                                    })
+                            }),
+                        )),
+                )
+        })
+}
+
+fn keyboard_held_actions(
+    is_device_target: bool,
+    normal_layer: bool,
+    in_long_press: bool,
+) -> &'static [Action] {
+    const BOTH: [Action; 2] = [Action::GShift, Action::DpiShift];
+    const DPI_ONLY: [Action; 1] = [Action::DpiShift];
+    if !is_device_target || in_long_press {
+        return &[];
+    }
+    if normal_layer { &BOTH } else { &DPI_ONLY }
+}
+
+fn power_user_catalog(
+    offer_hold_modifier: bool,
+) -> Vec<(PowerUserKind, SharedString, &'static str)> {
+    let mut actions: Vec<(PowerUserKind, SharedString, &'static str)> = vec![(
+        PowerUserKind::CustomShortcut,
+        tr!("action_ring.custom_shortcut"),
+        "action-icons/keyboard.svg",
+    )];
+    if offer_hold_modifier {
+        actions.push((
+            PowerUserKind::HoldModifier,
+            tr!("actions.hold_modifier"),
             "action-icons/keyboard.svg",
-        ),
+        ));
+    }
+    actions.extend([
         (
             PowerUserKind::OpenApplication,
             tr!("action_ring.open_application_or_folder"),
@@ -2921,7 +3731,7 @@ fn power_user_catalog() -> Vec<(PowerUserKind, SharedString, &'static str)> {
             tr!("actions.type_text"),
             "action-icons/keyboard.svg",
         ),
-    ];
+    ]);
     if cfg!(target_os = "macos") {
         actions.push((
             PowerUserKind::RunAppleScript,
@@ -2945,28 +3755,33 @@ fn power_user_catalog() -> Vec<(PowerUserKind, SharedString, &'static str)> {
 }
 
 /// The action rows + a Power User section, filtered live by `query`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "catalog rows need target, active layer, long-press context, search query, and callbacks"
+)]
 fn panel_action_rows(
     target: &KeyTarget,
     current: Option<&Action>,
     query: &str,
+    normal_layer: bool,
+    in_long_press: bool,
     on_pick: &PickFn,
     view: &Entity<FunctionRowView>,
     pal: &Palette,
 ) -> Vec<gpui::Div> {
     // A function key binds globally, so the agent cannot tell which keyboard
     // pressed it; every other target belongs to its device.
+    let is_device_target = matches!(target.stored_as(), StoredAs::Device(_));
     let hidden: &[Action] = match target {
         KeyTarget::FunctionKey(_) => &Action::NEEDS_FIRING_DEVICE,
         _ => &[],
     };
+    let extra = keyboard_held_actions(is_device_target, normal_layer, in_long_press);
     let mut children = action_rows_with(
         "panel-action",
         current,
         query,
-        ActionOffer {
-            hidden,
-            ..ActionOffer::default()
-        },
+        ActionOffer { extra, hidden },
         on_pick,
         *pal,
     );
@@ -2974,7 +3789,7 @@ fn panel_action_rows(
     let power_heading = tr!("actions.power_user").to_string();
     let heading_matches = power_heading.to_lowercase().contains(query);
     let filtered_power: Vec<(usize, PowerUserKind, SharedString, &'static str)> =
-        power_user_catalog()
+        power_user_catalog(is_device_target && !in_long_press)
             .into_iter()
             .enumerate()
             .filter(|(_, (_, label, _))| {
@@ -3038,12 +3853,18 @@ fn power_user_selected(current: Option<&Action>, kind: PowerUserKind) -> bool {
     matches!(
         (current, kind),
         (
-            Some(Action::CustomShortcut(_)),
+            Some(
+                Action::CustomShortcut(_)
+                    | Action::HoldShortcut(_)
+                    | Action::TapKeyHoldingModifiers(_)
+            ),
             PowerUserKind::CustomShortcut
-        ) | (
-            Some(Action::OpenApplication(_)),
-            PowerUserKind::OpenApplication
-        ) | (Some(Action::TypeText(_)), PowerUserKind::TypeText)
+        ) | (Some(Action::HoldModifier(_)), PowerUserKind::HoldModifier)
+            | (
+                Some(Action::OpenApplication(_)),
+                PowerUserKind::OpenApplication
+            )
+            | (Some(Action::TypeText(_)), PowerUserKind::TypeText)
             | (
                 Some(Action::RunAppleScript(_)),
                 PowerUserKind::RunAppleScript

@@ -5,6 +5,24 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-20
+
+Unlocked previously hidden `HID++` hardware capabilities across Logitech keyboards and mice (extended programmable keys, per-device primary mouse clicks, cross-device `MX-Shift`, `Tap & long press` dual bindings, hold actions, and onboard register controls) backed by a multi-layer anti-brick safety architecture and emergency recovery tools.
+
+### Added
+
+- **Multi-layer anti-brick safety architecture**: Added a central `HID++` write firewall that blocks firmware-update (`DFU`), hidden, and engineering registers and forbids writing permanent `persistently_diverted` bits, paired with read-before-write flash-wear throttling for non-volatile registers. A mandatory primary-click guard ensures every mouse profile always keeps at least one reachable `Left Click` button (enforced in both the desktop UI and `config.toml`), while cold-start sanitization automatically clears orphaned diversions left behind after crashes or external software.
+- **Three-tier Fluent 2 safety warnings, 15-second auto-revert, and emergency recovery**: Remapping critical system keys or primary mouse buttons now shows contextual Fluent 2 `InfoBar` guidance with a non-blocking 15-second **Keep change / Revert now** safety countdown. Holding `Left Shift + Right Shift + Esc` for 2 seconds triggers a zero-hook global panic reset that releases held modifiers, clears active diversions and key locks, and enters a visible safe mode; held modifiers also flush automatically on UAC, Winlogon, and session lock transitions, and both the **Device** tab and the CLI (`fluentlogi panic-reset`, `fluentlogi hardware-reset`) provide one-step hardware factory recovery.
+- **Dynamic `HID++ 0x1b04` extended keyboard keys**: Added an **Extended keys** toggle in the keyboard **Keys** workspace that unlocks all 13 previously hidden programmable keys on MX Mechanical, MX Mechanical Mini, MX Keys / MX Keys S, and MX Keys Mini (`Delete`, `Caps Lock`, `Tab`, `Grave`, `Backslash / Hash`, `Left/Right Shift`, `Left/Right Ctrl`, `Left/Right Windows`, `Left Alt`, and `Right Alt / AltGr`) as calibrated on-keycap Fluent 2 hotspots without crossing leader lines. Any additional divertable `0x1b04` controls advertised by other keyboards appear automatically in the inspector rail, bound extended keys stay visible, and conflicts with hardware `0x4521 DisableKeys` locks show a one-click re-enable banner.
+- **Per-device primary mouse click customization**: Added an opt-in **Customize primary clicks** toggle in the mouse **Buttons** workspace to remap `Left Click` (`0x0050`) and `Right Click` (`0x0051`) strictly per device over `HID++ 0x1b04` (never via global OS mouse hooks so secondary mice and touchpads stay untouched), complete with an atomic **Swap Left and Right Click** quick action for left-handed setups.
+- **Cross-device `MX-Shift` secondary layer**: Unlocked **MX-Shift** across all `0x1b04` mice, trackballs, keypads, and keyboards with real-time cross-device hold synchronization (holding an `MX-Shift` key on a keyboard shifts mouse buttons and thumbwheels, and vice versa) and added the **Normal | MX-Shift** layer switcher to both **Buttons** and **Keys**.
+- **`Tap & long press` dual bindings and unified hold actions**: Added a **Tap & long press** binding mode (`Short tap` and `Long press` actions with configurable `250 ms`, `500 ms`, or `750 ms` hold threshold) alongside **Precision DPI Shift**, **Hold Modifier**, **Hold Shortcut**, and **Switcher Hold** across both mouse and keyboard inspectors (cleanly marked as pulse-only on capacitive `Thumb Wheel Tap`), plus transparent `SendInput` anti-tamper guidance in the **Workflow** macro editor.
+- **Onboard hardware register visibility on the `Device` tab**: Added inspection and factory reset controls for persistent `0x1c00` EEPROM host-slot remaps, guaranteed `0x4522` key-lock cleanup during factory and panic resets, keyboard `0x8060`/`0x8061` report-rate selection, and explicit host-slot confirmation guards for legacy `0x1814` Easy-Switch devices without `0x1815` pairing metadata.
+
+### Changed
+
+- **IPC protocol refresh**: Bumped the local agent-to-GUI IPC protocol to version `56` to carry live `divertable_cids` discovery, safe-mode panic/resume controls, persistent remap inspection, and full hardware factory reset commands.
+
 ## [0.7.4] - 2026-12-18
 
 Aligned out-of-the-box Logitech keyboard special-key behavior with Logitech Options+ and added native factory reset controls for both individual keys/buttons and all bindings across keyboards and mice.

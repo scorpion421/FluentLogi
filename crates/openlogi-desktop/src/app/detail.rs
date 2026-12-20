@@ -172,11 +172,13 @@ pub(super) fn detail_content(
         DetailTab::Audio => audio_tab(panels.audio_panel).into_any_element(),
         DetailTab::Device => device_tab(panels.disable_keys_panel, cx).into_any_element(),
     };
+    let safe_mode_banner = crate::ui::safety::panic_safe_mode_banner(pal, cx);
     let navigation = detail_navigation(tabs, active, cx);
     v_flex()
         .flex_1()
         .min_h_0()
         .w_full()
+        .children(safe_mode_banner)
         .when(!online, |this| {
             this.child(
                 h_flex()
@@ -311,10 +313,27 @@ fn buttons_tab(
 fn gshift_layer_bar(cx: &mut Context<AppView>) -> Option<impl IntoElement> {
     let pal = theme::palette(cx);
     let state = AppState::try_read(cx)?;
-    if state.current_gaming_layout().is_none() || !state.current_device_is_persistent() {
+    if !state.current_device_is_persistent() {
+        return None;
+    }
+    let is_gaming = state.current_gaming_layout().is_some();
+    let supports_buttons = state
+        .current_record()
+        .is_some_and(|record| record.capabilities_or_presumed().buttons);
+    if !is_gaming && !supports_buttons {
         return None;
     }
     let gshift = state.binding_layer() == BindingLayer::GShift;
+    let shift_label = if is_gaming {
+        tr!("actions.g_shift")
+    } else {
+        tr!("actions.mx_shift")
+    };
+    let description = if is_gaming {
+        tr!("actions.g_shift_layer_description")
+    } else {
+        tr!("actions.mx_shift_layer_description")
+    };
     Some(
         h_flex()
             .w_full()
@@ -326,7 +345,7 @@ fn gshift_layer_bar(cx: &mut Context<AppView>) -> Option<impl IntoElement> {
                 div()
                     .text_caption()
                     .text_color(pal.text_muted)
-                    .child(tr!("actions.g_shift_layer_description")),
+                    .child(description),
             )
             .child(
                 ButtonGroup::new("gshift-layer")
@@ -339,7 +358,7 @@ fn gshift_layer_bar(cx: &mut Context<AppView>) -> Option<impl IntoElement> {
                     )
                     .child(
                         Button::new("gshift-layer-shift")
-                            .label(tr!("actions.g_shift"))
+                            .label(shift_label)
                             .selected(gshift)
                             .selected_segment(gshift, cx),
                     )
@@ -396,6 +415,7 @@ fn keys_tab(
         .when(profiles, |tab| {
             tab.children(button_profile_scope_bar(profile_icons, app_catalog, cx))
         })
+        .children(gshift_layer_bar(cx))
         .child(keyboard_model.clone())
 }
 
@@ -1157,6 +1177,9 @@ fn device_tab(
                 easy_switch::EasySwitchFacts::current(cx),
                 pal,
             ))
+            .children(confirmed_host_slots_card(pal, cx))
+            .children(keyboard_report_rate_card(pal, cx))
+            .children(persistent_remaps_card(pal, cx))
             .when(host_switch_keyboard, |column| {
                 column.child(PanelCard::new(
                     tr!("device.switch_together"),
@@ -1306,6 +1329,7 @@ fn configuration_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoEleme
     let management_row = AppState::try_read(cx)
         .and_then(AppState::current_record)
         .map(device_management_row);
+    let factory_reset_section = factory_hardware_reset_section(pal, cx);
 
     let content = v_flex()
         .gap_3()
@@ -1320,6 +1344,7 @@ fn configuration_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoEleme
             pal,
         ))
         .children(management_row)
+        .children(factory_reset_section)
         .child(
             h_flex()
                 .gap_2()
@@ -1343,6 +1368,223 @@ fn configuration_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoEleme
         Icon::new(IconName::Folder),
         content,
     )
+}
+
+/// Stage 0 full factory hardware reset row inside the Device `Configuration`
+/// card (resets `0x1b04`, `0x1c00`, `0x4521`, `0x4522`, `0x2121`, `0x2150`).
+fn factory_hardware_reset_section(pal: Palette, cx: &gpui::App) -> Option<gpui::Div> {
+    let state = AppState::try_read(cx)?;
+    let record = state.current_record()?;
+    if record.route.is_none() || record.kind == DeviceKind::Camera {
+        return None;
+    }
+    let online = record.is_online();
+    let report_caption = state.current_hardware_reset_report().map(|res| match res {
+        Ok(report) => tr!(
+            "device.factory_hardware_reset_done",
+            cids => report.cids_reset.to_string()
+        ),
+        Err(err) => SharedString::from(err.clone()),
+    });
+    Some(
+        v_flex()
+            .gap_1p5()
+            .pt_1()
+            .child(
+                crate::ui::components::control_button("detail-factory-hardware-reset")
+                    .debug_selector(|| "detail-factory-hardware-reset".into())
+                    .w_full()
+                    .icon(IconName::Undo)
+                    .disabled(!online)
+                    .label(tr!("device.factory_hardware_reset"))
+                    .on_click(|_, _, cx| {
+                        AppState::apply(cx, AppState::factory_reset_current_hardware);
+                    }),
+            )
+            .child(
+                div()
+                    .text_caption()
+                    .text_color(pal.text_muted)
+                    .child(tr!("device.factory_hardware_reset_description")),
+            )
+            .children(
+                report_caption.map(|text| div().text_caption().text_color(pal.accent).child(text)),
+            )
+            .child(crate::ui::safety::panic_chord_hint(pal)),
+    )
+}
+
+/// Stage 5 `0x1c00` Onboard EEPROM persistent remaps card on the Device tab.
+fn persistent_remaps_card(pal: Palette, cx: &gpui::App) -> Option<impl IntoElement> {
+    let state = AppState::try_read(cx)?;
+    let record = state.current_record()?;
+    if !record
+        .capabilities
+        .is_some_and(|caps| caps.persistent_remap)
+    {
+        return None;
+    }
+    let online = record.is_online();
+    let load = state.current_persistent_remaps();
+    let summary_el = match load {
+        Load::Unknown | Load::Loading => div()
+            .text_caption()
+            .text_color(pal.text_muted)
+            .child(tr!("common.loading"))
+            .into_any_element(),
+        Load::Unsupported(_) => return None,
+        Load::Failed(err) => div()
+            .text_caption()
+            .text_color(pal.text_danger)
+            .child(err)
+            .into_any_element(),
+        Load::Ready(summary) => {
+            if !summary.supported {
+                return None;
+            }
+            let active = summary.active_remaps.len();
+            let total = summary.host_count;
+            v_flex()
+                .gap_2()
+                .child(div().text_body().text_color(pal.text_primary).child(tr!(
+                    "device.persistent_remaps_summary",
+                    active => active.to_string(),
+                    total => total.to_string()
+                )))
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(tr!("device.persistent_remaps_description")),
+                )
+                .child(
+                    h_flex().gap_2().flex_wrap().child(
+                        crate::ui::components::control_button("reset-persistent-remaps-all")
+                            .debug_selector(|| "reset-persistent-remaps-all".into())
+                            .icon(IconName::Undo)
+                            .disabled(!online || active == 0)
+                            .label(tr!("device.persistent_remaps_reset_all"))
+                            .on_click(|_, _, cx| {
+                                AppState::apply(cx, |state| {
+                                    state.reset_current_persistent_remaps(None)
+                                });
+                            }),
+                    ),
+                )
+                .into_any_element()
+        }
+    };
+    Some(PanelCard::new(
+        tr!("device.persistent_remaps"),
+        Icon::empty().path("action-icons/layers.svg"),
+        summary_el,
+    ))
+}
+
+/// Stage 5 keyboard `ReportRate` (`0x8060` / `0x8061`) card on the Device tab
+/// for keyboards that advertise report-rate support without a Pointer tab.
+fn keyboard_report_rate_card(pal: Palette, cx: &gpui::App) -> Option<impl IntoElement> {
+    let state = AppState::try_read(cx)?;
+    let record = state.current_record()?;
+    let caps = record.capabilities?;
+    if !record.kind.is_keyboard_family() || !caps.report_rate {
+        return None;
+    }
+    let online = record.is_online();
+    let load = state.current_report_rate_load();
+    let content = match load {
+        Load::Ready(info) if !info.supported.is_empty() => {
+            let rates = info.supported.clone();
+            let current = info.current;
+            v_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(tr!("pointer.report_rate_description")),
+                )
+                .child(
+                    ButtonGroup::new("keyboard-report-rate")
+                        .w_full()
+                        .outline()
+                        .disabled(!online)
+                        .children(rates.iter().enumerate().map(|(index, rate)| {
+                            let selected = *rate == current;
+                            Button::new(("keyboard-report-rate", index))
+                                .flex_1()
+                                .label(rate.to_string())
+                                .selected(selected)
+                                .selected_segment(online && selected, cx)
+                        }))
+                        .on_click(move |indices, _, cx| {
+                            if let Some(&rate) = indices.first().and_then(|i| rates.get(*i)) {
+                                AppState::apply(cx, |state| state.commit_report_rate(rate));
+                            }
+                        }),
+                )
+                .into_any_element()
+        }
+        Load::Loading => div()
+            .text_caption()
+            .text_color(pal.text_muted)
+            .child(tr!("common.loading"))
+            .into_any_element(),
+        _ => return None,
+    };
+    Some(PanelCard::new(
+        tr!("pointer.report_rate"),
+        Icon::empty().path("action-icons/gauge.svg"),
+        content,
+    ))
+}
+
+/// Stage 5 guard for `0x1814`-only devices (devices that support `ChangeHost`
+/// without `0x1815 HostsInfo`): only explicitly confirmed host slots can be
+/// targeted by Easy-Switch actions.
+fn confirmed_host_slots_card(pal: Palette, cx: &gpui::App) -> Option<impl IntoElement> {
+    let state = AppState::try_read(cx)?;
+    let record = state.current_record()?;
+    let caps = record.capabilities?;
+    if !caps.change_host || caps.easy_switch || !record.is_persistent() {
+        return None;
+    }
+    let confirmed = state.current_confirmed_host_slots();
+    Some(PanelCard::new(
+        tr!("device.confirmed_host_slots"),
+        Icon::empty().path("action-icons/refresh-cw.svg"),
+        v_flex()
+            .gap_3()
+            .child(
+                div()
+                    .text_caption()
+                    .text_color(pal.text_muted)
+                    .child(tr!("device.confirmed_host_slots_description")),
+            )
+            .children((0u8..3u8).map(|slot| {
+                let checked = confirmed.contains(&slot);
+                let host_num = (slot + 1).to_string();
+                let row_id = match slot {
+                    0 => "confirmed-host-slot-0",
+                    1 => "confirmed-host-slot-1",
+                    _ => "confirmed-host-slot-2",
+                };
+                toggle_row(
+                    row_id,
+                    pal,
+                    tr!("device.easy_switch_host_number", number => host_num),
+                    tr!("device.confirmed_host_slot_caption"),
+                    Toggle::new(SharedString::from(format!("confirmed-host-toggle-{slot}")))
+                        .selected(checked)
+                        .on_change(move |enabled, _, cx| {
+                            let enabled = *enabled;
+                            AppState::apply(cx, |state| {
+                                state.commit_confirmed_host_slot(slot, enabled)
+                            });
+                        }),
+                )
+            })),
+    ))
 }
 
 fn device_management_row(record: &DeviceRecord) -> impl IntoElement {

@@ -272,6 +272,32 @@ pub enum WriteError {
         /// Number of host channels the device reports.
         host_count: u8,
     },
+    /// Write blocked by the protocol safety firewall (`DFU`, hidden, or
+    /// engineering feature). Appended last - variant order is wire format.
+    #[error("write to forbidden HID++ feature {feature_id:#06x} blocked by safety firewall")]
+    ForbiddenFeature {
+        /// HID++ feature ID that was blocked.
+        feature_id: u16,
+    },
+    /// Attempt to set `persistently_diverted = true` on `0x1b04`, which would
+    /// silence keys without an active agent. Appended last - variant order is
+    /// wire format.
+    #[error("persistent diversion on control {cid:#06x} is forbidden by safety firewall")]
+    PersistentDiversionForbidden {
+        /// Control ID whose persistent diversion write was blocked.
+        cid: u16,
+    },
+    /// Switch to an unconfirmed Easy-Switch slot on a `0x1814`-only device
+    /// lacking `0x1815 HostsInfo` pairing verification. Appended last - variant
+    /// order is wire format.
+    #[error(
+        "Easy-Switch channel {} is not confirmed as paired on this 0x1814-only device",
+        u16::from(*slot) + 1
+    )]
+    UnconfirmedHostSlot {
+        /// Zero-based Easy-Switch slot index.
+        slot: u8,
+    },
 }
 
 /// HID++ operation being performed when a device write/read failed.
@@ -362,9 +388,22 @@ pub enum HidppOperation {
     /// Read the `0x8300` sidetone level. Appended after `ChangeHost` —
     /// variant order is wire format.
     ReadSidetone,
-    /// Write the `0x8300` sidetone level. Appended last — variant order is
+    /// Write the `0x8300` sidetone level. Appended last - variant order is
     /// wire format.
     WriteSidetone,
+    /// Full hardware state factory reset (`0x1b04`, `0x1c00`, `0x4521`,
+    /// `0x4522`, `0x2121`, `0x2150`). Appended last - variant order is wire
+    /// format.
+    FactoryResetHardware,
+    /// Read onboard `0x1c00` persistent EEPROM remaps. Appended last - variant
+    /// order is wire format.
+    ReadPersistentRemaps,
+    /// Reset onboard `0x1c00` persistent EEPROM remaps. Appended last - variant
+    /// order is wire format.
+    ResetPersistentRemaps,
+    /// Write or clear `0x4522 DisableKeysByUsage` key locks. Appended last -
+    /// variant order is wire format.
+    SetDisableKeysByUsage,
 }
 
 /// HID++ feature error kind in a serializable wire-safe form.

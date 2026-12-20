@@ -74,6 +74,10 @@ pub(super) struct ProbedFeatures {
     /// stand-in, so this is never persisted.
     #[serde(skip)]
     pub(super) refresh: Refresh,
+    /// Sorted non-reserved divertable `0x1b04` CIDs collected during the
+    /// capability walk at zero extra HID++ packet cost.
+    #[serde(default)]
+    pub(super) divertable_cids: Vec<u16>,
 }
 
 /// Whether a probe's data is the device's answer or the cache's stand-in for
@@ -526,13 +530,19 @@ async fn probe_hidpp20(
         }
     };
     let mut capabilities_incomplete = false;
+    let mut divertable_cids = Vec::new();
     if let Some(caps) = capabilities.as_mut() {
         let thumbwheel = thumbwheel_index
             .map(|index| crate::thumbwheel::Thumbwheel::new(Arc::clone(channel), slot, index));
-        capabilities_incomplete =
-            probe_extra_capabilities(&device, caps, probe_haptic_controls, thumbwheel.as_ref())
-                .await
-                .is_err();
+        capabilities_incomplete = probe_extra_capabilities(
+            &device,
+            caps,
+            &mut divertable_cids,
+            probe_haptic_controls,
+            thumbwheel.as_ref(),
+        )
+        .await
+        .is_err();
     }
 
     let (battery_probe, battery_capability_unknown) =
@@ -560,6 +570,7 @@ async fn probe_hidpp20(
             identity_incomplete,
             unlinked: false,
             refresh: Refresh::Answered,
+            divertable_cids,
         },
         battery_probe,
         event_features,
@@ -751,6 +762,7 @@ async fn resolve_legacy_mileage(
 async fn probe_extra_capabilities(
     device: &Device,
     caps: &mut Capabilities,
+    divertable_cids: &mut Vec<u16>,
     probe_haptic_controls: bool,
     thumbwheel: Option<&crate::thumbwheel::Thumbwheel>,
 ) -> Result<(), ()> {
@@ -805,8 +817,14 @@ async fn probe_extra_capabilities(
         let mut dpi_gestures = false;
         let mut virtual_thumbwheel = false;
         let mut button_analytics = false;
+        let mut discovered_cids = Vec::new();
         for index in 0..count {
             let info = feature.get_cid_info(index).await.map_err(|_| ())?;
+            if info.flags.is_divertable()
+                && !crate::session::keyboard::is_reserved_keyboard_control(info.cid.0)
+            {
+                discovered_cids.push(info.cid.0);
+            }
             haptic_panel |= probe_haptic_controls
                 && info.cid == control_ids::HAPTIC_PANEL
                 && info.flags.is_divertable();
@@ -822,12 +840,15 @@ async fn probe_extra_capabilities(
                 && info.flags.supports_analytics_key_events()
                 && openlogi_core::hid::TelemetrySwitch::from_cid(info.cid.0).is_some();
         }
+        discovered_cids.sort_unstable();
+        discovered_cids.dedup();
         // Publish only a complete control walk. A lost reply must retain the
         // cache's last-good capabilities and schedule repair, not hide support.
         caps.haptic_panel = haptic_panel;
         caps.dpi_gestures = dpi_gestures;
         caps.virtual_thumbwheel = virtual_thumbwheel;
         caps.button_analytics = button_analytics;
+        *divertable_cids = discovered_cids;
     }
     thumbwheel_tap_read.and(force_sensing_read)
 }

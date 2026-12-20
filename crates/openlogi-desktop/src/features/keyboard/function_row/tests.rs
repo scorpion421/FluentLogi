@@ -1161,8 +1161,10 @@ impl Render for OverviewOf {
             &ScrollHandle::new(),
             Some(INSPECTOR_H),
             None,
+            None,
             &self.keys,
             &pal,
+            cx,
         );
         InspectorRow::new(
             div().into_any_element(),

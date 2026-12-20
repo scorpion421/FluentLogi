@@ -639,6 +639,7 @@ mod tests {
                     capabilities: None,
                     settings_revision: 0,
                     hidpp10: false,
+                    divertable_cids: Vec::new(),
                 },
                 PairedDevice {
                     slot: 1,
@@ -651,6 +652,7 @@ mod tests {
                     capabilities: None,
                     settings_revision: 0,
                     hidpp10: false,
+                    divertable_cids: Vec::new(),
                 },
                 PairedDevice {
                     slot: openlogi_device::DIRECT_DEVICE_INDEX,
@@ -663,6 +665,7 @@ mod tests {
                     capabilities: None,
                     settings_revision: 0,
                     hidpp10: false,
+                    divertable_cids: Vec::new(),
                 },
             ],
         }];

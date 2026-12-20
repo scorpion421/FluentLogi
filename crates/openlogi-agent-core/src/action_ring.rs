@@ -482,6 +482,15 @@ impl ActionRingManager {
         closed
     }
 
+    /// Cancel any active Actions Ring session unconditionally (used by
+    /// emergency panic reset).
+    pub fn cancel_any(&self) {
+        let mut state = self.state();
+        if state.active.take().is_some() {
+            self.publish(&state);
+        }
+    }
+
     fn expire_and_publish(&self, state: &mut State) {
         state.expire();
         // Publish expiration before an interaction can return an error.

@@ -798,6 +798,7 @@ impl State {
             }),
             model_info: None,
             capabilities: Some(Capabilities::default()),
+            divertable_cids: Vec::new(),
             settings_revision: 0,
             hidpp10: false,
         });
@@ -911,6 +912,7 @@ fn agent_status() -> AgentStatus {
         hid_open_failures: false,
         secure_input: openlogi_ipc::SecureInput::Off,
         virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
+        panic_safe_mode: false,
     }
 }
 
@@ -1688,6 +1690,43 @@ impl Agent for MockAgent {
         _route: DeviceRoute,
     ) -> Result<openlogi_core::hid::HardwareTelemetry, WriteError> {
         Ok(openlogi_core::hid::HardwareTelemetry::default())
+    }
+
+    async fn factory_reset_hardware(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::HardwareResetReport, WriteError> {
+        Ok(openlogi_core::hid::HardwareResetReport::default())
+    }
+
+    async fn panic_reset_all(self, _: Context) -> Result<u32, String> {
+        Ok(0)
+    }
+
+    async fn resume_from_panic(self, _: Context) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn read_persistent_remaps(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::PersistentRemapSummary, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x1c00,
+        })
+    }
+
+    async fn reset_persistent_remaps(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        _host_mask: Option<u8>,
+    ) -> Result<openlogi_core::hid::PersistentRemapSummary, WriteError> {
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x1c00,
+        })
     }
 }
 

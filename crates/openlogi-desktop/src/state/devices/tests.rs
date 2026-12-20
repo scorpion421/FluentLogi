@@ -29,6 +29,7 @@ fn paired_device_no_model_info(slot: u8, wpid: Option<u16>) -> PairedDevice {
         capabilities: None,
         settings_revision: 0,
         hidpp10: false,
+        divertable_cids: Vec::new(),
     }
 }
 
@@ -63,6 +64,7 @@ fn direct_inventory(model_info: DeviceModelInfo) -> DeviceInventory {
             capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Mouse)),
             settings_revision: 0,
             hidpp10: false,
+            divertable_cids: Vec::new(),
         }],
     }
 }
@@ -96,6 +98,7 @@ fn receiver_inventory() -> DeviceInventory {
             capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Mouse)),
             settings_revision: 0,
             hidpp10: false,
+            divertable_cids: Vec::new(),
         }],
     }
 }
@@ -130,6 +133,7 @@ fn cabled_inventory() -> DeviceInventory {
             capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Mouse)),
             settings_revision: 0,
             hidpp10: false,
+            divertable_cids: Vec::new(),
         }],
     }
 }
@@ -230,6 +234,7 @@ pub(super) fn online_record(key: &str) -> DeviceRecord {
         battery: None,
         settings_revision: 0,
         stale_pairings: Vec::new(),
+        divertable_cids: Vec::new(),
     }
 }
 
@@ -376,12 +381,15 @@ fn mouse_identity(name: &str) -> DeviceIdentity {
             xy_stats: false,
             wheel_stats: false,
             button_analytics: false,
+            persistent_remap: false,
+            disable_keys_by_usage: false,
         },
         light_capabilities: None,
         model_info: None,
         codename: None,
         driver_id: None,
         registry_model_id: None,
+        divertable_cids: Vec::new(),
     }
 }
 
@@ -496,6 +504,7 @@ fn offline_standalone_record_keeps_registry_and_physical_keys() {
         codename: None,
         driver_id: Some("litra".into()),
         registry_model_id: Some("8c900".into()),
+        divertable_cids: Vec::new(),
     };
     let record = offline_record(
         "raw:046d:c900:ff43:0202:serial:known-light",

@@ -640,6 +640,39 @@ impl Agent for TestAgent {
     ) -> Result<openlogi_core::hid::HardwareTelemetry, WriteError> {
         unreachable!("profile capture must never reset hardware telemetry")
     }
+
+    async fn factory_reset_hardware(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::HardwareResetReport, WriteError> {
+        unreachable!("profile capture must never factory-reset hardware")
+    }
+
+    async fn panic_reset_all(self, _: TarpcContext) -> Result<u32, String> {
+        unreachable!("profile capture must never trigger panic reset")
+    }
+
+    async fn resume_from_panic(self, _: TarpcContext) -> Result<(), String> {
+        unreachable!("profile capture must never resume from panic")
+    }
+
+    async fn read_persistent_remaps(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::PersistentRemapSummary, WriteError> {
+        Ok(openlogi_core::hid::PersistentRemapSummary::default())
+    }
+
+    async fn reset_persistent_remaps(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _host: Option<u8>,
+    ) -> Result<openlogi_core::hid::PersistentRemapSummary, WriteError> {
+        unreachable!("profile capture must never reset persistent remaps")
+    }
 }
 
 /// The client end of an in-process agent, past the handshake `connect_as`
@@ -717,6 +750,7 @@ fn fixture_agent_with(edit: impl FnOnce(&mut DeviceProfile)) -> TestAgent {
             hid_open_failures: true,
             secure_input: openlogi_ipc::SecureInput::Off,
             virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
+            panic_safe_mode: false,
         },
         inventory: profile.inventories.clone(),
         standalone: profile.standalone.clone(),

@@ -1,0 +1,460 @@
+//! Cold-start orphaned-diversion sanitizer and full hardware factory reset.
+//!
+//! Protects against soft-bricks after an abrupt process crash or third-party
+//! tool state (`0x1b04`, `0x1c00`, `0x4521`, `0x4522`, `0x2121`, `0x2150`).
+
+use std::sync::Arc;
+
+use hidpp::{
+    channel::HidppChannel,
+    device::Device,
+    feature::{
+        CreatableFeature as _,
+        disable_keys::{DisableKeysFeature, DisableableKeys},
+        disable_keys_by_usage::DisableKeysByUsageFeature,
+        hires_wheel::{HiResWheelFeature, WheelEventTarget},
+        persistent_remappable_action::{HostMask, PersistentRemappableActionFeature},
+    },
+    protocol::v20::Hidpp20Error,
+};
+use openlogi_core::hid::HardwareResetReport;
+use tracing::{debug, info};
+
+use crate::SharedChannel;
+use crate::backend::HidBackend;
+use crate::channel::route::DeviceRoute;
+use crate::reprog_controls::{self, CidReportingChange, ControlId, ReprogControlsV4};
+use crate::thumbwheel::{self, Thumbwheel};
+use crate::write_guard::NvmWriteLimiter;
+
+use super::{WriteError, with_route};
+
+/// Clear orphaned volatile or persistent `0x1b04` diversions and return wheels
+/// (`0x2121`, `0x2150`) to native HID reporting on an already-open channel.
+///
+/// Optionally also unlocks `0x4521` / `0x4522` disabled keys when invoked for
+/// an emergency panic reset (`unlock_disabled_keys = true`).
+pub async fn sanitize_orphaned_diversions_on(
+    shared: &SharedChannel,
+    unlock_disabled_keys: bool,
+) -> Result<u16, WriteError> {
+    sanitize_orphaned_diversions_on_channel(
+        shared.channel(),
+        shared.device_index(),
+        unlock_disabled_keys,
+    )
+    .await
+}
+
+/// Direct route variant of [`sanitize_orphaned_diversions_on`] for CLI rescue
+/// when the background agent is not running.
+pub async fn sanitize_orphaned_diversions(
+    backend: &dyn HidBackend,
+    route: &DeviceRoute,
+    unlock_disabled_keys: bool,
+) -> Result<u16, WriteError> {
+    let index = route.device_index();
+    with_route(backend, route, move |channel| async move {
+        sanitize_orphaned_diversions_on_channel(&channel, index, unlock_disabled_keys).await
+    })
+    .await
+}
+
+/// Reset all mutable hardware input state on an already-open [`SharedChannel`]
+/// back to factory firmware defaults:
+/// - `0x1b04`: v6 `reset_all_cid_report_settings` when supported plus per-CID
+///   undivert, clear `persistently_diverted`, and restore self-remap (`Read-Before-Write`).
+/// - `0x1c00`: `reset_to_factory_settings(HostMask::all())`.
+/// - `0x4521`: `set_disabled_keys(DisableableKeys::empty())`.
+/// - `0x4522`: `enable_all_keys()`.
+/// - `0x2121` & `0x2150`: native non-diverted HID wheel reporting.
+pub async fn factory_reset_hardware_on(
+    shared: &SharedChannel,
+) -> Result<HardwareResetReport, WriteError> {
+    factory_reset_hardware_on_channel(shared.channel(), shared.device_index()).await
+}
+
+/// Direct route variant of [`factory_reset_hardware_on`] for CLI rescue.
+pub async fn factory_reset_hardware(
+    backend: &dyn HidBackend,
+    route: &DeviceRoute,
+) -> Result<HardwareResetReport, WriteError> {
+    let index = route.device_index();
+    with_route(backend, route, move |channel| async move {
+        factory_reset_hardware_on_channel(&channel, index).await
+    })
+    .await
+}
+
+async fn sanitize_orphaned_diversions_on_channel(
+    channel: &Arc<HidppChannel>,
+    index: u8,
+    unlock_disabled_keys: bool,
+) -> Result<u16, WriteError> {
+    let device = Device::new(Arc::clone(channel), index)
+        .await
+        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+
+    let mut cleared = 0u16;
+
+    if let Ok(Some(info)) = device.root().get_feature(reprog_controls::FEATURE_ID).await {
+        let controls = ReprogControlsV4::new(Arc::clone(channel), index, info.index);
+        if let Ok(count) = controls.get_count().await {
+            for row in 0..count {
+                let Ok(ctrl) = controls.get_cid_info(row).await else {
+                    continue;
+                };
+                if !ctrl.flags.is_divertable() && !ctrl.flags.is_persistently_divertable() {
+                    continue;
+                }
+                let Ok(current) = controls.get_cid_reporting(ctrl.cid.0).await else {
+                    continue;
+                };
+                if !current.diverted && !current.persistently_diverted && !current.raw_xy {
+                    continue;
+                }
+                let change = CidReportingChange {
+                    diverted: ctrl.flags.is_divertable().then_some(false),
+                    persistently_diverted: ctrl.flags.is_persistently_divertable().then_some(false),
+                    raw_xy: ctrl.flags.supports_raw_xy().then_some(false),
+                    raw_wheel: ctrl.flags.supports_raw_wheel().then_some(false),
+                    ..Default::default()
+                };
+                if controls
+                    .set_cid_reporting_full(ctrl.cid.0, change)
+                    .await
+                    .is_ok()
+                {
+                    cleared = cleared.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    let _ = restore_wheels_native(&device, channel, index).await;
+    if unlock_disabled_keys {
+        let _ = unlock_all_disabled_keys(&device, channel, index).await;
+    }
+
+    if cleared > 0 {
+        info!(
+            index,
+            cleared, unlock_disabled_keys, "sanitized orphaned HID++ control diversions"
+        );
+    }
+    Ok(cleared)
+}
+
+async fn factory_reset_hardware_on_channel(
+    channel: &Arc<HidppChannel>,
+    index: u8,
+) -> Result<HardwareResetReport, WriteError> {
+    let device = Device::new(Arc::clone(channel), index)
+        .await
+        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+
+    NvmWriteLimiter::global()
+        .throttle(&format!("factory-reset:{index}"))
+        .await;
+
+    let mut report = HardwareResetReport::default();
+
+    // 1. 0x1b04 ReprogControlsV4: try v6 bulk reset, then verify/reset each CID.
+    if let Ok(Some(info)) = device.root().get_feature(reprog_controls::FEATURE_ID).await {
+        let controls = ReprogControlsV4::new(Arc::clone(channel), index, info.index);
+        if info.version >= 6
+            && controls
+                .get_capabilities()
+                .await
+                .is_ok_and(|caps| caps.reset_all_cid_report_settings)
+            && let Err(error) = controls.reset_all_cid_report_settings().await
+        {
+            debug!(index, ?error, "v6 reset_all_cid_report_settings ignored");
+        }
+        if let Ok(count) = controls.get_count().await {
+            for row in 0..count {
+                let Ok(ctrl) = controls.get_cid_info(row).await else {
+                    continue;
+                };
+                // Read-before-write: skip controls already at clean factory state.
+                let needs_write = match controls.get_cid_reporting(ctrl.cid.0).await {
+                    Ok(cur) => {
+                        cur.diverted
+                            || cur.persistently_diverted
+                            || cur.raw_xy
+                            || cur.raw_wheel
+                            || cur.remap.is_some_and(|r| r != ctrl.cid)
+                    }
+                    Err(_) => true,
+                };
+                if !needs_write {
+                    continue;
+                }
+                let change = CidReportingChange {
+                    diverted: ctrl.flags.is_divertable().then_some(false),
+                    persistently_diverted: ctrl.flags.is_persistently_divertable().then_some(false),
+                    raw_xy: ctrl.flags.supports_raw_xy().then_some(false),
+                    raw_wheel: ctrl.flags.supports_raw_wheel().then_some(false),
+                    remap: Some(ControlId(ctrl.cid.0)),
+                    ..Default::default()
+                };
+                match controls.set_cid_reporting_full(ctrl.cid.0, change).await {
+                    Ok(_) => report.cids_reset = report.cids_reset.saturating_add(1),
+                    Err(Hidpp20Error::Feature(kind)) => {
+                        debug!(
+                            index,
+                            cid = format_args!("{:#06x}", ctrl.cid.0),
+                            ?kind,
+                            "skipping non-resettable CID during hardware factory reset"
+                        );
+                    }
+                    Err(error) => {
+                        debug!(
+                            index,
+                            cid = format_args!("{:#06x}", ctrl.cid.0),
+                            ?error,
+                            "CID reset error during hardware factory reset"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. 0x1c00 PersistentRemappableAction: factory-reset all Easy-Switch hosts.
+    if let Ok(Some(info)) = device
+        .root()
+        .get_feature(PersistentRemappableActionFeature::ID)
+        .await
+    {
+        let persistent =
+            PersistentRemappableActionFeature::new(Arc::clone(channel), index, info.index);
+        if persistent
+            .reset_to_factory_settings(HostMask::all())
+            .await
+            .is_ok()
+        {
+            report.persistent_remaps_reset = true;
+        }
+    }
+
+    // 3. 0x4521 DisableKeys and 0x4522 DisableKeysByUsage: unlock all keys.
+    report.disable_keys_cleared = unlock_all_disabled_keys(&device, channel, index).await;
+
+    // 4. 0x2121 HiResWheel and 0x2150 Thumbwheel: restore native HID mode.
+    report.wheels_restored = restore_wheels_native(&device, channel, index).await;
+
+    info!(index, ?report, "completed full hardware factory reset");
+    Ok(report)
+}
+
+async fn unlock_all_disabled_keys(device: &Device, channel: &Arc<HidppChannel>, index: u8) -> bool {
+    let mut cleared = false;
+    if let Ok(Some(info)) = device.root().get_feature(DisableKeysFeature::ID).await {
+        let dk = DisableKeysFeature::new(Arc::clone(channel), index, info.index);
+        if dk.set_disabled_keys(DisableableKeys::empty()).await.is_ok() {
+            cleared = true;
+        }
+    }
+    if let Ok(Some(info)) = device
+        .root()
+        .get_feature(DisableKeysByUsageFeature::ID)
+        .await
+    {
+        let dku = DisableKeysByUsageFeature::new(Arc::clone(channel), index, info.index);
+        if dku.enable_all_keys().await.is_ok() {
+            cleared = true;
+        }
+    }
+    cleared
+}
+
+async fn restore_wheels_native(device: &Device, channel: &Arc<HidppChannel>, index: u8) -> bool {
+    let mut restored = false;
+    if let Ok(Some(info)) = device.root().get_feature(HiResWheelFeature::ID).await {
+        let wheel = HiResWheelFeature::new(Arc::clone(channel), index, info.index);
+        if let Ok(mut current) = wheel.get_wheel_mode().await
+            && current.target != WheelEventTarget::Native
+        {
+            current.target = WheelEventTarget::Native;
+            if wheel.set_wheel_mode(current).await.is_ok() {
+                restored = true;
+            }
+        }
+    }
+    if let Ok(Some(info)) = device.root().get_feature(thumbwheel::FEATURE_ID).await {
+        let tw = Thumbwheel::new(Arc::clone(channel), index, info.index);
+        if tw.restore_native().await.is_ok_and(|changed| changed) {
+            restored = true;
+        }
+    }
+    restored
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::channel::scripted::{ScriptedRawHidChannel, scripted_channel};
+    use crate::reprog_controls::{LEFT_CLICK_CID, MIDDLE_CLICK_CID};
+
+    const REPROG_INDEX: u8 = 0x05;
+    const PERSISTENT_INDEX: u8 = 0x06;
+    const DISABLE_KEYS_INDEX: u8 = 0x07;
+    const DISABLE_BY_USAGE_INDEX: u8 = 0x08;
+
+    #[tokio::test]
+    async fn cold_start_sanitizer_clears_orphaned_diverted_and_persistent_bits()
+    -> Result<(), WriteError> {
+        let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+            if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
+                return None;
+            }
+            let mut payload = [0u8; 16];
+            let long = match (request[2], request[3] >> 4) {
+                (0x00, 0x01) => {
+                    payload[0] = 4;
+                    false
+                }
+                (0x00, 0x00) => {
+                    let fid = u16::from_be_bytes([request[4], request[5]]);
+                    if fid == reprog_controls::FEATURE_ID {
+                        payload[0] = REPROG_INDEX;
+                    }
+                    false
+                }
+                (REPROG_INDEX, 0x00) => {
+                    payload[0] = 2;
+                    false
+                }
+                (REPROG_INDEX, 0x01) => {
+                    let cid = if request[4] == 0 {
+                        LEFT_CLICK_CID
+                    } else {
+                        MIDDLE_CLICK_CID
+                    };
+                    let [hi, lo] = cid.to_be_bytes();
+                    payload[0] = hi;
+                    payload[1] = lo;
+                    // DIVERTABLE (0x20) | PERSISTENTLY_DIVERTABLE (0x40)
+                    payload[4] = 0x60;
+                    true
+                }
+                (REPROG_INDEX, 0x02) => {
+                    let cid = u16::from_be_bytes([request[4], request[5]]);
+                    let [hi, lo] = cid.to_be_bytes();
+                    payload[0] = hi;
+                    payload[1] = lo;
+                    // Simulate orphaned crash state on MIDDLE_CLICK: diverted + persistently_diverted.
+                    payload[2] = if cid == MIDDLE_CLICK_CID { 0x05 } else { 0x00 };
+                    true
+                }
+                (REPROG_INDEX, 0x03) => {
+                    payload[..6].copy_from_slice(&request[4..10]);
+                    true
+                }
+                _ => return None,
+            };
+            let mut response = vec![0u8; if long { 20 } else { 7 }];
+            response[0] = if long { 0x11 } else { 0x10 };
+            response[1..4].copy_from_slice(&request[1..4]);
+            let len = response.len() - 4;
+            response[4..].copy_from_slice(&payload[..len]);
+            Some(response)
+        });
+        let channel = scripted_channel(raw).await;
+        let cleared = sanitize_orphaned_diversions_on_channel(&channel, 0xff, false).await?;
+        assert_eq!(cleared, 1);
+
+        let writes: Vec<(u16, u8)> = handle
+            .written_reports()
+            .into_iter()
+            .filter(|r| r.len() >= 10 && r[2] == REPROG_INDEX && (r[3] >> 4) == 0x03)
+            .map(|r| (u16::from_be_bytes([r[4], r[5]]), r[6]))
+            .collect();
+        // Only MIDDLE_CLICK had orphaned bits; flags 0x0A = dValid(0x02) + persistValid(0x08) with values 0.
+        assert_eq!(writes, vec![(MIDDLE_CLICK_CID, 0x0a)]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn factory_reset_clears_reprog_persistent_and_disabled_keys() -> Result<(), WriteError> {
+        let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+            if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
+                return None;
+            }
+            let mut payload = [0u8; 16];
+            let long = match (request[2], request[3] >> 4) {
+                (0x00, 0x01) => {
+                    payload[0] = 4;
+                    false
+                }
+                (0x00, 0x00) => {
+                    let fid = u16::from_be_bytes([request[4], request[5]]);
+                    match fid {
+                        reprog_controls::FEATURE_ID => {
+                            payload[0] = REPROG_INDEX;
+                            payload[2] = 6; // v6
+                        }
+                        PersistentRemappableActionFeature::ID => payload[0] = PERSISTENT_INDEX,
+                        DisableKeysFeature::ID => payload[0] = DISABLE_KEYS_INDEX,
+                        DisableKeysByUsageFeature::ID => payload[0] = DISABLE_BY_USAGE_INDEX,
+                        _ => {}
+                    }
+                    false
+                }
+                (REPROG_INDEX, 0x04) => {
+                    payload[0] = 1; // reset_all_cid_report_settings supported
+                    false
+                }
+                (REPROG_INDEX, 0x05)
+                | (PERSISTENT_INDEX, 0x06)
+                | (DISABLE_KEYS_INDEX, 0x02)
+                | (DISABLE_BY_USAGE_INDEX, 0x03) => false,
+                (REPROG_INDEX, 0x00) => {
+                    payload[0] = 1;
+                    false
+                }
+                (REPROG_INDEX, 0x01) => {
+                    let [hi, lo] = MIDDLE_CLICK_CID.to_be_bytes();
+                    payload[0] = hi;
+                    payload[1] = lo;
+                    payload[4] = 0x20;
+                    true
+                }
+                (REPROG_INDEX, 0x02) => {
+                    let [hi, lo] = MIDDLE_CLICK_CID.to_be_bytes();
+                    payload[0] = hi;
+                    payload[1] = lo;
+                    payload[2] = 0x01; // diverted
+                    true
+                }
+                (REPROG_INDEX, 0x03) => true,
+                _ => return None,
+            };
+            let mut response = vec![0u8; if long { 20 } else { 7 }];
+            response[0] = if long { 0x11 } else { 0x10 };
+            response[1..4].copy_from_slice(&request[1..4]);
+            let len = response.len() - 4;
+            response[4..].copy_from_slice(&payload[..len]);
+            Some(response)
+        });
+        let channel = scripted_channel(raw).await;
+        let report = factory_reset_hardware_on_channel(&channel, 0xff).await?;
+        assert_eq!(report.cids_reset, 1);
+        assert!(report.persistent_remaps_reset);
+        assert!(report.disable_keys_cleared);
+        assert!(
+            handle
+                .written_reports()
+                .iter()
+                .any(|r| r.len() >= 4 && r[2] == PERSISTENT_INDEX && (r[3] >> 4) == 0x06)
+        );
+        assert!(
+            handle
+                .written_reports()
+                .iter()
+                .any(|r| r.len() >= 4 && r[2] == DISABLE_BY_USAGE_INDEX && (r[3] >> 4) == 0x03)
+        );
+        Ok(())
+    }
+}

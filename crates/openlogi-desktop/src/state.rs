@@ -111,6 +111,7 @@ mod pointer_speed;
 mod receivers;
 mod reconciliation;
 mod report_rate;
+mod safety;
 mod scroll;
 mod settings;
 mod sidetone;
@@ -230,6 +231,9 @@ pub struct AppState {
     smooth_wheel_momentum_prompt: Option<(String, SmoothWheelMomentumPrompt)>,
     /// Device config keys where factory hardware button mappings were just restored.
     hardware_remap_reset_notices: BTreeSet<String>,
+    /// Stage 0 / Stage 5 safety state (15s revert countdown, Last-Left-Click
+    /// guard notice, factory hardware reset reports, 0x1c00 EEPROM remaps).
+    safety: safety::SafetyUiState,
     /// Sender to the IPC client thread. The agent owns the hook and device I/O.
     ipc_commands: mpsc::UnboundedSender<crate::services::ipc::Command>,
     /// Camera-consent poll started by an in-app macOS prompt. The app-state
@@ -283,6 +287,7 @@ impl AppState {
             state.load_current_disable_keys(cx);
             state.load_current_onboard(cx);
             state.request_current_hardware_telemetry();
+            state.request_current_persistent_remaps();
         });
     }
 
@@ -346,6 +351,7 @@ impl AppState {
             telemetry: telemetry::TelemetryUiState::default(),
             smooth_wheel_momentum_prompt: None,
             hardware_remap_reset_notices: BTreeSet::new(),
+            safety: safety::SafetyUiState::default(),
             disable_keys_reads: DisableKeysReads::default(),
             next_disable_keys_request_id: 0,
             ipc_commands,

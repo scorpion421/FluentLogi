@@ -20,9 +20,10 @@ use openlogi_core::device::{
 };
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, HardwareTelemetry, LightCommand, OnboardState,
-    PairingError, PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo,
-    ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
+    EasySwitchHosts, FnLockState, ForceSensingInfo, HardwareResetReport, HardwareTelemetry,
+    LightCommand, OnboardState, PairingError, PasskeyMethod, PersistentRemapSummary, PointerSpeed,
+    ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
+    WriteError,
 };
 use serde::{Deserialize, Serialize};
 pub use succession::Identity;
@@ -219,7 +220,15 @@ pub use succession::Identity;
 ///      `Plus` (`0xe8`), and German umlaut/eszett keys (`0xe9..=0xec`).
 /// v55: `KeyboardUsage` widened for `ScrollLock` (`0x47`), `Pause` (`0x48`),
 ///      `ContextMenu` (`0x65`), and `F21..=F24` (`0x70..=0x73`).
-pub const PROTOCOL_VERSION: u32 = 55;
+/// v56: `Capabilities::{persistent_remap, disable_keys_by_usage}`,
+///      `PairedDevice::divertable_cids`, `AgentStatus::panic_safe_mode`,
+///      `WriteError::{ForbiddenFeature, PersistentDiversionForbidden,
+///      UnconfirmedHostSlot}`, `HidppOperation::{FactoryResetHardware,
+///      ReadPersistentRemaps, ResetPersistentRemaps, SetDisableKeysByUsage}`,
+///      `HardwareResetReport`, `PersistentRemapSummary`, and `Agent::{
+///      factory_reset_hardware, panic_reset_all, resume_from_panic,
+///      read_persistent_remaps, reset_persistent_remaps}` appended.
+pub const PROTOCOL_VERSION: u32 = 56;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -317,6 +326,11 @@ pub struct AgentStatus {
     pub secure_input: SecureInput,
     /// See [`VirtualKeyboardStatus`].
     pub virtual_keyboard: VirtualKeyboardStatus,
+    /// Whether emergency passive safe mode is active (all diversions and OS
+    /// hook remaps suspended until explicitly resumed). Appended last - field
+    /// order is wire format.
+    #[serde(default)]
+    pub panic_safe_mode: bool,
 }
 
 impl AgentStatus {
@@ -1555,4 +1569,25 @@ pub trait Agent {
     /// telemetry counters for `route` (draining any unread on-chip counts first)
     /// and return the cleared snapshot.
     async fn reset_hardware_telemetry(route: DeviceRoute) -> Result<HardwareTelemetry, WriteError>;
+    /// Reset all mutable hardware states on `route` (`0x1b04`, `0x1c00`,
+    /// `0x4521`, `0x4522`, `0x2121`, `0x2150`) back to factory defaults.
+    async fn factory_reset_hardware(route: DeviceRoute) -> Result<HardwareResetReport, WriteError>;
+    /// Immediately cancel all held inputs/macros, undivert and unlock every
+    /// connected device, and enter passive safe mode. Returns the count of
+    /// hardware routes sanitized.
+    async fn panic_reset_all() -> Result<u32, String>;
+    /// Exit emergency passive safe mode and rearm watchers from the active
+    /// configuration.
+    async fn resume_from_panic() -> Result<(), String>;
+    /// Inspect onboard `0x1c00` persistent EEPROM remaps across all host slots
+    /// on `route`.
+    async fn read_persistent_remaps(
+        route: DeviceRoute,
+    ) -> Result<PersistentRemapSummary, WriteError>;
+    /// Reset onboard `0x1c00` persistent EEPROM remaps for one `host` slot
+    /// (`Some(0..=2)`) or all slots (`None`), returning the read-back summary.
+    async fn reset_persistent_remaps(
+        route: DeviceRoute,
+        host: Option<u8>,
+    ) -> Result<PersistentRemapSummary, WriteError>;
 }

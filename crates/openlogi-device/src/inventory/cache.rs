@@ -382,6 +382,9 @@ pub(super) fn keep_known_capabilities(fresh: &mut ProbedFeatures, cached: &Probe
     ) = (&mut fresh.protocol, cached.protocol)
     {
         *capabilities = known;
+        if fresh.divertable_cids.is_empty() && !cached.divertable_cids.is_empty() {
+            fresh.divertable_cids.clone_from(&cached.divertable_cids);
+        }
     }
 }
 

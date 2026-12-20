@@ -22,6 +22,7 @@ mod gaming;
 mod gesture;
 mod key_combo;
 mod modifiers;
+mod safety;
 mod swipe;
 mod value;
 
@@ -48,8 +49,18 @@ pub use gaming::{
 pub use gesture::GestureDirection;
 pub use key_combo::{KeyCombo, KeyComboParseError, KeyboardUsage, KeyboardUsageError};
 pub use modifiers::{BareModifiers, BareModifiersParseError, Modifiers};
+pub use safety::{
+    PRIMARY_CLICK_CANDIDATES, SAFETY_REVERT_SECONDS, WarningTier,
+    atomic_swap_primary_click_actions, atomic_swap_primary_clicks, binding_provides_left_click,
+    ensures_reachable_left_click, is_extended_keyboard_cid, warning_tier_for_button,
+    warning_tier_for_cid,
+};
 pub use swipe::{
     GESTURE_HOLD_FOR_SWIPE, GESTURE_REARM_PAUSE, GESTURE_REPEAT_DISTANCE, GESTURE_SWIPE_DEADZONE,
     GESTURE_SWIPE_THRESHOLD, SwipeAccumulator, detect_swipe,
 };
-pub use value::{Binding, HeldWheel, LONG_PRESS_THRESHOLD, LongPressBinding, WheelHoldBinding};
+pub use value::{
+    Binding, DEFAULT_LONG_PRESS_THRESHOLD_MS, HeldWheel, LONG_PRESS_PRESET_THRESHOLDS_MS,
+    LONG_PRESS_THRESHOLD, LongPressBinding, MAX_LONG_PRESS_THRESHOLD_MS,
+    MIN_LONG_PRESS_THRESHOLD_MS, WheelHoldBinding,
+};

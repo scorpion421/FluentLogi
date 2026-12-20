@@ -267,6 +267,15 @@ pub struct Capabilities {
     /// click counting. Appended: crosses the IPC and the persisted identity.
     #[serde(default)]
     pub button_analytics: bool,
+    /// Onboard per-host persistent EEPROM remaps - HID++ `0x1c00
+    /// PersistentRemappableAction`. Appended: crosses the IPC and the
+    /// persisted identity.
+    #[serde(default)]
+    pub persistent_remap: bool,
+    /// Arbitrary HID usage key locking - HID++ `0x4522 DisableKeysByUsage`.
+    /// Appended: crosses the IPC and the persisted identity.
+    #[serde(default)]
+    pub disable_keys_by_usage: bool,
 }
 
 impl Capabilities {
@@ -342,6 +351,8 @@ impl Capabilities {
             // Set by the `0x1b04` control walk when mouse controls advertise
             // `ANALYTICS_KEY_EVENTS`.
             button_analytics: false,
+            persistent_remap: ids.contains(&0x1c00),
+            disable_keys_by_usage: ids.contains(&0x4522),
         }
     }
 
@@ -728,6 +739,14 @@ pub struct PairedDevice {
     /// the IPC encoding is positional and always carries it.
     #[serde(default)]
     pub hidpp10: bool,
+    /// Sorted non-reserved `0x1b04` control IDs on this device whose firmware
+    /// flags advertise `DIVERTABLE`. Collected during the existing `0x1b04`
+    /// capability walk at zero extra HID++ packet cost.
+    ///
+    /// Appended. `default` keeps older device fixtures loading; the IPC
+    /// encoding is positional and always carries it.
+    #[serde(default)]
+    pub divertable_cids: Vec<u16>,
 }
 
 /// Address of a standalone raw-HID interface.
@@ -976,9 +995,12 @@ mod tests {
                     xy_stats: false,
                     wheel_stats: false,
                     button_analytics: false,
+                    persistent_remap: false,
+                    disable_keys_by_usage: false,
                 }),
                 settings_revision: 0,
                 hidpp10: false,
+                divertable_cids: Vec::new(),
             }],
         }
     }
@@ -1071,6 +1093,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive field-by-field capability assertion"
+    )]
     fn capabilities_track_the_driving_feature_ids() {
         use super::Capabilities;
         // A typical MX mouse: ReprogControls (0x1b04) + ExtendedAdjustableDpi
@@ -1109,6 +1135,8 @@ mod tests {
                 xy_stats: false,
                 wheel_stats: false,
                 button_analytics: false,
+                persistent_remap: false,
+                disable_keys_by_usage: false,
             }
         );
         assert!(!Capabilities::from_feature_ids(&[0x0003, 0x1b04]).thumbwheel);
@@ -1146,6 +1174,8 @@ mod tests {
                 xy_stats: false,
                 wheel_stats: false,
                 button_analytics: false,
+                persistent_remap: false,
+                disable_keys_by_usage: false,
             }
         );
         // A G713: the gaming-key features and onboard profiles, no

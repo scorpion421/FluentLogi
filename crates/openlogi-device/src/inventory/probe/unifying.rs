@@ -453,6 +453,7 @@ pub(in crate::inventory) fn assemble_unifying_device(
         capabilities,
         settings_revision,
         hidpp10,
+        divertable_cids: probe.divertable_cids,
     }
 }
 

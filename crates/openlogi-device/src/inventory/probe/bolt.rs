@@ -301,6 +301,7 @@ async fn walk_bolt_slot(
         capabilities,
         settings_revision: pass.settings_revision(slot),
         hidpp10: false,
+        divertable_cids: probe.divertable_cids,
     };
     (device, outcome)
 }

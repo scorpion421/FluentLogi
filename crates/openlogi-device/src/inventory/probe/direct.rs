@@ -208,6 +208,7 @@ pub(super) async fn probe_direct(
             capabilities,
             settings_revision: pass.settings_revision(DIRECT_DEVICE_INDEX),
             hidpp10: false,
+            divertable_cids: probe.divertable_cids,
         }],
     };
     NodeProbe {

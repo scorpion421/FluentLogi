@@ -562,6 +562,7 @@ fn gesture_maps_cover_every_gesture_mode_button() {
             codename: None,
             driver_id: None,
             registry_model_id: None,
+            divertable_cids: Vec::new(),
         },
     );
     config.set_gesture_mode("2b042", ButtonId::Back, true);
@@ -579,5 +580,95 @@ fn gesture_maps_cover_every_gesture_mode_button() {
     assert!(
         maps.contains_key(&ButtonId::Back),
         "a promoted OS-hook button gets its own menu simultaneously"
+    );
+}
+
+#[test]
+fn last_left_click_standing_and_safety_revert_timer_protect_primary_clicks() {
+    use openlogi_core::binding::{Action, ButtonId};
+
+    let mut config = Config::default();
+    config.set_device_identity(
+        "2b034",
+        DeviceIdentity {
+            display_name: "MX Master 3S".to_string(),
+            kind: DeviceKind::Mouse,
+            capabilities: Capabilities::presumed_from_kind(DeviceKind::Mouse),
+            light_capabilities: None,
+            model_info: None,
+            codename: None,
+            driver_id: None,
+            registry_model_id: None,
+            divertable_cids: Vec::new(),
+        },
+    );
+    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources::in_memory(config, &AssetResolver::new(), commands));
+
+    // Removing the sole reachable Left Click must be refused with a Tier 3 notice.
+    let _ = state.commit_binding(ButtonId::LeftClick, Action::Copy);
+    assert!(
+        state.last_left_click_blocked_notice().is_some(),
+        "removing the last LeftClick must be blocked"
+    );
+    assert_ne!(
+        state.button_bindings().get(&ButtonId::LeftClick),
+        Some(&Action::Copy)
+    );
+
+    // Atomic Left/Right swap must succeed and arm the 15-second revert countdown.
+    let _ = state.swap_primary_clicks();
+    assert!(state.last_left_click_blocked_notice().is_none());
+    assert_eq!(
+        state.button_bindings().get(&ButtonId::LeftClick),
+        Some(&Action::RightClick)
+    );
+    assert_eq!(
+        state.button_bindings().get(&ButtonId::RightClick),
+        Some(&Action::LeftClick)
+    );
+    let generation = state
+        .pending_safety_revert()
+        .expect("swap must arm 15s revert timer")
+        .generation;
+
+    // Resetting ONLY RightClick while LeftClick is still RightClick must be blocked.
+    let _ = state.clear_binding(ButtonId::RightClick);
+    assert!(
+        state.last_left_click_blocked_notice().is_some(),
+        "resetting the sole surrogate LeftClick must be blocked"
+    );
+    assert_eq!(
+        state.button_bindings().get(&ButtonId::RightClick),
+        Some(&Action::LeftClick)
+    );
+
+    // Letting the 15-second countdown expire must revert both clicks back to native.
+    for _ in 0..15 {
+        let (keep_going, _) = state.tick_safety_revert(generation);
+        if !keep_going {
+            break;
+        }
+    }
+    assert!(state.pending_safety_revert().is_none());
+    assert!(state.current_full_binding(ButtonId::LeftClick).is_none());
+    assert!(state.current_full_binding(ButtonId::RightClick).is_none());
+    assert_eq!(
+        state.button_bindings().get(&ButtonId::LeftClick),
+        Some(&Action::LeftClick)
+    );
+    assert_eq!(
+        state.button_bindings().get(&ButtonId::RightClick),
+        Some(&Action::RightClick)
+    );
+
+    // Confirming an armed swap disarms the timer without reverting.
+    let _ = state.swap_primary_clicks();
+    assert!(state.pending_safety_revert().is_some());
+    let _ = state.confirm_safety_revert();
+    assert!(state.pending_safety_revert().is_none());
+    assert_eq!(
+        state.button_bindings().get(&ButtonId::LeftClick),
+        Some(&Action::RightClick)
     );
 }

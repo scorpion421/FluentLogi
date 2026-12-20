@@ -359,6 +359,7 @@ pub(crate) enum TrayAction {
     DispatchAction(Action),
     ReloadConfig,
     RunCustomCommand(String),
+    ResumeFromPanic,
     Quit,
 }
 
@@ -768,6 +769,20 @@ pub(crate) fn build_flyout_menu(
     let mut nodes = Vec::new();
     let mut actions = Vec::new();
     let model = snapshot.map(|snap| TrayMenu::new(snap, config));
+
+    if snapshot.is_some_and(|snap| snap.status.panic_safe_mode) {
+        nodes.push(TrayFlyoutNode::Item {
+            title: t!("safety.resume_remaps").into_owned(),
+            subtitle: Some(t!("safety.safe_mode_active_short").into_owned()),
+            badge: Some(t!("safety.safe_mode_badge").into_owned()),
+            icon: Some(TrayFlyoutIcon::Refresh),
+            checked: false,
+            enabled: true,
+            destructive: false,
+            action_id: Some(push_action(&mut actions, TrayAction::ResumeFromPanic)),
+        });
+        nodes.push(TrayFlyoutNode::Separator);
+    }
 
     for entry in &config.app_settings.tray_menu.items {
         if !entry.enabled {
@@ -1944,6 +1959,14 @@ fn execute_tray_action_headless(action: TrayAction) {
         }
         TrayAction::ReloadConfig => dispatch_reload_config(),
         TrayAction::RunCustomCommand(target) => dispatch_custom_command(target),
+        TrayAction::ResumeFromPanic => {
+            if let Some(backend) = BACKEND.get() {
+                let server = backend.server.clone();
+                backend.runtime.spawn(async move {
+                    server.exit_panic_safe_mode().await;
+                });
+            }
+        }
         TrayAction::Quit => {
             let raw = TRAY_HWND.load(Ordering::Acquire);
             if raw != 0 {
@@ -2438,6 +2461,7 @@ mod tests {
                 hid_open_failures: false,
                 secure_input: SecureInput::Off,
                 virtual_keyboard: VirtualKeyboardStatus::Active,
+                panic_safe_mode: false,
             },
             inventory: Vec::new(),
             standalone: Vec::new(),
@@ -2483,6 +2507,7 @@ mod tests {
                     hires_wheel: true,
                     ..Capabilities::default()
                 }),
+                divertable_cids: Vec::new(),
                 settings_revision: 0,
                 hidpp10: false,
             }],

@@ -25,6 +25,7 @@ fn snapshot() -> AgentSnapshot {
             hid_open_failures: false,
             secure_input: openlogi_ipc::SecureInput::Off,
             virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
+            panic_safe_mode: false,
         },
         inventory: vec![DeviceInventory {
             receiver: ReceiverInfo {
@@ -44,6 +45,7 @@ fn snapshot() -> AgentSnapshot {
                 capabilities: Some(Capabilities::from_feature_ids(&[0x1982])),
                 settings_revision: 0,
                 hidpp10: false,
+                divertable_cids: Vec::new(),
             }],
         }],
         standalone: Vec::new(),

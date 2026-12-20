@@ -78,6 +78,7 @@ impl ObservableState {
                     } else {
                         VirtualKeyboardStatus::Unsupported
                     },
+                    panic_safe_mode: false,
                 },
                 inventory: Vec::new(),
                 standalone: Vec::new(),
@@ -331,6 +332,17 @@ impl ObservableState {
         });
     }
 
+    /// Publish whether emergency passive safe mode is active.
+    pub fn set_panic_safe_mode(&self, active: bool) {
+        self.update(|snapshot| {
+            if snapshot.status.panic_safe_mode == active {
+                return false;
+            }
+            snapshot.status.panic_safe_mode = active;
+            true
+        });
+    }
+
     /// Publish where the pairing session stands, or `None` for no session.
     ///
     /// The value is a projection, not state of its own: the agent's pairing
@@ -406,6 +418,7 @@ mod tests {
                 battery: None,
                 model_info: None,
                 capabilities: None,
+                divertable_cids: Vec::new(),
                 settings_revision: 0,
                 hidpp10: false,
             }],

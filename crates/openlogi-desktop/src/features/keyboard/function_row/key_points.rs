@@ -171,13 +171,28 @@ fn control_legend(button: ButtonId) -> String {
     }
 }
 
-/// One key the tab shows: its target, legend, and marker position as
-/// fractions of the rendered image.
+/// Where a key slot is drawn on the Keys tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum KeyPlacement {
+    /// Traditional top/side callout bubble with leader line (`callout_layout`).
+    #[default]
+    Callout,
+    /// Calibrated on-keycap Fluent 2 hotspot directly on the keyboard photo
+    /// (zero crossing leader lines over the typing block).
+    Keycap,
+    /// Discovered dynamically via `0x1b04` on a keyboard without calibrated
+    /// photo coordinates: fully remappable in the right-hand inspector rail.
+    InspectorOnly,
+}
+
+/// One key the tab shows: its target, legend, marker position as fractions of
+/// the rendered image, and placement mode.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct KeySlotLayout {
     pub(super) target: KeyTarget,
     pub(super) legend: String,
     pub(super) point: KeyPoint,
+    pub(super) placement: KeyPlacement,
 }
 
 /// The keys the device presents, and the surface that draws them.
@@ -241,6 +256,111 @@ pub(super) fn key_surface(
         return KeySurface::Keypad(keypad_slots());
     }
     KeySurface::Photo(function_key_slots(fallback_key_points()))
+}
+
+/// Extend [`key_surface`] with dynamically discovered `0x1b04` divertable
+/// hardware keys (`divertable_cids`) that Logitech's depot metadata omitted.
+/// Extended keys are shown when `show_extended_keys` is enabled or when a key
+/// already carries a custom binding in `bound_cids`.
+pub(super) fn key_surface_with_extended(
+    asset: Option<&ResolvedAsset>,
+    keypad: Option<&KeypadDescriptor>,
+    gaming: Option<GamingKeys>,
+    divertable_cids: &[u16],
+    show_extended_keys: bool,
+    bound_cids: &HashSet<u16>,
+) -> KeySurface {
+    let surface = key_surface(asset, keypad, gaming);
+    if keypad.is_some() || divertable_cids.is_empty() {
+        return surface;
+    }
+    let KeySurface::Photo(mut slots) = surface else {
+        return surface;
+    };
+    let existing: HashSet<u16> = slots
+        .iter()
+        .filter_map(|slot| match slot.target {
+            KeyTarget::Control(button) => button.cid().map(Cid::raw),
+            _ => None,
+        })
+        .collect();
+    for &cid in divertable_cids {
+        if existing.contains(&cid) {
+            continue;
+        }
+        if !show_extended_keys && !bound_cids.contains(&cid) {
+            continue;
+        }
+        let target = KeyTarget::Control(ButtonId::control(cid));
+        let (placement, point) = extended_key_placement(asset, cid);
+        slots.push(KeySlotLayout {
+            legend: target.label(),
+            target,
+            point,
+            placement,
+        });
+    }
+    KeySurface::Photo(slots)
+}
+
+/// Calibrated on-keycap coordinates for extended `0x1b04` hardware keys on
+/// full-size and compact 75% MX keyboards. Unknown keyboards safely fall back
+/// to [`KeyPlacement::InspectorOnly`].
+fn extended_key_placement(asset: Option<&ResolvedAsset>, cid: u16) -> (KeyPlacement, KeyPoint) {
+    let depot = asset.map(|a| a.depot.to_ascii_lowercase());
+    let is_compact_75 = depot
+        .as_deref()
+        .is_some_and(|d| d.contains("mx_mechanical_mini") || d.contains("mx_keys_mini"));
+    let is_fullsize_mx = !is_compact_75
+        && depot.as_deref().is_some_and(|d| {
+            d.contains("mx_mechanical") || d.contains("mx_keys") || d.contains("craft")
+        });
+    let coords = if is_fullsize_mx {
+        match cid {
+            0x010b => Some((0.030, 0.276)), // Grave / ^
+            0x010c => Some((0.041, 0.423)), // Tab
+            0x011e => Some((0.639, 0.423)), // Backslash / #
+            0x0117 => Some((0.702, 0.423)), // Delete
+            0x010d => Some((0.047, 0.569)), // Caps Lock
+            0x010e => Some((0.058, 0.714)), // Left Shift
+            0x0115 => Some((0.611, 0.714)), // Right Shift
+            0x010f => Some((0.036, 0.859)), // Left Ctrl
+            0x0110 => Some((0.092, 0.859)), // Left Win
+            0x0111 => Some((0.148, 0.859)), // Left Alt
+            0x0112 => Some((0.473, 0.859)), // Right Alt / AltGr
+            0x0113 => Some((0.582, 0.859)), // Right Win
+            0x0114 => Some((0.640, 0.859)), // Right Ctrl
+            _ => None,
+        }
+    } else if is_compact_75 {
+        match cid {
+            0x0117 => Some((0.962, 0.145)), // Delete (top-right on 75%)
+            0x010b => Some((0.038, 0.285)), // Grave
+            0x010c => Some((0.052, 0.425)), // Tab
+            0x011e => Some((0.895, 0.425)), // Backslash
+            0x010d => Some((0.060, 0.568)), // Caps Lock
+            0x010e => Some((0.075, 0.712)), // Left Shift
+            0x0115 => Some((0.835, 0.712)), // Right Shift
+            0x010f => Some((0.044, 0.856)), // Left Ctrl
+            0x0110 => Some((0.112, 0.856)), // Left Win
+            0x0111 => Some((0.180, 0.856)), // Left Alt
+            0x0112 => Some((0.632, 0.856)), // Right Alt
+            0x0114 => Some((0.765, 0.856)), // Right Ctrl
+            _ => None,
+        }
+    } else {
+        None
+    };
+    match coords {
+        Some((x_frac, y_frac)) => (KeyPlacement::Keycap, KeyPoint { x_frac, y_frac }),
+        None => (
+            KeyPlacement::InspectorOnly,
+            KeyPoint {
+                x_frac: 0.0,
+                y_frac: 0.0,
+            },
+        ),
+    }
 }
 
 /// The slots `key_surface` drew — a test convenience; render consumes the
@@ -341,6 +461,7 @@ fn g913_slots(gaming: Option<GamingKeys>) -> Vec<KeySlotLayout> {
                 legend: target.label(),
                 target,
                 point,
+                placement: KeyPlacement::Callout,
             }),
     );
     slots
@@ -403,6 +524,7 @@ fn keypad_layout(
                 legend: rust_i18n::t!(key.translation_key()).into_owned(),
                 target: KeyTarget::grid(*key),
                 point: grid_point(usize::from(position.row), usize::from(position.col)),
+                placement: KeyPlacement::Callout,
             }
         })
         .collect();
@@ -412,6 +534,7 @@ fn keypad_layout(
             legend: control_legend(button),
             target: KeyTarget::Control(button),
             point: paging_point(col),
+            placement: KeyPlacement::Callout,
         });
     }
     slots
@@ -596,6 +719,7 @@ fn marker_slots(asset: &ResolvedAsset, keypad: Option<&KeypadDescriptor>) -> Vec
                     raw
                 },
                 target,
+                placement: KeyPlacement::Callout,
             })
         })
         .collect();
@@ -621,6 +745,7 @@ fn function_key_slots(points: Vec<KeyPoint>) -> Vec<KeySlotLayout> {
             }),
             legend: key.label().to_owned(),
             point,
+            placement: KeyPlacement::Callout,
         })
         .collect()
 }
@@ -733,4 +858,67 @@ fn fallback_key_points() -> Vec<KeyPoint> {
             y_frac: FALLBACK_KEY_Y_FRAC,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod extended_key_tests {
+    use super::*;
+    use openlogi_assets::Metadata;
+
+    fn mx_mechanical_asset() -> ResolvedAsset {
+        let metadata: Metadata = serde_json::from_str(
+            r#"{"images":[{"key":"device_keys_image","origin":{"width":1000,"height":400},"assignments":[
+                {"slotId":"mx_mechanical_f1_c199","marker":{"x":10,"y":10}}
+            ]}]}"#,
+        )
+        .expect("metadata parses");
+        ResolvedAsset {
+            depot: "mx_mechanical".into(),
+            display_name: "MX Mechanical".into(),
+            kind: None,
+            image_path: "front.png".into(),
+            hero_image_path: None,
+            glow: None,
+            metadata,
+            png_width: 1000,
+            png_height: 400,
+            side_view: None,
+        }
+    }
+
+    #[test]
+    fn mx_mechanical_unlocks_all_13_extended_cids_as_on_keycap_hotspots() {
+        let asset = mx_mechanical_asset();
+        let all_13: [u16; 13] = [
+            0x010b, 0x010c, 0x010d, 0x010e, 0x010f, 0x0110, 0x0111, 0x0112, 0x0113, 0x0114, 0x0115,
+            0x0117, 0x011e,
+        ];
+        let empty = HashSet::new();
+
+        // Toggle off and no custom bindings -> only base depot callout keys.
+        let hidden = key_surface_with_extended(Some(&asset), None, None, &all_13, false, &empty);
+        assert_eq!(hidden.slots().len(), 1);
+
+        // Toggle off, Delete customized -> Delete stays visible as Keycap.
+        let bound = HashSet::from([0x0117_u16]);
+        let with_bound =
+            key_surface_with_extended(Some(&asset), None, None, &all_13, false, &bound);
+        let slots_bound = with_bound.slots();
+        assert_eq!(slots_bound.len(), 2);
+        assert_eq!(slots_bound[1].placement, KeyPlacement::Keycap);
+        assert_eq!(
+            slots_bound[1].target,
+            KeyTarget::Control(ButtonId::control(0x0117))
+        );
+
+        // Toggle on -> all 13 extended keys unlocked as Keycap (zero crossing callout leaders).
+        let shown = key_surface_with_extended(Some(&asset), None, None, &all_13, true, &empty);
+        let slots = shown.slots();
+        assert_eq!(slots.len(), 1 + all_13.len());
+        assert_eq!(slots[0].placement, KeyPlacement::Callout);
+        for slot in &slots[1..] {
+            assert_eq!(slot.placement, KeyPlacement::Keycap);
+            assert!(slot.point.x_frac > 0.0 && slot.point.y_frac > 0.0);
+        }
+    }
 }

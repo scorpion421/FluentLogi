@@ -244,6 +244,13 @@ impl<'de> Deserialize<'de> for KeyCombo {
 }
 
 impl KeyCombo {
+    /// Construct a keyboard chord from validated modifier flags and a USB HID
+    /// keyboard usage.
+    #[must_use]
+    pub const fn new(modifiers: Modifiers, key: KeyboardUsage) -> Self {
+        Self { modifiers, key }
+    }
+
     /// USB HID keyboard usage for the ordinary key.
     #[must_use]
     pub const fn key(&self) -> KeyboardUsage {

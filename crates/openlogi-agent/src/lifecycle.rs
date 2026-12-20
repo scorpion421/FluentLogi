@@ -440,6 +440,12 @@ impl Armed {
                     ActionRequest::SetMicMute(muted) => {
                         running.set_mic_mute(muted).await;
                     }
+                    ActionRequest::PanicResetAll => {
+                        let _ = running.server.trigger_panic_reset_all().await;
+                    }
+                    ActionRequest::ReleaseAllHeldInputs => {
+                        running.inputs.dispatcher.cancel_all_buttons();
+                    }
                 },
                 Ok(()) = ring.changed() => {
                     running.apply_held_pointer().await;

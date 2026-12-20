@@ -11,29 +11,37 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use openlogi_agent_core::runtime::ActionRequest;
+use openlogi_agent_core::runtime::{
+    ActionRequest, DIVERTED_LEFT_SHIFT_BIT, DIVERTED_RIGHT_SHIFT_BIT, diverted_shift_mask,
+};
 use openlogi_core::binding::KeyCombo;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey,
-    VkKeyScanW,
+    GetAsyncKeyState, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
+    UnregisterHotKey, VK_ESCAPE, VK_LSHIFT, VK_RSHIFT, VkKeyScanW,
 };
+use windows_sys::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_INPUTSINK, RegisterRawInputDevices};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HWND_MESSAGE, KillTimer, MSG,
-    PostMessageW, RegisterClassW, SetTimer, TranslateMessage, WM_APP, WM_HOTKEY, WM_TIMER,
-    WNDCLASSW,
+    PostMessageW, RegisterClassW, SetTimer, TranslateMessage, WM_APP, WM_HOTKEY, WM_INPUT,
+    WM_TIMER, WNDCLASSW,
 };
 
 const HOTKEY_ID: i32 = 1;
 const WM_SYNC_HOTKEY: u32 = WM_APP + 1;
 const RESUME_TIMER_ID: usize = 1;
+const PANIC_TIMER_ID: usize = 2;
 const RECORDING_RESUME_TIMEOUT_MS: u32 = 30_000;
+const PANIC_CHORD_HOLD_MS: u32 = 2_000;
+const HID_USAGE_PAGE_GENERIC: u16 = 0x01;
+const HID_USAGE_GENERIC_KEYBOARD: u16 = 0x06;
 
 static HOTKEY_HWND: AtomicIsize = AtomicIsize::new(0);
 static RECORDING_SUSPENDED: AtomicBool = AtomicBool::new(false);
+static PANIC_CHORD_ARMED: AtomicBool = AtomicBool::new(false);
 static DESIRED_HOTKEY: OnceLock<Mutex<Option<KeyCombo>>> = OnceLock::new();
 static TRIGGER_TX: OnceLock<mpsc::UnboundedSender<ActionRequest>> = OnceLock::new();
 
@@ -119,6 +127,7 @@ fn run_hotkey_loop() {
         return;
     }
     HOTKEY_HWND.store(hwnd as isize, Ordering::Release);
+    register_panic_raw_input(hwnd);
     sync_registered_hotkey(hwnd);
 
     let mut msg = MSG {
@@ -142,12 +151,14 @@ fn run_hotkey_loop() {
             DispatchMessageW(&raw const msg);
         }
     }
-    // SAFETY: Unregister hotkey and disarm failsafe timer on thread exit;
+    // SAFETY: Unregister hotkey and disarm timers on thread exit;
     // harmless if neither is active.
     unsafe {
         let _ = KillTimer(hwnd, RESUME_TIMER_ID);
+        let _ = KillTimer(hwnd, PANIC_TIMER_ID);
         let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
     }
+    PANIC_CHORD_ARMED.store(false, Ordering::Release);
     HOTKEY_HWND.store(0, Ordering::Release);
 }
 
@@ -168,6 +179,27 @@ unsafe extern "system" fn wnd_proc(
             sync_registered_hotkey(hwnd);
             0
         }
+        WM_TIMER if wparam == PANIC_TIMER_ID => {
+            // SAFETY: `hwnd` belongs to this thread.
+            unsafe {
+                let _ = KillTimer(hwnd, PANIC_TIMER_ID);
+            }
+            PANIC_CHORD_ARMED.store(false, Ordering::Release);
+            if panic_chord_currently_held()
+                && let Some(tx) = TRIGGER_TX.get()
+            {
+                warn!(
+                    "global panic chord (Left Shift + Right Shift + Esc) held for 2s - entering emergency safe mode"
+                );
+                let _ = tx.send(ActionRequest::PanicResetAll);
+            }
+            0
+        }
+        WM_INPUT => {
+            update_panic_chord_timer(hwnd);
+            // SAFETY: DefWindowProcW performs required WM_INPUT cleanup.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_HOTKEY if wparam == HOTKEY_ID as usize => {
             if let Some(tx) = TRIGGER_TX.get() {
                 debug!("global smooth-scrolling hotkey pressed");
@@ -177,6 +209,72 @@ unsafe extern "system" fn wnd_proc(
         }
         // SAFETY: Forward all unhandled messages to `DefWindowProcW`.
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn register_panic_raw_input(hwnd: HWND) {
+    let device = RAWINPUTDEVICE {
+        usUsagePage: HID_USAGE_PAGE_GENERIC,
+        usUsage: HID_USAGE_GENERIC_KEYBOARD,
+        dwFlags: RIDEV_INPUTSINK,
+        hwndTarget: hwnd,
+    };
+    // SAFETY: `device` is a valid stack-allocated `RAWINPUTDEVICE` targeting
+    // our thread-owned message window. `RIDEV_INPUTSINK` is read-only and
+    // asynchronous (zero `WH_KEYBOARD_LL` hook overhead).
+    let ok = unsafe {
+        RegisterRawInputDevices(
+            &raw const device,
+            1,
+            u32::try_from(std::mem::size_of::<RAWINPUTDEVICE>()).unwrap_or(0),
+        )
+    };
+    if ok != 0 {
+        info!("registered zero-hook Raw Input listener for global panic chord");
+    } else {
+        warn!("could not register Raw Input listener for global panic chord");
+    }
+}
+
+pub(crate) const fn panic_chord_matches(
+    lshift_os: bool,
+    rshift_os: bool,
+    esc_os: bool,
+    diverted_mask: u8,
+) -> bool {
+    let lshift = lshift_os || (diverted_mask & DIVERTED_LEFT_SHIFT_BIT) != 0;
+    let rshift = rshift_os || (diverted_mask & DIVERTED_RIGHT_SHIFT_BIT) != 0;
+    lshift && rshift && esc_os
+}
+
+fn panic_chord_currently_held() -> bool {
+    // SAFETY: `GetAsyncKeyState` is a read-only OS keyboard state query.
+    let (lshift_os, rshift_os, esc_os) = unsafe {
+        (
+            GetAsyncKeyState(i32::from(VK_LSHIFT)) < 0,
+            GetAsyncKeyState(i32::from(VK_RSHIFT)) < 0,
+            GetAsyncKeyState(i32::from(VK_ESCAPE)) < 0,
+        )
+    };
+    panic_chord_matches(lshift_os, rshift_os, esc_os, diverted_shift_mask())
+}
+
+fn update_panic_chord_timer(hwnd: HWND) {
+    let held = panic_chord_currently_held();
+    let armed = PANIC_CHORD_ARMED.load(Ordering::Acquire);
+    if held && !armed {
+        // SAFETY: `hwnd` belongs to the calling thread.
+        let timer = unsafe { SetTimer(hwnd, PANIC_TIMER_ID, PANIC_CHORD_HOLD_MS, None) };
+        if timer != 0 {
+            PANIC_CHORD_ARMED.store(true, Ordering::Release);
+            debug!("panic chord armed (hold 2s to reset all remaps)");
+        }
+    } else if !held && armed {
+        // SAFETY: `hwnd` belongs to the calling thread.
+        unsafe {
+            let _ = KillTimer(hwnd, PANIC_TIMER_ID);
+        }
+        PANIC_CHORD_ARMED.store(false, Ordering::Release);
     }
 }
 
@@ -363,5 +461,24 @@ mod tests {
         let chord: KeyCombo = "Ctrl+Alt+S".parse().expect("valid chord");
         set_hotkey(Some(chord));
         assert!(!RECORDING_SUSPENDED.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn panic_chord_accepts_native_or_diverted_shift_keys_with_escape() {
+        assert!(panic_chord_matches(true, true, true, 0));
+        assert!(!panic_chord_matches(true, false, true, 0));
+        assert!(!panic_chord_matches(true, true, false, 0));
+        assert!(panic_chord_matches(
+            false,
+            false,
+            true,
+            DIVERTED_LEFT_SHIFT_BIT | DIVERTED_RIGHT_SHIFT_BIT
+        ));
+        assert!(panic_chord_matches(
+            true,
+            false,
+            true,
+            DIVERTED_RIGHT_SHIFT_BIT
+        ));
     }
 }

@@ -541,7 +541,10 @@ impl From<WriteError> for ApiError {
             WriteError::DpiUnsupported { .. }
             | WriteError::ReportRateUnsupported { .. }
             | WriteError::HostSlotEmpty { .. }
-            | WriteError::HostNameRejected { .. } => "invalid_value",
+            | WriteError::HostNameRejected { .. }
+            | WriteError::UnconfirmedHostSlot { .. } => "invalid_value",
+            WriteError::ForbiddenFeature { .. }
+            | WriteError::PersistentDiversionForbidden { .. } => "forbidden",
             WriteError::DpiNotApplied { .. }
             | WriteError::ReportRateNotApplied { .. }
             | WriteError::HostNameNotApplied { .. }

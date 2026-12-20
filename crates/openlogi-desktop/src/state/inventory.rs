@@ -816,10 +816,20 @@ pub(super) fn persist_identities(config: &mut Config, list: &[DeviceRecord]) -> 
         } else {
             persisted_name.unwrap_or_else(|| record.model_name.clone())
         };
+        let persisted_cids = config
+            .device_identity(config_key)
+            .map(|id| id.divertable_cids.clone())
+            .unwrap_or_default();
+        let divertable_cids = if record.divertable_cids.is_empty() {
+            persisted_cids
+        } else {
+            record.divertable_cids.clone()
+        };
         let identity = DeviceIdentity {
             display_name,
             kind: record.kind,
             capabilities,
+            divertable_cids,
             light_capabilities: record.light_capabilities,
             model_info: record.model_info.clone(),
             codename: record.codename.clone(),
@@ -958,6 +968,7 @@ mod tests {
                 capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Mouse)),
                 settings_revision: 0,
                 hidpp10: false,
+                divertable_cids: Vec::new(),
             }],
         }
     }
@@ -988,6 +999,7 @@ mod tests {
                 capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Mouse)),
                 settings_revision: 0,
                 hidpp10: false,
+                divertable_cids: Vec::new(),
             }],
         }
     }

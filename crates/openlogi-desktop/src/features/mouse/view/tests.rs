@@ -573,6 +573,8 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
                 dpi_gestures: false,
                 thumbwheel_tap: false,
                 virtual_thumbwheel: false,
+                supports_primary_clicks: false,
+                show_primary_clicks: false,
                 wheel_hold: &BTreeSet::new(),
                 editing_app: None,
                 overridden: None,
@@ -593,6 +595,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
                 workflow_draft: &view.workflow_draft,
                 expanded_tool: None,
                 modified_click: crate::features::mouse::inspector::ModifiedClickDraft::default(),
+                hold_modifier: crate::features::mouse::inspector::HoldModifierDraft::default(),
                 shortcut_mode: ShortcutMode::Tap,
                 wheel_direction: ThumbwheelDirection::Up,
                 shortcut_recording: false,
@@ -823,12 +826,14 @@ fn reopening_the_picker_clears_every_custom_action_draft(cx: &mut TestAppContext
         wheel_direction: ThumbwheelDirection::Down,
         expanded_tool: Some(crate::features::mouse::inspector::ExpandedPowerTool::TypeText),
         modified_click: crate::features::mouse::inspector::ModifiedClickDraft::default(),
+        hold_modifier: crate::features::mouse::inspector::HoldModifierDraft::default(),
         invalid: InvalidDrafts {
             shortcut: Some(ShiftedSymbol),
             application: true,
             command: true,
             type_text: true,
             modified_click: true,
+            hold_modifier: false,
         },
     };
 
@@ -876,8 +881,8 @@ fn active_thumbwheel_directions_highlight_the_paired_control() {
 
 #[test]
 fn fallback_model_only_adds_thumbwheel_when_capability_is_measured() {
-    let without = model_hotspots(None, None, false, MOUSE_MODEL_SIZE);
-    let with = model_hotspots(None, None, true, MOUSE_MODEL_SIZE);
+    let without = model_hotspots(None, None, false, false, MOUSE_MODEL_SIZE);
+    let with = model_hotspots(None, None, true, false, MOUSE_MODEL_SIZE);
     assert_eq!(
         without
             .iter()
@@ -1204,7 +1209,7 @@ fn a_crowded_side_keeps_every_card_on_the_canvas() {
     let room = size(416., 526.);
     let g502 = GamingLayout::for_model_key("0407f");
     for widest in [80., 400.] {
-        let layout = model_layout(None, g502, room, 960., false, values(widest));
+        let layout = model_layout(None, g502, room, 960., false, false, values(widest));
         assert_eq!(layout.labels.len(), 9);
         assert_eq!(layout.card.value_lines, 1);
         assert!(layout.mouse_h < 9. * LABEL_H, "model {}", layout.mouse_h);
@@ -1223,6 +1228,7 @@ fn a_shrunk_fallback_model_keeps_its_cards_apart() {
         None,
         size(MODEL_CONTENT_MAX_W, target_h),
         1200.,
+        false,
         false,
         values(80.),
     );
@@ -1248,6 +1254,7 @@ fn english_values_fit_on_one_line_beside_a_model_that_fits_the_room() {
         DEFAULT_ROOM,
         1256.,
         true,
+        false,
         values(WIDEST_ENGLISH_VALUE),
     );
     assert_eq!(layout.labels.len(), 6);
@@ -1277,7 +1284,7 @@ fn english_values_fit_on_one_line_beside_a_model_that_fits_the_room() {
 /// the room allows, and the taller cards still fit beside the model.
 #[test]
 fn a_value_too_long_for_the_widest_card_wraps_to_two_lines() {
-    let layout = model_layout(None, None, DEFAULT_ROOM, 1256., true, values(267.));
+    let layout = model_layout(None, None, DEFAULT_ROOM, 1256., true, false, values(267.));
     let two_sided_w = (DEFAULT_ROOM.width - MODEL_MIN_IMAGE_W) / 2. - SIDE_GAP;
     assert!(
         (layout.card.w - two_sided_w).abs() < 0.01,
@@ -1321,7 +1328,7 @@ fn the_longest_translated_value_wraps_to_three_lines(cx: &mut TestAppContext) {
     let cx = cx.add_empty_window();
     let (layout, lines_needed) = cx.update(|window, _| {
         let values = ValueMetrics::measure(shown, window);
-        let layout = model_layout(None, None, DEFAULT_ROOM, 1256., true, values);
+        let layout = model_layout(None, None, DEFAULT_ROOM, 1256., true, false, values);
         // How the value text wraps the longest value at the card's width.
         let wrapped = window
             .text_system()

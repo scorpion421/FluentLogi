@@ -23,11 +23,13 @@ use super::editor_mode::{EditorMode, PickerDrafts};
 use super::force_sensing::{ForceSensingFacts, ForceSensingSlider, PressForce};
 use super::geometry::{
     LABEL_H, LabelDistribution, asset_dimensions_for_png, asset_has_button_labels,
-    asset_hotspots_for_png, fallback_hotspots, labels_fit, labels_from_hotspots, side_view_width,
+    asset_hotspots_for_png_with_primary, fallback_hotspots_with_primary, labels_fit,
+    labels_from_hotspots, side_view_width,
 };
 use super::hotspots::{Hotspot, MOUSE_MODEL_SIZE, MouseControlId};
 use super::inspector::{
-    ActionPickerContext, BindingInspectorData, ExpandedPowerTool, ShortcutError, binding_inspector,
+    ActionPickerContext, BindingInspectorData, ExpandedPowerTool, MouseLongPressArm, ShortcutError,
+    binding_inspector,
 };
 use super::leader_lines::{Geometry as LeaderGeometry, Label, paint as paint_leader_lines};
 use super::thumbwheel::ThumbwheelDirection;
@@ -112,6 +114,8 @@ struct MouseWorkspaceData<'a> {
     thumbwheel_tap: bool,
     dpi_gestures: bool,
     virtual_thumbwheel: bool,
+    supports_primary_clicks: bool,
+    show_primary_clicks: bool,
     wheel_hold: &'a BTreeSet<ButtonId>,
     editing_app: Option<String>,
     overridden: Option<&'a BTreeMap<ButtonId, Action>>,
@@ -124,56 +128,70 @@ struct MouseWorkspaceData<'a> {
 
 impl<'a> MouseWorkspaceData<'a> {
     fn read(cx: &'a App) -> Option<Self> {
-        AppState::try_read(cx).map(|state| Self {
-            asset: state
-                .current_record()
-                .and_then(|record| record.asset.as_ref()),
-            layout: state.current_button_layout(),
-            active: state
-                .active_button()
-                .map(MouseControlId::from_active_button),
-            bindings: state.button_bindings(),
-            gesture_maps: state.gesture_bindings(),
-            glow: state
-                .current_record()
-                .and_then(|record| keyboard_glow(state, record)),
-            thumbwheel: state
-                .current_record()
-                .and_then(|record| record.capabilities)
-                .is_some_and(|capabilities| capabilities.thumbwheel),
-            thumbwheel_tap: state.current_record().is_none_or(|record| {
-                record
-                    .capabilities
-                    .is_some_and(|capabilities| capabilities.thumbwheel_tap)
-            }),
-            dpi_gestures: state
-                .current_record()
-                .and_then(|record| record.capabilities)
-                .is_some_and(|capabilities| capabilities.dpi_gestures),
-            virtual_thumbwheel: state
-                .current_record()
-                .and_then(|record| record.capabilities)
-                .is_some_and(|capabilities| capabilities.virtual_thumbwheel),
-            wheel_hold: state.wheel_hold_buttons(),
-            editing_app: if state.binding_layer() == BindingLayer::GShift {
-                Some(tr!("actions.g_shift").to_string())
-            } else {
-                state.editing_app().map(|app| profile_name(state, app))
-            },
-            overridden: state.editing_app_overrides(),
-            has_custom_bindings: state.has_custom_bindings_in_current_scope(false),
-            extra_actions: held_actions(
-                state.current_gaming_layout().is_some()
-                    && state.binding_layer() == BindingLayer::Normal,
-            ),
-            hidden_actions: if state
-                .current_record()
-                .is_none_or(crate::app::offers_actions_ring)
-            {
-                &[]
-            } else {
-                NO_ACTIONS_RING
-            },
+        AppState::try_read(cx).map(|state| {
+            let record = state.current_record();
+            let supports_primary_clicks = record.is_some_and(|r| {
+                r.is_persistent() && r.capabilities.is_some_and(|caps| caps.buttons)
+            });
+            let primary_customized =
+                [ButtonId::LeftClick, ButtonId::RightClick]
+                    .into_iter()
+                    .any(|button| {
+                        state.button_bindings().get(&button).is_some_and(|action| {
+                            *action
+                                != openlogi_core::binding::default_binding_on(
+                                    state.current_button_layout(),
+                                    button,
+                                )
+                        }) || state.current_full_binding(button).is_some()
+                    });
+            let show_primary_clicks = supports_primary_clicks
+                && (state.current_show_primary_clicks() || primary_customized);
+            Self {
+                asset: record.and_then(|record| record.asset.as_ref()),
+                layout: state.current_button_layout(),
+                active: state
+                    .active_button()
+                    .map(MouseControlId::from_active_button),
+                bindings: state.button_bindings(),
+                gesture_maps: state.gesture_bindings(),
+                glow: record.and_then(|record| keyboard_glow(state, record)),
+                thumbwheel: record
+                    .and_then(|record| record.capabilities)
+                    .is_some_and(|capabilities| capabilities.thumbwheel),
+                thumbwheel_tap: record.is_none_or(|record| {
+                    record
+                        .capabilities
+                        .is_some_and(|capabilities| capabilities.thumbwheel_tap)
+                }),
+                dpi_gestures: record
+                    .and_then(|record| record.capabilities)
+                    .is_some_and(|capabilities| capabilities.dpi_gestures),
+                virtual_thumbwheel: record
+                    .and_then(|record| record.capabilities)
+                    .is_some_and(|capabilities| capabilities.virtual_thumbwheel),
+                supports_primary_clicks,
+                show_primary_clicks,
+                wheel_hold: state.wheel_hold_buttons(),
+                editing_app: if state.binding_layer() == BindingLayer::GShift {
+                    let key = if state.current_gaming_layout().is_some() {
+                        "actions.g_shift"
+                    } else {
+                        "actions.mx_shift"
+                    };
+                    Some(tr!(key).to_string())
+                } else {
+                    state.editing_app().map(|app| profile_name(state, app))
+                },
+                overridden: state.editing_app_overrides(),
+                has_custom_bindings: state.has_custom_bindings_in_current_scope(false),
+                extra_actions: held_actions(state.binding_layer() == BindingLayer::Normal),
+                hidden_actions: if record.is_none_or(crate::app::offers_actions_ring) {
+                    &[]
+                } else {
+                    NO_ACTIONS_RING
+                },
+            }
         })
     }
 
@@ -193,6 +211,8 @@ impl<'a> MouseWorkspaceData<'a> {
             thumbwheel_tap: false,
             dpi_gestures: false,
             virtual_thumbwheel: false,
+            supports_primary_clicks: false,
+            show_primary_clicks: false,
             wheel_hold: &NO_WHEEL_HOLD,
             editing_app: None,
             overridden: None,
@@ -338,6 +358,12 @@ impl MouseModelView {
         self.mode = mem::take(&mut self.mode).select_gesture_direction(direction);
     }
 
+    /// Switch which arm (`Short` or `Long`) of a `Tap & long press` binding
+    /// is edited in the button inspector. Callers must `cx.notify()`.
+    pub(super) fn select_long_press_arm(&mut self, arm: MouseLongPressArm) {
+        self.mode = mem::take(&mut self.mode).select_long_press_arm(arm);
+    }
+
     /// Open the action picker on the selection with every custom-action
     /// draft cleared, so a shortcut, application or command typed for one
     /// button doesn't reappear for another. Callers must `cx.notify()`.
@@ -437,6 +463,7 @@ impl MouseModelView {
             }
             drafts.invalid.type_text = false;
             drafts.invalid.modified_click = false;
+            drafts.invalid.hold_modifier = false;
         }
         if opening && tool == ExpandedPowerTool::Workflow {
             if let Some(Action::Workflow(steps)) = current
@@ -601,6 +628,7 @@ impl MouseModelView {
             wheel_direction,
             expanded_tool,
             modified_click,
+            hold_modifier,
             invalid,
         } = drafts.unwrap_or_default();
         ActionPickerContext {
@@ -617,6 +645,7 @@ impl MouseModelView {
             wheel_direction,
             expanded_tool,
             modified_click,
+            hold_modifier,
             shortcut_recording: self.mode.is_recording(),
             shortcut_record_focus: &self.shortcut_record_focus,
             invalid,
@@ -663,6 +692,7 @@ impl MouseModelView {
         asset: Option<&ResolvedAsset>,
         layout: Option<&GamingLayout>,
         thumbwheel: bool,
+        show_primary_clicks: bool,
         value: impl Fn(MouseControlId) -> SharedString,
         window: &Window,
     ) -> ModelLayout {
@@ -674,9 +704,15 @@ impl MouseModelView {
             )
         });
         let values = ValueMetrics::measure(
-            model_hotspots(asset, layout, thumbwheel, MOUSE_MODEL_SIZE)
-                .into_iter()
-                .map(|hotspot| value(hotspot.id)),
+            model_hotspots(
+                asset,
+                layout,
+                thumbwheel,
+                show_primary_clicks,
+                MOUSE_MODEL_SIZE,
+            )
+            .into_iter()
+            .map(|hotspot| value(hotspot.id)),
             window,
         );
         model_layout(
@@ -685,6 +721,7 @@ impl MouseModelView {
             size(f32::from(room.width), f32::from(room.height)),
             f32::from(viewport.width),
             thumbwheel,
+            show_primary_clicks,
             values,
         )
     }
@@ -810,6 +847,10 @@ impl RecordsShortcut for MouseModelView {
 }
 
 impl Render for MouseModelView {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "declarative GPUI render tree for mouse hero canvas, primary-click toggle, and docked inspector"
+    )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.localize_action_picker_inputs(window, cx);
         let force_sensing = self.sync_selection(window, cx);
@@ -824,6 +865,8 @@ impl Render for MouseModelView {
             thumbwheel_tap,
             dpi_gestures,
             virtual_thumbwheel,
+            supports_primary_clicks,
+            show_primary_clicks,
             wheel_hold,
             editing_app,
             overridden,
@@ -852,7 +895,14 @@ impl Render for MouseModelView {
             card,
             hotspots,
             labels,
-        } = self.fitted_layout(asset, layout, thumbwheel, value, window);
+        } = self.fitted_layout(
+            asset,
+            layout,
+            thumbwheel,
+            show_primary_clicks,
+            value,
+            window,
+        );
 
         let selected = self.mode.control();
         let highlight = self.hovered.or(active).or(selected);
@@ -899,6 +949,8 @@ impl Render for MouseModelView {
                 dpi_gestures,
                 thumbwheel_tap,
                 virtual_thumbwheel,
+                supports_primary_clicks,
+                show_primary_clicks,
                 wheel_hold,
                 editing_app: editing_app.as_deref(),
                 overridden,
@@ -1014,6 +1066,7 @@ fn model_layout(
     room: Size<f32>,
     viewport_w: f32,
     thumbwheel: bool,
+    show_primary_clicks: bool,
     values: ValueMetrics,
 ) -> ModelLayout {
     let target_h = room.height.clamp(MODEL_MIN_H, MOUSE_MODEL_SIZE.1);
@@ -1033,7 +1086,13 @@ fn model_layout(
     };
     let max_image_w = (content_w - left_gutter - right_gutter).max(MODEL_MIN_CONTENT_W / 2.);
     let (mouse_w, mouse_h) = model_size(asset, target_h, max_image_w);
-    let hotspots = model_hotspots(asset, layout, thumbwheel, (mouse_w, mouse_h));
+    let hotspots = model_hotspots(
+        asset,
+        layout,
+        thumbwheel,
+        show_primary_clicks,
+        (mouse_w, mouse_h),
+    );
     let card = card_size(card_w, values, hotspots.len(), label_distribution, room_h);
     let labels = if has_labels {
         labels_from_hotspots(
@@ -1137,13 +1196,14 @@ fn model_hotspots(
     asset: Option<&ResolvedAsset>,
     layout: Option<&GamingLayout>,
     thumbwheel: bool,
+    show_primary_clicks: bool,
     (w, h): (f32, f32),
 ) -> Vec<Hotspot> {
     if let Some(a) = asset {
-        asset_hotspots_for_png(a, layout, w, h)
+        asset_hotspots_for_png_with_primary(a, layout, w, h, show_primary_clicks)
     } else {
         let scale = w / MOUSE_MODEL_SIZE.0;
-        fallback_hotspots(layout, thumbwheel)
+        fallback_hotspots_with_primary(layout, thumbwheel, show_primary_clicks)
             .into_iter()
             .map(|hs| Hotspot {
                 x: hs.x * scale,

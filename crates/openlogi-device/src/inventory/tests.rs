@@ -73,6 +73,7 @@ fn inventory(slots: &[u8]) -> Vec<DeviceInventory> {
                 capabilities: None,
                 settings_revision: 0,
                 hidpp10: false,
+                divertable_cids: Vec::new(),
             })
             .collect(),
     }]
@@ -111,6 +112,7 @@ fn bolt_slot_with_identity(
             capabilities: None,
             settings_revision: 0,
             hidpp10: false,
+            divertable_cids: Vec::new(),
         },
         CacheOutcome::Seen(CacheKey::Bolt { unit_id }),
     )

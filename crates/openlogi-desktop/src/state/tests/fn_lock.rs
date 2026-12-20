@@ -34,6 +34,7 @@ pub(super) fn keyboard_inventory(fn_lock: bool) -> DeviceInventory {
                 fn_lock,
                 ..Capabilities::presumed_from_kind(DeviceKind::Keyboard)
             }),
+            divertable_cids: Vec::new(),
         }],
     }
 }

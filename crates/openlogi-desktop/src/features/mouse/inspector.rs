@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use gpui::{
-    Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role,
+    Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
     StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, rgb,
     svg,
 };
@@ -15,8 +15,9 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _, v_flex,
 };
 use openlogi_core::binding::{
-    Action, BareModifiers, ButtonId, GamingLayout, GestureDirection, ModifiedClick, MouseButton,
-    WorkflowStep, default_binding, default_binding_on,
+    Action, BareModifiers, Binding, ButtonId, GamingLayout, GestureDirection,
+    LONG_PRESS_PRESET_THRESHOLDS_MS, LongPressBinding, ModifiedClick, MouseButton, WarningTier,
+    WorkflowStep, default_binding, default_binding_on, warning_tier_for_button,
 };
 
 use super::editor_mode::Selection;
@@ -59,6 +60,10 @@ pub(super) struct BindingInspectorData<'a> {
     /// The device reports raw wheel on Back/Forward, so holding one can
     /// scroll sideways (`Capabilities::virtual_thumbwheel`).
     pub virtual_thumbwheel: bool,
+    /// Whether this mouse supports HID++ `0x1b04` primary click customization.
+    pub supports_primary_clicks: bool,
+    /// Whether primary Left/Right Click hotspots are currently shown.
+    pub show_primary_clicks: bool,
     /// Buttons that hold the wheel to scroll sideways, from the global profile.
     pub wheel_hold: &'a BTreeSet<ButtonId>,
     pub editing_app: Option<&'a str>,
@@ -93,6 +98,8 @@ pub(super) struct ActionPickerContext<'a> {
     pub expanded_tool: Option<ExpandedPowerTool>,
     /// Draft modifier + mouse button state for the Modified Click editor.
     pub modified_click: ModifiedClickDraft,
+    /// Draft modifier state for the Hold Modifier editor.
+    pub hold_modifier: HoldModifierDraft,
     /// Whether Record is waiting for the next key press.
     pub shortcut_recording: bool,
     /// The Record button's area, which holds focus while recording.
@@ -104,14 +111,67 @@ pub(super) struct ActionPickerContext<'a> {
     pub toggle: fn(&mut MouseModelView, &mut Window, &mut Context<MouseModelView>, bool),
 }
 
+/// Which half of a `Tap & long press` mouse binding is being edited.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum MouseLongPressArm {
+    #[default]
+    Short,
+    Long,
+}
+
 /// Collapsible power-user action editor toggled by the compact pill bar inside
 /// `action_library`. Kept collapsed by default so catalog rows stay visible in
 /// the initial viewport without scrolling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ExpandedPowerTool {
+    HoldModifier,
     TypeText,
     ModifiedClick,
     Workflow,
+}
+
+/// Draft modifier mask for `Action::HoldModifier`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent keyboard modifier toggle pills"
+)]
+pub(super) struct HoldModifierDraft {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub win: bool,
+}
+
+impl Default for HoldModifierDraft {
+    fn default() -> Self {
+        Self {
+            ctrl: true,
+            shift: false,
+            alt: false,
+            win: false,
+        }
+    }
+}
+
+impl HoldModifierDraft {
+    fn build(self) -> Option<Action> {
+        let mut tokens = Vec::new();
+        if self.ctrl {
+            tokens.push("Ctrl");
+        }
+        if self.shift {
+            tokens.push("Shift");
+        }
+        if self.alt {
+            tokens.push("Alt");
+        }
+        if self.win {
+            tokens.push("Win");
+        }
+        let modifiers = tokens.join("+").parse::<BareModifiers>().ok()?;
+        Some(Action::HoldModifier(modifiers))
+    }
 }
 
 /// Draft modifier + mouse button state for `Action::ModifiedClick`.
@@ -176,6 +236,7 @@ pub(super) struct InvalidDrafts {
     pub command: bool,
     pub type_text: bool,
     pub modified_click: bool,
+    pub hold_modifier: bool,
 }
 
 /// Why the custom shortcut editor shows an error.
@@ -191,12 +252,14 @@ pub(super) enum ShortcutError {
     ShiftedSymbol,
 }
 
-/// Whether the custom shortcut editor records a tapped or a held chord.
+/// Whether the custom shortcut editor records a tapped chord, a held chord,
+/// or held modifiers paired with a tapped key.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum ShortcutMode {
     #[default]
     Tap,
     Hold,
+    HoldModifiersTapKey,
 }
 
 impl ShortcutMode {
@@ -204,6 +267,7 @@ impl ShortcutMode {
         match self {
             Self::Tap => Action::CustomShortcut(combo),
             Self::Hold => Action::HoldShortcut(combo),
+            Self::HoldModifiersTapKey => Action::TapKeyHoldingModifiers(combo),
         }
     }
 }
@@ -215,16 +279,17 @@ pub(super) fn binding_inspector(
 ) -> gpui::Div {
     let pal = theme::palette(cx);
     let body = match data.selected {
-        None => empty_inspector(
-            data.editing_app,
-            data.overridden.map_or(0, BTreeMap::len),
-            data.has_custom_bindings,
-            pal,
-        ),
+        None => empty_inspector(&data, pal, cx),
         Some(selection) => match selection.button() {
-            Some((button, direction)) => {
-                button_inspector(button, direction, &data, picker, pal, cx)
-            }
+            Some((button, direction)) => button_inspector(
+                button,
+                direction,
+                selection.long_press_arm(),
+                &data,
+                picker,
+                pal,
+                cx,
+            ),
             None => thumbwheel_body(&data, picker, pal, cx),
         },
     };
@@ -250,11 +315,13 @@ pub(super) fn binding_inspector(
 }
 
 fn empty_inspector(
-    app: Option<&str>,
-    override_count: usize,
-    has_custom_bindings: bool,
+    data: &BindingInspectorData<'_>,
     pal: Palette,
+    cx: &Context<MouseModelView>,
 ) -> gpui::Div {
+    let app = data.editing_app;
+    let override_count = data.overridden.map_or(0, BTreeMap::len);
+    let has_custom_bindings = data.has_custom_bindings;
     let summary = match (app, override_count) {
         (Some(app), 0) => tr!(
             "profiles.app_profile_no_overrides",
@@ -273,12 +340,40 @@ fn empty_inspector(
     };
     v_flex()
         .gap_3()
+        .children(crate::ui::safety::last_left_click_blocked_banner(pal, cx))
+        .children(crate::ui::safety::pending_safety_revert_banner(pal, cx))
         .child(inspector_heading(
             tr!("actions.button_inspector"),
             None,
             pal,
         ))
         .child(div().text_body().text_color(pal.text_muted).child(summary))
+        .when(data.supports_primary_clicks, |panel| {
+            panel
+                .child(toggle_row(
+                    "inspector-primary-clicks-row",
+                    pal,
+                    tr!("pointer.customize_primary_clicks"),
+                    tr!("pointer.customize_primary_clicks_description"),
+                    Toggle::new("inspector-primary-clicks-toggle")
+                        .selected(data.show_primary_clicks)
+                        .on_change(|checked, _window, cx| {
+                            let show = *checked;
+                            AppState::apply(cx, move |state| {
+                                state.commit_show_primary_clicks(show)
+                            });
+                        }),
+                ))
+                .child(
+                    control_button("inspector-swap-primary-clicks")
+                        .debug_selector(|| "inspector-swap-primary-clicks".into())
+                        .w_full()
+                        .label(tr!("pointer.swap_primary_clicks"))
+                        .on_click(|_, _, cx| {
+                            AppState::apply(cx, AppState::swap_primary_clicks);
+                        }),
+                )
+        })
         .when(has_custom_bindings, |panel| {
             panel.child(
                 control_button("inspector-reset-all-bindings")
@@ -304,6 +399,7 @@ fn empty_inspector(
 fn button_inspector(
     button: ButtonId,
     direction: GestureDirection,
+    long_press_arm: MouseLongPressArm,
     data: &BindingInspectorData<'_>,
     picker: ActionPickerContext<'_>,
     pal: Palette,
@@ -330,23 +426,83 @@ fn button_inspector(
         .get(&button)
         .cloned()
         .unwrap_or_else(|| default_binding_on(data.layout, button));
+    let can_long_press =
+        data.editing_app.is_none() && !button.is_os_hook_button() && button != ButtonId::Thumbwheel;
+    let active_long_press: Option<LongPressBinding> = if can_long_press {
+        AppState::try_read(cx)
+            .and_then(|state| state.current_full_binding(button))
+            .and_then(|binding| match binding {
+                Binding::LongPress(lp) => Some(lp),
+                _ => None,
+            })
+    } else {
+        None
+    };
+    let displayed_action = active_long_press.as_ref().map_or_else(
+        || action.clone(),
+        |lp| match long_press_arm {
+            MouseLongPressArm::Short => lp.short().clone(),
+            MouseLongPressArm::Long => lp.long().clone(),
+        },
+    );
+    let in_long_press = active_long_press.is_some();
     let observer = picker.view.clone();
-    let on_pick: PickFn = Rc::new(move |action, _window, cx| {
-        AppState::apply(cx, |state| state.commit_binding(button, action));
+    let lp_for_pick = active_long_press.clone();
+    let on_pick: PickFn = Rc::new(move |picked, _window, cx| {
+        if let Some(lp) = &lp_for_pick {
+            let (short, long) = match long_press_arm {
+                MouseLongPressArm::Short => (picked, lp.long().clone()),
+                MouseLongPressArm::Long => (lp.short().clone(), picked),
+            };
+            let threshold = lp.threshold_ms();
+            AppState::apply(cx, move |state| {
+                state.commit_long_press_binding(button, short, long, threshold)
+            });
+        } else {
+            AppState::apply(cx, |state| state.commit_binding(button, picked));
+        }
         observer.update(cx, |view, cx| {
             view.close_action_picker();
             cx.notify();
         });
     });
+    let tier = warning_tier_for_button(button);
+    let is_primary_click = matches!(button, ButtonId::LeftClick | ButtonId::RightClick);
 
     v_flex()
         .gap_3()
+        .children(crate::ui::safety::last_left_click_blocked_banner(pal, cx))
+        .children(crate::ui::safety::pending_safety_revert_banner(pal, cx))
         .child(inspector_heading(
             tr!(button.translation_key()),
             Some(button_status(button, &action, data, overridden)),
             pal,
         ))
-        .child(current_action_card(&action, picker, pal))
+        .children(crate::ui::safety::control_warning_infobar(tier, pal))
+        .when(tier != WarningTier::None, |panel| {
+            panel.child(crate::ui::safety::panic_chord_hint(pal))
+        })
+        .when(is_primary_click, |panel| {
+            panel.child(
+                control_button("inspector-button-swap-primary-clicks")
+                    .w_full()
+                    .label(tr!("pointer.swap_primary_clicks"))
+                    .on_click(|_, _, cx| {
+                        AppState::apply(cx, AppState::swap_primary_clicks);
+                    }),
+            )
+        })
+        .when(can_long_press, |panel| {
+            panel.child(mouse_long_press_mode_section(
+                button,
+                active_long_press.as_ref(),
+                &action,
+                long_press_arm,
+                picker.view,
+                pal,
+            ))
+        })
+        .child(current_action_card(&displayed_action, picker, pal))
         .children(wheel_hold_section(
             button,
             data,
@@ -371,7 +527,8 @@ fn button_inspector(
             )
         })
         .when(
-            data.editing_app.is_none() && !is_button_factory_default(button, &action, data),
+            data.editing_app.is_none()
+                && (in_long_press || !is_button_factory_default(button, &action, data)),
             |panel| {
                 let observer = picker.view.clone();
                 panel.child(
@@ -425,13 +582,21 @@ fn button_inspector(
         .when(picker.open, |panel| {
             panel.child(action_library(
                 "inspector-action",
-                Some(&action),
+                Some(&displayed_action),
                 picker,
                 ActionOffer {
-                    extra: data.extra_actions,
+                    extra: if in_long_press {
+                        &[]
+                    } else {
+                        data.extra_actions
+                    },
                     hidden: data.hidden_actions,
                 },
-                Release::Delivered,
+                if in_long_press {
+                    Release::None
+                } else {
+                    Release::Delivered
+                },
                 &on_pick,
                 pal,
                 cx,
@@ -1008,6 +1173,12 @@ fn thumbwheel_tap_section(
             Some(tap_status),
             pal,
         ))
+        .child(
+            div()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("actions.thumbwheel_tap_pulse_only")),
+        )
         .child(current_action_card(&tap_action, picker, pal))
         .when(picker.open, |panel| {
             panel.child(action_library(
@@ -1314,7 +1485,7 @@ fn action_library(
             pal,
         ))
         .child(power_tools_launcher(
-            id_prefix, current, &picker, on_pick, pal,
+            id_prefix, current, &picker, release, on_pick, pal,
         ))
         .child(editor_section(tr!("actions.actions"), pal))
         .child(control_input(picker.search).cleanable(true))
@@ -1367,7 +1538,8 @@ fn custom_shortcut_editor(
         .when(release == Release::Delivered, |editor| {
             editor.child(
                 h_flex()
-                    .gap_2()
+                    .flex_wrap()
+                    .gap_1p5()
                     .child(shortcut_mode_button(
                         id_prefix,
                         picker,
@@ -1378,6 +1550,12 @@ fn custom_shortcut_editor(
                         id_prefix,
                         picker,
                         ShortcutMode::Hold,
+                        pal,
+                    ))
+                    .child(shortcut_mode_button(
+                        id_prefix,
+                        picker,
+                        ShortcutMode::HoldModifiersTapKey,
                         pal,
                     )),
             )
@@ -1465,6 +1643,7 @@ fn shortcut_mode_button(
     let (id, label) = match option {
         ShortcutMode::Tap => ("tap", tr!("actions.shortcut_tap")),
         ShortcutMode::Hold => ("hold", tr!("actions.shortcut_hold")),
+        ShortcutMode::HoldModifiersTapKey => ("hold-mods", tr!("actions.shortcut_hold_modifiers")),
     };
     let selected = picker.shortcut_mode == option;
     let view = picker.view.clone();
@@ -1587,18 +1766,30 @@ fn gesture_presets_row(
         )
 }
 
-/// Compact 24px pill launcher row for Type Text, Modified Click, and Smart Actions,
-/// plus the expanded inline editor when one pill is toggled open.
+/// Compact 24px pill launcher row for Hold Modifier, Type Text, Modified Click,
+/// and Smart Actions, plus the expanded inline editor when one pill is toggled
+/// open.
 fn power_tools_launcher(
     id_prefix: &'static str,
     current: Option<&Action>,
     picker: &ActionPickerContext<'_>,
+    release: Release,
     on_pick: &PickFn,
     pal: Palette,
 ) -> impl IntoElement {
     let current_cloned = current.cloned();
-    let expanded = picker.expanded_tool;
-    let tools = [
+    let expanded = picker
+        .expanded_tool
+        .filter(|tool| release == Release::Delivered || *tool != ExpandedPowerTool::HoldModifier);
+    let mut tools = Vec::with_capacity(4);
+    if release == Release::Delivered {
+        tools.push((
+            ExpandedPowerTool::HoldModifier,
+            "hold-modifier",
+            tr!("actions.hold_modifier"),
+        ));
+    }
+    tools.extend([
         (
             ExpandedPowerTool::TypeText,
             "type-text",
@@ -1614,7 +1805,7 @@ fn power_tools_launcher(
             "smart-actions",
             tr!("actions.smart_actions"),
         ),
-    ];
+    ]);
 
     let launcher_row = h_flex()
         .w_full()
@@ -1636,6 +1827,9 @@ fn power_tools_launcher(
         }));
 
     let body = expanded.map(|tool| match tool {
+        ExpandedPowerTool::HoldModifier => {
+            hold_modifier_inline_editor(id_prefix, picker, on_pick, pal).into_any_element()
+        }
         ExpandedPowerTool::TypeText => {
             type_text_inline_editor(id_prefix, picker, on_pick, pal).into_any_element()
         }
@@ -1652,6 +1846,290 @@ fn power_tools_launcher(
         .gap_1p5()
         .child(launcher_row)
         .children(body)
+}
+
+fn hold_modifier_inline_editor(
+    id_prefix: &'static str,
+    picker: &ActionPickerContext<'_>,
+    on_pick: &PickFn,
+    pal: Palette,
+) -> impl IntoElement {
+    let draft = picker.hold_modifier;
+    let modifiers = [
+        ("ctrl", "Ctrl", draft.ctrl),
+        ("shift", "Shift", draft.shift),
+        ("alt", "Alt", draft.alt),
+        ("win", "Win", draft.win),
+    ];
+
+    let mod_row = h_flex()
+        .w_full()
+        .flex_wrap()
+        .gap_1()
+        .children(modifiers.into_iter().map(|(slug, label, active)| {
+            let view = picker.view.clone();
+            Pill::new(
+                gpui::SharedString::from(format!("{id_prefix}-holdmod-{slug}")),
+                label,
+            )
+            .selected(active)
+            .on_click(move |_, _, cx| {
+                view.update(cx, |view, cx| {
+                    view.edit_picker_drafts(|drafts| {
+                        drafts.invalid.hold_modifier = false;
+                        match slug {
+                            "ctrl" => drafts.hold_modifier.ctrl = !drafts.hold_modifier.ctrl,
+                            "shift" => drafts.hold_modifier.shift = !drafts.hold_modifier.shift,
+                            "alt" => drafts.hold_modifier.alt = !drafts.hold_modifier.alt,
+                            "win" => drafts.hold_modifier.win = !drafts.hold_modifier.win,
+                            _ => {}
+                        }
+                    });
+                    cx.notify();
+                });
+            })
+        }));
+
+    let view_add = picker.view.clone();
+    let on_pick = on_pick.clone();
+    v_flex()
+        .w_full()
+        .gap_2()
+        .p_2()
+        .rounded(pal.control_radius)
+        .border_1()
+        .border_color(pal.border)
+        .bg(pal.page)
+        .child(
+            div()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("actions.hold_modifier_description")),
+        )
+        .child(mod_row)
+        .when(picker.invalid.hold_modifier, |col| {
+            col.child(
+                div()
+                    .text_caption()
+                    .text_color(pal.text_danger)
+                    .child(tr!("action_ring.custom_action_invalid_input")),
+            )
+        })
+        .child(
+            h_flex().w_full().justify_end().child(
+                Button::new(format!("{id_prefix}-hold-modifier-add"))
+                    .compact()
+                    .label(tr!("common.add"))
+                    .on_click(move |_, window, cx| {
+                        if let Some(action) = draft.build() {
+                            (on_pick)(action, window, cx);
+                        } else {
+                            view_add.update(cx, |view, cx| {
+                                view.edit_picker_drafts(|drafts| {
+                                    drafts.invalid.hold_modifier = true;
+                                });
+                                cx.notify();
+                            });
+                        }
+                    }),
+            ),
+        )
+}
+
+/// Stage 4 `Single action` | `Tap & long press` segmented mode selector for
+/// press+release HID++ mouse buttons.
+#[expect(
+    clippy::too_many_lines,
+    reason = "declarative GPUI layout for Single vs Tap & long press mode selector and hold duration pills"
+)]
+fn mouse_long_press_mode_section(
+    button: ButtonId,
+    long_press: Option<&LongPressBinding>,
+    current_single: &Action,
+    active_arm: MouseLongPressArm,
+    view: &Entity<MouseModelView>,
+    pal: Palette,
+) -> gpui::Div {
+    let is_long_press = long_press.is_some();
+    let seed_short = current_single.clone();
+    let view_single = view.clone();
+    let view_lp = view.clone();
+    v_flex()
+        .w_full()
+        .gap_2()
+        .rounded(pal.control_radius)
+        .border_1()
+        .border_color(pal.border)
+        .bg(pal.control)
+        .p_2p5()
+        .child(
+            h_flex()
+                .w_full()
+                .gap_1p5()
+                .child(
+                    Pill::new("mouse-mode-single", tr!("actions.single_action"))
+                        .selected(!is_long_press)
+                        .on_click(move |_, _, cx| {
+                            AppState::apply(cx, |state| state.convert_binding_to_single(button));
+                            view_single.update(cx, |v, cx| {
+                                v.select_long_press_arm(MouseLongPressArm::Short);
+                                cx.notify();
+                            });
+                        }),
+                )
+                .child(
+                    Pill::new("mouse-mode-long-press", tr!("actions.tap_and_long_press"))
+                        .selected(is_long_press)
+                        .on_click(move |_, _, cx| {
+                            if !is_long_press {
+                                let short = seed_short.clone();
+                                AppState::apply(cx, move |state| {
+                                    state.commit_long_press_binding(
+                                        button,
+                                        short,
+                                        Action::None,
+                                        Some(500),
+                                    )
+                                });
+                            }
+                            view_lp.update(cx, |_, cx| cx.notify());
+                        }),
+                ),
+        )
+        .when_some(long_press, |section, lp| {
+            let short_label = localized_action_label(lp.short());
+            let long_label = localized_action_label(lp.long());
+            let current_ms = lp.effective_threshold_ms();
+            let short_action = lp.short().clone();
+            let long_action = lp.long().clone();
+            let view_short = view.clone();
+            let view_long = view.clone();
+
+            section
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_1p5()
+                        .child(
+                            v_flex()
+                                .id("mouse-lp-arm-short")
+                                .flex_1()
+                                .min_w_0()
+                                .p_2()
+                                .gap_0p5()
+                                .rounded(pal.control_radius)
+                                .border_1()
+                                .border_color(if active_arm == MouseLongPressArm::Short {
+                                    pal.accent
+                                } else {
+                                    pal.border
+                                })
+                                .bg(if active_arm == MouseLongPressArm::Short {
+                                    theme::accent_tint_for(pal.accent)
+                                } else {
+                                    pal.panel
+                                })
+                                .cursor_pointer()
+                                .child(
+                                    div()
+                                        .text_caption()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(if active_arm == MouseLongPressArm::Short {
+                                            pal.accent
+                                        } else {
+                                            pal.text_muted
+                                        })
+                                        .child(tr!("actions.short_tap")),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_caption()
+                                        .text_color(pal.text_primary)
+                                        .child(short_label),
+                                )
+                                .on_click(move |_, _, cx| {
+                                    view_short.update(cx, |v, cx| {
+                                        v.select_long_press_arm(MouseLongPressArm::Short);
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .child(
+                            v_flex()
+                                .id("mouse-lp-arm-long")
+                                .flex_1()
+                                .min_w_0()
+                                .p_2()
+                                .gap_0p5()
+                                .rounded(pal.control_radius)
+                                .border_1()
+                                .border_color(if active_arm == MouseLongPressArm::Long {
+                                    pal.accent
+                                } else {
+                                    pal.border
+                                })
+                                .bg(if active_arm == MouseLongPressArm::Long {
+                                    theme::accent_tint_for(pal.accent)
+                                } else {
+                                    pal.panel
+                                })
+                                .cursor_pointer()
+                                .child(
+                                    div()
+                                        .text_caption()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(if active_arm == MouseLongPressArm::Long {
+                                            pal.accent
+                                        } else {
+                                            pal.text_muted
+                                        })
+                                        .child(tr!("actions.long_press")),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_caption()
+                                        .text_color(pal.text_primary)
+                                        .child(long_label),
+                                )
+                                .on_click(move |_, _, cx| {
+                                    view_long.update(cx, |v, cx| {
+                                        v.select_long_press_arm(MouseLongPressArm::Long);
+                                        cx.notify();
+                                    });
+                                }),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .text_caption()
+                                .text_color(pal.text_muted)
+                                .child(tr!("actions.hold_duration")),
+                        )
+                        .child(h_flex().gap_1().children(
+                            LONG_PRESS_PRESET_THRESHOLDS_MS.into_iter().map(|ms| {
+                                let short_c = short_action.clone();
+                                let long_c = long_action.clone();
+                                Pill::new(("mouse-lp-ms", usize::from(ms)), format!("{ms} ms"))
+                                    .selected(current_ms == ms)
+                                    .on_click(move |_, _, cx| {
+                                        let s = short_c.clone();
+                                        let l = long_c.clone();
+                                        AppState::apply(cx, move |state| {
+                                            state.commit_long_press_binding(button, s, l, Some(ms))
+                                        });
+                                    })
+                            }),
+                        )),
+                )
+        })
 }
 
 fn type_text_inline_editor(
@@ -1950,6 +2428,8 @@ mod tests {
             extra_actions: &[],
             hidden_actions: &[],
             virtual_thumbwheel: true,
+            supports_primary_clicks: false,
+            show_primary_clicks: false,
             wheel_hold,
             editing_app: None,
             overridden: None,

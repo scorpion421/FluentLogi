@@ -21,6 +21,7 @@ pub mod pairing;
 pub mod pointer_speed;
 pub mod report_rate;
 pub mod route;
+pub mod safety;
 pub mod scroll;
 pub mod sidetone;
 pub mod smartshift;
@@ -46,6 +47,7 @@ pub use route::{
     ReceiverBrand, ReceiverDescriptor, ReceiverProtocol, find_receiver, is_receiver_pid,
     receiver_display_name, speaks_unifying_protocol,
 };
+pub use safety::{HardwareResetReport, PersistentRemapEntry, PersistentRemapSummary};
 pub use scroll::{ScrollReportingTarget, ScrollWheelMode};
 pub use sidetone::SidetoneLevel;
 pub use smartshift::{

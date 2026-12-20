@@ -13,7 +13,8 @@ use std::sync::Arc;
 
 use openlogi_core::app::SmoothVerdict;
 use openlogi_core::binding::{
-    Action, Binding, ButtonId, GamingLayout, GestureDirection, MouseButton, default_binding,
+    Action, Binding, ButtonId, GamingLayout, GestureDirection, MouseButton,
+    PRIMARY_CLICK_CANDIDATES, default_binding, ensures_reachable_left_click,
 };
 use openlogi_core::bindings::{button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for};
 use openlogi_core::config::{
@@ -379,7 +380,39 @@ pub(crate) fn hardware_remaps_for(
             remaps.insert(button, target);
         }
     }
+    enforce_left_click_on_hardware_remaps(config_key, &mut remaps);
     remaps
+}
+
+fn button_id_for_mouse_button(button: MouseButton) -> ButtonId {
+    match button {
+        MouseButton::Left => ButtonId::LeftClick,
+        MouseButton::Right => ButtonId::RightClick,
+        MouseButton::Middle => ButtonId::MiddleClick,
+        MouseButton::Back => ButtonId::Back,
+        MouseButton::Forward => ButtonId::Forward,
+    }
+}
+
+/// Enforce `Last-Left-Click-Standing` on persistent `0x1b04` hardware remaps.
+fn enforce_left_click_on_hardware_remaps(
+    config_key: &str,
+    remaps: &mut BTreeMap<ButtonId, MouseButton>,
+) {
+    if !remaps.contains_key(&ButtonId::LeftClick) {
+        return;
+    }
+    let hw_buttons: BTreeMap<ButtonId, ButtonId> = remaps
+        .iter()
+        .map(|(&src, &dst)| (src, button_id_for_mouse_button(dst)))
+        .collect();
+    if !ensures_reachable_left_click(&PRIMARY_CLICK_CANDIDATES, |_| None, &hw_buttons) {
+        tracing::warn!(
+            config_key,
+            "Last-Left-Click-Standing guard prevented removing the last LeftClick via hardware remap; keeping 0x0050 native"
+        );
+        remaps.remove(&ButtonId::LeftClick);
+    }
 }
 
 /// `config_key`'s G-Shift layer as bindings.
@@ -423,7 +456,37 @@ pub fn plan_for_device(
     rearm_generation: u64,
     os_mouse_hook_available: bool,
 ) -> DeviceCapturePlan {
-    let bindings = button_bindings_for(config, Some(config_key), app, layout);
+    let mut bindings = button_bindings_for(config, Some(config_key), app, layout);
+    let mut hardware_remaps = hardware_remaps_for(config, config_key);
+    let mut shift_bindings = shift_bindings_for(config, config_key);
+    // Enforce Last-Left-Click-Standing for pointing-device profiles so even a
+    // hand-edited config.toml cannot leave the mouse without LeftClick.
+    let hw_buttons: BTreeMap<ButtonId, ButtonId> = hardware_remaps
+        .iter()
+        .map(|(&src, &dst)| (src, button_id_for_mouse_button(dst)))
+        .collect();
+    if !ensures_reachable_left_click(&PRIMARY_CLICK_CANDIDATES, |b| bindings.get(&b), &hw_buttons) {
+        tracing::warn!(
+            config_key,
+            ?app,
+            "Last-Left-Click-Standing guard restored native LeftClick for active profile"
+        );
+        bindings.remove(&ButtonId::LeftClick);
+        hardware_remaps.remove(&ButtonId::LeftClick);
+    }
+    if !shift_bindings.is_empty()
+        && !ensures_reachable_left_click(
+            &PRIMARY_CLICK_CANDIDATES,
+            |b| shift_bindings.get(&b).or_else(|| bindings.get(&b)),
+            &hw_buttons,
+        )
+    {
+        tracing::warn!(
+            config_key,
+            "Last-Left-Click-Standing guard restored native LeftClick for MX-Shift layer"
+        );
+        shift_bindings.remove(&ButtonId::LeftClick);
+    }
     // Gesture-mode OS-hook controls normally stay native so the hook sees the
     // press. Back/Forward may additionally request device-owned HID++ raw XY:
     // macOS uses it exclusively, while Windows keeps the hook as fallback.
@@ -453,7 +516,6 @@ pub fn plan_for_device(
         } else {
             Vec::new()
         };
-    let hardware_remaps = hardware_remaps_for(config, config_key);
     let manage_hardware_remaps = config
         .devices
         .get(config_key)
@@ -559,7 +621,7 @@ pub fn plan_for_device(
             smooth_wheel_verdict,
             smooth_thumbwheel_verdict,
             pointer: None,
-            shift_bindings: shift_bindings_for(config, config_key),
+            shift_bindings,
         },
     }
 }

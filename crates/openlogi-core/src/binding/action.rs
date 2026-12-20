@@ -432,7 +432,7 @@ macro_rules! for_each_unit_action {
             MouseForward "Forward (Button 5)" "actions.forward_button_5" Mouse MouseForward,
             DoubleClick "Double Click" "actions.double_click" Mouse Pointer,
             TripleClick "Triple Click" "actions.triple_click" Mouse Pointer,
-            GShift "G-Shift (Hold)" "actions.g_shift_hold" Mouse Layers not_pickable,
+            GShift "MX-Shift / G-Shift (Hold)" "actions.g_shift_hold" Mouse Layers not_pickable,
             // Editing
             Copy "Copy" "common.copy" Editing Copy,
             Paste "Paste" "common.paste" Editing Paste,

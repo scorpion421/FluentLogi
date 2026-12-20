@@ -15,15 +15,15 @@
 use std::rc::Rc;
 
 use super::function_row::{
-    EditorOutcome, EditorState, EditorTransition, FunctionRowView, KeyTarget, bound_action,
-    commit_key_action,
+    EditorOutcome, EditorState, EditorTransition, FunctionRowView, KeyTarget, LongPressArm,
+    bound_action, commit_key_action_with_arm,
 };
 use crate::features::binding_editor::{PickFn, application_editor};
 use crate::features::workflow_editor::{
     WorkflowDraft, WorkflowEditorCallbacks, render_workflow_editor,
 };
 use crate::state::AppState;
-use crate::ui::components::control_input;
+use crate::ui::components::{Pill, control_input};
 use crate::ui::theme::{Palette, Typography as _};
 use gpui::{
     App, Entity, InteractiveElement as _, IntoElement, ParentElement, Styled, div,
@@ -37,12 +37,121 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _,
     v_flex,
 };
-use openlogi_core::binding::{Action, WorkflowStep};
+use openlogi_core::binding::{Action, BareModifiers, KeyCombo, WorkflowStep};
+
+/// Whether a keyboard Custom Shortcut editor binds a tap, a held chord, or
+/// held modifiers paired with a tapped key.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum KeyboardShortcutMode {
+    #[default]
+    Tap,
+    Hold,
+    HoldModifiersTapKey,
+}
+
+impl KeyboardShortcutMode {
+    pub(crate) fn from_action(action: Option<&Action>) -> Self {
+        match action {
+            Some(Action::HoldShortcut(_)) => Self::Hold,
+            Some(Action::TapKeyHoldingModifiers(_)) => Self::HoldModifiersTapKey,
+            _ => Self::Tap,
+        }
+    }
+
+    pub(crate) fn action(self, combo: KeyCombo) -> Action {
+        match self {
+            Self::Tap => Action::CustomShortcut(combo),
+            Self::Hold => Action::HoldShortcut(combo),
+            Self::HoldModifiersTapKey => Action::TapKeyHoldingModifiers(combo),
+        }
+    }
+}
+
+/// Which modifier pill in [`HoldModifierDraft`] to flip.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HoldModifierFlag {
+    Ctrl,
+    Shift,
+    Alt,
+    Win,
+}
+
+/// Draft modifier mask for `Action::HoldModifier` in the keyboard inspector.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent keyboard modifier toggle pills"
+)]
+pub(crate) struct HoldModifierDraft {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub win: bool,
+}
+
+impl Default for HoldModifierDraft {
+    fn default() -> Self {
+        Self {
+            ctrl: true,
+            shift: false,
+            alt: false,
+            win: false,
+        }
+    }
+}
+
+impl HoldModifierDraft {
+    pub(crate) fn from_action(action: Option<&Action>) -> Self {
+        let Some(Action::HoldModifier(mods)) = action else {
+            return Self::default();
+        };
+        let label = mods.rendered_label();
+        let has = |needle: &str| {
+            label
+                .split('+')
+                .any(|part| part.eq_ignore_ascii_case(needle))
+        };
+        Self {
+            ctrl: has("Ctrl") || has("Control"),
+            shift: has("Shift"),
+            alt: has("Alt") || has("Option"),
+            win: has("Win") || has("Cmd") || has("Command") || has("Super"),
+        }
+    }
+
+    pub(crate) fn toggle(&mut self, flag: HoldModifierFlag) {
+        match flag {
+            HoldModifierFlag::Ctrl => self.ctrl = !self.ctrl,
+            HoldModifierFlag::Shift => self.shift = !self.shift,
+            HoldModifierFlag::Alt => self.alt = !self.alt,
+            HoldModifierFlag::Win => self.win = !self.win,
+        }
+    }
+
+    pub(crate) fn build(self) -> Option<Action> {
+        let mut tokens = Vec::new();
+        if self.ctrl {
+            tokens.push("Ctrl");
+        }
+        if self.shift {
+            tokens.push("Shift");
+        }
+        if self.alt {
+            tokens.push("Alt");
+        }
+        if self.win {
+            tokens.push("Win");
+        }
+        let modifiers = tokens.join("+").parse::<BareModifiers>().ok()?;
+        Some(Action::HoldModifier(modifiers))
+    }
+}
 
 /// Which power-user editor is showing for the selected key.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PowerUserKind {
     CustomShortcut,
+    HoldModifier,
     OpenApplication,
     TypeText,
     RunAppleScript,
@@ -54,6 +163,7 @@ impl PowerUserKind {
     pub(crate) fn heading_key(self) -> &'static str {
         match self {
             Self::CustomShortcut => "action_ring.custom_shortcut",
+            Self::HoldModifier => "actions.hold_modifier",
             Self::OpenApplication => "action_ring.open_application_or_folder",
             Self::TypeText => "actions.type_text_heading",
             Self::RunAppleScript => "actions.run_applescript_heading",
@@ -70,15 +180,20 @@ pub(crate) fn text_editor_placeholder(kind: PowerUserKind) -> gpui::SharedString
         PowerUserKind::TypeText => tr!("actions.type_text_placeholder"),
         PowerUserKind::RunAppleScript => "display dialog \"Hello\"".into(),
         PowerUserKind::RunShellCommand => "echo hello".into(),
-        PowerUserKind::Workflow => "".into(),
+        PowerUserKind::Workflow | PowerUserKind::HoldModifier => "".into(),
     }
 }
 
 pub(crate) fn text_editor_seed(action: Option<&Action>, kind: PowerUserKind) -> String {
     match (action, kind) {
-        (Some(Action::CustomShortcut(combo)), PowerUserKind::CustomShortcut) => {
-            combo.rendered_label()
-        }
+        (
+            Some(
+                Action::CustomShortcut(combo)
+                | Action::HoldShortcut(combo)
+                | Action::TapKeyHoldingModifiers(combo),
+            ),
+            PowerUserKind::CustomShortcut,
+        ) => combo.rendered_label(),
         (Some(Action::TypeText(text)), PowerUserKind::TypeText)
         | (Some(Action::RunAppleScript(text)), PowerUserKind::RunAppleScript)
         | (Some(Action::RunShellCommand(text)), PowerUserKind::RunShellCommand) => text.clone(),
@@ -162,6 +277,7 @@ pub(super) fn editor_card(
     target: KeyTarget,
     editor: &EditorState,
     recording_shortcut: (bool, gpui::FocusHandle),
+    long_press_arm: Option<LongPressArm>,
     view: &Entity<FunctionRowView>,
     pal: Palette,
 ) -> gpui::Div {
@@ -173,27 +289,49 @@ pub(super) fn editor_card(
             input,
             ..
         } => match input.clone() {
-            Some(input_state) => {
-                workflow_editor_card(target, steps, draft, &input_state, view, pal)
-            }
-            None => unavailable_editor_shell(&target, view, pal),
-        },
-        EditorState::Application { input, invalid, .. } => match input.clone() {
-            Some(state) => application_editor_card(target, state, *invalid, view, pal),
-            None => unavailable_editor_shell(&target, view, pal),
-        },
-        EditorState::CustomShortcut { input, invalid, .. } => match input.clone() {
-            Some(state) => text_editor_card(
+            Some(input_state) => workflow_editor_card(
                 target,
-                PowerUserKind::CustomShortcut,
-                state,
-                *invalid,
-                Some(recording_shortcut),
+                steps,
+                draft,
+                &input_state,
+                long_press_arm,
                 view,
                 pal,
             ),
             None => unavailable_editor_shell(&target, view, pal),
         },
+        EditorState::Application { input, invalid, .. } => match input.clone() {
+            Some(state) => {
+                application_editor_card(target, state, *invalid, long_press_arm, view, pal)
+            }
+            None => unavailable_editor_shell(&target, view, pal),
+        },
+        EditorState::CustomShortcut {
+            input,
+            invalid,
+            mode,
+            ..
+        } => match input.clone() {
+            Some(state) => {
+                let allows_hold =
+                    !matches!(target, KeyTarget::FunctionKey(_)) && long_press_arm.is_none();
+                text_editor_card(
+                    target,
+                    PowerUserKind::CustomShortcut,
+                    state,
+                    *invalid,
+                    Some(recording_shortcut),
+                    allows_hold.then_some(*mode),
+                    long_press_arm,
+                    view,
+                    pal,
+                )
+            }
+            None => unavailable_editor_shell(&target, view, pal),
+        },
+        EditorState::HoldModifier { draft, invalid, .. } => {
+            hold_modifier_editor_card(target, *draft, *invalid, view, pal)
+        }
         EditorState::Text { kind, input, .. } => match input.clone() {
             Some(state) => text_editor_card(
                 target,
@@ -201,6 +339,8 @@ pub(super) fn editor_card(
                 state,
                 false,
                 None,
+                None,
+                long_press_arm,
                 view,
                 pal,
             ),
@@ -212,12 +352,18 @@ pub(super) fn editor_card(
 /// The Custom Shortcut / TypeText / RunAppleScript / RunShellCommand editors
 /// share a single text field; only the commit wrapping differs. Save rejects a
 /// shortcut that does not parse, and `invalid` then shows the field's error.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared inline text editor supports optional shortcut recording and 3-way hold mode"
+)]
 fn text_editor_card(
     target: KeyTarget,
     kind: PowerUserKind,
     text_state: Entity<InputState>,
     invalid: bool,
     shortcut_record: Option<(bool, gpui::FocusHandle)>,
+    shortcut_mode: Option<KeyboardShortcutMode>,
+    long_press_arm: Option<LongPressArm>,
     view: &Entity<FunctionRowView>,
     pal: Palette,
 ) -> gpui::Div {
@@ -233,6 +379,35 @@ fn text_editor_card(
             .overflow_hidden()
             .p_4()
             .gap_3()
+            .when_some(shortcut_mode, |editor, active_mode| {
+                let modes = [
+                    (
+                        "key-shortcut-mode-tap",
+                        KeyboardShortcutMode::Tap,
+                        tr!("actions.shortcut_tap"),
+                    ),
+                    (
+                        "key-shortcut-mode-hold",
+                        KeyboardShortcutMode::Hold,
+                        tr!("actions.shortcut_hold"),
+                    ),
+                    (
+                        "key-shortcut-mode-hold-mods",
+                        KeyboardShortcutMode::HoldModifiersTapKey,
+                        tr!("actions.shortcut_hold_modifiers"),
+                    ),
+                ];
+                editor.child(h_flex().w_full().flex_wrap().gap_1p5().children(
+                    modes.into_iter().map(|(id, mode, label)| {
+                        let view_mode = view.clone();
+                        Pill::new(id, label).selected(active_mode == mode).on_click(
+                            move |_, _, cx| {
+                                view_mode.update(cx, |v, vcx| v.set_shortcut_mode(mode, vcx));
+                            },
+                        )
+                    }),
+                ))
+            })
             .child(
                 h_flex()
                     .w_full()
@@ -284,7 +459,117 @@ fn text_editor_card(
                         .child(tr!("action_ring.custom_action_invalid_input")),
                 )
             })
-            .child(editor_action_row(target, view)),
+            .child(editor_action_row(target, long_press_arm, view)),
+    )
+}
+
+/// Inline builder for `Action::HoldModifier`: holds the selected modifier keys
+/// for as long as the physical hardware key stays pressed.
+fn hold_modifier_editor_card(
+    target: KeyTarget,
+    draft: HoldModifierDraft,
+    invalid: bool,
+    view: &Entity<FunctionRowView>,
+    pal: Palette,
+) -> gpui::Div {
+    let heading = tr!(PowerUserKind::HoldModifier.heading_key());
+    let key_name: gpui::SharedString = target.label().into();
+    let view_cancel = view.clone();
+    let view_save = view.clone();
+    let flags = [
+        (
+            "key-hold-mod-ctrl",
+            HoldModifierFlag::Ctrl,
+            "Ctrl",
+            draft.ctrl,
+        ),
+        (
+            "key-hold-mod-shift",
+            HoldModifierFlag::Shift,
+            "Shift",
+            draft.shift,
+        ),
+        ("key-hold-mod-alt", HoldModifierFlag::Alt, "Alt", draft.alt),
+        ("key-hold-mod-win", HoldModifierFlag::Win, "Win", draft.win),
+    ];
+
+    docked_editor_shell(heading, key_name, view, pal).child(
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .p_4()
+            .gap_3()
+            .child(
+                div()
+                    .text_caption()
+                    .text_color(pal.text_muted)
+                    .child(tr!("actions.hold_modifier_description")),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(flags.into_iter().map(|(id, flag, label, active)| {
+                        let view_flag = view.clone();
+                        Pill::new(id, label)
+                            .selected(active)
+                            .on_click(move |_, _, cx| {
+                                view_flag.update(cx, |v, vcx| v.toggle_hold_modifier(flag, vcx));
+                            })
+                    })),
+            )
+            .when(invalid, |editor| {
+                editor.child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_danger)
+                        .child(tr!("action_ring.custom_action_invalid_input")),
+                )
+            })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("hold-mod-cancel")
+                            .ghost()
+                            .label(tr!("common.cancel"))
+                            .on_click(move |_e, _window, cx| {
+                                view_cancel.update(cx, |v, vcx| v.close_editor(vcx));
+                            }),
+                    )
+                    .child(
+                        Button::new("hold-mod-save")
+                            .primary()
+                            .label(tr!("common.save"))
+                            .on_click(move |_e, _window, cx| {
+                                let outcome = view_save.update(cx, |v, vcx| {
+                                    let out =
+                                        v.transition_editor(EditorTransition::CommitHoldModifier {
+                                            expected_target: &target,
+                                        });
+                                    vcx.notify();
+                                    out
+                                });
+                                if let EditorOutcome::Commit {
+                                    target: committed,
+                                    action,
+                                } = outcome
+                                {
+                                    AppState::apply(cx, |state| {
+                                        commit_key_action_with_arm(
+                                            state,
+                                            &committed,
+                                            Some(action),
+                                            None,
+                                        )
+                                    });
+                                }
+                            }),
+                    ),
+            ),
     )
 }
 
@@ -294,6 +579,7 @@ fn application_editor_card(
     target: KeyTarget,
     text_state: Entity<InputState>,
     invalid: bool,
+    long_press_arm: Option<LongPressArm>,
     view: &Entity<FunctionRowView>,
     pal: Palette,
 ) -> gpui::Div {
@@ -317,7 +603,7 @@ fn application_editor_card(
         {
             AppState::apply(cx, |state| {
                 let action = keep_application_name(bound_action(state, &committed), action);
-                commit_key_action(state, &committed, Some(action))
+                commit_key_action_with_arm(state, &committed, Some(action), long_press_arm)
             });
         }
     });
@@ -369,7 +655,11 @@ fn keep_application_name(bound: Option<Action>, picked: Action) -> Action {
 }
 
 /// Cancel (back to list) + Save (commit the drafted text).
-fn editor_action_row(target: KeyTarget, view: &Entity<FunctionRowView>) -> impl IntoElement {
+fn editor_action_row(
+    target: KeyTarget,
+    long_press_arm: Option<LongPressArm>,
+    view: &Entity<FunctionRowView>,
+) -> impl IntoElement {
     let view_save = view.clone();
     let view_cancel = view.clone();
 
@@ -408,7 +698,12 @@ fn editor_action_row(target: KeyTarget, view: &Entity<FunctionRowView>) -> impl 
                     } = outcome
                     {
                         AppState::apply(cx, |state| {
-                            commit_key_action(state, &committed, Some(action))
+                            commit_key_action_with_arm(
+                                state,
+                                &committed,
+                                Some(action),
+                                long_press_arm,
+                            )
                         });
                     }
                 }),
@@ -417,6 +712,7 @@ fn editor_action_row(target: KeyTarget, view: &Entity<FunctionRowView>) -> impl 
 
 fn build_workflow_callbacks(
     target: KeyTarget,
+    long_press_arm: Option<LongPressArm>,
     view: &Entity<FunctionRowView>,
 ) -> WorkflowEditorCallbacks {
     WorkflowEditorCallbacks {
@@ -490,7 +786,7 @@ fn build_workflow_callbacks(
                 } = outcome
                 {
                     AppState::apply(cx, |state| {
-                        commit_key_action(state, &committed, Some(action))
+                        commit_key_action_with_arm(state, &committed, Some(action), long_press_arm)
                     });
                 }
             }
@@ -510,12 +806,13 @@ fn workflow_editor_card(
     steps: &[WorkflowStep],
     draft: &WorkflowDraft,
     input: &Entity<InputState>,
+    long_press_arm: Option<LongPressArm>,
     view: &Entity<FunctionRowView>,
     pal: Palette,
 ) -> gpui::Div {
     let heading = tr!(PowerUserKind::Workflow.heading_key());
     let key_name: gpui::SharedString = target.label().into();
-    let callbacks = build_workflow_callbacks(target, view);
+    let callbacks = build_workflow_callbacks(target, long_press_arm, view);
 
     docked_editor_shell(heading, key_name, view, pal).child(
         v_flex().flex_1().min_h_0().overflow_hidden().child(

@@ -97,6 +97,10 @@ pub struct DeviceRecord {
     /// this is `None` only for a device never probed since the agent started —
     /// and the UI then falls back to [`Self::capabilities_or_presumed`].
     pub capabilities: Option<Capabilities>,
+    /// Sorted unique non-reserved `0x1b04` divertable control IDs discovered
+    /// from the device's live control table (or restored from persisted
+    /// [`DeviceIdentity::divertable_cids`] while offline).
+    pub divertable_cids: Vec<u16>,
     /// The agent's [`PairedDevice::hidpp10`]: the device answered as HID++
     /// 1.0, so [`Self::capabilities`] is `None` although it was probed.
     /// `false` for a record with no HID++ device behind it.
@@ -152,7 +156,7 @@ impl DeviceRecord {
     }
 
     /// Whether this record may participate in persistent configuration.
-    pub(super) fn is_persistent(&self) -> bool {
+    pub(crate) fn is_persistent(&self) -> bool {
         self.persistent
     }
 
@@ -345,6 +349,19 @@ fn paired_record(
         paired,
     );
     let kind = effective_kind(paired.kind, asset.as_ref().and_then(|a| a.kind));
+    let divertable_cids = if paired.divertable_cids.is_empty() {
+        config
+            .device_identity(&config_key)
+            .or_else(|| {
+                canonical_key
+                    .as_deref()
+                    .and_then(|k| config.device_identity(k))
+            })
+            .map(|id| id.divertable_cids.clone())
+            .unwrap_or_default()
+    } else {
+        paired.divertable_cids.clone()
+    };
     DeviceRecord {
         config_key,
         canonical_key,
@@ -366,6 +383,7 @@ fn paired_record(
         capture_id: None,
         kind,
         capabilities: paired.capabilities,
+        divertable_cids,
         hidpp10: paired.hidpp10,
         light_capabilities: None,
         slot: paired.slot,
@@ -563,6 +581,7 @@ fn camera_record(camera: &Camera, resolver: &AssetResolver) -> DeviceRecord {
         capture_id: Some(camera.unique_id.clone()),
         kind: DeviceKind::Camera,
         capabilities: None,
+        divertable_cids: Vec::new(),
         hidpp10: false,
         light_capabilities: None,
         slot: 0,
@@ -645,6 +664,7 @@ fn append_standalone(
             capture_id: None,
             kind: device.kind,
             capabilities: device.capabilities,
+            divertable_cids: Vec::new(),
             hidpp10: false,
             light_capabilities: device.light_capabilities,
             slot: openlogi_core::hid::DIRECT_DEVICE_INDEX,
@@ -848,6 +868,7 @@ fn offline_record(
         capture_id: None,
         kind: identity.kind,
         capabilities: Some(identity.capabilities),
+        divertable_cids: identity.divertable_cids.clone(),
         hidpp10: false,
         light_capabilities: identity.light_capabilities,
         slot: 0,
@@ -916,6 +937,11 @@ pub(super) fn adopt_transient_record(known: &DeviceRecord, live: DeviceRecord) -
             known.kind
         },
         capabilities: live.capabilities.or(known.capabilities),
+        divertable_cids: if live.divertable_cids.is_empty() {
+            known.divertable_cids.clone()
+        } else {
+            live.divertable_cids
+        },
         hidpp10: live.hidpp10,
         light_capabilities: live.light_capabilities.or(known.light_capabilities),
         slot: live.slot,
@@ -1020,6 +1046,7 @@ fn demo_keyboard() -> DeviceRecord {
             lighting: true,
             ..Capabilities::default()
         }),
+        divertable_cids: Vec::new(),
         hidpp10: false,
         light_capabilities: None,
         slot: 0,

@@ -97,6 +97,16 @@ pub enum BareModifiersParseError {
 }
 
 impl BareModifiers {
+    /// Wrap a non-empty modifier set, returning `None` if `modifiers` is empty.
+    #[must_use]
+    pub const fn try_new(modifiers: Modifiers) -> Option<Self> {
+        if modifiers.is_empty() {
+            None
+        } else {
+            Some(Self(modifiers))
+        }
+    }
+
     /// The held modifiers, never empty.
     #[must_use]
     pub const fn modifiers(self) -> Modifiers {

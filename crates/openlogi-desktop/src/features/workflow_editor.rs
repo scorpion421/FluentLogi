@@ -597,6 +597,13 @@ pub(crate) fn render_workflow_editor(
                 ),
         )
         .child(
+            div()
+                .w_full()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("safety.workflow_anti_tamper_note")),
+        )
+        .child(
             h_flex()
                 .w_full()
                 .justify_end()

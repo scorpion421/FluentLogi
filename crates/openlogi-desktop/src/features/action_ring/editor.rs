@@ -519,6 +519,7 @@ fn power_user_action(kind: PowerUserKind, text: String) -> Option<Action> {
         PowerUserKind::RunAppleScript => Some(Action::RunAppleScript(text)),
         PowerUserKind::RunShellCommand => Some(Action::RunShellCommand(text)),
         PowerUserKind::CustomShortcut
+        | PowerUserKind::HoldModifier
         | PowerUserKind::OpenApplication
         | PowerUserKind::Workflow => None,
     }

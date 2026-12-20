@@ -234,9 +234,26 @@ impl From<Option<StateEvent>> for StateEvents {
 
 impl AppState {
     /// Run one mutation against the shared state and emit the events it
-    /// reports.
+    /// reports. If the mutation armed a new Stage 0 15-second safety revert
+    /// countdown, automatically spawns the 1-second GPUI timer driving it.
     pub(crate) fn apply(cx: &mut App, mutate: impl FnOnce(&mut Self) -> StateEvents) {
-        Self::update(cx, |state, cx| mutate(state).emit(cx));
+        let new_revert_gen = Self::update(cx, |state, cx| {
+            let before = state
+                .safety
+                .pending_revert
+                .as_ref()
+                .map(|pending| pending.generation);
+            mutate(state).emit(cx);
+            let after = state
+                .safety
+                .pending_revert
+                .as_ref()
+                .map(|pending| pending.generation);
+            (after != before).then_some(after).flatten()
+        });
+        if let Some(generation) = new_revert_gen {
+            Self::spawn_safety_revert_timer(cx, generation);
+        }
     }
 
     /// Repaint `cx`'s view - a panel of the active device - whenever that

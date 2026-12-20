@@ -9,6 +9,12 @@ mod button;
 pub mod hook;
 mod pointer;
 pub mod scroll;
+pub mod shift;
+
+pub use shift::{
+    DIVERTED_LEFT_SHIFT_BIT, DIVERTED_RIGHT_SHIFT_BIT, GlobalShiftState, clear_diverted_shift_bits,
+    diverted_shift_mask, global_shift, set_diverted_shift_bit,
+};
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -144,6 +150,12 @@ pub enum ActionRequest {
     ToggleMicMute,
     /// Explicitly mute (`true`) or unmute (`false`) the system default microphone.
     SetMicMute(bool),
+    /// Global emergency panic chord (`Left Shift + Right Shift + Esc` held 2 s):
+    /// cancel held inputs/macros, undivert all devices, and enter passive safe mode.
+    PanicResetAll,
+    /// Release all synthetically held modifiers, shortcuts, clicks, and shift
+    /// layers immediately (fired on Secure Desktop / UAC / Winlogon transitions).
+    ReleaseAllHeldInputs,
 }
 
 /// Application identity captured with a physical press and retained through
@@ -1123,6 +1135,7 @@ impl ActionDispatcher {
     /// capture-owner transition. Events already queued under the old
     /// generation are ignored even if they arrive after this call's wake-up.
     pub fn cancel_all_buttons(&self) {
+        global_shift().clear_all();
         self.buttons.invalidate_all();
     }
 

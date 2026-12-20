@@ -149,7 +149,7 @@ pub enum CapturedInput {
 /// as divertable - the same mechanism Options+ uses to rebind a tilt. Arming
 /// only ever diverts what a device's own `getCtrlIdInfo` reports, so listing
 /// them here is inert on a mouse whose wheel does not tilt.
-pub const DIVERTABLE_STANDARD_BUTTONS: [(u16, ButtonId); 9] = {
+pub const DIVERTABLE_STANDARD_BUTTONS: [(u16, ButtonId); 11] = {
     // Destructured rather than indexed: a family that gains a CID stops
     // compiling here instead of silently staying out of the table.
     let [
@@ -160,6 +160,8 @@ pub const DIVERTABLE_STANDARD_BUTTONS: [(u16, ButtonId); 9] = {
     ] = reprog_controls::BACK_CIDS;
     let [forward, forward_multiplatform] = reprog_controls::FORWARD_CIDS;
     [
+        (reprog_controls::LEFT_CLICK_CID, ButtonId::LeftClick),
+        (reprog_controls::RIGHT_CLICK_CID, ButtonId::RightClick),
         (0x0052, ButtonId::MiddleClick),
         (back, ButtonId::Back),
         (back_multiplatform, ButtonId::Back),

@@ -282,6 +282,41 @@ impl Cid {
             _ => None,
         }
     }
+
+    /// Native fallback [`Action`] synthesized when a key had to be diverted
+    /// solely for an `MX-Shift` secondary binding (with no normal-layer
+    /// override) and is pressed while `MX-Shift` is not held.
+    #[must_use]
+    pub fn native_fallback_action(self) -> Option<Action> {
+        use super::key_combo::{KeyCombo, KeyboardUsage};
+        use super::modifiers::{BareModifiers, Modifiers};
+
+        if let Some(stock) = self.stock_action() {
+            return Some(stock);
+        }
+        let plain_key = |usage: u8| {
+            KeyboardUsage::try_new(usage)
+                .ok()
+                .map(|key| Action::CustomShortcut(KeyCombo::new(Modifiers::empty(), key)))
+        };
+        let hold_mod = |mods: Modifiers| BareModifiers::try_new(mods).map(Action::HoldModifier);
+        match self.0 {
+            0x010b => plain_key(0x35), // Grave / Caret
+            0x010c => plain_key(0x2b), // Tab
+            0x010e | 0x0115 => hold_mod(Modifiers::SHIFT),
+            0x010f | 0x0114 => hold_mod(Modifiers::CONTROL),
+            0x0110 | 0x0113 => hold_mod(Modifiers::SUPER),
+            0x0111 | 0x0112 => hold_mod(Modifiers::OPTION),
+            0x0116 | 0x00be => plain_key(0x49), // Insert
+            0x0117 => plain_key(0x4c),          // Delete
+            0x0118 => plain_key(0x4a),          // Home
+            0x0119 => plain_key(0x4d),          // End
+            0x011a => plain_key(0x4b),          // Page Up
+            0x011b => plain_key(0x4e),          // Page Down
+            0x011e => plain_key(0x32),          // ISO Backslash / Hash
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for Cid {

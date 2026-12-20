@@ -885,6 +885,12 @@ pub struct Orchestrator {
     /// broader mouse-remapping path is available so losing the hook leaves the
     /// side buttons native.
     os_mouse_hook_available: bool,
+    /// Emergency panic safe mode: suppresses all OS-hook, mouse-capture, and
+    /// keyboard-capture diversion until the user explicitly resumes remaps.
+    panic_safe_mode: bool,
+    /// Online routes that have already completed the cold-start orphaned
+    /// diversion sanitizer pass during this session.
+    sanitized_routes: HashSet<DeviceRoute>,
     #[cfg(test)]
     published_scroll_inversion: std::sync::atomic::AtomicBool,
     #[cfg(test)]
@@ -1018,6 +1024,10 @@ impl Orchestrator {
     /// for replay and alternate backends; every backend-dependent shared handle
     /// is derived from `hardware`.
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "orchestrator constructor wires all shared channels and subsystems in one place"
+    )]
     pub fn with_hardware(
         config: Config,
         observable: Arc<ObservableState>,
@@ -1104,6 +1114,8 @@ impl Orchestrator {
             follower_cookies: Arc::default(),
             keypad_pages: BTreeMap::new(),
             os_mouse_hook_available: false,
+            panic_safe_mode: false,
+            sanitized_routes: HashSet::new(),
             #[cfg(test)]
             published_scroll_inversion: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
@@ -1144,6 +1156,108 @@ impl Orchestrator {
             }
         }
         keys
+    }
+
+    /// Deduplicated routes of all currently online HID++ devices.
+    #[must_use]
+    pub fn online_hidpp_routes(&self) -> Vec<DeviceRoute> {
+        let mut routes = Vec::new();
+        for device in &self.devices {
+            if device.online
+                && let Some(route) = &device.route
+                && !routes.iter().any(|existing| existing == route)
+            {
+                routes.push(route.clone());
+            }
+        }
+        routes
+    }
+
+    /// Whether emergency panic safe mode is currently active.
+    #[must_use]
+    pub const fn is_panic_safe_mode(&self) -> bool {
+        self.panic_safe_mode
+    }
+
+    /// Enter or exit emergency panic safe mode. While active, every OS-hook
+    /// map, HID++ mouse capture plan, and HID++ keyboard capture spec is
+    /// published empty so hardware stays native until explicitly resumed.
+    pub fn set_panic_safe_mode(&mut self, active: bool) {
+        if self.panic_safe_mode == active {
+            return;
+        }
+        self.panic_safe_mode = active;
+        self.observable.set_panic_safe_mode(active);
+        if active {
+            crate::runtime::global_shift().clear_all();
+            crate::runtime::clear_diverted_shift_bits();
+        }
+        self.rebuild();
+    }
+
+    /// Guard Easy-Switch host switches on `0x1814`-only devices (devices that
+    /// support `ChangeHost` without `0x1815 HostsInfo`). Only host slots the
+    /// user explicitly confirmed as paired are allowed so an accidental switch
+    /// cannot strand the device on an empty channel.
+    pub fn validate_host_switch_slot(
+        &self,
+        route: &DeviceRoute,
+        slot: u8,
+    ) -> Result<(), WriteError> {
+        let Some(dev) = self
+            .devices
+            .iter()
+            .find(|dev| dev.route.as_ref() == Some(route))
+        else {
+            return Ok(());
+        };
+        if dev
+            .capabilities
+            .is_some_and(|caps| caps.change_host && !caps.easy_switch)
+        {
+            let confirmed = self
+                .config
+                .devices
+                .get(&dev.config_key)
+                .is_some_and(|cfg| cfg.confirmed_host_slots.contains(&slot));
+            if !confirmed {
+                return Err(WriteError::UnconfirmedHostSlot { slot });
+            }
+        }
+        Ok(())
+    }
+
+    /// Announce entering or leaving panic safe mode via the status toast HUD.
+    pub fn announce_panic_safe_mode(&self, active: bool) {
+        let (state_label, default_title, subtitle) = if active {
+            (
+                "Safe mode",
+                "Emergency safe mode active",
+                Some("All custom remaps paused. Resume from FluentLogi or tray.".to_string()),
+            )
+        } else {
+            (
+                "Active",
+                "Custom remaps resumed",
+                Some("Exited emergency safe mode.".to_string()),
+            )
+        };
+        let signal = PopupSignalContext {
+            trigger: PopupTriggerKind::DeviceConnectionChanged,
+            active: Some(!active),
+            state_label: state_label.into(),
+            device: None,
+            app: None,
+            value: Some(state_label.into()),
+            default_title: default_title.into(),
+            subtitle,
+        };
+        let _ = self.observable.status_toast().announce_signal(
+            &self.config.app_settings,
+            &signal,
+            StatusToastIcon::Device,
+            true,
+        );
     }
 
     /// The selected inventory entry. A device seen on two links has an entry
@@ -1204,6 +1318,9 @@ impl Orchestrator {
     /// one lock - keeping `rebuild` and `set_current_app` from drifting into a
     /// half-populated write.
     fn hook_maps_for(&self, selected: Option<&AgentDevice>) -> HookMaps {
+        if self.panic_safe_mode {
+            return HookMaps::default();
+        }
         let key = selected.map(|device| device.config_key.as_str());
         // A disabled selected device gets empty maps: the OS hook then passes
         // its events through untouched instead of applying remaps to a device
@@ -1324,6 +1441,9 @@ impl Orchestrator {
     /// that captures keys only for other apps, then the online one, then
     /// inventory order.
     fn keyboard_specs_for(&self) -> Vec<KeyboardSpec> {
+        if self.panic_safe_mode {
+            return Vec::new();
+        }
         let candidates = self
             .devices
             .iter()
@@ -1343,13 +1463,16 @@ impl Orchestrator {
                 if host_defaults {
                     seed_host_default_controls(&mut stored);
                 }
-                // Capture from every page; dispatch the current page's.
-                let divert = keyboard_divert_set(&stored);
+                let shift_bindings = shift_bindings_for(&self.config, &dev.config_key);
+                // Capture from every page plus any key bound only on the
+                // cross-device MX-Shift layer; dispatch the current page's.
+                let divert = keyboard_divert_set_with_shift(&stored, &shift_bindings);
                 let bindings = self.current_page_of(&dev.config_key, &stored);
                 Some((
                     KeyboardCandidate {
                         dev,
                         bindings,
+                        shift_bindings,
                         divert,
                         gaming,
                     },
@@ -1389,6 +1512,7 @@ impl Orchestrator {
                 gaming: chosen.gaming,
                 gaming_mode: self.config.gaming_key_mode(&chosen.dev.config_key),
                 bindings: chosen.bindings,
+                shift_bindings: chosen.shift_bindings,
             });
         }
         specs
@@ -1491,6 +1615,15 @@ impl Orchestrator {
             );
             return;
         };
+        if let Err(error) = self.validate_host_switch_slot(&route, slot) {
+            warn!(
+                key,
+                slot,
+                %error,
+                "Easy-Switch host slot blocked because slot is not confirmed on 0x1814-only device"
+            );
+            return;
+        }
         let dev_name = self.display_name_for_key(key);
         let slot_num = u16::from(slot) + 1;
         let signal = PopupSignalContext {
@@ -1789,6 +1922,15 @@ impl Orchestrator {
     /// native. Their route is still published: a restore owed from an earlier
     /// handoff has to follow the mouse after capture stops.
     fn capture_publication(&self) -> CapturePublication {
+        if self.panic_safe_mode {
+            let mut routes = BTreeMap::new();
+            for dev in &self.devices {
+                if let Some((physical_key, route)) = Self::capture_identity(dev) {
+                    routes.entry(physical_key).or_insert(route);
+                }
+            }
+            return CapturePublication::new(Vec::new(), routes);
+        }
         let keyboards = self.keyboard_specs_for();
         let mut plans = Vec::new();
         let mut routes = BTreeMap::new();
@@ -1934,6 +2076,10 @@ impl Orchestrator {
         self.refresh_inventory_inner(inventories, standalone, hid_open_failures, true);
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "inventory refresh coordinates cold-start sanitization, capture plans, and reapply in one pass"
+    )]
     fn refresh_inventory_inner(
         &mut self,
         inventories: &[DeviceInventory],
@@ -2022,6 +2168,37 @@ impl Orchestrator {
         for idx in layout_checks {
             if !targets.contains(&idx) {
                 self.keep_os_layout(&devices[idx]);
+            }
+        }
+        // Cold-start sanitizer: on the first sighting of each online HID++
+        // route with `0x1b04`, clear any orphaned volatile diversions left
+        // behind by a crashed prior process before capture sessions arm.
+        self.sanitized_routes
+            .retain(|route| devices.iter().any(|dev| dev.route.as_ref() == Some(route)));
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            for dev in &devices {
+                if dev.online
+                    && let Some(route) = &dev.route
+                    && dev.capabilities.is_some_and(|caps| caps.buttons)
+                    && self.sanitized_routes.insert(route.clone())
+                {
+                    let op = self.shared.device(route);
+                    let route_for_log = route.clone();
+                    runtime.spawn(async move {
+                        if let Err(error) = op
+                            .run(HidppOperation::FactoryResetHardware, |channel| async move {
+                                openlogi_hid::sanitize_orphaned_diversions_on(&channel, false).await
+                            })
+                            .await
+                        {
+                            debug!(
+                                route = %route_for_log,
+                                %error,
+                                "cold-start orphaned diversion sanitizer skipped"
+                            );
+                        }
+                    });
+                }
             }
         }
         for &idx in &targets {
@@ -3765,6 +3942,7 @@ fn write_value<T>(lock: &RwLock<T>, value: T, name: &str) {
 struct KeyboardCandidate<'a> {
     dev: &'a AgentDevice,
     bindings: BTreeMap<ButtonId, Binding>,
+    shift_bindings: BTreeMap<ButtonId, Binding>,
     divert: KeyboardDivertSet,
     gaming: GamingWanted,
 }
@@ -3834,6 +4012,26 @@ fn seed_host_default_controls(bindings: &mut BTreeMap<ButtonId, Binding>) {
 /// is only observed - the session never diverts it, so it cannot suppress the
 /// key - and joins the set only when it carries a real action
 /// ([`is_bound_key`]).
+fn keyboard_divert_set_with_shift(
+    bindings: &BTreeMap<ButtonId, Binding>,
+    shift_bindings: &BTreeMap<ButtonId, Binding>,
+) -> KeyboardDivertSet {
+    let mut set = keyboard_divert_set(bindings);
+    for button in shift_bindings.keys() {
+        let Some(cid) = button.cid().map(openlogi_core::binding::Cid::raw) else {
+            continue;
+        };
+        if is_reserved_keyboard_control(cid) {
+            if !set.reserved.contains(&cid) {
+                set.reserved.push(cid);
+            }
+        } else {
+            set.wanted.entry(cid).or_insert(*button);
+        }
+    }
+    set
+}
+
 fn keyboard_divert_set(bindings: &BTreeMap<ButtonId, Binding>) -> KeyboardDivertSet {
     let mut set = KeyboardDivertSet::default();
     for (button, binding) in bindings {
@@ -3895,7 +4093,8 @@ fn gaming_wanted(config: &Config, dev: &AgentDevice) -> GamingWanted {
 /// device-wide binding does.
 fn binds_keys_in_some_profile(config: &Config, config_key: &str) -> bool {
     let device_wide = button_bindings_for(config, Some(config_key), None, None);
-    !keyboard_divert_set(&device_wide).captures_nothing()
+    let shift = shift_bindings_for(config, config_key);
+    !keyboard_divert_set_with_shift(&device_wide, &shift).captures_nothing()
         || config
             .app_profiles(config_key)
             .filter_map(|app| config.per_app_overrides(config_key, app))
@@ -3966,6 +4165,7 @@ mod popup_trigger_tests {
                     extended_model_id: 2,
                 }),
                 capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Mouse)),
+                divertable_cids: Vec::new(),
                 settings_revision: 0,
                 hidpp10: false,
             }],
