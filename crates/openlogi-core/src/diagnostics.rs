@@ -8,7 +8,7 @@ use crate::device::{
     BatteryInfo, BatteryStatus, Capabilities, DeviceKind, DeviceModelInfo, DeviceTransports,
     ModelTransport,
 };
-use crate::hid::{DeviceRoute, ReceiverBrand};
+use crate::hid::{DeviceRoute, PhysicalKeyboardLayout, ReceiverBrand};
 use crate::update_feed::UpdateChannel;
 
 /// Where the resolver found the bundled device renders.
@@ -161,6 +161,10 @@ pub struct DeviceDiag {
     /// Receiver slot, or `0xFF` for direct connections (rendered as
     /// "direct").
     pub slot: u8,
+    /// Read-only factory physical keycap layout reported by HID++ `0x4540`,
+    /// when reported by a keyboard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physical_layout: Option<PhysicalKeyboardLayout>,
 }
 
 /// App, agent, and host environment.
@@ -413,6 +417,9 @@ impl DiagnosticsReport {
             if let Some(t) = d.transports {
                 let _ = writeln!(out, "  - Transports: {}", transports_label(t));
             }
+            if let Some(layout) = d.physical_layout {
+                let _ = writeln!(out, "  - Physical layout: {layout}");
+            }
             let render = match &d.render {
                 RenderState::Resolved(depot) => depot.clone(),
                 RenderState::Silhouette => "[WARNING] none (silhouette)".to_string(),
@@ -662,6 +669,7 @@ mod tests {
                     }),
                     render: RenderState::Silhouette,
                     slot: 2,
+                    physical_layout: Some(crate::hid::PhysicalKeyboardLayout::German),
                 },
                 DeviceDiag {
                     display_name: "MX Master 3S".to_string(),
@@ -714,6 +722,7 @@ mod tests {
                     }),
                     render: RenderState::Resolved("mx_master_3s".to_string()),
                     slot: 1,
+                    physical_layout: None,
                 },
             ],
         }
@@ -751,6 +760,7 @@ mod tests {
         );
         assert!(md.contains("Model: 2b35a (wpid: 4093, model-ids: b35a/0000/0000, ext-model: 02)"));
         assert!(md.contains("Transports: eQuad"));
+        assert!(md.contains("Physical layout: German (ISO)"));
         assert!(md.contains("Render: [WARNING] none (silhouette) · Slot 2"));
         assert!(md.contains("- MX Master 3S - mouse"));
         assert!(md.contains("DPI: 1600 dpi (range 200-8000, 5 steps)"));

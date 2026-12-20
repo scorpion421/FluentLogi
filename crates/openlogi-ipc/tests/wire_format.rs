@@ -52,9 +52,10 @@ use openlogi_core::hid::{
     ForceSensingInfo, HardwareResetReport, HardwareTelemetry, HardwareTelemetryCounters,
     HidppFeatureErrorKind, HidppOperation, HostConnection, HostOsInfo, HostOsKind, LightCommand,
     OnboardMode, OnboardProfile, OnboardState, PasskeyMethod, PersistentRemapEntry,
-    PersistentRemapSummary, ProfileIndex, ReceiverSelector, ReportRate, ReportRateInfo,
-    ScrollReportingTarget, ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage, SmartShiftMode,
-    SmartShiftStatus, SmartShiftThreshold, TelemetrySwitch, TunableTorque, WriteError,
+    PersistentRemapSummary, PhysicalKeyboardLayout, ProfileIndex, ReceiverSelector, ReportRate,
+    ReportRateInfo, ScrollReportingTarget, ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage,
+    SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TelemetrySwitch, TunableTorque,
+    WriteError,
 };
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
@@ -123,7 +124,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 56);
+    assert_eq!(PROTOCOL_VERSION, 57);
 }
 
 #[test]
@@ -1117,11 +1118,12 @@ fn device_inventory() {
             settings_revision: 7,
             hidpp10: false,
             divertable_cids: vec![0x0117],
+            physical_layout: Some(PhysicalKeyboardLayout::German),
         }],
     }];
     assert_wire(
         &inventory,
-        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b0101010000010101010100010101010101010000000100000000010101010100070001fb1701",
+        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b0101010000010101010100010101010101010000000100000000010101010100070001fb17010103",
     );
 }
 
@@ -1385,11 +1387,16 @@ fn semantic_read_payloads() {
         effect: BacklightEffect::Breathing,
         supported_effects: BacklightEffects::STATIC | BacklightEffects::BREATHING,
         wow: true,
+        hands_in_duration: BacklightDuration::try_from(15).ok(),
+        oob_duration: BacklightDuration::try_from(30).ok(),
+        oob_hands_in_duration: BacklightDuration::try_from(15).ok(),
+        oob_powered_duration: BacklightDuration::try_from(60).ok(),
         controls: BacklightControls::AUTOMATIC
             | BacklightControls::LEVEL
-            | BacklightControls::DURATION,
+            | BacklightControls::DURATION
+            | BacklightControls::HANDS_IN_DURATION,
     });
-    assert_wire(&backlight, "000101020408010b011e013c020501");
+    assert_wire(&backlight, "000101020408018b011e013c020501010f011e010f013c");
 
     let fn_lock: Result<FnLockState, WriteError> = Ok(FnLockState {
         fn_lock: true,
@@ -1603,6 +1610,14 @@ fn backlight_changes_and_errors() {
     );
     assert_wire(&BacklightChange::Effect(BacklightEffect::Waves), "0606");
     assert_wire(&BacklightChange::Wow(true), "0701");
+    assert_wire(
+        &BacklightChange::HandsInDuration(
+            BacklightDuration::try_from(45).expect("45 is a valid duration"),
+        ),
+        "082d",
+    );
+    assert_wire(&BacklightChange::RestoreFactoryDurations, "09");
+    assert_wire(&PhysicalKeyboardLayout::German, "03");
     assert_wire(
         &WriteError::BacklightChangeUnsupported {
             change: BacklightChange::Level(8),

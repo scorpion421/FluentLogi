@@ -233,6 +233,19 @@ pub struct BacklightState {
     /// Whether the power-on greeting light wave (`BacklightOptions::WOW`) is enabled.
     #[serde(default)]
     pub wow: bool,
+    /// How long the keys stay lit while the capacitive proximity sensor still
+    /// detects hands over the keyboard without typing (`duration_hands_in`).
+    #[serde(default)]
+    pub hands_in_duration: Option<BacklightDuration>,
+    /// Factory out-of-box hands-out fade-out duration reported by `0x1982`.
+    #[serde(default)]
+    pub oob_duration: Option<BacklightDuration>,
+    /// Factory out-of-box hands-in proximity fade-out duration reported by `0x1982`.
+    #[serde(default)]
+    pub oob_hands_in_duration: Option<BacklightDuration>,
+    /// Factory out-of-box plugged-in fade-out duration reported by `0x1982`.
+    #[serde(default)]
+    pub oob_powered_duration: Option<BacklightDuration>,
 }
 
 bitflags::bitflags! {
@@ -269,6 +282,9 @@ bitflags::bitflags! {
         const EFFECT = 1 << 5;
         /// Software can toggle the power-on greeting light wave (`WOW`).
         const WOW = 1 << 6;
+        /// Software can independently set the hands-in capacitive proximity
+        /// fade-out duration (`duration_hands_in`).
+        const HANDS_IN_DURATION = 1 << 7;
     }
 }
 
@@ -294,13 +310,19 @@ impl BacklightControls {
             BacklightChange::PoweredDuration(_) => self.contains(Self::POWERED_DURATION),
             BacklightChange::Effect(_) => self.contains(Self::EFFECT),
             BacklightChange::Wow(_) => self.contains(Self::WOW),
+            BacklightChange::HandsInDuration(_) => self.contains(Self::HANDS_IN_DURATION),
+            BacklightChange::RestoreFactoryDurations => self.intersects(
+                Self::DURATION
+                    .union(Self::HANDS_IN_DURATION)
+                    .union(Self::POWERED_DURATION),
+            ),
         }
     }
 }
 
 /// Field names of the object shape recorded profiles carry. Records from older
 /// builds omit newer keys, which deserialize as `false`.
-const CONTROLS_FIELDS: [&str; 7] = [
+const CONTROLS_FIELDS: [&str; 8] = [
     "automatic",
     "level",
     "power_save",
@@ -308,6 +330,7 @@ const CONTROLS_FIELDS: [&str; 7] = [
     "powered_duration",
     "effect",
     "wow",
+    "hands_in_duration",
 ];
 
 impl Serialize for BacklightControls {
@@ -316,7 +339,7 @@ impl Serialize for BacklightControls {
         S: serde::Serializer,
     {
         if serializer.is_human_readable() {
-            let mut object = serializer.serialize_struct("BacklightControls", 7)?;
+            let mut object = serializer.serialize_struct("BacklightControls", 8)?;
             object.serialize_field("automatic", &self.contains(Self::AUTOMATIC))?;
             object.serialize_field("level", &self.contains(Self::LEVEL))?;
             object.serialize_field("power_save", &self.contains(Self::POWER_SAVE))?;
@@ -324,6 +347,10 @@ impl Serialize for BacklightControls {
             object.serialize_field("powered_duration", &self.contains(Self::POWERED_DURATION))?;
             object.serialize_field("effect", &self.contains(Self::EFFECT))?;
             object.serialize_field("wow", &self.contains(Self::WOW))?;
+            object.serialize_field(
+                "hands_in_duration",
+                &self.contains(Self::HANDS_IN_DURATION),
+            )?;
             object.end()
         } else {
             // The IPC payload carries the set as one byte.
@@ -378,6 +405,7 @@ impl<'de> Visitor<'de> for ControlsVisitor {
                 "powered_duration" => BacklightControls::POWERED_DURATION,
                 "effect" => BacklightControls::EFFECT,
                 "wow" => BacklightControls::WOW,
+                "hands_in_duration" => BacklightControls::HANDS_IN_DURATION,
                 other => return Err(de::Error::unknown_field(other, &CONTROLS_FIELDS)),
             };
             if map.next_value()? {
@@ -453,6 +481,118 @@ impl BacklightDuration {
     pub fn from_units(units: u16) -> Option<Self> {
         Self::try_new(units.checked_mul(Self::UNIT_SECONDS)?).ok()
     }
+
+    /// Steps this duration by `delta_units` 5-second hardware quanta, clamping
+    /// cleanly to `5..=[Self::MAX_SECONDS]`.
+    #[must_use]
+    pub fn step_units(self, delta_units: i16) -> Self {
+        let next_units = (i32::from(self.units()) + i32::from(delta_units))
+            .clamp(1, i32::from(Self::MAX_UNITS));
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped to 1..=MAX_UNITS (1440)"
+        )]
+        Self::from_units(next_units as u16).unwrap_or(self)
+    }
+
+    /// Clamps and rounds `raw_seconds` to the nearest valid 5-second `0x1982`
+    /// hardware quantum (`5..=7200`), returning `(duration, was_adjusted)`.
+    #[must_use]
+    #[expect(
+        clippy::missing_panics_doc,
+        clippy::expect_used,
+        reason = "rounded is clamped and quantized to a valid 5-second multiple within 5..=7200"
+    )]
+    pub fn snap_from_seconds(raw_seconds: u32) -> (Self, bool) {
+        let min = u32::from(Self::UNIT_SECONDS);
+        let max = u32::from(Self::MAX_SECONDS);
+        let clamped = raw_seconds.clamp(min, max);
+        let rounded = ((clamped + (min / 2)) / min * min).clamp(min, max);
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "clamped to 5..=7200, which fits in u16"
+        )]
+        let seconds = rounded as u16;
+        let duration = Self::try_new(seconds).expect("snapped seconds are always valid");
+        (duration, rounded != raw_seconds)
+    }
+
+    /// Parses a user-entered duration string (plain seconds like `"45"` or
+    /// unit-suffixed expressions like `"45s"`, `"1.5m"`, `"1m 30s"`, `"1h 15m"`)
+    /// into raw seconds before hardware quantum snapping.
+    #[must_use]
+    pub fn parse_flexible_seconds(raw: &str) -> Option<u32> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Ok(plain) = trimmed.parse::<u32>() {
+            return (plain > 0).then_some(plain);
+        }
+        let mut total_f64 = 0.0_f64;
+        let mut chars = trimmed.chars().peekable();
+        let mut saw_segment = false;
+        while let Some(&ch) = chars.peek() {
+            if ch.is_whitespace() {
+                chars.next();
+                continue;
+            }
+            let mut num_str = String::new();
+            while let Some(&c) = chars.peek() {
+                if c.is_ascii_digit() || c == '.' || c == ',' {
+                    num_str.push(if c == ',' { '.' } else { c });
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            if num_str.is_empty() {
+                return None;
+            }
+            let value: f64 = num_str.parse().ok()?;
+            if !value.is_finite() || value < 0.0 {
+                return None;
+            }
+            while chars.peek().is_some_and(|c| c.is_whitespace()) {
+                chars.next();
+            }
+            let mut unit = String::new();
+            while let Some(&c) = chars.peek() {
+                if c.is_ascii_alphabetic() {
+                    unit.push(c.to_ascii_lowercase());
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            let mult = match unit.as_str() {
+                "" | "s" | "sec" | "secs" | "sek" | "second" | "seconds" => 1.0,
+                "m" | "min" | "mins" | "minute" | "minutes" => 60.0,
+                "h" | "hr" | "hrs" | "std" | "hour" | "hours" => 3_600.0,
+                _ => return None,
+            };
+            total_f64 += value * mult;
+            saw_segment = true;
+        }
+        if !saw_segment || total_f64 <= 0.0 || total_f64 > 1_000_000.0 {
+            return None;
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "bounded to (0.0, 1_000_000.0]"
+        )]
+        let rounded = total_f64.round() as u32;
+        Some(rounded.max(1))
+    }
+
+    /// Parses a flexible duration expression and snaps it to the nearest valid
+    /// 5-second `0x1982` hardware step (`5..=7200`), returning `(duration, was_adjusted)`.
+    #[must_use]
+    pub fn parse_and_snap(raw: &str) -> Option<(Self, bool)> {
+        Self::parse_flexible_seconds(raw).map(Self::snap_from_seconds)
+    }
 }
 
 /// Why a value is not a [`BacklightDuration`].
@@ -511,6 +651,13 @@ pub enum BacklightChange {
     Effect(BacklightEffect),
     /// Toggle the power-on greeting light wave (`BacklightOptions::WOW`).
     Wow(bool),
+    /// Keep the keys lit this long while hands remain in the capacitive
+    /// proximity zone without typing (`duration_hands_in`).
+    HandsInDuration(BacklightDuration),
+    /// Atomically restore all factory out-of-box fade-out durations reported by
+    /// `getBacklightInfo` (`oob_duration_hands_out`, `oob_duration_hands_in`,
+    /// `oob_duration_powered`).
+    RestoreFactoryDurations,
 }
 
 impl fmt::Display for BacklightChange {
@@ -521,12 +668,18 @@ impl fmt::Display for BacklightChange {
             Self::Automatic(on) => write!(f, "automatic brightness {}", on_off(on)),
             Self::Level(level) => write!(f, "backlight level {level}"),
             Self::PowerSave(on) => write!(f, "battery saving {}", on_off(on)),
-            Self::Duration(seconds) => write!(f, "backlight duration {}s", seconds.seconds()),
+            Self::Duration(seconds) => {
+                write!(f, "hands-out backlight duration {}s", seconds.seconds())
+            }
             Self::PoweredDuration(seconds) => {
                 write!(f, "powered backlight duration {}s", seconds.seconds())
             }
             Self::Effect(effect) => write!(f, "backlight effect {effect}"),
             Self::Wow(on) => write!(f, "power-on light wave {}", on_off(on)),
+            Self::HandsInDuration(seconds) => {
+                write!(f, "hands-in backlight duration {}s", seconds.seconds())
+            }
+            Self::RestoreFactoryDurations => write!(f, "restore factory backlight durations"),
         }
     }
 }
@@ -546,8 +699,37 @@ impl BacklightState {
             && match change {
                 BacklightChange::Level(level) => level < self.nb_levels,
                 BacklightChange::Effect(effect) => self.supported_effects.contains_effect(effect),
+                BacklightChange::RestoreFactoryDurations => self.has_factory_durations(),
                 _ => true,
             }
+    }
+
+    /// Whether the keyboard reported at least one out-of-box fade-out duration
+    /// matching an offered duration control.
+    #[must_use]
+    pub const fn has_factory_durations(self) -> bool {
+        (self.controls.contains(BacklightControls::DURATION) && self.oob_duration.is_some())
+            || (self.controls.contains(BacklightControls::HANDS_IN_DURATION)
+                && self.oob_hands_in_duration.is_some())
+            || (self.controls.contains(BacklightControls::POWERED_DURATION)
+                && self.oob_powered_duration.is_some())
+    }
+
+    /// Whether every offered fade-out duration with a known out-of-box default
+    /// already equals that factory value.
+    #[must_use]
+    pub fn is_at_factory_durations(self) -> bool {
+        let out_ok = !self.controls.contains(BacklightControls::DURATION)
+            || self.oob_duration.is_none_or(|oob| self.duration == Some(oob));
+        let in_ok = !self.controls.contains(BacklightControls::HANDS_IN_DURATION)
+            || self
+                .oob_hands_in_duration
+                .is_none_or(|oob| self.hands_in_duration == Some(oob));
+        let pwr_ok = !self.controls.contains(BacklightControls::POWERED_DURATION)
+            || self
+                .oob_powered_duration
+                .is_none_or(|oob| self.powered_duration == Some(oob));
+        out_ok && in_ok && pwr_ok
     }
 
     /// Whether the ambient-light sensor chooses the level - the firmware's
@@ -610,6 +792,24 @@ impl BacklightState {
             BacklightChange::PoweredDuration(seconds) => next.powered_duration = Some(seconds),
             BacklightChange::Effect(effect) => next.effect = effect,
             BacklightChange::Wow(on) => next.wow = on,
+            BacklightChange::HandsInDuration(seconds) => next.hands_in_duration = Some(seconds),
+            BacklightChange::RestoreFactoryDurations => {
+                if self.controls.contains(BacklightControls::DURATION)
+                    && let Some(oob) = self.oob_duration
+                {
+                    next.duration = Some(oob);
+                }
+                if self.controls.contains(BacklightControls::HANDS_IN_DURATION)
+                    && let Some(oob) = self.oob_hands_in_duration
+                {
+                    next.hands_in_duration = Some(oob);
+                }
+                if self.controls.contains(BacklightControls::POWERED_DURATION)
+                    && let Some(oob) = self.oob_powered_duration
+                {
+                    next.powered_duration = Some(oob);
+                }
+            }
         }
         next.status = if !next.enabled {
             BacklightStatus::DisabledBySoftware
@@ -654,20 +854,25 @@ mod tests {
             current_level: 4,
             nb_levels: 8,
             power_save: true,
-            duration: Some(duration(30)),
+            duration: Some(duration(15)),
             powered_duration: Some(duration(300)),
             effect: BacklightEffect::Static,
             supported_effects: BacklightEffects::STATIC
                 | BacklightEffects::BREATHING
                 | BacklightEffects::WAVES,
             wow: true,
+            hands_in_duration: Some(duration(30)),
+            oob_duration: Some(duration(15)),
+            oob_hands_in_duration: Some(duration(30)),
+            oob_powered_duration: Some(duration(300)),
             controls: BacklightControls::AUTOMATIC
                 | BacklightControls::LEVEL
                 | BacklightControls::POWER_SAVE
                 | BacklightControls::DURATION
                 | BacklightControls::POWERED_DURATION
                 | BacklightControls::EFFECT
-                | BacklightControls::WOW,
+                | BacklightControls::WOW
+                | BacklightControls::HANDS_IN_DURATION,
         }
     }
 
@@ -686,6 +891,8 @@ mod tests {
             BacklightChange::PoweredDuration(duration(60)),
             BacklightChange::Effect(BacklightEffect::Breathing),
             BacklightChange::Wow(false),
+            BacklightChange::HandsInDuration(duration(45)),
+            BacklightChange::RestoreFactoryDurations,
         ] {
             assert!(all.accepts(change), "{change}");
             assert!(!none.accepts(change), "{change}");
@@ -816,7 +1023,11 @@ mod tests {
         );
         assert_eq!(
             BacklightChange::Duration(duration(15)).to_string(),
-            "backlight duration 15s"
+            "hands-out backlight duration 15s"
+        );
+        assert_eq!(
+            BacklightChange::HandsInDuration(duration(45)).to_string(),
+            "hands-in backlight duration 45s"
         );
     }
 
@@ -900,19 +1111,73 @@ mod tests {
 
     #[test]
     fn a_duration_changes_only_the_timer() {
-        let shorter = lit().changed(BacklightChange::Duration(duration(15)));
+        let shorter = lit().changed(BacklightChange::Duration(duration(10)));
         assert_eq!(
             shorter,
             BacklightState {
-                duration: Some(duration(15)),
+                duration: Some(duration(10)),
                 ..lit()
-            }
+            },
+            "changing hands-out duration must leave hands-in duration untouched"
         );
+        let longer_in = shorter.changed(BacklightChange::HandsInDuration(duration(120)));
+        assert_eq!(longer_in.duration, Some(duration(10)));
+        assert_eq!(longer_in.hands_in_duration, Some(duration(120)));
+        assert!(!longer_in.is_at_factory_durations());
+
+        let restored = longer_in.changed(BacklightChange::RestoreFactoryDurations);
+        assert_eq!(restored, lit());
+        assert!(restored.is_at_factory_durations());
+
         // Already on that step: nothing visible would change.
         assert_eq!(
-            lit().changed(BacklightChange::Duration(duration(30))),
+            lit().changed(BacklightChange::Duration(duration(15))),
             lit()
         );
+    }
+
+    #[test]
+    fn flexible_duration_parser_and_five_second_quantum_snapper() {
+        assert_eq!(
+            BacklightDuration::parse_and_snap("45"),
+            Some((duration(45), false))
+        );
+        assert_eq!(
+            BacklightDuration::parse_and_snap("1m 30s"),
+            Some((duration(90), false))
+        );
+        assert_eq!(
+            BacklightDuration::parse_and_snap("1.5m"),
+            Some((duration(90), false))
+        );
+        assert_eq!(
+            BacklightDuration::parse_and_snap("2h"),
+            Some((duration(7_200), false))
+        );
+        // Intermediate values snap to the nearest 5-second hardware quantum.
+        assert_eq!(
+            BacklightDuration::parse_and_snap("47"),
+            Some((duration(45), true))
+        );
+        assert_eq!(
+            BacklightDuration::parse_and_snap("48s"),
+            Some((duration(50), true))
+        );
+        assert_eq!(
+            BacklightDuration::parse_and_snap("2"),
+            Some((duration(5), true))
+        );
+        assert_eq!(
+            BacklightDuration::parse_and_snap("9999"),
+            Some((duration(7_200), true))
+        );
+        assert_eq!(BacklightDuration::parse_and_snap(""), None);
+        assert_eq!(BacklightDuration::parse_and_snap("0"), None);
+        assert_eq!(BacklightDuration::parse_and_snap("abc"), None);
+
+        assert_eq!(duration(5).step_units(-1), duration(5));
+        assert_eq!(duration(5).step_units(1), duration(10));
+        assert_eq!(duration(7_200).step_units(1), duration(7_200));
     }
 
     #[test]

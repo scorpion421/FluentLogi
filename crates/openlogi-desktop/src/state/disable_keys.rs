@@ -711,6 +711,7 @@ mod tests {
                     ..Capabilities::default()
                 }),
                 divertable_cids: Vec::new(),
+                physical_layout: None,
             }],
         }
     }

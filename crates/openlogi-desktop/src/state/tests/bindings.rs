@@ -380,7 +380,7 @@ fn a_gesture_button_stays_one_when_the_scope_returns_to_the_default_profile() {
         &global,
         "the inspector cache keeps inherited gestures while per-app editing hides their controls"
     );
-    // The device still has its gestures — only the open profile cannot show
+    // The device still has its gestures - only the open profile cannot show
     // them, which is what the device card must keep reporting.
     assert_eq!(
         state.device_gesture_binding_count(),
@@ -547,7 +547,7 @@ fn middle_click_gesture_can_be_edited_disabled_and_reenabled() {
 fn gesture_maps_cover_every_gesture_mode_button() {
     // With per-button gesture mode, the GUI's display maps carry one entry
     // per gesture-mode button: the dedicated button's seeded default map
-    // plus a promoted OS-hook button's stored map — simultaneously.
+    // plus a promoted OS-hook button's stored map - simultaneously.
     use openlogi_core::binding::{ButtonId, GestureDirection};
 
     let mut config = Config::default();
@@ -563,6 +563,7 @@ fn gesture_maps_cover_every_gesture_mode_button() {
             driver_id: None,
             registry_model_id: None,
             divertable_cids: Vec::new(),
+            physical_layout: None,
         },
     );
     config.set_gesture_mode("2b042", ButtonId::Back, true);
@@ -600,6 +601,7 @@ fn last_left_click_standing_and_safety_revert_timer_protect_primary_clicks() {
             driver_id: None,
             registry_model_id: None,
             divertable_cids: Vec::new(),
+            physical_layout: None,
         },
     );
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();

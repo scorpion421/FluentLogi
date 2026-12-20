@@ -89,6 +89,7 @@ pub(super) struct ActionPickerContext<'a> {
     pub command_input: &'a Entity<InputState>,
     pub type_text_input: &'a Entity<InputState>,
     pub workflow_step_input: &'a Entity<InputState>,
+    pub long_press_ms_input: &'a Entity<InputState>,
     pub workflow_steps: &'a [WorkflowStep],
     pub workflow_draft: &'a WorkflowDraft,
     pub shortcut_mode: ShortcutMode,
@@ -498,6 +499,7 @@ fn button_inspector(
                 active_long_press.as_ref(),
                 &action,
                 long_press_arm,
+                picker.long_press_ms_input,
                 picker.view,
                 pal,
             ))
@@ -1947,6 +1949,7 @@ fn mouse_long_press_mode_section(
     long_press: Option<&LongPressBinding>,
     current_single: &Action,
     active_arm: MouseLongPressArm,
+    custom_ms_input: &Entity<InputState>,
     view: &Entity<MouseModelView>,
     pal: Palette,
 ) -> gpui::Div {
@@ -2101,34 +2104,128 @@ fn mouse_long_press_mode_section(
                                 }),
                         ),
                 )
-                .child(
-                    h_flex()
+                .child({
+                    let is_custom_ms = !LONG_PRESS_PRESET_THRESHOLDS_MS.contains(&current_ms);
+                    let input_for_apply = custom_ms_input.clone();
+                    let short_for_apply = short_action.clone();
+                    let long_for_apply = long_action.clone();
+                    let view_for_apply = view.clone();
+                    v_flex()
                         .w_full()
-                        .items_center()
-                        .justify_between()
+                        .min_w_0()
                         .gap_1p5()
                         .child(
-                            div()
-                                .text_caption()
-                                .text_color(pal.text_muted)
-                                .child(tr!("actions.hold_duration")),
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_caption()
+                                        .text_color(pal.text_muted)
+                                        .child(tr!("actions.hold_duration")),
+                                )
+                                .child(
+                                    div()
+                                        .debug_selector(|| "mouse-lp-active-ms".into())
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(pal.control_radius)
+                                        .border_1()
+                                        .border_color(if is_custom_ms {
+                                            pal.accent
+                                        } else {
+                                            pal.border
+                                        })
+                                        .bg(if is_custom_ms {
+                                            theme::accent_tint_for(pal.accent)
+                                        } else {
+                                            pal.panel
+                                        })
+                                        .text_caption()
+                                        .font_weight(if is_custom_ms {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(if is_custom_ms {
+                                            pal.accent
+                                        } else {
+                                            pal.text_primary
+                                        })
+                                        .child(format!("{current_ms} ms")),
+                                ),
                         )
-                        .child(h_flex().gap_1().children(
-                            LONG_PRESS_PRESET_THRESHOLDS_MS.into_iter().map(|ms| {
-                                let short_c = short_action.clone();
-                                let long_c = long_action.clone();
-                                Pill::new(("mouse-lp-ms", usize::from(ms)), format!("{ms} ms"))
-                                    .selected(current_ms == ms)
-                                    .on_click(move |_, _, cx| {
-                                        let s = short_c.clone();
-                                        let l = long_c.clone();
-                                        AppState::apply(cx, move |state| {
-                                            state.commit_long_press_binding(button, s, l, Some(ms))
-                                        });
-                                    })
-                            }),
-                        )),
-                )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .flex_wrap()
+                                .gap_1()
+                                .children(LONG_PRESS_PRESET_THRESHOLDS_MS.into_iter().map(|ms| {
+                                    let short_c = short_action.clone();
+                                    let long_c = long_action.clone();
+                                    Pill::new(("mouse-lp-ms", usize::from(ms)), format!("{ms} ms"))
+                                        .selected(current_ms == ms)
+                                        .on_click(move |_, _, cx| {
+                                            let s = short_c.clone();
+                                            let l = long_c.clone();
+                                            AppState::apply(cx, move |state| {
+                                                state.commit_long_press_binding(
+                                                    button,
+                                                    s,
+                                                    l,
+                                                    Some(ms),
+                                                )
+                                            });
+                                        })
+                                })),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .debug_selector(|| "mouse-lp-custom-input".into())
+                                        .child(control_input(custom_ms_input)),
+                                )
+                                .child(
+                                    Button::new("mouse-lp-custom-apply")
+                                        .debug_selector(|| "mouse-lp-custom-apply".into())
+                                        .compact()
+                                        .outline()
+                                        .label(tr!("actions.hold_duration_apply"))
+                                        .on_click(move |_, window, cx| {
+                                            if let Some(ms) = crate::features::keyboard::function_row::parse_hold_duration_ms(
+                                                &input_for_apply.read(cx).value(),
+                                            ) {
+                                                let s = short_for_apply.clone();
+                                                let l = long_for_apply.clone();
+                                                AppState::apply(cx, move |state| {
+                                                    state.commit_long_press_binding(
+                                                        button,
+                                                        s,
+                                                        l,
+                                                        Some(ms),
+                                                    )
+                                                });
+                                                input_for_apply.update(cx, |state, cx| {
+                                                    state.set_value(ms.to_string(), window, cx);
+                                                });
+                                                view_for_apply
+                                                    .update(cx, |_, vcx| vcx.notify());
+                                            }
+                                        }),
+                                ),
+                        )
+                })
         })
 }
 

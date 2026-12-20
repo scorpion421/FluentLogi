@@ -35,6 +35,10 @@ fn lit() -> BacklightState {
         effect: openlogi_core::hid::BacklightEffect::default(),
         supported_effects: openlogi_core::hid::BacklightEffects::default(),
         wow: false,
+        hands_in_duration: None,
+        oob_duration: None,
+        oob_hands_in_duration: None,
+        oob_powered_duration: None,
         controls: BacklightControls::AUTOMATIC
             | BacklightControls::LEVEL
             | BacklightControls::POWER_SAVE

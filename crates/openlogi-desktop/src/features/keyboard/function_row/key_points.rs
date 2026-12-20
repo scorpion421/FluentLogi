@@ -4,14 +4,14 @@
 //! `device_keys_image` markers names every remappable key by its HID++
 //! `0x1b04` control ID (the `_c<decimal>` suffix of the slot ID), so those
 //! keys are shown as [`KeyTarget::Control`] at their marked position and bind
-//! through the device's own HID++ diversion — the only path that reaches a
+//! through the device's own HID++ diversion - the only path that reaches a
 //! media or shortcut key, which the OS hook never sees. A keyboard depot
 //! without such markers (the G513 family's pixel-marker files, or no depot
-//! at all) falls back to the OS-hook F-row: Esc and F1–F19 as
+//! at all) falls back to the OS-hook F-row: Esc and F1-F19 as
 //! [`KeyTarget::FunctionKey`], placed by the legacy pixel markers or by even
-//! spacing. A keypad is never that keyboard — it carries no F-row at all.
-//! Where its depot marks the grid keys — by the `_g<index>` suffix, since
-//! the vendor report that carries their presses names no control ID — the
+//! spacing. A keypad is never that keyboard - it carries no F-row at all.
+//! Where its depot marks the grid keys - by the `_g<index>` suffix, since
+//! the vendor report that carries their presses names no control ID - the
 //! keys sit on the device render. Logi's own keypad depot marks none of
 //! them, so for the stock MX Creative Keypad render OpenLogi carries the key
 //! centres measured off that very render ([`stock_keypad_slots`]) and maps
@@ -25,7 +25,7 @@
 //!
 //! The G913 and G915 depot marks only its G-keys, on a canvas other than the
 //! render it ships, so for that render OpenLogi carries the Esc, F-row, M-key
-//! and G-key centres measured off it ([`g913_slots`]). Its G1–G5 and M keys
+//! and G-key centres measured off it ([`g913_slots`]). Its G1-G5 and M keys
 //! show once the user lets OpenLogi run them ([`GamingKeys`]): until then the
 //! keyboard's onboard actions own them and there is nothing here to bind.
 
@@ -35,7 +35,7 @@ use openlogi_core::binding::{
     ButtonId, Cid, GKey, GKeyProfile, GKeySlot, GridKey, GridSlot, KeypadPage, ModeKey,
 };
 use openlogi_core::config::{FunctionKey, GamingKeyMode, KeyModifiers, KeyTrigger};
-use openlogi_core::hid::KeypadDescriptor;
+use openlogi_core::hid::{KeypadDescriptor, PhysicalKeyboardLayout};
 
 use crate::services::assets::ResolvedAsset;
 use crate::state::GamingKeys;
@@ -81,7 +81,7 @@ pub(crate) enum KeyTarget {
     /// M1 slots; the view moves them to the profile it is editing
     /// ([`Self::on_profile`]).
     GKey(GKeySlot),
-    /// M1–M3 or MR: keys of their own in [`GamingKeyMode::NineButtons`],
+    /// M1-M3 or MR: keys of their own in [`GamingKeyMode::NineButtons`],
     /// the profile switches otherwise.
     ModeKey(ModeKey),
 }
@@ -130,8 +130,17 @@ impl KeyTarget {
     /// The key's legend: a control's or grid key's localized catalog name,
     /// or the F-row trigger as it is written in `config.toml`.
     pub(crate) fn label(&self) -> String {
+        self.label_for_layout(None)
+    }
+
+    /// The key's legend, substituting regional ISO/AZERTY/JIS printed keycap
+    /// legends for extended `0x1b04` controls when `physical_layout` is known.
+    pub(crate) fn label_for_layout(
+        &self,
+        physical_layout: Option<PhysicalKeyboardLayout>,
+    ) -> String {
         match self {
-            Self::Control(button) => control_legend(*button),
+            Self::Control(button) => control_legend_for_layout(*button, physical_layout),
             Self::Grid(slot) => rust_i18n::t!(slot.key.translation_key()).into_owned(),
             Self::FunctionKey(trigger) => trigger.to_string(),
             Self::GKey(slot) => {
@@ -164,6 +173,19 @@ pub(crate) enum StoredAs<'a> {
 /// A control's localized name; one OpenLogi has no catalog row for is the
 /// generic word plus its number, `Control 0x01f3`.
 fn control_legend(button: ButtonId) -> String {
+    control_legend_for_layout(button, None)
+}
+
+fn control_legend_for_layout(
+    button: ButtonId,
+    physical_layout: Option<PhysicalKeyboardLayout>,
+) -> String {
+    if let Some(tkey) = button
+        .cid()
+        .and_then(|cid| physical_layout?.regional_cid_translation_key(cid.raw()))
+    {
+        return rust_i18n::t!(tkey).into_owned();
+    }
     let name = rust_i18n::t!(button.translation_key());
     match button.cid().filter(|cid| cid.known().is_none()) {
         Some(cid) => format!("{name} {}", cid.hex()),
@@ -207,7 +229,7 @@ pub(super) struct KeySlotLayout {
 /// The keys the device presents, and the surface that draws them.
 pub(super) enum KeySurface {
     /// The device's photo with its keys placed on it: a keyboard's callout
-    /// bubbles and leader lines, or a keypad's keys drawn on the render —
+    /// bubbles and leader lines, or a keypad's keys drawn on the render -
     /// the markers (or the stock keypad's measured centres) name the keys;
     /// without them a keyboard's slots land on the evenly spaced F-row band.
     Photo(Vec<KeySlotLayout>),
@@ -245,7 +267,7 @@ pub(super) fn key_surface(
             // A marked keypad goes onto the photo only once the depot marks
             // the grid too: paging-only markers would show two bubbles and
             // hide the nine keys the tab exists to bind, so until then the
-            // device-model keycap map — which shows every key, always — is
+            // device-model keycap map - which shows every key, always - is
             // the honest surface.
             let marks_grid = marked
                 .iter()
@@ -278,14 +300,25 @@ pub(super) fn key_surface_with_extended(
     divertable_cids: &[u16],
     show_extended_keys: bool,
     bound_cids: &HashSet<u16>,
+    physical_layout: Option<PhysicalKeyboardLayout>,
 ) -> KeySurface {
     let surface = key_surface(asset, keypad, gaming);
-    if keypad.is_some() || divertable_cids.is_empty() {
+    if keypad.is_some() {
         return surface;
     }
     let KeySurface::Photo(mut slots) = surface else {
         return surface;
     };
+    if physical_layout.is_some() {
+        for slot in &mut slots {
+            if matches!(slot.target, KeyTarget::Control(_)) {
+                slot.legend = slot.target.label_for_layout(physical_layout);
+            }
+        }
+    }
+    if divertable_cids.is_empty() {
+        return KeySurface::Photo(slots);
+    }
     let existing: HashSet<u16> = slots
         .iter()
         .filter_map(|slot| match slot.target {
@@ -303,7 +336,7 @@ pub(super) fn key_surface_with_extended(
         let target = KeyTarget::Control(ButtonId::control(cid));
         let (placement, point) = extended_key_placement(asset, cid);
         slots.push(KeySlotLayout {
-            legend: target.label(),
+            legend: target.label_for_layout(physical_layout),
             target,
             point,
             placement,
@@ -412,7 +445,7 @@ fn extended_key_placement(asset: Option<&ResolvedAsset>, cid: u16) -> (KeyPlacem
     }
 }
 
-/// The slots `key_surface` drew — a test convenience; render consumes the
+/// The slots `key_surface` drew - a test convenience; render consumes the
 /// surface itself to pick the pane.
 #[cfg(test)]
 pub(super) fn key_slots(
@@ -427,7 +460,7 @@ pub(super) fn key_slots(
 const G913_DEPOTS: [&str; 2] = ["g913", "g915"];
 /// Size of the G913 render the F-row and M-key centres were measured on.
 const G913_RENDER: (f32, f32) = (3600., 1125.);
-/// Size of the canvas the depot's own G-key markers were authored on — the
+/// Size of the canvas the depot's own G-key markers were authored on - the
 /// same render, scaled.
 const G913_MARKER_CANVAS: (f32, f32) = (3850., 1202.);
 
@@ -444,10 +477,10 @@ pub(super) fn shows_g_keys(asset: &ResolvedAsset) -> bool {
             .any(|name| asset.display_name.eq_ignore_ascii_case(name))
 }
 
-/// The G913 render's keys: Esc and F1–F12 always, plus the gaming cluster
-/// while OpenLogi runs it — M1–M3 when the keyboard reports them, MR only as
+/// The G913 render's keys: Esc and F1-F12 always, plus the gaming cluster
+/// while OpenLogi runs it - M1-M3 when the keyboard reports them, MR only as
 /// a key of its own in nine-key mode (otherwise it keeps recording macros on
-/// the keyboard), and G1–G5 down the left edge. Centres were measured on the
+/// the keyboard), and G1-G5 down the left edge. Centres were measured on the
 /// render ([`G913_RENDER`]) and, for the G-keys, taken from the depot's own
 /// markers ([`G913_MARKER_CANVAS`]).
 fn g913_slots(gaming: Option<GamingKeys>) -> Vec<KeySlotLayout> {
@@ -558,8 +591,8 @@ fn keycap_point(col: usize, row: usize) -> KeyPoint {
 /// The keypad's keys in physical reading order: the nine LCD keys
 /// row-major, then left and right paging under the first two grid columns
 /// as they sit on the chassis. Their identities are the ones OpenLogi
-/// binds by — grid positions, and the two controls catalogued for the
-/// keypad's paging feature — placed by `grid_point(row, col)` and
+/// binds by - grid positions, and the two controls catalogued for the
+/// keypad's paging feature - placed by `grid_point(row, col)` and
 /// `paging_point(col)`.
 fn keypad_layout(
     grid_point: impl Fn(usize, usize) -> KeyPoint,
@@ -639,7 +672,7 @@ const PAGING_INNER_CORNER_PX: f32 = 24.;
 const PAGING_OUTER_CORNER_PX: f32 = 55.;
 
 /// The outline of the key `target` names on a keypad render `render_w` px
-/// wide — the stock render's measured key, scaled to the drawn render.
+/// wide - the stock render's measured key, scaled to the drawn render.
 #[expect(
     clippy::cast_precision_loss,
     reason = "render dimensions are a few thousand pixels at most"
@@ -688,7 +721,7 @@ pub(super) fn photo_key_shape(target: &KeyTarget, render_w: f32) -> KeyShape {
 
 /// The MX Creative Keypad's keys on its stock render, or `None` when
 /// `asset` is not that render. Logi's depot marks none of the keypad's keys
-/// — Options+ lays them out itself — so OpenLogi carries their centres,
+/// - Options+ lays them out itself - so OpenLogi carries their centres,
 /// measured off the render the tab shows, the way a marked depot would
 /// place them.
 #[expect(
@@ -729,7 +762,7 @@ fn marker_slots(asset: &ResolvedAsset, keypad: Option<&KeypadDescriptor>) -> Vec
     // physical row differ by well under a band.
     const ROW_BAND: f32 = 0.06;
     // The canvas correction exists for Logitech-authored keyboard markers.
-    // A keypad depot is OpenLogi's own — its markers are authored against
+    // A keypad depot is OpenLogi's own - its markers are authored against
     // the render the photo shows, so their centres land as authored.
     let canvas_calibrated = keypad.is_none();
     let mut seen_controls = HashSet::new();
@@ -782,7 +815,7 @@ fn marker_slots(asset: &ResolvedAsset, keypad: Option<&KeypadDescriptor>) -> Vec
     slots
 }
 
-/// Esc and F1–Fn over `points`, one per point.
+/// Esc and F1-Fn over `points`, one per point.
 fn function_key_slots(points: Vec<KeyPoint>) -> Vec<KeySlotLayout> {
     FunctionKey::ALL
         .into_iter()
@@ -812,9 +845,9 @@ pub(super) fn key_x_fractions(asset: Option<&ResolvedAsset>) -> Vec<f32> {
 ///
 /// Legacy `metadata*.json` files mark each F-key's cap-face centre in
 /// *absolute pixels* of the authored canvas (`origin`), not percentages. The
-/// markers only apply when that canvas is the render we actually cached —
+/// markers only apply when that canvas is the render we actually cached -
 /// the same depot also ships marker sets authored against other variants'
-/// renders (the G513's `metadata.json` belongs to the G512 banner render) —
+/// renders (the G513's `metadata.json` belongs to the G512 banner render) -
 /// so a depot whose `origin` doesn't match the PNG is rejected rather than
 /// misplacing every callout.
 fn legacy_pixel_key_points(asset: &ResolvedAsset) -> Option<Vec<KeyPoint>> {
@@ -865,7 +898,7 @@ fn legacy_pixel_key_points(asset: &ResolvedAsset) -> Option<Vec<KeyPoint>> {
     Some(out)
 }
 
-/// Median gap between adjacent marker x positions — the F-row's key pitch.
+/// Median gap between adjacent marker x positions - the F-row's key pitch.
 /// The median rides out the wider inter-cluster gaps (F4→F5, F8→F9).
 fn median_pitch(sorted_markers: &[KeyPoint]) -> Option<f32> {
     let mut gaps: Vec<f32> = sorted_markers
@@ -947,13 +980,14 @@ mod extended_key_tests {
         let empty = HashSet::new();
 
         // Toggle off and no custom bindings -> only base depot callout keys.
-        let hidden = key_surface_with_extended(Some(&asset), None, None, &all_13, false, &empty);
+        let hidden =
+            key_surface_with_extended(Some(&asset), None, None, &all_13, false, &empty, None);
         assert_eq!(hidden.slots().len(), 1);
 
         // Toggle off, Delete customized -> Delete stays visible as ExtendedCallout.
         let bound = HashSet::from([0x0117_u16]);
         let with_bound =
-            key_surface_with_extended(Some(&asset), None, None, &all_13, false, &bound);
+            key_surface_with_extended(Some(&asset), None, None, &all_13, false, &bound, None);
         let slots_bound = with_bound.slots();
         assert_eq!(slots_bound.len(), 2);
         assert_eq!(slots_bound[1].placement, KeyPlacement::ExtendedCallout);
@@ -964,7 +998,8 @@ mod extended_key_tests {
         );
 
         // Toggle on -> all 13 extended keys unlocked as outer perimeter callouts.
-        let shown = key_surface_with_extended(Some(&asset), None, None, &all_13, true, &empty);
+        let shown =
+            key_surface_with_extended(Some(&asset), None, None, &all_13, true, &empty, None);
         let slots = shown.slots();
         assert_eq!(slots.len(), 1 + all_13.len());
         assert_eq!(slots[0].placement, KeyPlacement::Callout);
@@ -973,5 +1008,81 @@ mod extended_key_tests {
             assert!(slot.placement.uses_callout());
             assert!(slot.point.x_frac > 0.0 && slot.point.y_frac > 0.0);
         }
+    }
+
+    #[test]
+    fn regional_physical_layouts_translate_extended_cids_without_changing_button_identity() {
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        let asset = mx_mechanical_asset();
+        let cids: [u16; 3] = [0x010b, 0x011e, 0x0112];
+        let empty = HashSet::new();
+
+        rust_i18n::set_locale("en");
+
+        // German (0x04) in English UI -> ^ Key, # Key, Alt Gr Key
+        let de_layout = PhysicalKeyboardLayout::from_raw(0x04);
+        assert_eq!(de_layout, Some(PhysicalKeyboardLayout::German));
+        let de_slots =
+            key_surface_with_extended(Some(&asset), None, None, &cids, true, &empty, de_layout)
+                .slots();
+        assert_eq!(de_slots[1].legend, "^ Key");
+        assert_eq!(de_slots[2].legend, "# Key");
+        assert_eq!(de_slots[3].legend, "Alt Gr Key");
+        assert_eq!(
+            de_slots[1].target,
+            KeyTarget::Control(ButtonId::control(0x010b))
+        );
+        assert_eq!(
+            de_slots[2].target,
+            KeyTarget::Control(ButtonId::control(0x011e))
+        );
+        assert_eq!(
+            de_slots[3].target,
+            KeyTarget::Control(ButtonId::control(0x0112))
+        );
+
+        // French (0x05) in English UI -> superscript-two Key, * Key, Alt Gr Key
+        let fr_layout = PhysicalKeyboardLayout::from_raw(0x05);
+        assert_eq!(fr_layout, Some(PhysicalKeyboardLayout::French));
+        let fr_slots =
+            key_surface_with_extended(Some(&asset), None, None, &cids, true, &empty, fr_layout)
+                .slots();
+        assert_eq!(fr_slots[1].legend, "\u{00b2} Key");
+        assert_eq!(fr_slots[2].legend, "* Key");
+        assert_eq!(fr_slots[3].legend, "Alt Gr Key");
+
+        // US (0x01) and None keep standard ANSI legends while preserving CIDs.
+        let us_layout = PhysicalKeyboardLayout::from_raw(0x01);
+        assert_eq!(us_layout, Some(PhysicalKeyboardLayout::Us));
+        let us_slots =
+            key_surface_with_extended(Some(&asset), None, None, &cids, true, &empty, us_layout)
+                .slots();
+        let none_slots =
+            key_surface_with_extended(Some(&asset), None, None, &cids, true, &empty, None).slots();
+        assert_eq!(us_slots[1].legend, none_slots[1].legend);
+        assert_eq!(us_slots[2].legend, none_slots[2].legend);
+        assert_eq!(us_slots[3].legend, none_slots[3].legend);
+        assert_ne!(us_slots[1].legend, de_slots[1].legend);
+        assert_ne!(us_slots[2].legend, de_slots[2].legend);
+        assert_ne!(us_slots[3].legend, de_slots[3].legend);
+
+        // German UI locale ("de") localizes the regional key legends too.
+        rust_i18n::set_locale("de");
+        let de_localized =
+            key_surface_with_extended(Some(&asset), None, None, &cids, true, &empty, de_layout)
+                .slots();
+        assert_eq!(
+            de_localized[1].legend,
+            rust_i18n::t!("keyboard.regional_circumflex_key").as_ref()
+        );
+        assert_eq!(
+            de_localized[2].legend,
+            rust_i18n::t!("keyboard.regional_hash_key").as_ref()
+        );
+        assert_eq!(
+            de_localized[3].legend,
+            rust_i18n::t!("keyboard.regional_alt_gr_key").as_ref()
+        );
+        rust_i18n::set_locale("en");
     }
 }

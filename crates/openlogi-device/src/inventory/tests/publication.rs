@@ -70,6 +70,7 @@ fn settled_direct_inventory_publishes_one_direct_route() {
             settings_revision: 0,
             hidpp10: false,
             divertable_cids: Vec::new(),
+            physical_layout: None,
         }],
     }];
 
@@ -157,7 +158,7 @@ fn absent_channels_retire_and_quiescent_absent_retirement_is_reaped() {
 /// Every way a node reaches its next open, against whether the ledger still
 /// replays it online: only a failed channel that drained while the OS kept
 /// listing its node, and is still replayed online, comes back as the
-/// replacement no snapshot showed — and reports it for that one pass.
+/// replacement no snapshot showed - and reports it for that one pass.
 #[test]
 fn only_a_drained_failed_channel_still_replayed_online_reopens_as_a_replacement() {
     let histories: [(&str, History, bool); 5] = [
@@ -279,7 +280,7 @@ async fn a_node_that_will_not_open_makes_the_tick_unhealthy() {
     let (inventories, complete, healthy) = enumerator
         .enumerate_reporting_completeness()
         .await
-        .expect("enumeration itself must succeed — one node failing to open is not a fatal error");
+        .expect("enumeration itself must succeed - one node failing to open is not a fatal error");
 
     assert!(
         inventories.is_empty(),

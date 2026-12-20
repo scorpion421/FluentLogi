@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::hid::DeviceRoute;
+use crate::hid::{DeviceRoute, PhysicalKeyboardLayout};
 
 mod light;
 
@@ -747,6 +747,11 @@ pub struct PairedDevice {
     /// encoding is positional and always carries it.
     #[serde(default)]
     pub divertable_cids: Vec<u16>,
+    /// Read-only factory physical keycap layout reported by HID++ `0x4540`,
+    /// when present and non-zero. Appended last (`PairedDevice` field order is
+    /// positional bincode IPC wire format).
+    #[serde(default)]
+    pub physical_layout: Option<PhysicalKeyboardLayout>,
 }
 
 /// Address of a standalone raw-HID interface.
@@ -1001,6 +1006,7 @@ mod tests {
                 settings_revision: 0,
                 hidpp10: false,
                 divertable_cids: Vec::new(),
+                physical_layout: None,
             }],
         }
     }

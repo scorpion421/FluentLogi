@@ -591,6 +591,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
                 command_input: &view.custom_command_input,
                 type_text_input: &view.custom_type_text_input,
                 workflow_step_input: &view.workflow_step_input,
+                long_press_ms_input: &view.long_press_ms_input,
                 workflow_steps: &view.workflow_steps,
                 workflow_draft: &view.workflow_draft,
                 expanded_tool: None,

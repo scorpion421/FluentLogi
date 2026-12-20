@@ -215,10 +215,12 @@ pub struct SettingsView {
     thumbwheel_sensitivity: CommitSlider<ThumbwheelSensitivity>,
     vertical_scroll_sensitivity: CommitSlider<VerticalScrollSensitivity>,
     /// Floating status popup opacity (`30..=100%`), edge distance (`16..=120 px`),
-    /// and indicator duration in tenths of a second (`8..=50` -> `0.8..=5.0 s`).
+    /// indicator duration in tenths of a second (`5..=100` -> `0.5..=10.0 s`),
+    /// and continuous `1 ms` custom duration input (`500..=10000 ms`).
     hud_opacity: CommitSlider<u8>,
     hud_margin: CommitSlider<u16>,
     hud_duration_tenths: CommitSlider<u8>,
+    hud_duration_input: Entity<InputState>,
     /// The General page's momentum-scrolling card: the app-wide default.
     momentum_panel: Entity<MomentumPanel>,
     /// The General page's selective per-application smooth-scrolling editor.
@@ -343,6 +345,7 @@ impl SettingsView {
         let hud_opacity = Self::hud_opacity_slider(cx);
         let hud_margin = Self::hud_margin_slider(cx);
         let hud_duration_tenths = Self::hud_duration_slider(cx);
+        let hud_duration_input = Self::build_hud_duration_input(window, cx);
         let momentum_panel = cx.new(|cx| MomentumPanel::new(MomentumScope::General, cx));
         let smooth_policy_panel =
             cx.new(|cx| SmoothPolicyEditor::new(SmoothPolicyScope::General, icons, window, cx));
@@ -388,6 +391,7 @@ impl SettingsView {
             hud_opacity,
             hud_margin,
             hud_duration_tenths,
+            hud_duration_input,
             momentum_panel,
             smooth_policy_panel,
             custom_popup_editor,
@@ -715,9 +719,12 @@ impl SettingsView {
             .map_or(HudOverlaySettings::DEFAULT_DURATION_MS, |state| {
                 state.app_settings().hud_overlay.resolved().duration_ms
             });
-        let current_tenths = u8::try_from((current_ms / 100).clamp(8, 50)).unwrap_or(15);
+        let current_tenths = hud_popups::duration_ms_to_tenths(current_ms);
         CommitSlider::new(
-            SliderRange::new(8u8, 50u8),
+            SliderRange::new(
+                hud_popups::MIN_DURATION_TENTHS,
+                hud_popups::MAX_DURATION_TENTHS,
+            ),
             current_tenths,
             cx,
             |_, tenths, cx| {
@@ -729,6 +736,36 @@ impl SettingsView {
                 AppState::apply(cx, |state| state.commit_hud_overlay(hud));
             },
         )
+    }
+
+    fn build_hud_duration_input(window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr!("app.hud_duration_custom_placeholder"))
+        });
+        cx.subscribe_in(
+            &input,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. })
+                    && let Some(ms) = hud_popups::parse_hud_duration_ms(&input.read(cx).value())
+                {
+                    let mut hud = AppState::try_read(cx)
+                        .map_or_else(HudOverlaySettings::default, |s| {
+                            s.app_settings().hud_overlay.resolved()
+                        });
+                    hud.duration_ms = ms;
+                    AppState::apply(cx, |state| state.commit_hud_overlay(hud));
+                    this.hud_duration_tenths
+                        .seat(hud_popups::duration_ms_to_tenths(ms), window, cx);
+                    input.update(cx, |state, cx| {
+                        state.set_value(ms.to_string(), window, cx);
+                    });
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        input
     }
 
     fn on_asset_source_select(
@@ -1059,7 +1096,7 @@ impl SettingsView {
                 settings.thumbwheel_sensitivity,
                 settings.hud_overlay.resolved(),
             );
-            let duration_tenths = u8::try_from((hud.duration_ms / 100).clamp(8, 50)).unwrap_or(15);
+            let duration_tenths = hud_popups::duration_ms_to_tenths(hud.duration_ms);
             self.vertical_scroll_sensitivity
                 .sync(vertical_scroll, window, cx);
             self.thumbwheel_sensitivity.sync(thumbwheel, window, cx);
@@ -1107,6 +1144,7 @@ impl SettingsView {
                     opacity: self.hud_opacity.slider().clone(),
                     margin: self.hud_margin.slider().clone(),
                     duration_tenths: self.hud_duration_tenths.slider().clone(),
+                    duration_input: self.hud_duration_input.clone(),
                 },
             ));
         #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -1149,6 +1187,12 @@ impl Render for SettingsView {
         crate::ui::components::localize_placeholder(
             &self.theme_search,
             tr!("appearance.filter_themes"),
+            window,
+            cx,
+        );
+        crate::ui::components::localize_placeholder(
+            &self.hud_duration_input,
+            tr!("app.hud_duration_custom_placeholder"),
             window,
             cx,
         );
@@ -1301,6 +1345,7 @@ mod tests {
                     settings_revision: 0,
                     hidpp10: false,
                     divertable_cids: Vec::new(),
+                    physical_layout: None,
                 })
                 .collect(),
         }

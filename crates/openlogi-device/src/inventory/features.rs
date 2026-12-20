@@ -15,6 +15,7 @@ use hidpp::{
         disable_keys::DisableKeysFeature,
         force_sensing_button::ForceSensingButtonFeature,
         gestures2::Gestures2Feature,
+        keyboard_layout::KeyboardInternationalLayoutsFeature,
         multi_platform::{MultiPlatformCapabilities, MultiPlatformFeature},
         reprog_controls::{ReprogControlsFeature, control_ids},
         unified_battery::UnifiedBatteryFeature,
@@ -28,6 +29,7 @@ use hidpp::{
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, Capabilities, DeviceKind, DeviceModelInfo, DeviceTransports,
 };
+use openlogi_core::hid::PhysicalKeyboardLayout;
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 use tracing::debug;
@@ -78,6 +80,10 @@ pub(super) struct ProbedFeatures {
     /// capability walk at zero extra HID++ packet cost.
     #[serde(default)]
     pub(super) divertable_cids: Vec<u16>,
+    /// Read-only factory physical keycap layout reported by HID++ `0x4540`,
+    /// when present and non-zero.
+    #[serde(default)]
+    pub(super) physical_layout: Option<PhysicalKeyboardLayout>,
 }
 
 /// Whether a probe's data is the device's answer or the cache's stand-in for
@@ -554,6 +560,7 @@ async fn probe_hidpp20(
     // the authoritative kind signal; the marketing name matters especially on
     // Windows Bluetooth, where the OS HID collection is often just `"Mouse"`.
     let (kind, marketing_name) = read_marketing_identity(&device, slot).await;
+    let physical_layout = read_physical_keyboard_layout(&device, slot).await;
 
     (
         ProbedFeatures {
@@ -571,10 +578,28 @@ async fn probe_hidpp20(
             unlinked: false,
             refresh: Refresh::Answered,
             divertable_cids,
+            physical_layout,
         },
         battery_probe,
         event_features,
     )
+}
+
+/// Read the strictly read-only factory physical keyboard layout from HID++
+/// `0x4540` when the device exposes it. Any read error is logged at debug
+/// level and returns `None` so optional layout metadata never fails discovery.
+async fn read_physical_keyboard_layout(
+    device: &Device,
+    slot: u8,
+) -> Option<PhysicalKeyboardLayout> {
+    let feature = device.get_feature::<KeyboardInternationalLayoutsFeature>()?;
+    match feature.get_keyboard_layout().await {
+        Ok(raw) => PhysicalKeyboardLayout::from_raw(raw),
+        Err(e) => {
+            debug!(slot, error = ?e, "KeyboardInternationalLayouts read failed");
+            None
+        }
+    }
 }
 
 async fn read_device_model_info(device: &Device, slot: u8) -> (Option<DeviceModelInfo>, bool) {
@@ -915,10 +940,12 @@ mod tests {
     use hidpp::feature::{
         CreatableFeature as _, FeatureType, adc_measurement::AdcMeasurementFeature,
         battery_status::BatteryStatusFeature, battery_voltage::BatteryVoltageFeature,
-        disable_keys::DisableKeysFeature, unified_battery::UnifiedBatteryFeature,
+        disable_keys::DisableKeysFeature, keyboard_layout::KeyboardInternationalLayoutsFeature,
+        unified_battery::UnifiedBatteryFeature,
     };
 
     use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
+    use openlogi_core::hid::PhysicalKeyboardLayout;
 
     use super::{
         BatteryProbe, BatteryRead, ProbedFeatures, ProbedProtocol, Refreshed,
@@ -1861,5 +1888,63 @@ mod tests {
         let busy = thumbwheel_tap_probe(Err(0x08)).await;
         assert!(busy.capabilities_incomplete());
         assert!(!busy.capabilities().unwrap().thumbwheel_tap);
+    }
+
+    async fn keyboard_layout_probe(
+        answer: Result<u8, u8>,
+    ) -> (ProbedFeatures, Vec<Vec<u8>>) {
+        let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+            let mut response = vec![0; 20];
+            response[..4].copy_from_slice(&request[..4]);
+            response[0] = 0x11;
+            let features = [0x0001_u16, KeyboardInternationalLayoutsFeature::ID];
+            match (request[2], request[3] >> 4) {
+                (0, 1) => response[4] = 4,
+                (0, 0) => response[4] = 1,
+                (1, 0) => response[4] = 2,
+                (1, 1) => {
+                    let id = features[usize::from(request[4]) - 1];
+                    response[4..6].copy_from_slice(&id.to_be_bytes());
+                }
+                (2, 0) => match answer {
+                    Ok(layout_code) => response[4] = layout_code,
+                    Err(code) => return Some(feature_error(request, code)),
+                },
+                _ => panic!("unexpected 0x4540 request: {request:02x?}"),
+            }
+            Some(response)
+        });
+        let channel = scripted_channel(raw).await;
+        let probe = probe_features(&channel, 0xff, None, None).await.0;
+        let feature_calls: Vec<Vec<u8>> = handle
+            .written_reports()
+            .into_iter()
+            .filter(|report| report.len() >= 7 && report[2] == 2)
+            .collect();
+        (probe, feature_calls)
+    }
+
+    #[tokio::test]
+    async fn physical_keyboard_layout_probe_is_strictly_read_only_and_maps_codes() {
+        let (german, calls) = keyboard_layout_probe(Ok(0x04)).await;
+        assert!(german.completed());
+        assert!(!german.capabilities_incomplete());
+        assert_eq!(german.physical_layout, Some(PhysicalKeyboardLayout::German));
+        assert_eq!(calls.len(), 1, "must issue strictly one 0x4540 request");
+        assert_eq!(calls[0][3] >> 4, 0, "must call read-only function_id 0");
+        assert_eq!(&calls[0][4..7], &[0, 0, 0], "getKeyboardLayout takes [0, 0, 0]");
+
+        let (unspecified, zero_calls) = keyboard_layout_probe(Ok(0x00)).await;
+        assert!(unspecified.completed());
+        assert_eq!(unspecified.physical_layout, None);
+        assert_eq!(zero_calls.len(), 1);
+        assert_eq!(zero_calls[0][3] >> 4, 0);
+        assert_eq!(&zero_calls[0][4..7], &[0, 0, 0]);
+
+        let (errored, err_calls) = keyboard_layout_probe(Err(0x07)).await;
+        assert!(errored.completed(), "0x4540 failure must never fail discovery");
+        assert!(!errored.capabilities_incomplete());
+        assert_eq!(errored.physical_layout, None);
+        assert_eq!(err_calls.len(), 1);
     }
 }

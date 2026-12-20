@@ -1720,6 +1720,7 @@ fn mx_mechanical_and_mini_extended_keys_form_clean_four_side_perimeter_callouts(
         &all_13,
         true,
         &std::collections::HashSet::new(),
+        None,
     )
     .slots();
     assert_eq!(slots.len(), 36);
@@ -1855,6 +1856,7 @@ fn extended_keys_render_as_perimeter_callouts_and_select_on_click(cx: &mut gpui:
         &all_13,
         true,
         &std::collections::HashSet::new(),
+        None,
     )
     .slots();
     let slots = key_slots_from_layouts(

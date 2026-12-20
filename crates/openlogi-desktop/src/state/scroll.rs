@@ -724,6 +724,7 @@ mod tests {
                 settings_revision: 0,
                 stale_pairings: Vec::new(),
                 divertable_cids: Vec::new(),
+                physical_layout: None,
             };
             // #974 moved the record list and its selection into one store, so
             // the fixture installs both together.

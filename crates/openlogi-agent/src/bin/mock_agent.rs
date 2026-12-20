@@ -801,6 +801,7 @@ impl State {
             divertable_cids: Vec::new(),
             settings_revision: 0,
             hidpp10: false,
+            physical_layout: None,
         });
         self.profile
             .settings

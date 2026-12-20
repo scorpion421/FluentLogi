@@ -24,7 +24,7 @@ use crate::ui::components::{Pill, control_button, control_input};
 use crate::ui::theme::{self, FocusRingStyle as _, Palette, PressableStyle as _, Typography as _};
 
 /// Quick-pick delay intervals in milliseconds.
-pub(crate) const DELAY_PRESETS_MS: [u64; 5] = [50, 100, 250, 500, 1000];
+pub(crate) const DELAY_PRESETS_MS: [u64; 8] = [25, 50, 100, 250, 500, 1000, 2000, 5000];
 
 /// Upper bound for a single workflow pause step (60 seconds).
 const MAX_DELAY_MS: u64 = 60_000;

@@ -64,7 +64,7 @@ pub(super) async fn probe_bolt_receiver(
     let by_slot: HashMap<u8, BoltDeviceConnection> =
         connections.into_iter().map(|c| (c.index, c)).collect();
 
-    // Phase 1 — read each occupied slot's identity from the receiver,
+    // Phase 1 - read each occupied slot's identity from the receiver,
     // sequentially. These reads all address the receiver (index 0xff), and the
     // channel correlates responses by register, not by the slot in the request
     // payload, so overlapping them could hand one slot's response to another
@@ -78,7 +78,7 @@ pub(super) async fn probe_bolt_receiver(
     }
     drop(registers);
 
-    // Phase 2 — walk each occupied slot's feature table concurrently. Every walk
+    // Phase 2 - walk each occupied slot's feature table concurrently. Every walk
     // addresses its own device index, so responses route by index (no
     // cross-talk), and this per-device walk is the slow part a laggy device
     // would otherwise serialize the rest of the receiver behind. Each is bounded
@@ -102,7 +102,7 @@ pub(super) async fn probe_bolt_receiver(
 
 /// Fold a Bolt receiver's per-slot results into a [`NodeProbe`].
 ///
-/// `slot_results` holds one entry per *occupied* slot in slot order — empty or
+/// `slot_results` holds one entry per *occupied* slot in slot order - empty or
 /// unreadable slots are dropped in phase 1 ([`read_bolt_slot_identity`]) and
 /// never reach here. The verdict is `Healthy` only when the pairing-count
 /// register answered AND every counted slot was readable. `None` (the
@@ -110,7 +110,7 @@ pub(super) async fn probe_bolt_receiver(
 /// `Partial`. Both are "couldn't fully check", so the ledger replays the last
 /// good snapshot instead of presenting the partial walk as the new truth
 /// (#218); `Partial` also tells it the receiver is alive. A slot whose feature
-/// walk merely timed out still counts here — it falls back to cached/identity
+/// walk merely timed out still counts here - it falls back to cached/identity
 /// data in [`walk_bolt_slot`].
 pub(in crate::inventory) fn assemble_bolt_probe(
     receiver: ReceiverInfo,
@@ -136,7 +136,7 @@ pub(in crate::inventory) fn assemble_bolt_probe(
         warn!(
             expected = count,
             found = readable_slots,
-            "paired-device count mismatch — some slots may be unreadable"
+            "paired-device count mismatch - some slots may be unreadable"
         );
     }
     let verdict = match pairing_count {
@@ -156,8 +156,8 @@ pub(in crate::inventory) fn assemble_bolt_probe(
 
 /// Identity read from the receiver's registers for one occupied Bolt slot
 /// (phase 1). Both reads address the receiver at index `0xff`, and the channel
-/// correlates responses by register — not by the slot encoded in the request
-/// payload — so they must be issued sequentially, never overlapped across slots.
+/// correlates responses by register - not by the slot encoded in the request
+/// payload - so they must be issued sequentially, never overlapped across slots.
 struct BoltSlotIdentity {
     slot: u8,
     codename: Option<String>,
@@ -171,7 +171,7 @@ struct BoltSlotIdentity {
 
 /// Read one Bolt slot's identity from the receiver's pairing + codename
 /// registers. Returns `None` when the slot is empty or its pairing register
-/// didn't read this tick. Must be called sequentially across slots — see
+/// didn't read this tick. Must be called sequentially across slots - see
 /// [`probe_bolt_receiver`].
 async fn read_bolt_slot_identity(
     bolt: &BoltReceiver,
@@ -186,7 +186,7 @@ async fn read_bolt_slot_identity(
         }
     };
     let codename = bolt.get_device_codename(slot).await.ok();
-    // Prefer event data when present — it's a live response. Fall back to the
+    // Prefer event data when present - it's a live response. Fall back to the
     // pairing register for sleeping devices that didn't reply.
     let online = event.map_or(pairing.online, |c| c.online);
     let bolt_kind = event.map_or(pairing.kind, |c| c.kind);
@@ -201,7 +201,7 @@ async fn read_bolt_slot_identity(
         "paired slot"
     );
 
-    // The pairing register gives the device's unit id cheaply every tick — its
+    // The pairing register gives the device's unit id cheaply every tick - its
     // stable cache identity. An all-zero id is treated as unidentifiable (don't
     // cache; always probe when online).
     let id = (pairing.unit_id != [0u8; 4]).then_some(CacheKey::Bolt {
@@ -219,8 +219,8 @@ async fn read_bolt_slot_identity(
 
 /// Walk one identified Bolt slot's HID++ feature table (phase 2). Addresses the
 /// device at its own index, so this is safe to run concurrently across slots.
-/// Always yields the device — a timed-out or failed walk falls back to the
-/// slot's cached / identity-only data — plus its cache contribution this tick.
+/// Always yields the device - a timed-out or failed walk falls back to the
+/// slot's cached / identity-only data - plus its cache contribution this tick.
 async fn walk_bolt_slot(
     channel: &Arc<HidppChannel>,
     identity: &BoltSlotIdentity,
@@ -237,7 +237,7 @@ async fn walk_bolt_slot(
     let cached = id.as_ref().and_then(|i| pass.cache.get(i));
 
     // Cap the feature walk per slot so one device that stops answering can't
-    // burn the whole receiver's budget and time out `probe_one` — which would
+    // burn the whole receiver's budget and time out `probe_one` - which would
     // drop *every* device on the receiver. A timed-out slot falls back to its
     // cached probe (its pairing-register identity read fine in phase 1),
     // mirroring the Unifying path (#218).
@@ -277,7 +277,7 @@ async fn walk_bolt_slot(
             slot,
             ?register_kind,
             ?probed,
-            "device-kind sources disagree — trusting 0x0005"
+            "device-kind sources disagree - trusting 0x0005"
         );
     }
 
@@ -302,6 +302,7 @@ async fn walk_bolt_slot(
         settings_revision: pass.settings_revision(slot),
         hidpp10: false,
         divertable_cids: probe.divertable_cids,
+        physical_layout: probe.physical_layout,
     };
     (device, outcome)
 }

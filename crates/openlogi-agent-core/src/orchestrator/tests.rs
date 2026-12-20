@@ -111,6 +111,7 @@ fn direct_inventory(serial_number: Option<&str>, unit_id: [u8; 4]) -> DeviceInve
             divertable_cids: Vec::new(),
             settings_revision: 0,
             hidpp10: false,
+            physical_layout: None,
         }],
     }
 }

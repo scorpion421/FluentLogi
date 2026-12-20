@@ -40,12 +40,57 @@ use crate::ui::theme::{
     FocusRingStyle as _, Palette, PressableStyle as _, SelectableStyle as _, Typography as _,
 };
 
-/// Sliders owned by [`super::SettingsView`] for floating status popup tuning.
+pub(super) const MIN_DURATION_TENTHS: u8 = 5;
+pub(super) const MAX_DURATION_TENTHS: u8 = 100;
+const _: () = assert!(
+    (MIN_DURATION_TENTHS as u16) * 100 == HudOverlaySettings::MIN_DURATION_MS,
+    "MIN_DURATION_TENTHS must equal MIN_DURATION_MS in tenths of a second"
+);
+const _: () = assert!(
+    (MAX_DURATION_TENTHS as u16) * 100 == HudOverlaySettings::MAX_DURATION_MS,
+    "MAX_DURATION_TENTHS must equal MAX_DURATION_MS in tenths of a second"
+);
+
+/// Convert a millisecond HUD duration (`500..=10000`) to rounded tenths of a
+/// second (`5..=100`) for the coarse slider thumb.
+pub(super) fn duration_ms_to_tenths(duration_ms: u16) -> u8 {
+    u8::try_from(
+        (duration_ms.saturating_add(50) / 100).clamp(
+            u16::from(MIN_DURATION_TENTHS),
+            u16::from(MAX_DURATION_TENTHS),
+        ),
+    )
+    .unwrap_or(15)
+}
+
+/// Parse a user-entered millisecond HUD duration (e.g. `"1750"` or `"1750 ms"`),
+/// clamping into `HudOverlaySettings::MIN_DURATION_MS..=MAX_DURATION_MS` (`500..=10000`).
+pub(super) fn parse_hud_duration_ms(raw: &str) -> Option<u16> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let digits = trimmed
+        .strip_suffix("ms")
+        .or_else(|| trimmed.strip_suffix("MS"))
+        .unwrap_or(trimmed)
+        .trim();
+    let parsed: u32 = digits.parse().ok()?;
+    let clamped = parsed.clamp(
+        u32::from(HudOverlaySettings::MIN_DURATION_MS),
+        u32::from(HudOverlaySettings::MAX_DURATION_MS),
+    );
+    u16::try_from(clamped).ok()
+}
+
+/// Sliders and inputs owned by [`super::SettingsView`] for floating status popup tuning.
 pub(super) struct HudPopupSliders {
     pub(super) opacity: Entity<SliderState>,
     pub(super) margin: Entity<SliderState>,
-    /// Tenths of a second (`8..=50` mapping to `800..=5000 ms`).
+    /// Tenths of a second (`5..=100` mapping to `500..=10000 ms`).
     pub(super) duration_tenths: Entity<SliderState>,
+    /// Continuous `1 ms` custom duration input (`500..=10000 ms`).
+    pub(super) duration_input: Entity<InputState>,
 }
 
 /// Interactive Fluent 2 editor for Advanced Mode custom popup rules.
@@ -55,6 +100,7 @@ pub(super) struct CustomPopupRulesEditor {
     accent: PopupAccent,
     filter_input: Entity<InputState>,
     message_input: Entity<InputState>,
+    rule_duration_input: Entity<InputState>,
     #[expect(dead_code, reason = "held to keep the AppState subscription alive")]
     state_obs: Subscription,
 }
@@ -67,16 +113,21 @@ impl CustomPopupRulesEditor {
         let message_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr!("app.hud_rule_message_placeholder"))
         });
-        cx.subscribe_in(
-            &message_input,
-            window,
-            |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.add_rule(window, cx);
-                }
-            },
-        )
-        .detach();
+        let rule_duration_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr!("app.hud_rule_duration_placeholder"))
+        });
+        for submit_input in [&message_input, &rule_duration_input] {
+            cx.subscribe_in(
+                submit_input,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.add_rule(window, cx);
+                    }
+                },
+            )
+            .detach();
+        }
         let state_obs = AppState::repaint_on(cx, |event| {
             matches!(
                 event,
@@ -89,6 +140,7 @@ impl CustomPopupRulesEditor {
             accent: PopupAccent::Accent,
             filter_input,
             message_input,
+            rule_duration_input,
             state_obs,
         }
     }
@@ -96,6 +148,7 @@ impl CustomPopupRulesEditor {
     fn add_rule(&self, window: &mut Window, cx: &mut Context<Self>) {
         let filter = self.filter_input.read(cx).value().trim().to_string();
         let template = self.message_input.read(cx).value().trim().to_string();
+        let duration_ms = parse_hud_duration_ms(&self.rule_duration_input.read(cx).value());
         let mut rules = current_rules(cx);
         let id = next_rule_id(&rules);
         rules.push(CustomPopupRule {
@@ -106,12 +159,14 @@ impl CustomPopupRulesEditor {
             target_filter: (!filter.is_empty()).then_some(filter),
             message_template: template,
             accent: self.accent,
-            duration_ms: None,
+            duration_ms,
         });
         AppState::apply(cx, |state| state.commit_hud_custom_rules(rules));
         self.filter_input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.message_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.rule_duration_input
             .update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
     }
@@ -166,6 +221,11 @@ impl CustomPopupRulesEditor {
                 &self.message_input,
                 pal,
             ))
+            .child(labeled_input(
+                tr!("app.hud_rule_duration"),
+                &self.rule_duration_input,
+                pal,
+            ))
             .child(
                 h_flex().w_full().justify_end().child(
                     control_button("hud-rule-add")
@@ -193,6 +253,12 @@ impl Render for CustomPopupRulesEditor {
         localize_placeholder(
             &self.message_input,
             tr!("app.hud_rule_message_placeholder"),
+            window,
+            cx,
+        );
+        localize_placeholder(
+            &self.rule_duration_input,
+            tr!("app.hud_rule_duration_placeholder"),
             window,
             cx,
         );
@@ -324,6 +390,7 @@ fn advanced_rules_group(custom_editor: Entity<CustomPopupRulesEditor>) -> Settin
                 tr!("app.hud_rule_state"),
                 tr!("app.hud_rule_filter"),
                 tr!("app.hud_rule_message"),
+                tr!("app.hud_rule_duration"),
                 tr!("app.hud_rule_accent"),
             ]),
         )
@@ -334,6 +401,7 @@ fn popup_layout_group(sliders: HudPopupSliders) -> SettingGroup {
         opacity,
         margin,
         duration_tenths,
+        duration_input,
     } = sliders;
 
     SettingGroup::new()
@@ -357,7 +425,7 @@ fn popup_layout_group(sliders: HudPopupSliders) -> SettingGroup {
         )
         .item(hud_opacity_item(opacity))
         .item(hud_margin_item(margin))
-        .item(hud_duration_item(duration_tenths))
+        .item(hud_duration_item(duration_tenths, duration_input))
         .item(
             SettingItem::render(|_, _, cx| hud_actions_row(cx))
                 .keywords([tr!("app.hud_preview"), tr!("app.hud_reset_defaults")]),
@@ -540,6 +608,9 @@ fn render_rule_row(index: usize, total: usize, rule: &CustomPopupRule, pal: Pale
                         .child(caption_badge(state_badge, pal))
                         .when_some(filter_badge, |row, filter| {
                             row.child(caption_badge(SharedString::from(filter), pal))
+                        })
+                        .when_some(rule.duration_ms, |row, ms| {
+                            row.child(caption_badge(SharedString::from(format!("{ms} ms")), pal))
                         }),
                 )
                 .child(
@@ -939,25 +1010,138 @@ fn hud_margin_item(slider: Entity<SliderState>) -> SettingItem {
     .keywords([title, description])
 }
 
-fn hud_duration_item(slider: Entity<SliderState>) -> SettingItem {
+fn hud_duration_item(
+    slider: Entity<SliderState>,
+    duration_input: Entity<InputState>,
+) -> SettingItem {
     let title = tr!("app.hud_duration");
     let description = tr!("app.hud_duration_description");
     SettingItem::render({
         let (title, description) = (title.clone(), description.clone());
         move |_, _, cx| {
+            let pal = theme::palette(cx);
+            let current_ms = current_hud(cx).duration_ms;
             let tenths = u8::from_slider(slider.read(cx).value().start());
             let label = format!("{}.{} s", tenths / 10, tenths % 10);
-            SliderRow::new(title.clone(), Slider::new(&slider).horizontal())
-                .value(label, ["5.0 s"])
-                .when(
-                    u16::from(tenths) * 100 == HudOverlaySettings::DEFAULT_DURATION_MS,
-                    |row| row.marker(tr!("common.default")),
+
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap_2()
+                .child(
+                    SliderRow::new(title.clone(), Slider::new(&slider).horizontal())
+                        .value(label, ["10.0 s"])
+                        .when(
+                            current_ms == HudOverlaySettings::DEFAULT_DURATION_MS
+                                && u16::from(tenths) * 100
+                                    == HudOverlaySettings::DEFAULT_DURATION_MS,
+                            |row| row.marker(tr!("common.default")),
+                        )
+                        .description(description.clone())
+                        .compact(),
                 )
-                .description(description.clone())
-                .compact()
+                .child(hud_duration_custom_controls(
+                    current_ms,
+                    &slider,
+                    &duration_input,
+                    pal,
+                ))
         }
     })
     .keywords([title, description])
+}
+
+fn hud_duration_custom_controls(
+    current_ms: u16,
+    slider: &Entity<SliderState>,
+    duration_input: &Entity<InputState>,
+    pal: Palette,
+) -> gpui::Div {
+    let is_custom_ms = !HudOverlaySettings::DURATION_PRESETS_MS.contains(&current_ms);
+    let slider_for_apply = slider.clone();
+    let input_for_apply = duration_input.clone();
+
+    v_flex()
+        .w_full()
+        .min_w_0()
+        .gap_2()
+        .child(
+            h_flex()
+                .debug_selector(|| "hud-duration-presets".into())
+                .w_full()
+                .min_w_0()
+                .flex_wrap()
+                .gap_1p5()
+                .children(HudOverlaySettings::DURATION_PRESETS_MS.into_iter().map(|ms| {
+                    let slider_for_pill = slider.clone();
+                    Pill::new(("hud-duration-preset", usize::from(ms)), format!("{ms} ms"))
+                        .selected(current_ms == ms)
+                        .on_click(move |_, window, cx| {
+                            update_hud(cx, |hud| hud.duration_ms = ms);
+                            let snapped_tenths = duration_ms_to_tenths(ms);
+                            slider_for_pill.update(cx, |state, cx| {
+                                state.set_value(f32::from(snapped_tenths), window, cx);
+                            });
+                        })
+                })),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .debug_selector(|| "hud-duration-active-ms".into())
+                        .flex_none()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded(pal.control_radius)
+                        .border_1()
+                        .border_color(if is_custom_ms { pal.accent } else { pal.border })
+                        .bg(if is_custom_ms {
+                            theme::accent_tint_for(pal.accent)
+                        } else {
+                            pal.control
+                        })
+                        .text_caption()
+                        .text_color(if is_custom_ms {
+                            pal.accent
+                        } else {
+                            pal.text_muted
+                        })
+                        .child(format!("{current_ms} ms")),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .debug_selector(|| "hud-duration-custom-input".into())
+                        .child(control_input(duration_input)),
+                )
+                .child(
+                    Button::new("hud-duration-custom-apply")
+                        .debug_selector(|| "hud-duration-custom-apply".into())
+                        .compact()
+                        .outline()
+                        .label(tr!("backlight.custom_duration_apply"))
+                        .on_click(move |_, window, cx| {
+                            if let Some(ms) =
+                                parse_hud_duration_ms(&input_for_apply.read(cx).value())
+                            {
+                                update_hud(cx, |hud| hud.duration_ms = ms);
+                                let snapped_tenths = duration_ms_to_tenths(ms);
+                                slider_for_apply.update(cx, |state, cx| {
+                                    state.set_value(f32::from(snapped_tenths), window, cx);
+                                });
+                                input_for_apply.update(cx, |state, cx| {
+                                    state.set_value(ms.to_string(), window, cx);
+                                });
+                            }
+                        }),
+                ),
+        )
 }
 
 fn hud_actions_row(cx: &App) -> gpui::Div {
@@ -995,4 +1179,27 @@ fn hud_actions_row(cx: &App) -> gpui::Div {
                     });
                 }),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        MAX_DURATION_TENTHS, MIN_DURATION_TENTHS, duration_ms_to_tenths, parse_hud_duration_ms,
+    };
+
+    #[test]
+    fn hud_duration_helpers_cover_500_to_10000_ms_range_and_1ms_precision() {
+        assert_eq!(MIN_DURATION_TENTHS, 5);
+        assert_eq!(MAX_DURATION_TENTHS, 100);
+        assert_eq!(parse_hud_duration_ms(""), None);
+        assert_eq!(parse_hud_duration_ms("abc"), None);
+        assert_eq!(parse_hud_duration_ms("100"), Some(500));
+        assert_eq!(parse_hud_duration_ms("1750"), Some(1750));
+        assert_eq!(parse_hud_duration_ms("2200 ms"), Some(2200));
+        assert_eq!(parse_hud_duration_ms("25000"), Some(10_000));
+
+        assert_eq!(duration_ms_to_tenths(500), 5);
+        assert_eq!(duration_ms_to_tenths(1750), 18);
+        assert_eq!(duration_ms_to_tenths(10_000), 100);
+    }
 }

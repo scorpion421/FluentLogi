@@ -159,6 +159,7 @@ fn collect_devices(state: &AppState) -> Vec<DeviceDiag> {
                     None => RenderState::Silhouette,
                 },
                 slot: record.slot,
+                physical_layout: record.physical_layout,
             }
         })
         .collect()
@@ -169,7 +170,7 @@ fn dpi_summary(load: DpiLoad) -> Option<String> {
         DpiLoad::Unknown => None,
         DpiLoad::Loading => Some("querying…".to_string()),
         DpiLoad::Ready(info) => Some(format!(
-            "{} dpi (range {}–{}, {} steps)",
+            "{} dpi (range {}-{}, {} steps)",
             info.current,
             info.capabilities.min(),
             info.capabilities.max(),
@@ -245,6 +246,7 @@ mod collect_devices_tests {
                 settings_revision: 0,
                 hidpp10: false,
                 divertable_cids: Vec::new(),
+                physical_layout: None,
             }],
         }
     }

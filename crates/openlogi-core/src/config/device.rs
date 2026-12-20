@@ -16,7 +16,7 @@ use crate::binding::{
     Action, ActionRingConfig, Binding, ButtonId, GKeyProfile, GestureDirection, KeypadPage,
 };
 use crate::device::{Capabilities, DeviceKind, DeviceModelInfo, LightCapabilities};
-use crate::hid::{DisableKeysMask, Dpi, PointerSpeed, ReportRate};
+use crate::hid::{DisableKeysMask, Dpi, PhysicalKeyboardLayout, PointerSpeed, ReportRate};
 
 /// A known key controlled by HID++ `0x4521 DisableKeys`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -115,6 +115,10 @@ pub struct DeviceIdentity {
     /// offline keyboards retain their full extended key catalog across restarts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub divertable_cids: Vec<u16>,
+    /// Read-only factory physical keycap layout reported by HID++ `0x4540`,
+    /// cached so sleeping keyboards retain their layout metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physical_layout: Option<PhysicalKeyboardLayout>,
 }
 
 impl DeviceIdentity {

@@ -63,14 +63,14 @@ pub(in crate::inventory) fn backfill_direct_serial(
     }
 }
 
-/// Probe a HID++ channel that doesn't host a Bolt receiver — for
+/// Probe a HID++ channel that doesn't host a Bolt receiver - for
 /// Bluetooth-direct, USB-C, or otherwise wired devices that present
 /// themselves as a HID++ device rather than a receiver (P2.4).
 ///
 /// Addresses the device at index `0xff` (HID++'s "self" slot) and reads
 /// the same battery + model-info features the Bolt path uses. Yields no
 /// inventory when the channel doesn't respond to HID++ at `0xff` (in which
-/// case it's neither a receiver nor a direct device we recognise) — healthy
+/// case it's neither a receiver nor a direct device we recognise) - healthy
 /// only if that rejection rests on a completed feature walk or a HID++ 1.0
 /// answer, so a device that merely failed to answer is settled as a failed
 /// probe instead.
@@ -88,7 +88,7 @@ pub(super) async fn probe_direct(
         debug!(
             vid = format_args!("{:04x}", info.vendor_id),
             pid = format_args!("{:04x}", info.product_id),
-            "channel disconnected — failed probe, keeping last-known identity"
+            "channel disconnected - failed probe, keeping last-known identity"
         );
         return failed_probe(info);
     }
@@ -118,12 +118,12 @@ pub(super) async fn probe_direct(
         debug!(
             vid = format_args!("{:04x}", info.vendor_id),
             pid = format_args!("{:04x}", info.product_id),
-            "slot 0xff answered as HID++ 1.0 — unsupported direct device; skipping"
+            "slot 0xff answered as HID++ 1.0 - unsupported direct device; skipping"
         );
         return rejected_node();
     }
     // Hybrid peripheral discriminator. A genuine directly-attached device is
-    // either wireless/Bluetooth — which reports a battery — or exposes a
+    // either wireless/Bluetooth - which reports a battery - or exposes a
     // configuration feature (buttons / pointer / lighting). A Bolt receiver's
     // secondary HID interface also answers DeviceInformation at 0xff, but
     // exposes neither battery nor those features, so it's filtered out here.
@@ -131,7 +131,7 @@ pub(super) async fn probe_direct(
     // the real mouse (via the Bolt path) and a phantom "direct device" pointing
     // at the receiver, which sits at index 0 and steals every DPI / SmartShift
     // write attempt. We reuse the capabilities the probe already derived from
-    // the feature table — no extra round-trip.
+    // the feature table - no extra round-trip.
     // A completed feature-table walk is what makes this probe's verdict
     // trustworthy: without it (the device never answered, or it did not answer
     // its refresh ping and the cache stood in) a rejection below would be
@@ -155,7 +155,7 @@ pub(super) async fn probe_direct(
         debug!(
             vid = format_args!("{:04x}", info.vendor_id),
             pid = format_args!("{:04x}", info.product_id),
-            "feature walk did not complete — transient probe failure, keeping last-known identity"
+            "feature walk did not complete - transient probe failure, keeping last-known identity"
         );
         return failed_probe(info);
     }
@@ -164,7 +164,7 @@ pub(super) async fn probe_direct(
             vid = format_args!("{:04x}", info.vendor_id),
             pid = format_args!("{:04x}", info.product_id),
             has_model = probe.model_info.is_some(),
-            "slot 0xff exposes no battery or config feature — likely a receiver \
+            "slot 0xff exposes no battery or config feature - likely a receiver \
              secondary interface; skipping"
         );
         return rejected_node();
@@ -209,6 +209,7 @@ pub(super) async fn probe_direct(
             settings_revision: pass.settings_revision(DIRECT_DEVICE_INDEX),
             hidpp10: false,
             divertable_cids: probe.divertable_cids,
+            physical_layout: probe.physical_layout,
         }],
     };
     NodeProbe {
@@ -399,7 +400,7 @@ mod tests {
 
     // Regression: settings under `unit:<hex>` must keep resolving after the PR's
     // transport-serial backfill runs on the same probe result.
-    // Counter-proof: the same `!unit_id_is_physical` gate — when removed,
+    // Counter-proof: the same `!unit_id_is_physical` gate - when removed,
     // `resolve_device_key` answers `serial:…` with no saved entry and
     // `invert_scroll` is false even though `unit:fc000000` is set.
     #[test]

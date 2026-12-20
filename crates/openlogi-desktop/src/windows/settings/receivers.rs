@@ -234,6 +234,7 @@ mod tests {
                     settings_revision: 0,
                     hidpp10: false,
                     divertable_cids: Vec::new(),
+                    physical_layout: None,
                 })
                 .collect(),
         }

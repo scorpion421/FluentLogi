@@ -816,8 +816,8 @@ pub(super) fn persist_identities(config: &mut Config, list: &[DeviceRecord]) -> 
         } else {
             persisted_name.unwrap_or_else(|| record.model_name.clone())
         };
-        let persisted_cids = config
-            .device_identity(config_key)
+        let existing = config.device_identity(config_key);
+        let persisted_cids = existing
             .map(|id| id.divertable_cids.clone())
             .unwrap_or_default();
         let divertable_cids = if record.divertable_cids.is_empty() {
@@ -825,11 +825,15 @@ pub(super) fn persist_identities(config: &mut Config, list: &[DeviceRecord]) -> 
         } else {
             record.divertable_cids.clone()
         };
+        let physical_layout = record
+            .physical_layout
+            .or_else(|| existing.and_then(|id| id.physical_layout));
         let identity = DeviceIdentity {
             display_name,
             kind: record.kind,
             capabilities,
             divertable_cids,
+            physical_layout,
             light_capabilities: record.light_capabilities,
             model_info: record.model_info.clone(),
             codename: record.codename.clone(),
@@ -969,6 +973,7 @@ mod tests {
                 settings_revision: 0,
                 hidpp10: false,
                 divertable_cids: Vec::new(),
+                physical_layout: None,
             }],
         }
     }
@@ -1000,6 +1005,7 @@ mod tests {
                 settings_revision: 0,
                 hidpp10: false,
                 divertable_cids: Vec::new(),
+                physical_layout: None,
             }],
         }
     }

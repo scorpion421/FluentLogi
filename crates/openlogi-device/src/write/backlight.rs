@@ -102,7 +102,9 @@ fn controls_from(
         controls |= BacklightControls::POWER_SAVE;
     }
     if version >= DURATION_VERSION {
-        controls |= BacklightControls::DURATION | BacklightControls::POWERED_DURATION;
+        controls |= BacklightControls::DURATION
+            | BacklightControls::HANDS_IN_DURATION
+            | BacklightControls::POWERED_DURATION;
     }
     if (supported_effects - BacklightEffects::NONE)
         .bits()
@@ -220,6 +222,26 @@ fn state_from(config: &BacklightConfig, info: &BacklightInfo, version: u8) -> Ba
         effect: effect_from_firmware(info.effect),
         supported_effects,
         wow: config.options.contains(BacklightOptions::WOW),
+        hands_in_duration: if version >= DURATION_VERSION {
+            BacklightDuration::from_units(config.duration_hands_in)
+        } else {
+            None
+        },
+        oob_duration: if version >= DURATION_VERSION {
+            BacklightDuration::from_units(info.oob_duration_hands_out)
+        } else {
+            None
+        },
+        oob_hands_in_duration: if version >= DURATION_VERSION {
+            BacklightDuration::from_units(info.oob_duration_hands_in)
+        } else {
+            None
+        },
+        oob_powered_duration: if version >= DURATION_VERSION {
+            BacklightDuration::from_units(info.oob_duration_powered)
+        } else {
+            None
+        },
     }
 }
 
@@ -248,12 +270,14 @@ fn held_level(
 /// holding `held` (see [`held_level`]).
 ///
 /// Everything `change` does not touch is written back as read: the effect
-/// (sent as "do not change"), the level, the fade-out durations and the
-/// other options. A [`BacklightChange::Duration`] is the exception for the
-/// two inactivity fades: both become that timer, in 5-second units. The
-/// plugged-in timeout and the fourth duration are still written back as
-/// read. The mode survives too, except from
-/// [`BacklightMode::TemporaryManual`], which `setBacklightConfig` cannot
+/// (sent as "do not change"), the level, the other fade-out durations and the
+/// other options. [`BacklightChange::Duration`],
+/// [`BacklightChange::HandsInDuration`], and
+/// [`BacklightChange::PoweredDuration`] each update only their own timer in
+/// 5-second units, while [`BacklightChange::RestoreFactoryDurations`] restores
+/// every non-zero out-of-box duration reported by `getBacklightInfo` in one
+/// write and keeps the fourth duration as read. The mode survives too, except
+/// from [`BacklightMode::TemporaryManual`], which `setBacklightConfig` cannot
 /// write; see [`update_backlight`].
 fn request_for(
     config: &BacklightConfig,
@@ -290,16 +314,25 @@ fn request_for(
             }
         }
         BacklightChange::PowerSave(on) => request.options.set(BacklightOptions::PWR_SAVE, on),
-        // One Options+ timer covers both inactivity fades. MX Keys keeps them
-        // equal and leaves the plugged-in timeout (`duration_powered`) and the
-        // unverified fourth duration alone.
         BacklightChange::Duration(duration) => {
-            let units = duration.units();
-            request.duration_hands_out = units;
-            request.duration_hands_in = units;
+            request.duration_hands_out = duration.units();
+        }
+        BacklightChange::HandsInDuration(duration) => {
+            request.duration_hands_in = duration.units();
         }
         BacklightChange::PoweredDuration(duration) => {
             request.duration_powered = duration.units();
+        }
+        BacklightChange::RestoreFactoryDurations => {
+            if info.oob_duration_hands_out > 0 {
+                request.duration_hands_out = info.oob_duration_hands_out;
+            }
+            if info.oob_duration_hands_in > 0 {
+                request.duration_hands_in = info.oob_duration_hands_in;
+            }
+            if info.oob_duration_powered > 0 {
+                request.duration_powered = info.oob_duration_powered;
+            }
         }
         BacklightChange::Effect(effect) => {
             request.effect = Some(effect_to_firmware(effect));
@@ -331,11 +364,17 @@ fn carries(
                 && held.is_none_or(|level| config.current_level == level)
         }
         BacklightChange::PowerSave(on) => config.options.contains(BacklightOptions::PWR_SAVE) == on,
-        BacklightChange::Duration(duration) => {
-            let units = duration.units();
-            config.duration_hands_out == units && config.duration_hands_in == units
-        }
+        BacklightChange::Duration(duration) => config.duration_hands_out == duration.units(),
+        BacklightChange::HandsInDuration(duration) => config.duration_hands_in == duration.units(),
         BacklightChange::PoweredDuration(duration) => config.duration_powered == duration.units(),
+        BacklightChange::RestoreFactoryDurations => {
+            (info.oob_duration_hands_out == 0
+                || config.duration_hands_out == info.oob_duration_hands_out)
+                && (info.oob_duration_hands_in == 0
+                    || config.duration_hands_in == info.oob_duration_hands_in)
+                && (info.oob_duration_powered == 0
+                    || config.duration_powered == info.oob_duration_powered)
+        }
         BacklightChange::Effect(effect) => info.effect == effect_to_firmware(effect),
         BacklightChange::Wow(on) => config.options.contains(BacklightOptions::WOW) == on,
     }
@@ -380,12 +419,10 @@ async fn get_backlight_on_channel(
 /// memory, as Logi Options+ does: the change survives reconnects, host
 /// switches and power cycles, so nothing needs to re-apply it. Whatever
 /// `change` does not touch is written back as read - the effect, the level,
-/// the fade-out durations and the other options - so turning the backlight
-/// off and on again returns it as it was. A duration is the exception for the
-/// two inactivity fades: both become that timer, while the plugged-in timeout
-/// stays as read. Disabling sets the firmware's own
-/// master switch: the LEDs stay dark whatever the sensors see, and the
-/// keyboard reports [`BacklightStatus::DisabledBySoftware`].
+/// the other fade-out durations and the other options - so turning the
+/// backlight off and on again returns it as it was. Disabling sets the
+/// firmware's own master switch: the LEDs stay dark whatever the sensors see,
+/// and the keyboard reports [`BacklightStatus::DisabledBySoftware`].
 ///
 /// The mode survives too, except from [`BacklightMode::TemporaryManual`] -
 /// the state the keyboard enters on its own when the user presses its
@@ -486,22 +523,32 @@ mod tests {
     const NB_LEVELS: u8 = 8;
     const SHOWN_LEVEL: u8 = 4;
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum KeyboardFault {
+        /// Answer `getBacklightConfig` with a short report.
+        ShortConfigReply,
+        /// Acknowledge `setBacklightConfig` but keep the old level.
+        IgnoresLevel,
+        /// Acknowledge `setBacklightConfig` but keep the old effect.
+        IgnoresEffect,
+        /// Acknowledge `setBacklightConfig` but keep the old fade-out durations.
+        IgnoresDurations,
+    }
+
     /// A scripted `0x1982` keyboard.
     #[derive(Clone, Copy)]
     struct Keyboard {
         /// The `getBacklightConfig` payload; `setBacklightConfig` stores into
         /// it as firmware does.
         config: [u8; 16],
+        /// Out-of-box fade-out durations reported by `getBacklightInfo`.
+        oob_durations: [u16; 4],
         /// Current effect reported by `getBacklightInfo`.
         effect: FirmwareEffect,
         /// The feature version the root `getFeature` reports.
         version: u8,
-        /// Answer `getBacklightConfig` with a short report.
-        short_config_reply: bool,
-        /// Acknowledge `setBacklightConfig` but keep the old level.
-        ignores_level: bool,
-        /// Acknowledge `setBacklightConfig` but keep the old effect.
-        ignores_effect: bool,
+        /// Optional firmware fault injected into the scripted responder.
+        fault: Option<KeyboardFault>,
     }
 
     impl Keyboard {
@@ -521,12 +568,40 @@ mod tests {
             config[6..14].copy_from_slice(&[0x01, 0, 0x02, 0, 0x03, 0, 0x05, 0x04]);
             Self {
                 config,
+                oob_durations: [0; 4],
                 effect: FirmwareEffect::Static,
                 version: 3,
-                short_config_reply: false,
-                ignores_level: false,
-                ignores_effect: false,
+                fault: None,
             }
+        }
+
+        fn oob_durations(
+            mut self,
+            hands_out: u16,
+            hands_in: u16,
+            powered: u16,
+            not_powered: u16,
+        ) -> Self {
+            self.oob_durations = [hands_out, hands_in, powered, not_powered];
+            self
+        }
+
+        fn durations(
+            mut self,
+            hands_out: u16,
+            hands_in: u16,
+            powered: u16,
+            not_powered: u16,
+        ) -> Self {
+            for (slot, value) in self.config[6..14]
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .zip([hands_out, hands_in, powered, not_powered])
+            {
+                *slot = value.to_le_bytes();
+            }
+            self
         }
 
         fn effects(mut self, list: BacklightEffectList) -> Self {
@@ -585,22 +660,24 @@ mod tests {
                 }
                 (BACKLIGHT_INDEX, 0x00) => {
                     payload = state.lock().expect("backlight state").0;
-                    !keyboard.short_config_reply
+                    keyboard.fault != Some(KeyboardFault::ShortConfigReply)
                 }
                 (BACKLIGHT_INDEX, 0x01) => {
                     let mut current = state.lock().expect("backlight state");
                     current.0[0] = request[4];
                     current.0[1] = request[5];
-                    if !keyboard.ignores_effect
+                    if keyboard.fault != Some(KeyboardFault::IgnoresEffect)
                         && request[6] != 0xff
                         && let Ok(effect) = FirmwareEffect::try_from(request[6])
                     {
                         current.1 = effect;
                     }
-                    if !keyboard.ignores_level {
+                    if keyboard.fault != Some(KeyboardFault::IgnoresLevel) {
                         current.0[5] = request[7];
                     }
-                    current.0[6..14].copy_from_slice(&request[8..16]);
+                    if keyboard.fault != Some(KeyboardFault::IgnoresDurations) {
+                        current.0[6..14].copy_from_slice(&request[8..16]);
+                    }
                     true
                 }
                 (BACKLIGHT_INDEX, 0x02) => {
@@ -611,10 +688,18 @@ mod tests {
                         u8::from(FirmwareStatus::AlsAutomatic),
                         u8::from(effect),
                     ]);
+                    for (slot, value) in payload[4..12]
+                        .as_chunks_mut::<2>()
+                        .0
+                        .iter_mut()
+                        .zip(keyboard.oob_durations)
+                    {
+                        *slot = value.to_le_bytes();
+                    }
                     true
                 }
                 (BACKLIGHT_INDEX, 0x03) => {
-                    if !keyboard.ignores_effect
+                    if keyboard.fault != Some(KeyboardFault::IgnoresEffect)
                         && let Ok(effect) = FirmwareEffect::try_from(request[4])
                     {
                         state.lock().expect("backlight state").1 = effect;
@@ -721,7 +806,7 @@ mod tests {
     async fn a_short_config_reply_is_never_written_back() {
         // A three-byte reply would zero-fill the level and every duration.
         let keyboard = Keyboard {
-            short_config_reply: true,
+            fault: Some(KeyboardFault::ShortConfigReply),
             ..Keyboard::v3()
         };
         let (state, writes) = update(keyboard, BacklightChange::Enabled(false)).await;
@@ -767,7 +852,7 @@ mod tests {
         // back as read and a keyboard that ignores the byte still succeeds.
         let keyboard = Keyboard {
             version: 2,
-            ignores_level: true,
+            fault: Some(KeyboardFault::IgnoresLevel),
             ..Keyboard::v3().level(6)
         };
         let (state, writes) = update(keyboard, BacklightChange::Automatic(false)).await;
@@ -808,20 +893,156 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_duration_sets_both_inactivity_fades_and_keeps_the_rest() -> Result<(), WriteError> {
+    async fn a_duration_sets_only_hands_out_fade_and_keeps_hands_in_and_the_rest()
+    -> Result<(), WriteError> {
         let (state, writes) = update(Keyboard::v3(), BacklightChange::Duration(duration(15))).await;
         let state = state?;
         assert_eq!(state.duration, Some(duration(15)));
+        assert_eq!(state.hands_in_duration, Some(duration(10)));
+        assert_eq!(state.powered_duration, Some(duration(15)));
         assert_eq!(state.mode, BacklightMode::Automatic);
         assert!(state.controls.contains(BacklightControls::DURATION));
-        // 15 seconds is 3 units. Powered stays 3; the fourth duration stays
-        // 0x0405. Both inactivity fades become 3.
+        // 15 seconds is 3 units. Hands-in stays 2; powered stays 3; the fourth
+        // duration stays 0x0405.
         assert_eq!(
             writes,
             vec![vec![
-                1, AUTOMATIC, 0xff, 4, 0x03, 0, 0x03, 0, 0x03, 0, 0x05, 0x04
+                1, AUTOMATIC, 0xff, 4, 0x03, 0, 0x02, 0, 0x03, 0, 0x05, 0x04
             ]]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn hands_in_duration_sets_only_proximity_fade_and_preserves_hands_out()
+    -> Result<(), WriteError> {
+        let (state, writes) = update(
+            Keyboard::v3(),
+            BacklightChange::HandsInDuration(duration(45)),
+        )
+        .await;
+        let state = state?;
+        assert_eq!(state.duration, Some(duration(5)));
+        assert_eq!(state.hands_in_duration, Some(duration(45)));
+        assert_eq!(state.powered_duration, Some(duration(15)));
+        assert!(
+            state
+                .controls
+                .contains(BacklightControls::HANDS_IN_DURATION)
+        );
+        // 45 seconds is 9 units. Hands-out stays 1; powered stays 3; the fourth
+        // duration stays 0x0405.
+        assert_eq!(
+            writes,
+            vec![vec![
+                1, AUTOMATIC, 0xff, 4, 0x01, 0, 0x09, 0, 0x03, 0, 0x05, 0x04
+            ]]
+        );
+
+        let before_v3 = Keyboard {
+            version: 2,
+            ..Keyboard::v3()
+        };
+        let (unsupported, unsupported_writes) = update(
+            before_v3,
+            BacklightChange::HandsInDuration(duration(45)),
+        )
+        .await;
+        assert!(matches!(
+            unsupported,
+            Err(WriteError::BacklightChangeUnsupported {
+                change: BacklightChange::HandsInDuration(d)
+            }) if d == duration(45)
+        ));
+        assert!(unsupported_writes.is_empty());
+
+        let ignored = Keyboard {
+            fault: Some(KeyboardFault::IgnoresDurations),
+            ..Keyboard::v3()
+        };
+        let (not_applied, ignored_writes) = update(
+            ignored,
+            BacklightChange::HandsInDuration(duration(45)),
+        )
+        .await;
+        assert!(matches!(
+            not_applied,
+            Err(WriteError::BacklightNotApplied {
+                change: BacklightChange::HandsInDuration(d)
+            }) if d == duration(45)
+        ));
+        assert_eq!(ignored_writes.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn restore_factory_durations_writes_all_nonzero_oob_timers_in_one_packet()
+    -> Result<(), WriteError> {
+        // Without reported OOB durations, RestoreFactoryDurations is refused.
+        let (no_oob, no_oob_writes) =
+            update(Keyboard::v3(), BacklightChange::RestoreFactoryDurations).await;
+        assert!(matches!(
+            no_oob,
+            Err(WriteError::BacklightChangeUnsupported {
+                change: BacklightChange::RestoreFactoryDurations
+            })
+        ));
+        assert!(no_oob_writes.is_empty());
+
+        // All three OOB durations non-zero: restored atomically in a single write
+        // while preserving the fourth duration (0x0405) from config.
+        let keyboard = Keyboard::v3()
+            .durations(2, 4, 8, 0x0405)
+            .oob_durations(6, 12, 60, 0x0999);
+        let (state, writes) = update(keyboard, BacklightChange::RestoreFactoryDurations).await;
+        let state = state?;
+        assert_eq!(writes.len(), 1);
+        assert_eq!(
+            writes,
+            vec![vec![
+                1, AUTOMATIC, 0xff, 4, 0x06, 0, 0x0c, 0, 0x3c, 0, 0x05, 0x04
+            ]]
+        );
+        assert_eq!(state.duration, Some(duration(30)));
+        assert_eq!(state.hands_in_duration, Some(duration(60)));
+        assert_eq!(state.powered_duration, Some(duration(300)));
+        assert_eq!(state.oob_duration, Some(duration(30)));
+        assert_eq!(state.oob_hands_in_duration, Some(duration(60)));
+        assert_eq!(state.oob_powered_duration, Some(duration(300)));
+        assert!(state.has_factory_durations());
+        assert!(state.is_at_factory_durations());
+
+        // Zero OOB slots leave their current configured timer untouched.
+        let partial_oob = Keyboard::v3()
+            .durations(2, 9, 8, 0x0405)
+            .oob_durations(6, 0, 60, 0);
+        let (partial_state, partial_writes) =
+            update(partial_oob, BacklightChange::RestoreFactoryDurations).await;
+        let partial_state = partial_state?;
+        assert_eq!(
+            partial_writes,
+            vec![vec![
+                1, AUTOMATIC, 0xff, 4, 0x06, 0, 0x09, 0, 0x3c, 0, 0x05, 0x04
+            ]]
+        );
+        assert_eq!(partial_state.duration, Some(duration(30)));
+        assert_eq!(partial_state.hands_in_duration, Some(duration(45)));
+        assert_eq!(partial_state.powered_duration, Some(duration(300)));
+        assert!(partial_state.is_at_factory_durations());
+
+        let ignored = Keyboard {
+            fault: Some(KeyboardFault::IgnoresDurations),
+            ..keyboard
+        };
+        let (not_applied, ignored_writes) =
+            update(ignored, BacklightChange::RestoreFactoryDurations).await;
+        assert!(matches!(
+            not_applied,
+            Err(WriteError::BacklightNotApplied {
+                change: BacklightChange::RestoreFactoryDurations
+            })
+        ));
+        assert_eq!(ignored_writes.len(), 1);
         Ok(())
     }
 
@@ -855,7 +1076,7 @@ mod tests {
     #[tokio::test]
     async fn a_held_level_the_keyboard_did_not_keep_is_reported() {
         let keyboard = Keyboard {
-            ignores_level: true,
+            fault: Some(KeyboardFault::IgnoresLevel),
             ..Keyboard::v3().level(6)
         };
         for change in [BacklightChange::Level(2), BacklightChange::Automatic(false)] {
@@ -894,12 +1115,17 @@ mod tests {
                 | BacklightControls::LEVEL
                 | BacklightControls::POWER_SAVE
                 | BacklightControls::DURATION
+                | BacklightControls::HANDS_IN_DURATION
                 | BacklightControls::POWERED_DURATION
                 | BacklightControls::EFFECT
         );
         assert!(
             controls_from(BacklightOptions::empty(), 3, 1, none)
                 .contains(BacklightControls::DURATION)
+        );
+        assert!(
+            controls_from(BacklightOptions::empty(), 3, 1, none)
+                .contains(BacklightControls::HANDS_IN_DURATION)
         );
         assert!(
             controls_from(BacklightOptions::empty(), 3, 1, none)
@@ -916,11 +1142,13 @@ mod tests {
                 .contains(BacklightControls::AUTOMATIC)
         );
         assert!(!controls_from(manual, 3, 8, none).contains(BacklightControls::AUTOMATIC));
-        // A version-3 keyboard offers both timers even with no other options.
+        // A version-3 keyboard offers all three timers even with no other options.
         // Before that version it offers nothing.
         assert_eq!(
             controls_from(BacklightOptions::empty(), 3, 8, none),
-            BacklightControls::DURATION | BacklightControls::POWERED_DURATION
+            BacklightControls::DURATION
+                | BacklightControls::HANDS_IN_DURATION
+                | BacklightControls::POWERED_DURATION
         );
         assert_eq!(
             controls_from(BacklightOptions::empty(), 2, 8, none),
@@ -984,7 +1212,7 @@ mod tests {
         assert!(unsupported.1.is_empty());
 
         let ignored = Keyboard {
-            ignores_effect: true,
+            fault: Some(KeyboardFault::IgnoresEffect),
             ..keyboard
         };
         let rejected = update(ignored, BacklightChange::Effect(BacklightEffect::Breathing)).await;

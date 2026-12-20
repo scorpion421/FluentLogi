@@ -16,14 +16,14 @@ use openlogi_ipc::{AgentSnapshot, AgentStatus};
 #[derive(Debug, Args)]
 pub struct ListArgs {}
 
-/// Exit status for "the scan succeeded, but nothing is connected" — distinct
+/// Exit status for "the scan succeeded, but nothing is connected" - distinct
 /// from the failure status a real enumeration error produces.
 const NOTHING_FOUND: u8 = 2;
 
 /// Print every connected receiver, paired device, standalone raw-HID device
 /// and Logitech webcam.
 ///
-/// Reads the running agent's inventory when one is reachable — the agent is
+/// Reads the running agent's inventory when one is reachable - the agent is
 /// the process that actually holds device permissions, so its answer is the
 /// GUI's answer and no second identity opens the same HID nodes. Falls back
 /// to direct enumeration (this process's own permission identity) when no
@@ -107,7 +107,7 @@ async fn agent_snapshot() -> Option<AgentSnapshot> {
     let client = match crate::agent::connect().await {
         Ok(client) => client,
         Err(ConnectError::Skew(skew)) => {
-            eprintln!("note: {skew} — reading hardware directly");
+            eprintln!("note: {skew} - reading hardware directly");
             return None;
         }
         Err(_) => return None,
@@ -142,7 +142,7 @@ fn print_empty_notes(status: Option<&AgentStatus>, hid_only: &[HidOnlyProduct]) 
             println!(
                 "  - The agent does not hold Input Monitoring. Grant it to OpenLogi Agent: \
                  System Settings → Privacy & Security → Input Monitoring (the + picker \
-                 cannot browse into the app bundle — use Go to Folder)."
+                 cannot browse into the app bundle - use Go to Folder)."
             );
         }
         // Off macOS there is no Input Monitoring gate, so a failed open on
@@ -157,14 +157,14 @@ fn print_empty_notes(status: Option<&AgentStatus>, hid_only: &[HidOnlyProduct]) 
         Some(status) if status.hid_open_failures => {
             println!(
                 "  - Input Monitoring is granted, but the agent's device opens keep \
-                 failing — another app may hold the devices (quit Logi Options+; for a \
+                 failing - another app may hold the devices (quit Logi Options+; for a \
                  Bluetooth keyboard, turn off \"Modify events\" for it in \
                  Karabiner-Elements → Settings → Devices), or macOS is serving a stale \
                  permission session: log out and back in."
             );
         }
         _ => {
-            println!("  - On macOS, quit Logi Options+ first — both apps fight over HID++ access.");
+            println!("  - On macOS, quit Logi Options+ first - both apps fight over HID++ access.");
             println!(
                 "  - A Bluetooth-direct mouse (e.g. Lift, Signature) needs Input Monitoring \
                  permission: System Settings → Privacy & Security → Input Monitoring."
@@ -182,10 +182,10 @@ fn print_empty_notes(status: Option<&AgentStatus>, hid_only: &[HidOnlyProduct]) 
 /// change whose permission is judged.
 fn direct_read_note() -> &'static str {
     if cfg!(target_os = "macos") {
-        "no agent reachable — reading hardware directly; macOS judges this process's \
+        "no agent reachable - reading hardware directly; macOS judges this process's \
          Input Monitoring grant, not the agent's"
     } else {
-        "no agent reachable — reading hardware directly"
+        "no agent reachable - reading hardware directly"
     }
 }
 
@@ -299,7 +299,7 @@ impl fmt::Display for CameraCapabilitiesDisplay {
 }
 
 fn print_inventory(inv: &DeviceInventory) {
-    let uid = inv.receiver.unique_id.as_deref().unwrap_or("—");
+    let uid = inv.receiver.unique_id.as_deref().unwrap_or("-");
     println!(
         "{} ({}, vid={:04x} pid={:04x})",
         inv.receiver.name, uid, inv.receiver.vendor_id, inv.receiver.product_id
@@ -340,7 +340,10 @@ impl fmt::Display for PairedDeviceDisplay<'_> {
         }
         match device.battery.as_ref() {
             Some(battery) => write!(f, "{}", BatteryDisplay(battery))?,
-            None => write!(f, "battery=—")?,
+            None => write!(f, "battery=-")?,
+        }
+        if let Some(layout) = device.physical_layout {
+            write!(f, ", layout={layout}")?;
         }
         write!(f, ")")
     }
@@ -380,7 +383,7 @@ impl fmt::Display for DeviceModelDisplay<'_> {
             f,
             "] ext={:02x} serial={} unit_id=",
             model.extended_model_id,
-            model.serial_number.as_deref().unwrap_or("—")
+            model.serial_number.as_deref().unwrap_or("-")
         )?;
         for byte in model.unit_id {
             write!(f, "{byte:02x}")?;
@@ -400,7 +403,7 @@ impl fmt::Display for DeviceModelDisplay<'_> {
             }
         }
         if separator.is_empty() {
-            write!(f, "—")?;
+            write!(f, "-")?;
         }
 
         Ok(())
@@ -494,14 +497,29 @@ mod format_tests {
             settings_revision: 0,
             hidpp10: false,
             divertable_cids: Vec::new(),
+            physical_layout: None,
         }
+    }
+
+    #[test]
+    fn physical_keyboard_layout_is_printed_when_present() {
+        let mut d = base_device();
+        d.codename = Some("MX Mechanical".to_string());
+        d.kind = DeviceKind::Keyboard;
+        d.wpid = Some(0xb366);
+        d.physical_layout = Some(openlogi_core::hid::PhysicalKeyboardLayout::German);
+        let out = PairedDeviceDisplay(&d).to_string();
+        assert!(
+            out.ends_with(", layout=German (ISO))"),
+            "expected layout suffix, got: {out}"
+        );
     }
 
     #[test]
     fn online_device_uses_filled_dot_and_reports_fields() {
         let d = base_device();
         let out = PairedDeviceDisplay(&d).to_string();
-        assert_eq!(out, "slot 1 ● MX Master 3S (mouse, wpid=4082, battery=—)");
+        assert_eq!(out, "slot 1 ● MX Master 3S (mouse, wpid=4082, battery=-)");
     }
 
     #[test]
@@ -518,7 +536,7 @@ mod format_tests {
         d.codename = None;
         d.wpid = None;
         let out = PairedDeviceDisplay(&d).to_string();
-        assert_eq!(out, "slot 1 ● Unknown device (mouse, wpid=?, battery=—)");
+        assert_eq!(out, "slot 1 ● Unknown device (mouse, wpid=?, battery=-)");
     }
 
     #[test]
@@ -603,7 +621,7 @@ mod format_tests {
         let out = DeviceModelDisplay(&m).to_string();
         assert_eq!(
             out,
-            "     model_ids=[b042,0000,0000] ext=02 serial=— unit_id=00010203 transports=—"
+            "     model_ids=[b042,0000,0000] ext=02 serial=- unit_id=00010203 transports=-"
         );
     }
 

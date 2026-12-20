@@ -21,7 +21,7 @@ if (-not (Test-Path -LiteralPath $channelsSrc)) {
     throw "Update feed channels directory not found: $channelsSrc"
 }
 
-$worktreeDir = Join-Path ([System.IO.Path]::GetTempPath()) ("fluentlogi-update-feed-" + [guid]::NewGuid().ToString("N"))
+$worktreeDir = Join-Path (Split-Path -Parent $repoRoot) ("fluentlogi-update-feed-" + [guid]::NewGuid().ToString("N"))
 
 Push-Location $repoRoot
 try {

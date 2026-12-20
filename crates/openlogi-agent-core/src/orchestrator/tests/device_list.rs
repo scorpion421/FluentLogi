@@ -61,6 +61,7 @@ fn direct_inventory_state(
             divertable_cids: Vec::new(),
             settings_revision: 0,
             hidpp10: false,
+            physical_layout: None,
         }],
     }
 }
@@ -92,13 +93,14 @@ fn bolt_inventory(unit_id: [u8; 4]) -> DeviceInventory {
             divertable_cids: Vec::new(),
             settings_revision: 0,
             hidpp10: false,
+            physical_layout: None,
         }],
     }
 }
 
 #[test]
 fn build_devices_still_finds_settings_left_under_a_pre_upgrade_receiver_key() {
-    // The agent autostarts at login and never adopts a route — only the GUI
+    // The agent autostarts at login and never adopts a route - only the GUI
     // does, and the GUI is launched by hand. The schema-4 -> 5 migration
     // deliberately does not rename `receiver:` keys, so if this resolved
     // straight to `unit:6be9d300` every receiver-paired device would apply
@@ -184,7 +186,7 @@ fn build_devices_keeps_serial_backed_standalone_lights_beside_hidpp_devices() {
     assert!(matches!(light.route, Some(DeviceRoute::RawHid { .. })));
 }
 
-/// A cabled direct device whose own identity wasn't readable — the shape an
+/// A cabled direct device whose own identity wasn't readable - the shape an
 /// offline probe reports, or a device seen for the first time.
 fn direct_stable_id() -> DeviceStableId {
     DeviceStableId::Direct {

@@ -2510,6 +2510,7 @@ mod tests {
                 divertable_cids: Vec::new(),
                 settings_revision: 0,
                 hidpp10: false,
+                physical_layout: None,
             }],
         });
         snapshot

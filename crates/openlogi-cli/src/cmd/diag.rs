@@ -1,4 +1,4 @@
-//! `openlogi diag` — real-device smoke tests for the HID++ write path.
+//! `openlogi diag` - real-device smoke tests for the HID++ write path.
 //!
 //! Most subcommands exercise direct HID++ reads and verified writes. The
 //! intent is diagnosis, not persistent configuration: nothing here touches
@@ -200,7 +200,7 @@ pub(crate) fn select_inventory_device(
 /// Build a helpful "couldn't pick a device" error that lists what *is* online.
 fn no_match_err(devices: &[Candidate], query: Option<&str>) -> anyhow::Error {
     if devices.is_empty() {
-        return anyhow!("no online HID++ device found — is a Logi device paired and awake?");
+        return anyhow!("no online HID++ device found - is a Logi device paired and awake?");
     }
     let list = devices
         .iter()
@@ -220,12 +220,12 @@ fn no_match_err(devices: &[Candidate], query: Option<&str>) -> anyhow::Error {
 ///
 /// Selection order:
 /// 1. If `query` is set, the one online device whose name contains it
-///    (case-insensitive), as [`select_named_device`] decides — ambiguous
+///    (case-insensitive), as [`select_named_device`] decides - ambiguous
 ///    matches are refused.
 /// 2. Else, if `required_features` is non-empty, the first online device whose
 ///    HID++ feature table exposes *any* of them. This is what stops a
 ///    mouse-only diag (DPI, SmartShift) from picking a paired keyboard when
-///    several devices are online — a real hazard on Bluetooth-direct setups
+///    several devices are online - a real hazard on Bluetooth-direct setups
 ///    where each device enumerates as its own inventory.
 /// 3. Else, the first online device (the original behaviour).
 pub(crate) async fn select_device(
@@ -257,7 +257,7 @@ pub(crate) async fn select_device(
                 }
             }
         }
-        // None advertised the feature — fall through to first-online so the
+        // None advertised the feature - fall through to first-online so the
         // caller's own "device does not expose feature 0x….." error still
         // fires against a concrete device.
     }
@@ -295,7 +295,7 @@ mod tests {
         let err = no_match_err(&[], None).to_string();
         assert_eq!(
             err,
-            "no online HID++ device found — is a Logi device paired and awake?"
+            "no online HID++ device found - is a Logi device paired and awake?"
         );
     }
 
@@ -305,7 +305,7 @@ mod tests {
         let err = no_match_err(&[], Some("mouse")).to_string();
         assert_eq!(
             err,
-            "no online HID++ device found — is a Logi device paired and awake?"
+            "no online HID++ device found - is a Logi device paired and awake?"
         );
     }
 
@@ -504,6 +504,7 @@ mod tests {
             settings_revision: 0,
             hidpp10: false,
             divertable_cids: Vec::new(),
+            physical_layout: None,
         }
     }
 }

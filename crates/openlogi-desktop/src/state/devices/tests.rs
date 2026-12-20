@@ -30,6 +30,7 @@ fn paired_device_no_model_info(slot: u8, wpid: Option<u16>) -> PairedDevice {
         settings_revision: 0,
         hidpp10: false,
         divertable_cids: Vec::new(),
+        physical_layout: None,
     }
 }
 
@@ -65,6 +66,7 @@ fn direct_inventory(model_info: DeviceModelInfo) -> DeviceInventory {
             settings_revision: 0,
             hidpp10: false,
             divertable_cids: Vec::new(),
+            physical_layout: None,
         }],
     }
 }
@@ -99,6 +101,7 @@ fn receiver_inventory() -> DeviceInventory {
             settings_revision: 0,
             hidpp10: false,
             divertable_cids: Vec::new(),
+            physical_layout: None,
         }],
     }
 }
@@ -134,6 +137,7 @@ fn cabled_inventory() -> DeviceInventory {
             settings_revision: 0,
             hidpp10: false,
             divertable_cids: Vec::new(),
+            physical_layout: None,
         }],
     }
 }
@@ -235,6 +239,7 @@ pub(super) fn online_record(key: &str) -> DeviceRecord {
         settings_revision: 0,
         stale_pairings: Vec::new(),
         divertable_cids: Vec::new(),
+        physical_layout: None,
     }
 }
 
@@ -390,6 +395,7 @@ fn mouse_identity(name: &str) -> DeviceIdentity {
         driver_id: None,
         registry_model_id: None,
         divertable_cids: Vec::new(),
+        physical_layout: None,
     }
 }
 
@@ -505,6 +511,7 @@ fn offline_standalone_record_keeps_registry_and_physical_keys() {
         driver_id: Some("litra".into()),
         registry_model_id: Some("8c900".into()),
         divertable_cids: Vec::new(),
+        physical_layout: None,
     };
     let record = offline_record(
         "raw:046d:c900:ff43:0202:serial:known-light",
@@ -905,4 +912,47 @@ fn two_serial_less_same_model_cameras_stay_distinct() {
     assert_ne!(list[0].inventory_key(), list[1].inventory_key());
     assert_ne!(list[0].record_key(), list[1].record_key());
     assert_ne!(list[0].capture_id, list[1].capture_id);
+}
+
+#[test]
+fn physical_layout_persists_through_offline_and_transient_adoption() {
+    use crate::state::inventory::persist_identities;
+    use openlogi_core::hid::PhysicalKeyboardLayout;
+
+    let mut inv = receiver_inventory();
+    inv.paired[0].kind = DeviceKind::Keyboard;
+    inv.paired[0].physical_layout = Some(PhysicalKeyboardLayout::German);
+
+    let mut config = Config::default();
+    let resolver = AssetResolver::new();
+    let list = build_device_list(&[inv.clone()], &[], &resolver, &config, &[]);
+    assert_eq!(
+        list[0].physical_layout,
+        Some(PhysicalKeyboardLayout::German)
+    );
+    assert!(persist_identities(&mut config, &list));
+    assert_eq!(
+        config
+            .device_identity(&list[0].config_key)
+            .and_then(|id| id.physical_layout),
+        Some(PhysicalKeyboardLayout::German)
+    );
+
+    // Offline record restores physical_layout from persisted DeviceIdentity.
+    let saved_id = config.device_identity(&list[0].config_key).unwrap();
+    let offline = offline_record(&list[0].config_key, saved_id, &resolver);
+    assert_eq!(offline.physical_layout, Some(PhysicalKeyboardLayout::German));
+
+    // Live record with transient None falls back to known persisted layout.
+    inv.paired[0].physical_layout = None;
+    let fallback_list = build_device_list(&[inv], &[], &resolver, &config, &[]);
+    assert_eq!(
+        fallback_list[0].physical_layout,
+        Some(PhysicalKeyboardLayout::German)
+    );
+
+    // Transient adoption preserves known layout when live has None, and upgrades when live reports one.
+    let live_none = online_record("direct:046d:b366:00000000");
+    let merged = adopt_transient_record(&offline, live_none);
+    assert_eq!(merged.physical_layout, Some(PhysicalKeyboardLayout::German));
 }

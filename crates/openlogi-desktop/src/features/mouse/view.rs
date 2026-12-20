@@ -17,7 +17,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use openlogi_core::binding::{
-    Action, ButtonId, GamingLayout, GestureDirection, MouseButton, WorkflowStep,
+    Action, Binding, ButtonId, GamingLayout, GestureDirection, MouseButton, WorkflowStep,
 };
 
 use super::editor_mode::{EditorMode, PickerDrafts};
@@ -263,6 +263,7 @@ pub struct MouseModelView {
     pub(super) custom_command_input: Entity<InputState>,
     pub(super) custom_type_text_input: Entity<InputState>,
     pub(super) workflow_step_input: Entity<InputState>,
+    pub(super) long_press_ms_input: Entity<InputState>,
     pub(super) workflow_steps: Vec<WorkflowStep>,
     pub(super) workflow_draft: WorkflowDraft,
     /// The Record button's area; a recording lasts while focus stays in it.
@@ -346,6 +347,7 @@ impl MouseModelView {
             }
         })
         .detach();
+        let long_press_ms_input = Self::build_long_press_ms_input(window, cx);
         let state_obs = AppState::repaint_on(cx, |event| {
             matches!(
                 event,
@@ -368,6 +370,7 @@ impl MouseModelView {
             custom_command_input,
             custom_type_text_input,
             workflow_step_input,
+            long_press_ms_input,
             workflow_steps: Vec::new(),
             workflow_draft: WorkflowDraft::default(),
             shortcut_record_focus: cx.focus_handle(),
@@ -393,6 +396,59 @@ impl MouseModelView {
     /// is edited in the button inspector. Callers must `cx.notify()`.
     pub(super) fn select_long_press_arm(&mut self, arm: MouseLongPressArm) {
         self.mode = mem::take(&mut self.mode).select_long_press_arm(arm);
+    }
+
+    fn build_long_press_ms_input(window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr!("actions.hold_duration_custom_placeholder"))
+        });
+        cx.subscribe_in(
+            &input,
+            window,
+            |view, input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    view.apply_custom_long_press_ms(input, window, cx);
+                }
+            },
+        )
+        .detach();
+        input
+    }
+
+    fn apply_custom_long_press_ms(
+        &self,
+        input: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ms) =
+            crate::features::keyboard::function_row::parse_hold_duration_ms(&input.read(cx).value())
+        else {
+            return;
+        };
+        let Some((button, _)) = self
+            .mode
+            .selection()
+            .and_then(super::editor_mode::Selection::button)
+        else {
+            return;
+        };
+        let Some((short, long)) = AppState::try_read(cx)
+            .and_then(|state| state.current_full_binding(button))
+            .and_then(|binding| match binding {
+                Binding::LongPress(lp) => Some((lp.short().clone(), lp.long().clone())),
+                _ => None,
+            })
+        else {
+            return;
+        };
+        AppState::apply(cx, move |state| {
+            state.commit_long_press_binding(button, short, long, Some(ms))
+        });
+        input.update(cx, |state, cx| {
+            state.set_value(ms.to_string(), window, cx);
+        });
+        cx.notify();
     }
 
     /// Open the action picker on the selection with every custom-action
@@ -670,6 +726,7 @@ impl MouseModelView {
             command_input: &self.custom_command_input,
             type_text_input: &self.custom_type_text_input,
             workflow_step_input: &self.workflow_step_input,
+            long_press_ms_input: &self.long_press_ms_input,
             workflow_steps: &self.workflow_steps,
             workflow_draft: &self.workflow_draft,
             shortcut_mode,
@@ -1365,6 +1422,12 @@ impl MouseModelView {
         crate::ui::components::localize_placeholder(
             &self.workflow_step_input,
             self.workflow_draft.kind.placeholder(),
+            window,
+            cx,
+        );
+        crate::ui::components::localize_placeholder(
+            &self.long_press_ms_input,
+            tr!("actions.hold_duration_custom_placeholder"),
             window,
             cx,
         );

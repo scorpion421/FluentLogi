@@ -5,6 +5,24 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0] - 2026-12-20
+
+Unlocked independent capacitive proximity (`Hands-In` vs. `Hands-Out`) and `USB` power backlight fade-out timers across the full `5 s` to `2 h` hardware range, upgraded all user-facing timing controls across FluentLogi to continuous `1 ms` precision, and added strictly read-only `HID++ 0x4540` factory physical keyboard layout detection with regional keycap legends.
+
+### Added
+
+- **Independent capacitive proximity (`Hands-In` vs. `Hands-Out`) and `USB` power backlight timers (`HID++ 0x1982 v3`)**: Split keyboard illumination fade-out timing under **Device -> Backlight** into three independent hardware timers: **Hands away timer** (`5 s` to `2 h` after hands leave the capacitive proximity zone), **Hands near timer** (`5 s` to `2 h` while hands rest near the keys without typing), and **Plugged-in timer** (`5 s` to `2 h` on external `USB` power). Each timer exposes expanded quick-select presets, flexible custom duration entry (`45`, `45s`, `1m 30s`, `1.5m`, `2h`) snapped cleanly to the hardware's `5-second` steps on `Enter` or **Apply**, `-5 s` / `+5 s` fine-step buttons, one-click **Restore factory timers** from the keyboard's out-of-box registers, and CLI support (`fluentlogi backlight hands-in-duration <SECONDS>` and `fluentlogi backlight reset-timers`).
+- **Continuous `1 ms` custom timing across `Tap & long press`, `Status popups`, and `Smart Actions`**: Expanded **Tap & long press** hold thresholds across mouse **Buttons** and keyboard **Keys** to `150-3,000 ms` with seven quick presets (`150 ms` to `1.5 s`) plus direct `1 ms` custom input. Widened **Settings -> Status popups** display duration to `0.5-10.0 s` (`500-10,000 ms`) with seven quick presets, exact millisecond input, and an optional per-rule custom duration override in **Advanced mode**, and expanded **Smart Actions** workflow delay presets from `25 ms` up to `5 s`.
+- **Strictly read-only factory physical keyboard layout detection (`HID++ 0x4540`)**: Reads the factory-flashed physical keycap layout code (all 35 Logitech international layouts across `ANSI`, `ISO`, `JIS`, and `ABNT2`, such as `German (ISO)` on `MX Mechanical`) strictly read-only with offline caching so sleeping wireless keyboards retain their layout metadata. Displays the detected layout under **Device -> Device details**, includes it in `fluentlogi list` and diagnostic reports, and adapts extended keycap legends in **Keys** (`^`, `#`, `Alt Gr`, `²`, `*`) to match the physical keyboard.
+
+### Fixed
+
+- **Composite backlight duration formatting**: Fixed intermediate `5-second` hardware durations such as `90 s` or `3,665 s` rendering as raw seconds (`90 s`) instead of human-readable composite units (`1 min 30 s`, `1 hr 1 min 5 s`).
+
+### Changed
+
+- **Protocol and probe-cache refresh**: Bumped the local agent-to-GUI IPC protocol to version `57` and the device capability probe-cache schema to version `24` so existing keyboards automatically populate `0x1982 v3` proximity timers, factory timer defaults, and `0x4540` physical layout metadata, with all 24 `locales/*.toml` catalogs updated in lockstep.
+
 ## [0.9.2] - 2026-12-20
 
 Separated Developer settings from per-device Design Editor control, fixed active Design Editor sessions staying open when disabled in Settings, and eliminated crossing or 90-degree vertical callout leader lines during window resizing and layout wraps.

@@ -59,7 +59,7 @@ fn log_missing_receiver_uid(product_id: u16) {
 /// the receiver's `0xB5` register *after* the walk, and an error reply to
 /// one `0xB5` sub-register is indistinguishable from another's, so the
 /// phase cannot be released before the last register read the probe may
-/// make. Unlike Bolt, then, the slot walks run under it — a few seconds at
+/// make. Unlike Bolt, then, the slot walks run under it - a few seconds at
 /// most, which [`host_lock::RECEIVER_REGISTER_TIMEOUT`] allows for.
 ///
 /// [`host_lock::RECEIVER_REGISTER_TIMEOUT`]: crate::host_lock::RECEIVER_REGISTER_TIMEOUT
@@ -96,7 +96,7 @@ pub(super) async fn probe_unifying_receiver(
         .and_then(Result::ok);
 
     // Trigger device-arrival events and collect one event per paired slot.
-    // Each event carries the slot index, kind, wpid, and a link-status bit —
+    // Each event carries the slot index, kind, wpid, and a link-status bit -
     // enough to build a PairedDevice entry, online or not.
     //
     // Note: the Unifying `0xB5/0x5N` pairing-info register uses a different
@@ -121,7 +121,7 @@ pub(super) async fn probe_unifying_receiver(
     debug!(events = connections.len(), "drained device-arrival events");
 
     // The receiver can re-broadcast the same 0x41 for a slot more than once per
-    // trigger, so keep one connection per slot — otherwise the device is listed
+    // trigger, so keep one connection per slot - otherwise the device is listed
     // twice. Last write wins: a later event carries the freshest online flag.
     let mut connections: Vec<_> = connections
         .into_iter()
@@ -136,13 +136,13 @@ pub(super) async fn probe_unifying_receiver(
     // Probe all online slots concurrently so a slow HID++ 2.0 feature walk on
     // one device doesn't push the next slot past the PROBE_TIMEOUT deadline.
     // Pass the receiver UID so each slot's cache key is scoped to this specific
-    // receiver — two Unifying receivers sharing a slot number must not share a
+    // receiver - two Unifying receivers sharing a slot number must not share a
     // cache entry (different devices, different capabilities).
     let receiver_uid_fallback;
     let receiver_uid = if let Some(uid) = unique_id.as_deref() {
         uid
     } else {
-        // UID fetch failed — use the product ID as a weaker discriminant so
+        // UID fetch failed - use the product ID as a weaker discriminant so
         // two receivers with the same PID still collide, but a receiver and a
         // direct device never share a cache entry.
         log_missing_receiver_uid(info.product_id);
@@ -155,7 +155,7 @@ pub(super) async fn probe_unifying_receiver(
         .collect::<Vec<_>>()
         .join()
         .await;
-    // The last register read this probe can make — a slot's codename — is
+    // The last register read this probe can make - a slot's codename - is
     // behind the walks, so the phase is released only here.
     drop(registers);
 
@@ -174,7 +174,7 @@ pub(super) async fn probe_unifying_receiver(
     // health can't ride on it. The
     // ledger health signal is the pairing-count register answering at all: that
     // proves the receiver round-trip worked this cycle, while `None` (e.g. a
-    // parked channel) is "couldn't fully check" — the ledger then replays the
+    // parked channel) is "couldn't fully check" - the ledger then replays the
     // last good snapshot instead of presenting a possibly-empty list (#218).
     //
     // The one-shot CLI path still needs a retry when the count says more
@@ -318,7 +318,7 @@ where
 
 /// Probe a Unifying slot from a live device-connection event.
 ///
-/// Device-arrival events carry the slot index, kind, wpid, and online status —
+/// Device-arrival events carry the slot index, kind, wpid, and online status -
 /// enough to surface an entry for every currently-connected device. The
 /// unit_id (needed for stable caching across ticks) is not available without a
 /// working `get_device_pairing_information` call; we derive a stable cache key
@@ -349,7 +349,7 @@ pub(in crate::inventory) async fn probe_unifying_slot(
     // link-status bit is the liveness authority (Solaar's trigger scan trusts
     // the same bit). The feature/battery refresh below is optional metadata:
     // keep it bounded, never let its one lost reply turn a device that just
-    // announced itself into "offline" — and don't probe an offline slot at
+    // announced itself into "offline" - and don't probe an offline slot at
     // all, which would burn the budget on a link the receiver just reported
     // as not established.
     let probe_budget = unifying_probe_budget(cached, pass.now, pass.timeouts);
@@ -383,7 +383,7 @@ pub(in crate::inventory) async fn probe_unifying_slot(
     // name the receiver stores for it: the read goes to the receiver, not over
     // the link it just reported as down, and without it a stale pairing shows
     // as a bare "Slot N" (#447). An online slot keeps the legacy codename read
-    // only for a completed probe that did not expose a name — a HID++ 1.0
+    // only for a completed probe that did not expose a name - a HID++ 1.0
     // device never does; never put it in front of the feature probe, where one
     // missing receiver ACK can otherwise starve a healthy Lightspeed mouse
     // forever.
@@ -454,13 +454,14 @@ pub(in crate::inventory) fn assemble_unifying_device(
         settings_revision,
         hidpp10,
         divertable_cids: probe.divertable_cids,
+        physical_layout: probe.physical_layout,
     }
 }
 
 /// Reads a Unifying paired device's name. Unifying stores names at
 /// sub-register base `0x40` (device `n` at `0x40 + (n-1)`), a different layout
 /// from Bolt's `0x60`: the long-register response is `[sub, len, data..]` with
-/// no chunk byte — wire-verified `40 0c "MX Master 2S"`. The name lives on the
+/// no chunk byte - wire-verified `40 0c "MX Master 2S"`. The name lives on the
 /// receiver, so it reads even while the device is offline (e.g. moved to BT).
 ///
 /// `reply_timeout` bounds the wait for the reply. An offline slot's name is

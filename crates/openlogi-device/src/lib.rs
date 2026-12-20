@@ -54,7 +54,9 @@ pub use openlogi_core::hid::smartshift;
 pub use openlogi_core::hid::smartshift::{
     SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TunableTorque,
 };
-pub use openlogi_core::hid::{OnboardMode, OnboardProfile, OnboardState};
+pub use openlogi_core::hid::{
+    OnboardMode, OnboardProfile, OnboardState, PhysicalFormFactor, PhysicalKeyboardLayout,
+};
 pub use pairing::{
     Click, DiscoveredDevice, PairingCommand, PairingError, PairingEvent, PairingReceiver,
     PasskeyMethod, ReceiverFamily, ReceiverSelector, list_pairing_receivers, run_pairing, unpair,

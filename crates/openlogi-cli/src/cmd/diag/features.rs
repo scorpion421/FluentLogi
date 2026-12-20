@@ -1,4 +1,4 @@
-//! `openlogi diag features` — dump the device's HID++ feature table.
+//! `openlogi diag features` - dump the device's HID++ feature table.
 //!
 //! Useful for figuring out *which* DPI / SmartShift / etc. feature ID a
 //! given peripheral exposes when the default wrappers (0x2201, 0x2111)
@@ -378,6 +378,7 @@ mod tests {
             settings_revision: 0,
             hidpp10: false,
             divertable_cids: Vec::new(),
+            physical_layout: None,
         }
     }
 

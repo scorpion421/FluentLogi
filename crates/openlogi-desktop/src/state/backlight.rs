@@ -40,12 +40,13 @@ pub enum DurationSteps {
 }
 
 /// The timer steps the Device tab shows without the extended switch: the
-/// short timers Logi Options+ offers by default.
-pub(crate) const SHORT_DURATION_SECONDS: &[u16] = &[5, 10, 15, 20, 25, 30];
+/// short timers Logi Options+ offers by default, up to one minute.
+pub(crate) const SHORT_DURATION_SECONDS: &[u16] = &[5, 10, 15, 20, 25, 30, 45, 60];
 
 /// The longer timers added when the extended switch is on, up to the two
 /// hours `0x1982` stores.
-pub(crate) const EXTENDED_DURATION_SECONDS: &[u16] = &[60, 120, 300, 600, 1_800, 3_600, 7_200];
+pub(crate) const EXTENDED_DURATION_SECONDS: &[u16] =
+    &[90, 120, 180, 300, 600, 900, 1_800, 2_700, 3_600, 5_400, 7_200];
 
 impl DurationSteps {
     /// The step tables this choice shows, in display order; the card draws

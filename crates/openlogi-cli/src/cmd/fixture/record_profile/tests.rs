@@ -732,6 +732,10 @@ fn fixture_agent_with(edit: impl FnOnce(&mut DeviceProfile)) -> TestAgent {
         effect: openlogi_core::hid::BacklightEffect::default(),
         supported_effects: openlogi_core::hid::BacklightEffects::default(),
         wow: false,
+        hands_in_duration: None,
+        oob_duration: None,
+        oob_hands_in_duration: None,
+        oob_powered_duration: None,
         controls: BacklightControls::default(),
     });
     profile.standalone[0].address.identity = RAW_STANDALONE_ID.to_string();

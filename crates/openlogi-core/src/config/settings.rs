@@ -306,7 +306,7 @@ pub struct HudOverlaySettings {
     pub opacity_percent: u8,
     /// Clearance from the monitor work-area edge in logical pixels (`16..=120`, default `48`).
     pub margin_px: u16,
-    /// Transient indicator lifetime in milliseconds (`800..=5000`, default `1500`).
+    /// Transient indicator lifetime in milliseconds (`500..=10000`, default `1500`).
     pub duration_ms: u16,
 }
 
@@ -326,11 +326,13 @@ impl HudOverlaySettings {
     pub const DEFAULT_MARGIN_PX: u16 = 48;
 
     /// Minimum display duration for transient status indicators in milliseconds.
-    pub const MIN_DURATION_MS: u16 = 800;
+    pub const MIN_DURATION_MS: u16 = 500;
     /// Maximum display duration for transient status indicators in milliseconds.
-    pub const MAX_DURATION_MS: u16 = 5000;
+    pub const MAX_DURATION_MS: u16 = 10_000;
     /// Default display duration for transient status indicators in milliseconds.
     pub const DEFAULT_DURATION_MS: u16 = 1500;
+    /// Quick-select duration presets offered alongside the continuous HUD timer input.
+    pub const DURATION_PRESETS_MS: [u16; 7] = [500, 1000, 1500, 2000, 3000, 5000, 10_000];
 
     /// Whether every field matches [`Self::default`].
     #[must_use]

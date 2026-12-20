@@ -101,6 +101,7 @@ async fn the_notice_prefers_the_persisted_product_name() {
             light_capabilities: None,
             driver_id: None,
             registry_model_id: None,
+            physical_layout: None,
         },
     );
     let (mut orch, observable) = wired(config);

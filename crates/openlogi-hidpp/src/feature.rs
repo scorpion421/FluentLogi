@@ -40,6 +40,7 @@ pub mod haptic_feedback;
 pub mod hires_wheel;
 pub mod hosts_info;
 pub mod illumination;
+pub mod keyboard_layout;
 pub mod led_control;
 pub mod lock_key_state;
 pub mod macro_record;

@@ -271,6 +271,10 @@ fn profile_validator_rejects_route_and_setting_inconsistencies() {
         effect: openlogi_core::hid::BacklightEffect::default(),
         supported_effects: openlogi_core::hid::BacklightEffects::default(),
         wow: false,
+        hands_in_duration: None,
+        oob_duration: None,
+        oob_hands_in_duration: None,
+        oob_powered_duration: None,
         controls: BacklightControls::default(),
     });
     let error = invalid_backlight
@@ -771,6 +775,7 @@ fn direct_probe_fixture() -> SyntheticFixture {
                 settings_revision: 0,
                 hidpp10: false,
                 divertable_cids: Vec::new(),
+                physical_layout: None,
             }],
         }],
         standalone: Vec::new(),
@@ -849,6 +854,7 @@ fn receiver_dpi_fixture() -> SyntheticFixture {
                 settings_revision: 0,
                 hidpp10: false,
                 divertable_cids: Vec::new(),
+                physical_layout: None,
             }],
         }],
         standalone: Vec::new(),

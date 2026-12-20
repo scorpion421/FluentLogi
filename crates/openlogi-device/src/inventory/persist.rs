@@ -66,7 +66,9 @@ use super::features::{BatteryProbe, ProbedFeatures};
 /// local hardware odometer and microswitch telemetry (`0x2250`, `0x2251`, `0x1b04`).
 /// v23 adds `Capabilities::{persistent_remap, disable_keys_by_usage}` and
 /// `ProbedFeatures::divertable_cids` for dynamic `0x1b04` key discovery.
-const SCHEMA_VERSION: u32 = 23;
+/// v24 adds `ProbedFeatures::physical_layout` for read-only HID++ `0x4540`
+/// factory keyboard layout discovery.
+const SCHEMA_VERSION: u32 = 24;
 
 impl ProbeCacheError {
     /// Report why a store could not keep a snapshot.

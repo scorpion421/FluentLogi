@@ -34,6 +34,7 @@ fn product_identity(inventory: &DeviceInventory) -> DeviceIdentity {
         driver_id: None,
         registry_model_id: None,
         divertable_cids: Vec::new(),
+        physical_layout: None,
     }
 }
 

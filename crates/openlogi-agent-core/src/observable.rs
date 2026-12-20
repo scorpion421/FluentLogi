@@ -1,7 +1,7 @@
 //! The agent's observable state: one cell holding everything the GUI can see.
 //!
 //! Every fact in [`AgentSnapshot`] already has an event source inside the
-//! agent — the inventory watcher, the camera watcher, the accessibility
+//! agent - the inventory watcher, the camera watcher, the accessibility
 //! watcher, a config reload, the hook being installed or dropped. Those edges
 //! used to stop at the process boundary: the IPC server recomposed its answer
 //! from five orchestrator accessors plus a fresh `AXIsProcessTrusted()` call on
@@ -10,8 +10,8 @@
 //! a write that changes nothing notifies nobody, so a reader can be told
 //! *when* to look instead of resampling on a timer.
 //!
-//! The cell has more than one writer — [`Orchestrator`](crate::orchestrator::Orchestrator)
-//! for the device and config facts, the agent binary for the hook ones — so it
+//! The cell has more than one writer - [`Orchestrator`](crate::orchestrator::Orchestrator)
+//! for the device and config facts, the agent binary for the hook ones - so it
 //! is shared as an `Arc` and every setter takes `&self`.
 //!
 //! The overlay's notices ride beside the snapshot in a cell of their own,
@@ -53,7 +53,7 @@ impl ObservableState {
     /// `agent_version` comes from the binary because only the binary knows
     /// which version is serving. `launch_at_login` starts `false` and is
     /// republished by [`Orchestrator::new`](crate::orchestrator::Orchestrator::new)
-    /// from the loaded config, which runs before the IPC socket is bound — no
+    /// from the loaded config, which runs before the IPC socket is bound - no
     /// reader can observe the placeholder.
     #[must_use]
     pub fn new(agent_version: String) -> Self {
@@ -167,7 +167,7 @@ impl ObservableState {
     }
 
     /// Apply `change`, and stamp the next generation if it reported a real
-    /// difference. A change that reports `false` notifies nobody — that is what
+    /// difference. A change that reports `false` notifies nobody - that is what
     /// lets a reader block on this cell instead of resampling it.
     fn update(&self, change: impl FnOnce(&mut AgentSnapshot) -> bool) {
         self.tx.send_if_modified(|state| {
@@ -180,7 +180,7 @@ impl ObservableState {
     }
 
     /// Publish where enumeration stands together with the device set it
-    /// produced — and whether that pass failed to open HID++ nodes — so none
+    /// produced - and whether that pass failed to open HID++ nodes - so none
     /// of the three can be read from different generations.
     ///
     /// Reconciliations often carry the same devices as the last one; those
@@ -421,6 +421,7 @@ mod tests {
                 divertable_cids: Vec::new(),
                 settings_revision: 0,
                 hidpp10: false,
+                physical_layout: None,
             }],
         }
     }
@@ -534,7 +535,7 @@ mod tests {
         let state = state();
         let rx = state.subscribe();
 
-        // "Checked, no devices" differs from "not checked yet" only in health —
+        // "Checked, no devices" differs from "not checked yet" only in health -
         // the distinction the GUI's empty state reads.
         state.set_inventory(InventoryHealth::Ready, &[], &[], false);
         assert!(rx.has_changed().unwrap());

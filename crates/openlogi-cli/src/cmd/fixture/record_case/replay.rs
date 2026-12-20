@@ -636,6 +636,10 @@ mod tests {
                     | BacklightEffects::RANDOM
                     | BacklightEffects::WAVES,
                 wow: true,
+                hands_in_duration: None,
+                oob_duration: None,
+                oob_hands_in_duration: None,
+                oob_powered_duration: None,
             }))
         );
         backend

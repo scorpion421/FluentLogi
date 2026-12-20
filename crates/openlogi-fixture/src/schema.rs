@@ -1162,6 +1162,10 @@ mod tests {
             effect: openlogi_core::hid::BacklightEffect::default(),
             supported_effects: openlogi_core::hid::BacklightEffects::default(),
             wow: false,
+            hands_in_duration: None,
+            oob_duration: None,
+            oob_hands_in_duration: None,
+            oob_powered_duration: None,
             controls: BacklightControls::AUTOMATIC
                 | BacklightControls::LEVEL
                 | BacklightControls::POWER_SAVE
@@ -1225,9 +1229,9 @@ mod tests {
         let encoded = serde_json::to_string(&profile).expect("profile serializes");
         assert!(
             encoded.contains(
-                r#""controls":{"automatic":true,"level":true,"power_save":true,"duration":true,"powered_duration":false,"effect":false,"wow":false}"#,
+                r#""controls":{"automatic":true,"level":true,"power_save":true,"duration":true,"powered_duration":false,"effect":false,"wow":false,"hands_in_duration":false}"#,
             ),
-            "the controls must re-record as the released object shape including `duration`, `powered_duration`, `effect`, and `wow`, got: {encoded}"
+            "the controls must re-record as the released object shape including `duration`, `powered_duration`, `effect`, `wow`, and `hands_in_duration`, got: {encoded}"
         );
     }
 

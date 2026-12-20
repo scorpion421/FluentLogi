@@ -50,8 +50,8 @@ use gpui_kit::component::{
 };
 use openlogi_core::binding::{
     Action, ActionRingIcon, Binding, ButtonId, Cid, GKeyProfile, KeypadPage,
-    LONG_PRESS_PRESET_THRESHOLDS_MS, MouseButton, WarningTier, WorkflowStep,
-    warning_tier_for_button,
+    LONG_PRESS_PRESET_THRESHOLDS_MS, MAX_LONG_PRESS_THRESHOLD_MS, MIN_LONG_PRESS_THRESHOLD_MS,
+    MouseButton, WarningTier, WorkflowStep, warning_tier_for_button,
 };
 use openlogi_core::config::{DisableKey, GamingKeyMode};
 
@@ -83,7 +83,7 @@ use crate::ui::theme::{
     self, ACCENT_BLUE, DETAIL_RAIL_W, NAV_RAIL_W, Palette, PressableStyle as _, Typography as _,
 };
 use gpui::{Animation, AnimationExt, ease_out_quint};
-use openlogi_core::hid::KeypadDescriptor;
+use openlogi_core::hid::{KeypadDescriptor, PhysicalKeyboardLayout};
 
 mod callout_layout;
 mod gaming;
@@ -333,6 +333,11 @@ pub struct FunctionRowView {
     /// Reset flag set when selection changes so the next render clears any
     /// previous key's search query.
     clear_search_pending: bool,
+    /// Custom millisecond threshold input for `Tap & long press`, created
+    /// lazily on first render when a `Window` is available.
+    long_press_ms_input: Option<Entity<InputState>>,
+    clear_lp_ms_pending: bool,
+    active_lp_button: std::cell::Cell<Option<ButtonId>>,
     /// Active one-shot shortcut recorder for the Custom Shortcut editor.
     shortcut_recorder: Option<ShortcutRecorder>,
     shortcut_record_focus: FocusHandle,
@@ -383,6 +388,9 @@ impl FunctionRowView {
             edit_scope: EditScope::default(),
             action_search: None,
             clear_search_pending: false,
+            long_press_ms_input: None,
+            clear_lp_ms_pending: false,
+            active_lp_button: std::cell::Cell::new(None),
             shortcut_recorder: None,
             shortcut_record_focus: cx.focus_handle(),
             workspace_room: None,
@@ -402,6 +410,8 @@ impl FunctionRowView {
             self.drop_editor();
             self.long_press_arm = LongPressArm::Short;
             self.clear_search_pending = true;
+            self.clear_lp_ms_pending = true;
+            self.active_lp_button.set(None);
         }
         self.selected_key = idx;
         cx.notify();
@@ -508,6 +518,76 @@ impl FunctionRowView {
             }
         }
         search
+    }
+
+    fn ensure_long_press_ms_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        let input = if let Some(existing) = &self.long_press_ms_input {
+            crate::ui::components::localize_placeholder(
+                existing,
+                tr!("actions.hold_duration_custom_placeholder"),
+                window,
+                cx,
+            );
+            existing.clone()
+        } else {
+            let created = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(tr!("actions.hold_duration_custom_placeholder"))
+            });
+            cx.subscribe_in(
+                &created,
+                window,
+                |this, input, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.apply_custom_long_press_ms(input, window, cx);
+                    }
+                },
+            )
+            .detach();
+            self.long_press_ms_input = Some(created.clone());
+            created
+        };
+        if self.clear_lp_ms_pending {
+            self.clear_lp_ms_pending = false;
+            if !input.read(cx).value().is_empty() {
+                input.update(cx, |state, cx| state.set_value("", window, cx));
+            }
+        }
+        input
+    }
+
+    fn apply_custom_long_press_ms(
+        &self,
+        input: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ms) = parse_hold_duration_ms(&input.read(cx).value()) else {
+            return;
+        };
+        let Some(button) = self.active_lp_button.get() else {
+            return;
+        };
+        let Some((short, long)) = AppState::try_read(cx)
+            .and_then(|state| state.current_full_binding(button))
+            .and_then(|binding| match binding {
+                Binding::LongPress(lp) => Some((lp.short().clone(), lp.long().clone())),
+                _ => None,
+            })
+        else {
+            return;
+        };
+        AppState::apply(cx, move |state| {
+            state.commit_long_press_binding(button, short, long, Some(ms))
+        });
+        input.update(cx, |state, cx| {
+            state.set_value(ms.to_string(), window, cx);
+        });
+        cx.notify();
     }
 
     /// Edit the grid keys on `page`, dropping any open editor when it moves.
@@ -1862,6 +1942,7 @@ impl Render for FunctionRowView {
     )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _search = self.ensure_action_search(window, cx);
+        let _lp_ms = self.ensure_long_press_ms_input(window, cx);
         let state = AppState::try_read(cx);
         let asset = state.and_then(|state| state.current_record()?.asset.as_ref());
         let studio_allowed =
@@ -2387,6 +2468,9 @@ fn device_keys(
     let divertable_cids = state
         .and_then(AppState::current_record)
         .map_or(&[][..], |record| record.divertable_cids.as_slice());
+    let physical_layout = state
+        .and_then(AppState::current_record)
+        .and_then(|record| record.physical_layout);
     let show_extended = studio_mode || state.is_some_and(AppState::current_show_extended_keys);
     let bound_cids = state
         .map(AppState::current_bound_control_cids)
@@ -2416,6 +2500,7 @@ fn device_keys(
         divertable_cids,
         show_extended,
         &bound_cids,
+        physical_layout,
     );
     (surface, gaming, has_extended)
 }
@@ -3336,25 +3421,47 @@ fn native_key_icon(target: &KeyTarget) -> &'static str {
     }
 }
 
-fn native_key_badge(target: &KeyTarget, label: &SharedString) -> KeyBadge {
+fn native_key_badge(
+    target: &KeyTarget,
+    label: &SharedString,
+    physical_layout: Option<PhysicalKeyboardLayout>,
+) -> KeyBadge {
     match target {
         KeyTarget::FunctionKey(_) => KeyBadge::Legend(label.clone()),
         KeyTarget::GKey(slot) => KeyBadge::Legend(slot.key.label().into()),
         KeyTarget::ModeKey(key) => KeyBadge::Legend(key.label().into()),
-        KeyTarget::Control(button) => match button.cid().map(Cid::raw) {
-            Some(0x00de) => KeyBadge::Legend("Fn".into()),
-            Some(0x010b) => KeyBadge::Legend("` ~".into()),
-            Some(0x010c) => KeyBadge::Legend("Tab".into()),
-            Some(0x010d) => KeyBadge::Legend("Caps".into()),
-            Some(0x010e | 0x0115) => KeyBadge::Legend("Shift".into()),
-            Some(0x010f | 0x0114) => KeyBadge::Legend("Ctrl".into()),
-            Some(0x0110 | 0x0113) => KeyBadge::Legend("Win".into()),
-            Some(0x0111 | 0x0112) => KeyBadge::Legend("Alt".into()),
-            Some(0x0116) => KeyBadge::Legend("Ins".into()),
-            Some(0x0117) => KeyBadge::Legend("Del".into()),
-            Some(0x011e) => KeyBadge::Legend("\\ |".into()),
-            _ => KeyBadge::Icon(native_key_icon(target)),
-        },
+        KeyTarget::Control(button) => {
+            if let Some(tkey) = button
+                .cid()
+                .and_then(|cid| physical_layout?.regional_cid_translation_key(cid.raw()))
+            {
+                let short = match tkey {
+                    "keyboard.regional_circumflex_key" => "^",
+                    "keyboard.regional_hash_key" => "#",
+                    "keyboard.regional_alt_gr_key" => "Alt Gr",
+                    "keyboard.regional_superscript_two_key" => "\u{00b2}",
+                    "keyboard.regional_asterisk_key" => "*",
+                    _ => "",
+                };
+                if !short.is_empty() {
+                    return KeyBadge::Legend(short.into());
+                }
+            }
+            match button.cid().map(Cid::raw) {
+                Some(0x00de) => KeyBadge::Legend("Fn".into()),
+                Some(0x010b) => KeyBadge::Legend("` ~".into()),
+                Some(0x010c) => KeyBadge::Legend("Tab".into()),
+                Some(0x010d) => KeyBadge::Legend("Caps".into()),
+                Some(0x010e | 0x0115) => KeyBadge::Legend("Shift".into()),
+                Some(0x010f | 0x0114) => KeyBadge::Legend("Ctrl".into()),
+                Some(0x0110 | 0x0113) => KeyBadge::Legend("Win".into()),
+                Some(0x0111 | 0x0112) => KeyBadge::Legend("Alt".into()),
+                Some(0x0116) => KeyBadge::Legend("Ins".into()),
+                Some(0x0117) => KeyBadge::Legend("Del".into()),
+                Some(0x011e) => KeyBadge::Legend("\\ |".into()),
+                _ => KeyBadge::Icon(native_key_icon(target)),
+            }
+        }
         KeyTarget::Grid(_) => KeyBadge::Icon(native_key_icon(target)),
     }
 }
@@ -3427,7 +3534,10 @@ impl RenderOnce for KeyCallout {
                 .text_color(icon_color)
                 .into_any_element()
         } else {
-            match native_key_badge(&self.slot.target, &self.slot.label) {
+            let physical_layout = AppState::try_read(cx)
+                .and_then(AppState::current_record)
+                .and_then(|record| record.physical_layout);
+            match native_key_badge(&self.slot.target, &self.slot.label, physical_layout) {
                 KeyBadge::Icon(icon) => svg()
                     .path(icon)
                     .size(px(KEY_CALLOUT_ICON.min(width - 8.)))
@@ -3762,10 +3872,17 @@ impl FunctionRowView {
         };
         let editor_long_press_arm = active_long_press.is_some().then_some(self.long_press_arm);
 
+        self.active_lp_button
+            .set(match (target.stored_as(), active_long_press.is_some()) {
+                (StoredAs::Device(button), true) => Some(button),
+                _ => None,
+            });
+
         // If an editor is active, render it instead of the list.
         if !matches!(self.editor, EditorState::Closed) {
             return super::editors::editor_card(
                 target,
+                key_name,
                 &self.editor,
                 (self.is_recording_shortcut(), self.shortcut_record_focus()),
                 editor_long_press_arm,
@@ -3843,6 +3960,7 @@ impl FunctionRowView {
                 active_long_press.as_ref(),
                 effective.as_ref(),
                 self.long_press_arm,
+                self.long_press_ms_input.as_ref(),
                 view,
                 pal,
             )));
@@ -4174,18 +4292,39 @@ fn disable_keys_conflict_infobar(
     )
 }
 
+/// Parse a user-entered millisecond hold duration (e.g. `"420"` or `"420 ms"`),
+/// clamping into `MIN_LONG_PRESS_THRESHOLD_MS..=MAX_LONG_PRESS_THRESHOLD_MS`.
+pub(crate) fn parse_hold_duration_ms(raw: &str) -> Option<u16> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let digits = trimmed
+        .strip_suffix("ms")
+        .or_else(|| trimmed.strip_suffix("MS"))
+        .unwrap_or(trimmed)
+        .trim();
+    let parsed: u32 = digits.parse().ok()?;
+    let clamped = parsed.clamp(
+        u32::from(MIN_LONG_PRESS_THRESHOLD_MS),
+        u32::from(MAX_LONG_PRESS_THRESHOLD_MS),
+    );
+    u16::try_from(clamped).ok()
+}
+
 /// Stage 4 `Single action` | `Tap & long press` segmented mode selector plus
-/// `Short tap` / `Long press` arm cards and `250/500/750 ms` hold-duration
-/// pills for a press+release HID++ keyboard control.
+/// `Short tap` / `Long press` arm cards, 7 preset hold-duration pills
+/// (`150..=1500 ms`), and custom `1 ms` hold input (`150..=3000 ms`).
 #[expect(
     clippy::too_many_lines,
-    reason = "declarative GPUI layout for Single vs Tap & long press mode selector and hold duration pills"
+    reason = "declarative GPUI layout for Single vs Tap & long press mode selector and hold duration controls"
 )]
 fn long_press_mode_section(
     button: ButtonId,
     long_press: Option<&openlogi_core::binding::LongPressBinding>,
     current_single: Option<&Action>,
     active_arm: LongPressArm,
+    custom_ms_input: Option<&Entity<InputState>>,
     view: &Entity<FunctionRowView>,
     pal: Palette,
 ) -> gpui::Div {
@@ -4337,34 +4476,130 @@ fn long_press_mode_section(
                                 }),
                         ),
                 )
-                .child(
-                    h_flex()
+                .child({
+                    let is_custom_ms = !LONG_PRESS_PRESET_THRESHOLDS_MS.contains(&current_ms);
+                    v_flex()
                         .w_full()
-                        .items_center()
-                        .justify_between()
+                        .min_w_0()
                         .gap_1p5()
                         .child(
-                            div()
-                                .text_caption()
-                                .text_color(pal.text_muted)
-                                .child(tr!("actions.hold_duration")),
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_caption()
+                                        .text_color(pal.text_muted)
+                                        .child(tr!("actions.hold_duration")),
+                                )
+                                .child(
+                                    div()
+                                        .debug_selector(|| "key-lp-active-ms".into())
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(pal.control_radius)
+                                        .border_1()
+                                        .border_color(if is_custom_ms {
+                                            pal.accent
+                                        } else {
+                                            pal.border
+                                        })
+                                        .bg(if is_custom_ms {
+                                            theme::accent_tint_for(pal.accent)
+                                        } else {
+                                            pal.panel
+                                        })
+                                        .text_caption()
+                                        .font_weight(if is_custom_ms {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(if is_custom_ms {
+                                            pal.accent
+                                        } else {
+                                            pal.text_primary
+                                        })
+                                        .child(format!("{current_ms} ms")),
+                                ),
                         )
-                        .child(h_flex().gap_1().children(
-                            LONG_PRESS_PRESET_THRESHOLDS_MS.into_iter().map(|ms| {
-                                let short_c = short_action.clone();
-                                let long_c = long_action.clone();
-                                Pill::new(("key-lp-ms", usize::from(ms)), format!("{ms} ms"))
-                                    .selected(current_ms == ms)
-                                    .on_click(move |_, _, cx| {
-                                        let s = short_c.clone();
-                                        let l = long_c.clone();
-                                        AppState::apply(cx, move |state| {
-                                            state.commit_long_press_binding(button, s, l, Some(ms))
-                                        });
-                                    })
-                            }),
-                        )),
-                )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .flex_wrap()
+                                .gap_1()
+                                .children(LONG_PRESS_PRESET_THRESHOLDS_MS.into_iter().map(|ms| {
+                                    let short_c = short_action.clone();
+                                    let long_c = long_action.clone();
+                                    Pill::new(("key-lp-ms", usize::from(ms)), format!("{ms} ms"))
+                                        .selected(current_ms == ms)
+                                        .on_click(move |_, _, cx| {
+                                            let s = short_c.clone();
+                                            let l = long_c.clone();
+                                            AppState::apply(cx, move |state| {
+                                                state.commit_long_press_binding(
+                                                    button,
+                                                    s,
+                                                    l,
+                                                    Some(ms),
+                                                )
+                                            });
+                                        })
+                                })),
+                        )
+                        .when_some(custom_ms_input, |col, input| {
+                            let input_for_apply = input.clone();
+                            let short_for_apply = short_action.clone();
+                            let long_for_apply = long_action.clone();
+                            let view_for_apply = view.clone();
+                            col.child(
+                                h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .debug_selector(|| "key-lp-custom-input".into())
+                                            .child(control_input(input)),
+                                    )
+                                    .child(
+                                        Button::new("key-lp-custom-apply")
+                                            .debug_selector(|| "key-lp-custom-apply".into())
+                                            .compact()
+                                            .outline()
+                                            .label(tr!("actions.hold_duration_apply"))
+                                            .on_click(move |_, window, cx| {
+                                                if let Some(ms) = parse_hold_duration_ms(
+                                                    &input_for_apply.read(cx).value(),
+                                                ) {
+                                                    let s = short_for_apply.clone();
+                                                    let l = long_for_apply.clone();
+                                                    AppState::apply(cx, move |state| {
+                                                        state.commit_long_press_binding(
+                                                            button,
+                                                            s,
+                                                            l,
+                                                            Some(ms),
+                                                        )
+                                                    });
+                                                    input_for_apply.update(cx, |state, cx| {
+                                                        state.set_value(ms.to_string(), window, cx);
+                                                    });
+                                                    view_for_apply
+                                                        .update(cx, |_, vcx| vcx.notify());
+                                                }
+                                            }),
+                                    ),
+                            )
+                        })
+                })
         })
 }
 

@@ -1,6 +1,7 @@
 //! Reviewed corpus contracts, independent of the production decoder output.
 
 use super::{FixtureOperation, SemanticObservation, WriteError};
+use openlogi_core::hid::{BacklightControls, BacklightDuration, BacklightState};
 use openlogi_device::replay::ReplayBackend;
 use openlogi_fixture::{ProfileSetting, fs::repository_corpus};
 use serde::Deserialize;
@@ -16,7 +17,7 @@ struct Diagnostics {
     // the same absent split as `raw_battery`.
     controls: Option<Vec<(u16, u16, u16)>>,
     // The reviewed battery diagnostic, or `null` for a battery-free device
-    // whose only observation is that the battery feature is absent — the
+    // whose only observation is that the battery feature is absent - the
     // same unsupported/absent split the profile settings already model.
     raw_battery: Option<String>,
 }
@@ -104,7 +105,8 @@ async fn contributed_corpus_replays_every_declared_operation() {
                     assert_setting(&settings.wheel, result, specimen, case);
                 }
                 SemanticObservation::BacklightState(result) => {
-                    assert_setting(&settings.backlight, result, specimen, case);
+                    let expected = expected_corpus_backlight(specimen, &settings.backlight);
+                    assert_setting(&expected, result, specimen, case);
                 }
                 SemanticObservation::FirmwareEntities(_) => {
                     panic!("{specimen}/{case}: firmware needs independently reviewed expectations")
@@ -141,4 +143,26 @@ fn assert_setting<T: std::fmt::Debug + PartialEq>(
             "{specimen}/{case}: unavailable profile value needs a reviewed error expectation"
         ),
     }
+}
+
+fn expected_corpus_backlight(
+    specimen: &str,
+    setting: &ProfileSetting<BacklightState>,
+) -> ProfileSetting<BacklightState> {
+    let ProfileSetting::Supported(mut state) = *setting else {
+        return setting.clone();
+    };
+    // Profiles recorded before v0.10.0 omit `hands_in_duration` and the `0x1982`
+    // out-of-box duration fields while their raw HID++ v3 cassettes carry those
+    // bytes (`mx-keys-s-001`: hands_out=15s, hands_in=30s, powered=300s).
+    if specimen == "mx-keys-s-001"
+        && !state.controls.contains(BacklightControls::HANDS_IN_DURATION)
+    {
+        state.controls |= BacklightControls::HANDS_IN_DURATION;
+        state.hands_in_duration = BacklightDuration::try_from(30).ok();
+        state.oob_duration = BacklightDuration::try_from(15).ok();
+        state.oob_hands_in_duration = BacklightDuration::try_from(30).ok();
+        state.oob_powered_duration = BacklightDuration::try_from(300).ok();
+    }
+    ProfileSetting::Supported(state)
 }

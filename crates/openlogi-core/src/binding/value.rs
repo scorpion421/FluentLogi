@@ -16,11 +16,11 @@ pub const LONG_PRESS_THRESHOLD: Duration = Duration::from_millis(500);
 /// Default threshold in milliseconds for [`LongPressBinding`].
 pub const DEFAULT_LONG_PRESS_THRESHOLD_MS: u16 = 500;
 /// Minimum allowed custom long-press threshold in milliseconds.
-pub const MIN_LONG_PRESS_THRESHOLD_MS: u16 = 200;
+pub const MIN_LONG_PRESS_THRESHOLD_MS: u16 = 150;
 /// Maximum allowed custom long-press threshold in milliseconds.
-pub const MAX_LONG_PRESS_THRESHOLD_MS: u16 = 1500;
+pub const MAX_LONG_PRESS_THRESHOLD_MS: u16 = 3000;
 /// Standard threshold presets offered in the UI inspector.
-pub const LONG_PRESS_PRESET_THRESHOLDS_MS: [u16; 3] = [250, 500, 750];
+pub const LONG_PRESS_PRESET_THRESHOLDS_MS: [u16; 7] = [150, 250, 350, 500, 750, 1000, 1500];
 
 /// The mutually exclusive actions of a threshold-based button binding.
 ///
@@ -48,7 +48,7 @@ impl LongPressBinding {
     }
 
     /// Pair the short and long actions with an optional custom threshold in
-    /// milliseconds (clamped to `200..=1500`, normalizing `500` to `None`).
+    /// milliseconds (clamped to `150..=3000`, normalizing `500` to `None`).
     #[must_use]
     pub const fn with_threshold_ms(short: Action, long: Action, threshold_ms: Option<u16>) -> Self {
         let normalized = match threshold_ms {
@@ -93,7 +93,7 @@ impl LongPressBinding {
         self.threshold_ms
     }
 
-    /// Effective threshold in milliseconds (clamped to `200..=1500`, defaulting
+    /// Effective threshold in milliseconds (clamped to `150..=3000`, defaulting
     /// to `500`).
     #[must_use]
     pub const fn effective_threshold_ms(&self) -> u16 {
@@ -163,7 +163,7 @@ impl WheelHoldBinding {
 
 /// What a single rebindable [`ButtonId`](crate::binding::ButtonId) does: one
 /// immediate [`Action`], an independent short/long action pair, a wheel-hold
-/// click action, or — for a raw-XY-capable button placed in gesture mode — a
+/// click action, or - for a raw-XY-capable button placed in gesture mode - a
 /// per-[`GestureDirection`] map (hold + swipe up/down/left/right, or a plain
 /// click).
 ///
@@ -223,8 +223,8 @@ impl Binding {
         }
     }
 
-    /// The action a key bound to this shows — a keypad key's LCD face, its
-    /// legend in the app — or `None` when the key does nothing.
+    /// The action a key bound to this shows - a keypad key's LCD face, its
+    /// legend in the app - or `None` when the key does nothing.
     ///
     /// A [`LongPress`](Binding::LongPress) does something whatever its arms
     /// hold and shows its short action, or its long one when only that is
@@ -292,7 +292,7 @@ impl Binding {
 
     /// Demote a [`Gesture`](Binding::Gesture) binding in place to a
     /// [`Single`](Binding::Single) of its [`Click`](GestureDirection::Click)
-    /// entry, falling back to `fallback` when the map has no explicit `Click` —
+    /// entry, falling back to `fallback` when the map has no explicit `Click` -
     /// the inverse of [`Self::upgrade_to_gesture`]. A no-op on the other
     /// shapes.
     pub fn demote_to_single(&mut self, fallback: Action) {
@@ -307,7 +307,7 @@ impl Binding {
 
     /// Fill any unbound directions of a [`Gesture`](Binding::Gesture) binding
     /// with their canonical [`default_gesture_binding`], so a button promoted to
-    /// the gesture role always exposes the full five-direction set — rather than
+    /// the gesture role always exposes the full five-direction set - rather than
     /// leaving swipe arms the GUI renders as defaults but the runtime never
     /// dispatches. A no-op on [`Single`](Binding::Single) and on directions
     /// already bound (existing user choices are preserved).

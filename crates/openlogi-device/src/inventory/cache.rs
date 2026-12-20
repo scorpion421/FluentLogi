@@ -14,7 +14,7 @@ use crate::host_lock::ReceiverRegisterPhase;
 
 /// How long a device's probe is reused before a fresh read.
 /// The expensive part of a probe (the `enumerate_features` feature-table walk)
-/// reads *immutable* data — model, capabilities, marketing type — so it never
+/// reads *immutable* data - model, capabilities, marketing type - so it never
 /// needs re-reading for a known device; the periodic full probe is kept only as
 /// a self-healing pass (e.g. a firmware update reshuffling the feature table).
 /// The volatile battery does NOT ride this window: cache hits re-read it every
@@ -64,7 +64,7 @@ pub(super) struct Cached {
     pub(super) probe: ProbedFeatures,
     /// Which battery feature this device exposes and its runtime index, captured
     /// by the full probe. Lets cache hits re-read the volatile battery in one
-    /// round-trip — no `Device::new` ping, no table walk. `None` when the device
+    /// round-trip - no `Device::new` ping, no table walk. `None` when the device
     /// exposes no battery source [`BatteryProbe`] knows.
     pub(super) battery: Option<BatteryProbe>,
     /// Event-capable feature indexes found by the same immutable table walk.
@@ -164,8 +164,8 @@ async fn refresh_battery(
 /// What a probed device contributes to the cache this tick. The key lets stale
 /// entries be evicted; `Fresh` (a full probe) and `Update` (a cache hit whose
 /// volatile battery was re-read) also carry the value to insert. `Unkeyed` is a
-/// device we can't (or won't) cache — an all-zero unit id, or a rejected
-/// non-peripheral — so its key is neither inserted nor kept alive.
+/// device we can't (or won't) cache - an all-zero unit id, or a rejected
+/// non-peripheral - so its key is neither inserted nor kept alive.
 pub(super) enum CacheOutcome {
     Fresh(CacheKey, Cached),
     Update(CacheKey, Cached),
@@ -206,7 +206,7 @@ pub(super) fn is_stale(cached: &Cached, now: Instant) -> bool {
 }
 
 /// Decide a device's probe: reuse a fresh cache, or (online + miss/stale)
-/// re-probe — but keep the last-known immutable data if the re-probe fails
+/// re-probe - but keep the last-known immutable data if the re-probe fails
 /// rather than overwriting it with an empty default. An unprobed offline device
 /// with no cache yields a default probe. Returns the probe plus its cache
 /// contribution (only a *successful* probe is cached).
@@ -333,7 +333,7 @@ async fn probe_or_reuse_registered(
     match cached {
         Some(c) => {
             // Cache hit: the immutable data is reused as-is, but the battery is
-            // volatile (#153) — re-read just it through the memoized feature
+            // volatile (#153) - re-read just it through the memoized feature
             // index and fold the reading back into the cache. A failed read
             // (asleep, mid-host-switch) keeps the last-known value; an
             // unlinked answer clears it.
@@ -364,8 +364,8 @@ fn unreachable_stand_in(cached: &Cached) -> ProbedFeatures {
 /// Carry a previous *complete* capability walk forward over one that a lost
 /// reply cut short.
 ///
-/// A partial walk understates the device — a control-table read that failed
-/// half way reads exactly like "this device has no haptic panel" — and the GUI
+/// A partial walk understates the device - a control-table read that failed
+/// half way reads exactly like "this device has no haptic panel" - and the GUI
 /// gates its panels on capabilities, so publishing the shrunken set makes a
 /// feature vanish. A probe whose capability reads all succeeded is returned
 /// untouched, including one that legitimately lost a capability.
@@ -398,6 +398,9 @@ pub(super) fn backfill_identity(fresh: &mut ProbedFeatures, cached: &ProbedFeatu
     }
     if fresh.marketing_name.is_none() {
         fresh.marketing_name.clone_from(&cached.marketing_name);
+    }
+    if fresh.physical_layout.is_none() {
+        fresh.physical_layout = cached.physical_layout;
     }
     if !fresh.identity_incomplete {
         return;

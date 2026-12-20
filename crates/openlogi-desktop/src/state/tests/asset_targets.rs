@@ -25,6 +25,7 @@ fn known_offline_device_is_an_asset_sync_target() {
             driver_id: None,
             registry_model_id: None,
             divertable_cids: Vec::new(),
+            physical_layout: None,
         },
     );
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();

@@ -260,13 +260,13 @@ fn docked_editor_shell(
 }
 
 fn unavailable_editor_shell(
-    target: &KeyTarget,
+    key_name: gpui::SharedString,
     view: &Entity<FunctionRowView>,
     pal: Palette,
 ) -> gpui::Div {
     docked_editor_shell(
         tr!("keyboard.editor_unavailable"),
-        target.label().into(),
+        key_name,
         view,
         pal,
     )
@@ -275,6 +275,7 @@ fn unavailable_editor_shell(
 /// Render the editor view for `editor`, replacing the inspector's action list.
 pub(super) fn editor_card(
     target: KeyTarget,
+    key_name: gpui::SharedString,
     editor: &EditorState,
     recording_shortcut: (bool, gpui::FocusHandle),
     long_press_arm: Option<LongPressArm>,
@@ -282,7 +283,7 @@ pub(super) fn editor_card(
     pal: Palette,
 ) -> gpui::Div {
     match editor {
-        EditorState::Closed => unavailable_editor_shell(&target, view, pal),
+        EditorState::Closed => unavailable_editor_shell(key_name, view, pal),
         EditorState::Workflow {
             steps,
             draft,
@@ -291,6 +292,7 @@ pub(super) fn editor_card(
         } => match input.clone() {
             Some(input_state) => workflow_editor_card(
                 target,
+                key_name,
                 steps,
                 draft,
                 &input_state,
@@ -298,13 +300,19 @@ pub(super) fn editor_card(
                 view,
                 pal,
             ),
-            None => unavailable_editor_shell(&target, view, pal),
+            None => unavailable_editor_shell(key_name, view, pal),
         },
         EditorState::Application { input, invalid, .. } => match input.clone() {
-            Some(state) => {
-                application_editor_card(target, state, *invalid, long_press_arm, view, pal)
-            }
-            None => unavailable_editor_shell(&target, view, pal),
+            Some(state) => application_editor_card(
+                target,
+                key_name,
+                state,
+                *invalid,
+                long_press_arm,
+                view,
+                pal,
+            ),
+            None => unavailable_editor_shell(key_name, view, pal),
         },
         EditorState::CustomShortcut {
             input,
@@ -317,6 +325,7 @@ pub(super) fn editor_card(
                     !matches!(target, KeyTarget::FunctionKey(_)) && long_press_arm.is_none();
                 text_editor_card(
                     target,
+                    key_name,
                     PowerUserKind::CustomShortcut,
                     state,
                     *invalid,
@@ -327,14 +336,15 @@ pub(super) fn editor_card(
                     pal,
                 )
             }
-            None => unavailable_editor_shell(&target, view, pal),
+            None => unavailable_editor_shell(key_name, view, pal),
         },
         EditorState::HoldModifier { draft, invalid, .. } => {
-            hold_modifier_editor_card(target, *draft, *invalid, view, pal)
+            hold_modifier_editor_card(target, key_name, *draft, *invalid, view, pal)
         }
         EditorState::Text { kind, input, .. } => match input.clone() {
             Some(state) => text_editor_card(
                 target,
+                key_name,
                 kind.power_user_kind(),
                 state,
                 false,
@@ -344,7 +354,7 @@ pub(super) fn editor_card(
                 view,
                 pal,
             ),
-            None => unavailable_editor_shell(&target, view, pal),
+            None => unavailable_editor_shell(key_name, view, pal),
         },
     }
 }
@@ -358,6 +368,7 @@ pub(super) fn editor_card(
 )]
 fn text_editor_card(
     target: KeyTarget,
+    key_name: gpui::SharedString,
     kind: PowerUserKind,
     text_state: Entity<InputState>,
     invalid: bool,
@@ -368,7 +379,6 @@ fn text_editor_card(
     pal: Palette,
 ) -> gpui::Div {
     let heading = tr!(kind.heading_key());
-    let key_name: gpui::SharedString = target.label().into();
     let recording = shortcut_record.as_ref().is_some_and(|(active, _)| *active);
     let record_view = view.clone();
 
@@ -467,13 +477,13 @@ fn text_editor_card(
 /// for as long as the physical hardware key stays pressed.
 fn hold_modifier_editor_card(
     target: KeyTarget,
+    key_name: gpui::SharedString,
     draft: HoldModifierDraft,
     invalid: bool,
     view: &Entity<FunctionRowView>,
     pal: Palette,
 ) -> gpui::Div {
     let heading = tr!(PowerUserKind::HoldModifier.heading_key());
-    let key_name: gpui::SharedString = target.label().into();
     let view_cancel = view.clone();
     let view_save = view.clone();
     let flags = [
@@ -577,6 +587,7 @@ fn hold_modifier_editor_card(
 /// the key on Add, with a Cancel back to the list.
 fn application_editor_card(
     target: KeyTarget,
+    key_name: gpui::SharedString,
     text_state: Entity<InputState>,
     invalid: bool,
     long_press_arm: Option<LongPressArm>,
@@ -584,7 +595,6 @@ fn application_editor_card(
     pal: Palette,
 ) -> gpui::Div {
     let heading = tr!(PowerUserKind::OpenApplication.heading_key());
-    let key_name: gpui::SharedString = target.label().into();
     let view_pick = view.clone();
     let commit_target = target.clone();
     let on_pick: PickFn = Rc::new(move |action, _window, cx| {
@@ -801,8 +811,13 @@ fn build_workflow_callbacks(
 }
 
 /// The Smart Actions (Workflow) editor backed by the shared Fluent 2 inline editor.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "threads target, localized key name, workflow steps/draft/input, long-press arm, and view"
+)]
 fn workflow_editor_card(
     target: KeyTarget,
+    key_name: gpui::SharedString,
     steps: &[WorkflowStep],
     draft: &WorkflowDraft,
     input: &Entity<InputState>,
@@ -811,7 +826,6 @@ fn workflow_editor_card(
     pal: Palette,
 ) -> gpui::Div {
     let heading = tr!(PowerUserKind::Workflow.heading_key());
-    let key_name: gpui::SharedString = target.label().into();
     let callbacks = build_workflow_callbacks(target, long_press_arm, view);
 
     docked_editor_shell(heading, key_name, view, pal).child(

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::{observable::ObservableState, orchestrator::Orchestrator};
+use openlogi_core::hid::{BacklightControls, BacklightDuration, BacklightState};
 use openlogi_fixture::{ProfileSetting, fs::repository_corpus};
 use openlogi_hid::{HidppOperation, device_io_channel, replay::ReplayBackend};
 
@@ -82,7 +83,7 @@ async fn contributed_corpus_reads_obey_agent_channel_and_suspend_boundaries() {
                         .await,
                 ),
                 "backlight-state" => check(
-                    &settings.backlight,
+                    &expected_corpus_backlight(&fixture.manifest().id, &settings.backlight),
                     shared
                         .device(&route)
                         .run(HidppOperation::ReadBacklight, |channel| async move {
@@ -122,4 +123,26 @@ fn check<T: std::fmt::Debug + PartialEq>(
             panic!("recorded setting needs an independently reviewed result")
         }
     }
+}
+
+fn expected_corpus_backlight(
+    specimen: &str,
+    setting: &ProfileSetting<BacklightState>,
+) -> ProfileSetting<BacklightState> {
+    let ProfileSetting::Supported(mut state) = *setting else {
+        return setting.clone();
+    };
+    // Profiles recorded before v0.10.0 omit `hands_in_duration` and the `0x1982`
+    // out-of-box duration fields while their raw HID++ v3 cassettes carry those
+    // bytes (`mx-keys-s-001`: hands_out=15s, hands_in=30s, powered=300s).
+    if specimen == "mx-keys-s-001"
+        && !state.controls.contains(BacklightControls::HANDS_IN_DURATION)
+    {
+        state.controls |= BacklightControls::HANDS_IN_DURATION;
+        state.hands_in_duration = BacklightDuration::try_from(30).ok();
+        state.oob_duration = BacklightDuration::try_from(15).ok();
+        state.oob_hands_in_duration = BacklightDuration::try_from(30).ok();
+        state.oob_powered_duration = BacklightDuration::try_from(300).ok();
+    }
+    ProfileSetting::Supported(state)
 }

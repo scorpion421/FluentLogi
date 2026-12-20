@@ -34,6 +34,7 @@ fn receiver_inventory() -> DeviceInventory {
             settings_revision: 0,
             hidpp10: false,
             divertable_cids: Vec::new(),
+            physical_layout: None,
         }],
     }
 }
@@ -572,6 +573,7 @@ fn state_with_an_offline_identity(persistence: ConfigPersistence) -> AppState {
             driver_id: None,
             registry_model_id: None,
             divertable_cids: Vec::new(),
+            physical_layout: None,
         },
     );
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
@@ -834,6 +836,7 @@ fn keyboard_pairings(slots: &[u8], online_slot: Option<u8>) -> DeviceInventory {
                 settings_revision: 0,
                 hidpp10: false,
                 divertable_cids: Vec::new(),
+                physical_layout: None,
             })
             .collect(),
     }
@@ -1155,6 +1158,7 @@ fn a_saved_leftover_slot_does_not_return_as_a_placeholder() {
         driver_id: None,
         registry_model_id: None,
         divertable_cids: Vec::new(),
+        physical_layout: None,
     };
     let mut config = Config::ephemeral();
     config.set_device_identity("receiver:ol-bolt-uid-0002:slot:2", identity);

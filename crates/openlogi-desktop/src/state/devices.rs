@@ -13,7 +13,8 @@ use openlogi_core::device_order::{
     DeviceIdentity as RouteIdentity, DeviceStableId, PhysicalDeviceKey,
 };
 use openlogi_core::hid::{
-    DeviceRoute, KeypadDescriptor, LOGITECH_VENDOR_ID, ReceiverBrand, find_receiver,
+    DeviceRoute, KeypadDescriptor, LOGITECH_VENDOR_ID, PhysicalKeyboardLayout, ReceiverBrand,
+    find_receiver,
 };
 use tracing::debug;
 
@@ -33,7 +34,7 @@ pub(crate) use presence::{Link, Presence};
 /// The `kind` / `slot` / `battery` fields and the listed link of
 /// [`Self::presence`] mirror the source
 /// [`PairedDevice`](openlogi_core::device::PairedDevice) so the gallery can
-/// render straight from the device list — the list is the single source of
+/// render straight from the device list - the list is the single source of
 /// truth for "which devices exist", keeping gallery order aligned with the
 /// active selection in [`super::device_store::DeviceStore`].
 #[derive(Debug, Clone, PartialEq)]
@@ -42,7 +43,7 @@ pub struct DeviceRecord {
     /// model-scoped key here, so use [`Self::record_key`] when one user-facing
     /// record must be distinguished from another.
     pub config_key: String,
-    /// The key this device's settings ultimately belong under — derived from
+    /// The key this device's settings ultimately belong under - derived from
     /// the device's own identity, not from the route it was reached on.
     ///
     /// Usually equal to [`Self::config_key`]. They differ for exactly as long
@@ -50,13 +51,13 @@ pub struct DeviceRecord {
     /// load migration could not rename (`receiver:`, `raw:`): `config_key`
     /// then names where they are *now* and this names where
     /// [`Config::adopt_route`] will move them. `None` for a record with no
-    /// identity-derived key of its own — a camera, an offline placeholder, a
+    /// identity-derived key of its own - a camera, an offline placeholder, a
     /// transient probe, the dev-only demo keyboard.
     pub(crate) canonical_key: Option<String>,
     /// Whether `config_key` identifies one physical device and may be written
     /// to configuration. False for a direct/routeless all-zero unit identity.
     pub(crate) persistent: bool,
-    /// Key of the route this record was reached by — [`DeviceStableId::route_key`].
+    /// Key of the route this record was reached by - [`DeviceStableId::route_key`].
     /// A record with no route of its own (a camera, an offline placeholder,
     /// or the dev-only demo keyboard) repeats [`Self::config_key`] here
     /// instead.
@@ -94,13 +95,16 @@ pub struct DeviceRecord {
     /// Configuration capabilities from the device's HID++ feature table.
     /// Continuity across sleep lives in the hid layer: its probe cache keeps
     /// serving the last-known capabilities for a known-but-offline device, so
-    /// this is `None` only for a device never probed since the agent started —
+    /// this is `None` only for a device never probed since the agent started -
     /// and the UI then falls back to [`Self::capabilities_or_presumed`].
     pub capabilities: Option<Capabilities>,
     /// Sorted unique non-reserved `0x1b04` divertable control IDs discovered
     /// from the device's live control table (or restored from persisted
     /// [`DeviceIdentity::divertable_cids`] while offline).
     pub divertable_cids: Vec<u16>,
+    /// Factory physical keycap layout reported via HID++ `0x4540` (or restored
+    /// from persisted [`DeviceIdentity::physical_layout`] while offline).
+    pub physical_layout: Option<PhysicalKeyboardLayout>,
     /// The agent's [`PairedDevice::hidpp10`]: the device answered as HID++
     /// 1.0, so [`Self::capabilities`] is `None` although it was probed.
     /// `false` for a record with no HID++ device behind it.
@@ -145,7 +149,7 @@ impl DeviceRecord {
 
     /// Typed key for `AppState`'s per-device UI caches (DPI/SmartShift load
     /// state, standalone-light overrides, write lifecycles). Wraps
-    /// [`Self::config_key`] — see [`DeviceKey`].
+    /// [`Self::config_key`] - see [`DeviceKey`].
     pub(crate) fn device_key(&self) -> DeviceKey {
         DeviceKey::of_record(&self.config_key)
     }
@@ -164,7 +168,7 @@ impl DeviceRecord {
     ///
     /// HID++ devices use [`Self::config_key`]. Cameras may share a model-scoped
     /// config key (two serial-less units of the same model), so they reconcile
-    /// on the OS capture id instead — settings still persist under `config_key`.
+    /// on the OS capture id instead - settings still persist under `config_key`.
     pub(super) fn inventory_key(&self) -> String {
         if self.kind == DeviceKind::Camera
             && let Some(id) = self.capture_id.as_deref().filter(|s| !s.is_empty())
@@ -195,7 +199,7 @@ impl DeviceRecord {
 
 impl super::AppState {
     /// The known keypad the selected device is ([`DeviceRoute::keypad`]), or
-    /// `None` for any other device — a number pad among them: the keypad's
+    /// `None` for any other device - a number pad among them: the keypad's
     /// grid and paging keys are its identity fact, not every number pad's.
     ///
     /// Online, the live route answers. Offline there is none, so the routes
@@ -314,7 +318,7 @@ fn paired_record(
                 model.unit_id,
             )
         } else {
-            // No HID++ 2.0 model info — HID++ 1.0 device or feature walk
+            // No HID++ 2.0 model info - HID++ 1.0 device or feature walk
             // timed out. Surface the device anyway using the wpid (or slot
             // as a last-resort model key) so it appears in the gallery
             // with a stable display fallback.
@@ -349,19 +353,21 @@ fn paired_record(
         paired,
     );
     let kind = effective_kind(paired.kind, asset.as_ref().and_then(|a| a.kind));
+    let known_identity = config.device_identity(&config_key).or_else(|| {
+        canonical_key
+            .as_deref()
+            .and_then(|k| config.device_identity(k))
+    });
     let divertable_cids = if paired.divertable_cids.is_empty() {
-        config
-            .device_identity(&config_key)
-            .or_else(|| {
-                canonical_key
-                    .as_deref()
-                    .and_then(|k| config.device_identity(k))
-            })
+        known_identity
             .map(|id| id.divertable_cids.clone())
             .unwrap_or_default()
     } else {
         paired.divertable_cids.clone()
     };
+    let physical_layout = paired
+        .physical_layout
+        .or_else(|| known_identity.and_then(|id| id.physical_layout));
     DeviceRecord {
         config_key,
         canonical_key,
@@ -384,6 +390,7 @@ fn paired_record(
         kind,
         capabilities: paired.capabilities,
         divertable_cids,
+        physical_layout,
         hidpp10: paired.hidpp10,
         light_capabilities: None,
         slot: paired.slot,
@@ -399,14 +406,14 @@ fn paired_record(
 ///
 /// Live devices come from `inventories` (the agent's current HID++ probe).
 /// Every device the user has previously seen online but that is *absent* from
-/// this snapshot — asleep, or not yet re-probed after a cold start — is added
+/// this snapshot - asleep, or not yet re-probed after a cold start - is added
 /// back as an offline placeholder from [`Config::known_identities`]. This is
 /// what makes the list independent of whether a probe wins its timing race: a
 /// known device (with its Pointer/Buttons panels) is always shown, and the live
 /// probe only *enriches* it (online state, battery, asset photo) rather than
 /// *gating* whether it appears at all. See issue #159. Placeholders that are
 /// unreachable (their receiver is unplugged), structurally transient, or a
-/// legacy same-model duplicate are suppressed — see [`append_offline_known`]
+/// legacy same-model duplicate are suppressed - see [`append_offline_known`]
 /// (#271/#280/#387).
 pub(super) fn build_device_list(
     inventories: &[DeviceInventory],
@@ -438,8 +445,8 @@ pub(super) fn build_device_list(
     append_offline_known(&mut list, known, resolver, &present_receivers, config);
     // Cameras are UVC, not HID++, so they come from a parallel discovery path
     // (AVFoundation on macOS) rather than the receiver inventory. The caller
-    // enumerates them off the UI thread — discovery is too slow for the render
-    // path — so this assembly stays pure; the merge in
+    // enumerates them off the UI thread - discovery is too slow for the render
+    // path - so this assembly stays pure; the merge in
     // `super::AppState::refresh_inventories` reconciles them by inventory key.
     for camera in cameras {
         list.push(camera_record(camera, resolver));
@@ -454,7 +461,7 @@ pub(super) fn build_device_list(
 /// into a single card.
 ///
 /// A receiver keeps a pairing until it is told to drop it, so pairing a
-/// device to it again leaves the old slot behind — answering with the same
+/// device to it again leaves the old slot behind - answering with the same
 /// unit id, and with the same serial from the probe cache. Shown as is, one
 /// keyboard becomes three cards. The card that stays is the online slot, else
 /// the slot whose key is the device's own identity (the one that owns its
@@ -568,7 +575,7 @@ fn apply_custom_names(list: &mut [DeviceRecord], config: &Config) {
 /// [`Camera::config_key`] prefers the USB serial so saved controls survive a
 /// port change; [`DeviceRecord::capture_id`] keeps the OS open id the preview
 /// and UVC layer need. `route: None` / `capabilities: None` keep it out of
-/// every HID++ path — its only detail surface is the live preview tab.
+/// every HID++ path - its only detail surface is the live preview tab.
 ///
 /// The asset registry keys cameras by their 4-hex USB product id (e.g. the
 /// StreamCam's `0893`), so a webcam's product render resolves through the same
@@ -577,7 +584,7 @@ fn apply_custom_names(list: &mut [DeviceRecord], config: &Config) {
 fn camera_record(camera: &Camera, resolver: &AssetResolver) -> DeviceRecord {
     let config_key = camera.config_key();
     // Cameras are UVC, not HID++, so they carry no `DeviceStableId` route of
-    // their own — the config key doubles as the route key.
+    // their own - the config key doubles as the route key.
     let route_key = config_key.clone();
     let model_info = camera_model_info(camera);
     let asset = resolver.resolve(&model_info, Some(&camera.name));
@@ -606,6 +613,7 @@ fn camera_record(camera: &Camera, resolver: &AssetResolver) -> DeviceRecord {
         kind: DeviceKind::Camera,
         capabilities: None,
         divertable_cids: Vec::new(),
+        physical_layout: None,
         hidpp10: false,
         light_capabilities: None,
         slot: 0,
@@ -689,6 +697,7 @@ fn append_standalone(
             kind: device.kind,
             capabilities: device.capabilities,
             divertable_cids: Vec::new(),
+            physical_layout: None,
             hidpp10: false,
             light_capabilities: device.light_capabilities,
             slot: openlogi_core::hid::DIRECT_DEVICE_INDEX,
@@ -705,10 +714,10 @@ fn append_standalone(
 ///
 /// The gates keep phantom cards out without conflating model identity with
 /// physical identity:
-/// - an exact physical key match against a live record — the device is already
+/// - an exact physical key match against a live record - the device is already
 ///   in the list;
 /// - every route the entry could be reached by names a receiver that is not
-///   plugged in — its paired devices are unreachable until that receiver
+///   plugged in - its paired devices are unreachable until that receiver
 ///   returns (e.g. the work receiver's mouse while at home);
 /// - a historical direct/routeless all-zero unit key, which never identified a
 ///   physical device;
@@ -779,14 +788,14 @@ fn receiver_uid_of(key: &str) -> Option<String> {
 /// Whether every receiver-shaped route this entry could be reached by names a
 /// receiver that is not currently plugged in.
 ///
-/// Checks the entry key itself — the legacy shape for a device never adopted
+/// Checks the entry key itself - the legacy shape for a device never adopted
 /// since Task 6 (`migrate_transport_scoped_keys` deliberately leaves a
 /// `receiver:` key as-is; it is only folded into its transport-free entry at
-/// runtime by `Config::adopt_route`) — plus every route recorded in the
+/// runtime by `Config::adopt_route`) - plus every route recorded in the
 /// entry's persisted `links` table, since an adopted device's entry key may
 /// now be its own identity (`unit:…`) rather than `receiver:<uid>:slot:<n>`.
 /// A device with no receiver-shaped route at all (never receiver-paired, or
-/// never adopted) is never considered unreachable by this check — nor is a
+/// never adopted) is never considered unreachable by this check - nor is a
 /// device with a mix of routes, one of them a non-receiver (direct/raw) link:
 /// a recorded direct route might still reach it, so only an entry whose
 /// *every* route is receiver-shaped is judged by receiver presence alone.
@@ -800,7 +809,7 @@ fn entry_is_unreachable(key: &str, config: &Config, present_receivers: &HashSet<
     // A linked route that is not receiver-shaped (a direct/raw route) means
     // the device might still be reachable that way, so its presence alone
     // keeps the entry reachable regardless of any receiver-shaped route's
-    // presence — only when *every* linked route names a receiver does
+    // presence - only when *every* linked route names a receiver does
     // that receiver's absence matter.
     if linked_routes
         .iter()
@@ -893,6 +902,7 @@ fn offline_record(
         kind: identity.kind,
         capabilities: Some(identity.capabilities),
         divertable_cids: identity.divertable_cids.clone(),
+        physical_layout: identity.physical_layout,
         hidpp10: false,
         light_capabilities: identity.light_capabilities,
         slot: 0,
@@ -966,6 +976,7 @@ pub(super) fn adopt_transient_record(known: &DeviceRecord, live: DeviceRecord) -
         } else {
             live.divertable_cids
         },
+        physical_layout: live.physical_layout.or(known.physical_layout),
         hidpp10: live.hidpp10,
         light_capabilities: live.light_capabilities.or(known.light_capabilities),
         slot: live.slot,
@@ -985,7 +996,7 @@ pub(super) fn adopt_transient_record(known: &DeviceRecord, live: DeviceRecord) -
 /// writing into a dead link while the device is in active use. Leaving that to
 /// sort order would be right only by luck: `sort_device_list` orders by
 /// [`DeviceStableId`], whose derived `Ord` puts `Bolt` before `Direct`, so the
-/// direct record wins whether or not it is the live one — right for the
+/// direct record wins whether or not it is the live one - right for the
 /// headline case (cable live, receiver asleep), wrong for an already-adopted
 /// but disconnected Bluetooth-direct node beside a live receiver link.
 ///
@@ -1071,6 +1082,7 @@ fn demo_keyboard() -> DeviceRecord {
             ..Capabilities::default()
         }),
         divertable_cids: Vec::new(),
+        physical_layout: None,
         hidpp10: false,
         light_capabilities: None,
         slot: 0,
@@ -1090,11 +1102,11 @@ fn demo_keyboard() -> DeviceRecord {
 /// direct path. The two HID++ sources are already folded into `hid_kind` by
 /// `resolve_device_kind` (`crates/openlogi-device/src/inventory/mappings.rs`);
 /// this applies the final override. Adding a kind source means slotting it
-/// into this one chain — here if it should beat the HID++ sources, in
-/// `resolve_device_kind` otherwise — and updating both docs.
+/// into this one chain - here if it should beat the HID++ sources, in
+/// `resolve_device_kind` otherwise - and updating both docs.
 ///
 /// The registry type wins because it is per-model and human-maintained, so a
-/// device that matched a known depot is classified by what that model *is* —
+/// device that matched a known depot is classified by what that model *is* -
 /// not by a Bolt pairing register that can misreport (the failure behind #127).
 /// We fall back to `hid_kind` when the asset side has no opinion (`None`: no
 /// asset, or an unmodelled registry type). A genuine disagreement is logged at
@@ -1111,7 +1123,7 @@ fn effective_kind(hid_kind: DeviceKind, asset_kind: Option<DeviceKind>) -> Devic
         debug!(
             ?hid_kind,
             ?asset_kind,
-            "HID++ device kind disagrees with the asset registry — trusting the registry"
+            "HID++ device kind disagrees with the asset registry - trusting the registry"
         );
     }
     asset_kind

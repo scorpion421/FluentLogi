@@ -21,7 +21,7 @@ pub(crate) fn keypad_state() -> (AppState, tokio::sync::mpsc::UnboundedReceiver<
 }
 
 /// A state whose one device is a number pad reached through `receiver` at
-/// `slot` — the MX Creative Keypad's own direct node, or any other.
+/// `slot` - the MX Creative Keypad's own direct node, or any other.
 fn numpad_state(
     receiver: ReceiverInfo,
     slot: u8,
@@ -47,6 +47,7 @@ fn numpad_state(
             settings_revision: 0,
             hidpp10: false,
             divertable_cids: Vec::new(),
+            physical_layout: None,
         }],
     };
     let resolver = AssetResolver::new();
@@ -109,6 +110,7 @@ fn offline_numpad_state(route_key: &str) -> AppState {
             driver_id: None,
             registry_model_id: None,
             divertable_cids: Vec::new(),
+            physical_layout: None,
         },
     );
     let canonical = PhysicalDeviceKey::parse("serial:keypad-0001").unwrap();

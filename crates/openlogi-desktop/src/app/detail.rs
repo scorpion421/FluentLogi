@@ -54,7 +54,7 @@ use crate::ui::theme::{
     SelectableStyle as _, Typography as _,
 };
 
-mod backlight;
+pub(super) mod backlight;
 mod easy_switch;
 mod telemetry;
 
@@ -112,6 +112,7 @@ pub(super) struct DetailPanels<'a> {
     pub mouse_model: &'a gpui::Entity<MouseModelView>,
     pub action_ring: &'a gpui::Entity<ActionRingPanel>,
     pub keyboard_model: &'a gpui::Entity<FunctionRowView>,
+    pub backlight_panel: &'a gpui::Entity<backlight::BacklightPanel>,
     pub disable_keys_panel: &'a gpui::Entity<DisableKeysPanel>,
     pub dpi_panel: &'a gpui::Entity<DpiPanel>,
     pub smartshift_panel: &'a gpui::Entity<SmartShiftPanel>,
@@ -170,7 +171,12 @@ pub(super) fn detail_content(
         .into_any_element(),
         DetailTab::Light => light_tab(panels.light_panel, cx).into_any_element(),
         DetailTab::Audio => audio_tab(panels.audio_panel).into_any_element(),
-        DetailTab::Device => device_tab(panels.disable_keys_panel, cx).into_any_element(),
+        DetailTab::Device => device_tab(
+            panels.backlight_panel,
+            panels.disable_keys_panel,
+            cx,
+        )
+        .into_any_element(),
     };
     let safe_mode_banner = crate::ui::safety::panic_safe_mode_banner(pal, cx);
     let navigation = detail_navigation(tabs, active, cx);
@@ -1142,6 +1148,7 @@ fn light_tab(
 
 /// Device tab: device details and configuration cards stacked.
 fn device_tab(
+    backlight_panel: &gpui::Entity<backlight::BacklightPanel>,
     disable_keys_panel: &gpui::Entity<DisableKeysPanel>,
     cx: &mut Context<AppView>,
 ) -> impl IntoElement {
@@ -1152,6 +1159,9 @@ fn device_tab(
     let host_switch_keyboard = AppState::try_read(cx)
         .and_then(AppState::current_record)
         .is_some_and(DeviceRecord::is_host_switch_keyboard);
+    let show_backlight = backlight::BacklightFacts::current(cx)
+        .as_ref()
+        .is_some_and(backlight::BacklightFacts::is_visible);
     let show_disable_keys = AppState::try_read(cx)
         .and_then(AppState::current_record)
         .and_then(|record| record.capabilities)
@@ -1164,10 +1174,7 @@ fn device_tab(
             .gap_3()
             .child(device_details_card(pal, cx))
             .when(keyboard, |column| column.child(keyboard_card(pal, cx)))
-            .children(backlight::backlight_card(
-                backlight::BacklightFacts::current(cx),
-                pal,
-            ))
+            .children(show_backlight.then(|| backlight_panel.clone()))
             .children(telemetry::telemetry_card(
                 telemetry::TelemetryFacts::current(cx),
                 pal,
@@ -1693,6 +1700,13 @@ fn device_summary(
         .child(status_badge(online, pal))
 }
 
+fn localized_physical_layout(layout: openlogi_core::hid::PhysicalKeyboardLayout) -> String {
+    layout.translation_key().map_or_else(
+        || layout.english_label(),
+        |key| rust_i18n::t!(key).into_owned(),
+    )
+}
+
 fn device_description_list(record: DeviceRecord, pal: Palette) -> impl IntoElement {
     // Cameras are plain UVC over the cable - no HID++ route, and their slot is
     // a synthetic 0 that would only mislead next to real receiver slots.
@@ -1706,6 +1720,12 @@ fn device_description_list(record: DeviceRecord, pal: Palette) -> impl IntoEleme
         (tr!("device.connection"), connection),
         (tr!("device.device_key"), elided_key(&record.config_key)),
     ];
+    if let Some(layout) = record.physical_layout {
+        rows.push((
+            tr!("device.physical_layout"),
+            localized_physical_layout(layout),
+        ));
+    }
     if let Some(serial) = record.serial_number {
         rows.push((tr!("device.serial"), serial));
     }
@@ -2239,5 +2259,25 @@ mod tests {
     fn exactly_at_the_threshold_is_not_elided() {
         let key = "k".repeat(49);
         assert_eq!(elided_key(&key), key);
+    }
+
+    #[test]
+    fn localized_physical_layout_uses_catalog_keys_and_falls_back_for_unknown() {
+        use openlogi_core::hid::PhysicalKeyboardLayout;
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        assert_eq!(
+            super::localized_physical_layout(PhysicalKeyboardLayout::German),
+            rust_i18n::t!("keyboard.layout_german").as_ref()
+        );
+        assert_eq!(
+            super::localized_physical_layout(PhysicalKeyboardLayout::Us),
+            rust_i18n::t!("keyboard.layout_us").as_ref()
+        );
+        assert_eq!(
+            super::localized_physical_layout(PhysicalKeyboardLayout::Unknown(99)),
+            PhysicalKeyboardLayout::Unknown(99).english_label()
+        );
     }
 }

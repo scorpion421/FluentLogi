@@ -1210,22 +1210,8 @@ fn elevated_pointer_target_releases_wheel_diversion_and_hook_interception() {
     assert!(orch.shared.scroll_preferences.smooth_scroll_enabled());
 }
 
-#[test]
-fn cold_start_sanitizer_holds_back_mouse_and_keyboard_captures_until_complete() {
-    let mut config = Config::default();
-    config.set_smooth_wheel("serial:mouse1", true);
-    config.set_binding(
-        "serial:mouse1",
-        ButtonId::Forward,
-        Binding::Single(Action::ToggleSmoothScroll),
-    );
-    config.set_binding(
-        "serial:kbd1",
-        ButtonId::Control(openlogi_core::binding::Cid::new(0x00c7)),
-        Binding::Single(Action::BrightnessDown),
-    );
-
-    let inventory = DeviceInventory {
+fn cold_start_bolt_inventory() -> DeviceInventory {
+    DeviceInventory {
         receiver: ReceiverInfo {
             name: "Bolt Receiver".to_string(),
             vendor_id: 0x046d,
@@ -1257,6 +1243,7 @@ fn cold_start_sanitizer_holds_back_mouse_and_keyboard_captures_until_complete() 
                 divertable_cids: vec![0x00c7],
                 settings_revision: 0,
                 hidpp10: false,
+                physical_layout: None,
             },
             PairedDevice {
                 slot: 3,
@@ -1283,9 +1270,28 @@ fn cold_start_sanitizer_holds_back_mouse_and_keyboard_captures_until_complete() 
                 divertable_cids: vec![0x0053, 0x0056, 0x00c3, 0x00c4],
                 settings_revision: 0,
                 hidpp10: false,
+                physical_layout: None,
             },
         ],
-    };
+    }
+}
+
+#[test]
+fn cold_start_sanitizer_holds_back_mouse_and_keyboard_captures_until_complete() {
+    let mut config = Config::default();
+    config.set_smooth_wheel("serial:mouse1", true);
+    config.set_binding(
+        "serial:mouse1",
+        ButtonId::Forward,
+        Binding::Single(Action::ToggleSmoothScroll),
+    );
+    config.set_binding(
+        "serial:kbd1",
+        ButtonId::Control(openlogi_core::binding::Cid::new(0x00c7)),
+        Binding::Single(Action::BrightnessDown),
+    );
+
+    let inventory = cold_start_bolt_inventory();
 
     let kbd_route = DeviceRoute::Bolt {
         receiver_uid: "acda46f1".to_string(),

@@ -77,6 +77,7 @@ fn paired(slot: u8, codename: &str, unit: [u8; 4], online: bool) -> PairedDevice
         divertable_cids: Vec::new(),
         settings_revision: 0,
         hidpp10: false,
+        physical_layout: None,
     }
 }
 
@@ -878,6 +879,10 @@ mod controls {
             effect: openlogi_core::hid::BacklightEffect::default(),
             supported_effects: openlogi_core::hid::BacklightEffects::default(),
             wow: false,
+            hands_in_duration: None,
+            oob_duration: None,
+            oob_hands_in_duration: None,
+            oob_powered_duration: None,
         }
     }
 

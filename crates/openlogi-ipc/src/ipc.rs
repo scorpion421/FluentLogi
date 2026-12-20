@@ -228,7 +228,12 @@ pub use succession::Identity;
 ///      `HardwareResetReport`, `PersistentRemapSummary`, and `Agent::{
 ///      factory_reset_hardware, panic_reset_all, resume_from_panic,
 ///      read_persistent_remaps, reset_persistent_remaps}` appended.
-pub const PROTOCOL_VERSION: u32 = 56;
+/// v57: `PairedDevice::physical_layout` (`PhysicalKeyboardLayout`, read-only
+///      HID++ `0x4540`), `BacklightControls::HANDS_IN_DURATION`,
+///      `BacklightState::{hands_in_duration, oob_duration,
+///      oob_hands_in_duration, oob_powered_duration}`, and
+///      `BacklightChange::{HandsInDuration, RestoreFactoryDurations}` appended.
+pub const PROTOCOL_VERSION: u32 = 57;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to

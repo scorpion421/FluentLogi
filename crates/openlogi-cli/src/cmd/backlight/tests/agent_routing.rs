@@ -46,6 +46,7 @@ fn snapshot() -> AgentSnapshot {
                 settings_revision: 0,
                 hidpp10: false,
                 divertable_cids: Vec::new(),
+                physical_layout: None,
             }],
         }],
         standalone: Vec::new(),
@@ -81,6 +82,10 @@ fn state() -> BacklightState {
         effect: openlogi_core::hid::BacklightEffect::default(),
         supported_effects: openlogi_core::hid::BacklightEffects::default(),
         wow: false,
+        hands_in_duration: None,
+        oob_duration: None,
+        oob_hands_in_duration: None,
+        oob_powered_duration: None,
         controls: BacklightControls::AUTOMATIC
             | BacklightControls::LEVEL
             | BacklightControls::POWER_SAVE,
@@ -221,6 +226,16 @@ async fn every_write_sends_one_exact_change_and_prints_the_agents_confirmed_stat
         (
             BacklightAction::BatterySaving { set: Switch::Off },
             BacklightChange::PowerSave(false),
+        ),
+        (
+            BacklightAction::HandsInDuration {
+                duration: BacklightDuration::try_from(45).unwrap(),
+            },
+            BacklightChange::HandsInDuration(BacklightDuration::try_from(45).unwrap()),
+        ),
+        (
+            BacklightAction::ResetTimers,
+            BacklightChange::RestoreFactoryDurations,
         ),
     ] {
         // The agent owns confirmation. An incidental brightness change must

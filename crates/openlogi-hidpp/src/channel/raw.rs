@@ -30,6 +30,10 @@ const LONG_REPORT_USAGE: u16 = 0x0002;
 /// stage and is not directly related to potential implementations of this
 /// trait.
 #[async_trait]
+#[expect(
+    clippy::double_must_use,
+    reason = "async_trait attaches #[must_use] to generated boxed Future trait methods"
+)]
 pub trait RawHidChannel: Sync + Send + 'static {
     /// Provides the vendor ID of the connected HID device.
     fn vendor_id(&self) -> u16;
@@ -52,7 +56,7 @@ pub trait RawHidChannel: Sync + Send + 'static {
     /// as transient: the [`HidppChannel`](super::HidppChannel) read loop logs
     /// it and retries, so an implementation must not surface a condition that
     /// will never clear (it would busy-spin the loop). For a *permanent*
-    /// failure — the device is gone and no report will ever arrive — the future
+    /// failure - the device is gone and no report will ever arrive - the future
     /// may instead park forever. That is sound because the read loop always
     /// races this future against the channel's close signal in a `select!`; any
     /// other caller must do the same and must not await `read_report` bare.

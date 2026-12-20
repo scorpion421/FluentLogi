@@ -606,6 +606,7 @@ fn connection_icon_preserves_saved_wired_device_without_live_route() {
             driver_id: None,
             registry_model_id: None,
             divertable_cids: Vec::new(),
+            physical_layout: None,
         },
     );
     let resolver = AssetResolver::new();
@@ -707,6 +708,7 @@ fn disconnected_gaming_keyboards_keep_the_observed_usb_icon() {
                 settings_revision: 0,
                 hidpp10: false,
                 divertable_cids: Vec::new(),
+                physical_layout: None,
             }],
         };
         let resolver = AssetResolver::new();
@@ -808,6 +810,7 @@ fn disconnected_keyboard_icon_uses_only_unambiguous_saved_links() {
                 driver_id: None,
                 registry_model_id: None,
                 divertable_cids: Vec::new(),
+                physical_layout: None,
             },
         );
         for link in *links {
@@ -900,6 +903,7 @@ fn keyboard_inventory_for_mode(
             settings_revision: 0,
             hidpp10: false,
             divertable_cids: Vec::new(),
+            physical_layout: None,
         }],
     }
 }
@@ -1156,6 +1160,7 @@ fn record(kind: DeviceKind, capabilities: Option<Capabilities>) -> DeviceRecord 
         settings_revision: 0,
         stale_pairings: Vec::new(),
         divertable_cids: Vec::new(),
+        physical_layout: None,
     }
 }
 

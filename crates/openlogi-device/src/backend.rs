@@ -1,7 +1,7 @@
 //! The contract between OpenLogi's HID++ layer and the HID stack beneath it.
 //!
 //! [`HidBackend`] is the seam. Above it sits everything that knows HID++ and
-//! nothing about a host; below it sits one implementation per host HID API —
+//! nothing about a host; below it sits one implementation per host HID API -
 //! `openlogi-hid` over `async-hid` today, a scripted device tree in tests, and
 //! WebHID under wasm if that is ever built.
 //!
@@ -29,7 +29,7 @@ use thiserror::Error;
 /// stays backend-agnostic.
 #[derive(Debug, Error)]
 pub enum BackendError {
-    /// The device is unreachable — it vanished after being opened, or was
+    /// The device is unreachable - it vanished after being opened, or was
     /// already gone when the open was attempted.
     ///
     /// The two are one case here: nothing in the crate treats them
@@ -39,7 +39,7 @@ pub enum BackendError {
     /// Any other backend failure, carried as its message.
     ///
     /// Backend error types are neither `Serialize` nor uniform across
-    /// backends, so the text is the whole payload — nothing matches on it.
+    /// backends, so the text is the whole payload - nothing matches on it.
     #[error("{0}")]
     Backend(String),
 }
@@ -60,9 +60,9 @@ pub enum HotplugEvent {
 /// Opaque identity of one HID node, as the backend that enumerated it names it.
 ///
 /// Distinct per OS device node while that node exists, so it keys the open
-/// channels and the per-node ledger. It is **not** a portable physical key —
+/// channels and the per-node ledger. It is **not** a portable physical key -
 /// a hidraw path on Linux, a device path on Windows, an IOKit registry entry
-/// on macOS — and must never be persisted. Physical identity comes from the
+/// on macOS - and must never be persisted. Physical identity comes from the
 /// device's own serial or HID++ model info instead.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NodeId(String);
@@ -81,7 +81,7 @@ impl fmt::Display for NodeId {
 
 /// One HID node as the backend reports it, before anything is opened.
 ///
-/// These are the fields enumeration filters on and routes address by — the
+/// These are the fields enumeration filters on and routes address by - the
 /// intersection every HID backend can supply, which is also all the layers
 /// above the transport ever read.
 #[derive(Clone, Debug)]
@@ -131,9 +131,13 @@ pub type HotplugStream = Box<dyn Stream<Item = HotplugEvent> + Send + Unpin>;
 ///
 /// The HID++ channel covers reports `0x10`/`0x11`/`0x12` with request/response
 /// correlation. A few devices need a bare output report written with no reply
-/// expected — Logitech's Litra lights, driven over their own vendor protocol —
+/// expected - Logitech's Litra lights, driven over their own vendor protocol -
 /// and that is all this is for.
 #[async_trait]
+#[expect(
+    clippy::double_must_use,
+    reason = "async_trait attaches #[must_use] to generated boxed Future trait methods"
+)]
 pub trait RawWriter: Send + Sync {
     /// Write one output report, report id included as the first byte.
     async fn write_output_report(&mut self, report: &[u8]) -> Result<(), BackendError>;
@@ -141,8 +145,8 @@ pub trait RawWriter: Send + Sync {
 
 /// The HID stack beneath OpenLogi's HID++ layer.
 ///
-/// One implementation per host HID API. Everything above it — enumeration
-/// policy, the probe, the write layer, capture sessions — is expressed against
+/// One implementation per host HID API. Everything above it - enumeration
+/// policy, the probe, the write layer, capture sessions - is expressed against
 /// this trait and holds none of the backend's own types, which is what lets a
 /// second implementation (a scripted device tree in tests, WebHID under wasm)
 /// drop in without touching that code.
@@ -151,6 +155,10 @@ pub trait RawWriter: Send + Sync {
 /// a backend may hold OS handles from that enumeration rather than re-finding
 /// the node, so an unknown [`NodeInfo`] is [`BackendError::Disconnected`].
 #[async_trait]
+#[expect(
+    clippy::double_must_use,
+    reason = "async_trait attaches #[must_use] to generated boxed Future trait methods"
+)]
 pub trait HidBackend: Send + Sync {
     /// Every HID node the host currently reports.
     async fn enumerate(&self) -> Result<Vec<NodeInfo>, BackendError>;
@@ -158,7 +166,7 @@ pub trait HidBackend: Send + Sync {
     /// The subset of [`Self::enumerate`] that can carry HID++ traffic.
     ///
     /// Separate from filtering in the caller because part of the answer is
-    /// platform knowledge the backend owns — on Linux the `hid-logitech-dj`
+    /// platform knowledge the backend owns - on Linux the `hid-logitech-dj`
     /// driver publishes a per-device child node that exposes the same vendor
     /// collection as its receiver but must never be addressed directly.
     async fn enumerate_hidpp(&self) -> Result<Vec<NodeInfo>, BackendError>;
@@ -186,7 +194,7 @@ pub trait HidBackend: Send + Sync {
 /// never matched on downstream.
 ///
 /// The impl lives here rather than beside `WriteError` because [`BackendError`]
-/// is the local half — the orphan rule allows exactly one of the two homes, and
+/// is the local half - the orphan rule allows exactly one of the two homes, and
 /// `openlogi-core` must never depend on a backend.
 impl From<BackendError> for openlogi_core::hid::WriteError {
     fn from(error: BackendError) -> Self {

@@ -49,6 +49,7 @@ fn device_identity_roundtrips_and_is_iterable() {
         driver_id: None,
         registry_model_id: None,
         divertable_cids: Vec::new(),
+        physical_layout: None,
     };
     cfg.set_device_identity("2b034", mouse.clone());
     // Recording an identity must not disturb unrelated per-device state.
@@ -89,6 +90,7 @@ fn custom_device_name_roundtrips_without_changing_model_identity() {
             driver_id: None,
             registry_model_id: None,
             divertable_cids: Vec::new(),
+            physical_layout: None,
         },
     );
     config.set_device_custom_name("receiver:test:slot:1", Some("Office".into()));
@@ -131,6 +133,7 @@ fn persisted_identity_strips_per_unit_identifiers() {
             driver_id: None,
             registry_model_id: None,
             divertable_cids: Vec::new(),
+            physical_layout: None,
         },
     );
     let model = config

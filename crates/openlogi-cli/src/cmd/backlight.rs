@@ -72,12 +72,23 @@ pub enum BacklightAction {
         #[arg(value_name = "SECONDS", value_parser = duration_seconds)]
         duration: BacklightDuration,
     },
+    /// How long the keys stay lit while the capacitive proximity sensor still
+    /// detects hands over the keyboard without typing, in seconds (5..=7200,
+    /// multiple of 5).
+    HandsInDuration {
+        /// Seconds, a multiple of 5 from 5 through 7200.
+        #[arg(value_name = "SECONDS", value_parser = duration_seconds)]
+        duration: BacklightDuration,
+    },
     /// How long the keys stay lit while plugged into USB power, in seconds (5..=7200, multiple of 5).
     PoweredDuration {
         /// Seconds, a multiple of 5 from 5 through 7200.
         #[arg(value_name = "SECONDS", value_parser = duration_seconds)]
         duration: BacklightDuration,
     },
+    /// Atomically restore all factory out-of-box backlight fade-out timers
+    /// reported by the keyboard firmware.
+    ResetTimers,
     /// Select the keyboard illumination effect (`static`, `none`, `breathing`,
     /// `contrast`, `reaction`, `random`, or `waves`).
     Effect {
@@ -137,7 +148,9 @@ impl BacklightAction {
             Self::Level { level } => Some(BacklightChange::Level(level)),
             Self::BatterySaving { set } => Some(BacklightChange::PowerSave(set.is_on())),
             Self::Duration { duration } => Some(BacklightChange::Duration(duration)),
+            Self::HandsInDuration { duration } => Some(BacklightChange::HandsInDuration(duration)),
             Self::PoweredDuration { duration } => Some(BacklightChange::PoweredDuration(duration)),
+            Self::ResetTimers => Some(BacklightChange::RestoreFactoryDurations),
             Self::Effect { effect } => Some(BacklightChange::Effect(effect)),
             Self::Wow { set } => Some(BacklightChange::Wow(set.is_on())),
         }
@@ -170,7 +183,7 @@ async fn execute(
         .context("read backlight state")?;
     print_state(out, "current", before)?;
     let Some(change) = args.action.unwrap_or(BacklightAction::Status).change() else {
-        writeln!(out, "  offers: {}", offers(before.controls))?;
+        writeln!(out, "  offers: {}", offers(before))?;
         return Ok(());
     };
 
@@ -290,13 +303,18 @@ fn keeps_the_mode(change: BacklightChange) -> bool {
         BacklightChange::Enabled(_)
             | BacklightChange::PowerSave(_)
             | BacklightChange::Duration(_)
+            | BacklightChange::HandsInDuration(_)
             | BacklightChange::PoweredDuration(_)
+            | BacklightChange::RestoreFactoryDurations
             | BacklightChange::Effect(_)
             | BacklightChange::Wow(_)
     )
 }
 
 fn print_state(out: &mut impl Write, label: &str, state: BacklightState) -> io::Result<()> {
+    let extra_hands_in = state.hands_in_duration.map_or_else(String::new, |t| {
+        format!(" hands-in={}s", t.seconds())
+    });
     let extra_powered = state.powered_duration.map_or_else(String::new, |t| {
         format!(" powered-duration={}s", t.seconds())
     });
@@ -312,7 +330,7 @@ fn print_state(out: &mut impl Write, label: &str, state: BacklightState) -> io::
     };
     writeln!(
         out,
-        "  {label}: enabled={} mode={} status={} level={}/{} battery-saving={} duration={}{}{}{}",
+        "  {label}: enabled={} mode={} status={} level={}/{} battery-saving={} duration={}{}{}{}{}",
         state.enabled,
         mode_label(state.mode),
         status_label(state.status),
@@ -320,6 +338,7 @@ fn print_state(out: &mut impl Write, label: &str, state: BacklightState) -> io::
         max_backlight_level(state.nb_levels),
         state.power_save,
         duration_label(state),
+        extra_hands_in,
         extra_powered,
         extra_effect,
         extra_wow,
@@ -335,12 +354,14 @@ fn duration_label(state: BacklightState) -> String {
 }
 
 /// The subcommands beyond `on` / `off` this keyboard accepts.
-fn offers(controls: BacklightControls) -> String {
-    let offered: Vec<&str> = [
+fn offers(before: BacklightState) -> String {
+    let controls = before.controls;
+    let mut offered: Vec<&str> = [
         (BacklightControls::AUTOMATIC, "auto"),
         (BacklightControls::LEVEL, "level"),
         (BacklightControls::POWER_SAVE, "battery-saving"),
         (BacklightControls::DURATION, "duration"),
+        (BacklightControls::HANDS_IN_DURATION, "hands-in-duration"),
         (BacklightControls::POWERED_DURATION, "powered-duration"),
         (BacklightControls::EFFECT, "effect"),
         (BacklightControls::WOW, "wow"),
@@ -348,6 +369,9 @@ fn offers(controls: BacklightControls) -> String {
     .into_iter()
     .filter_map(|(offer, name)| controls.contains(offer).then_some(name))
     .collect();
+    if before.has_factory_durations() {
+        offered.push("reset-timers");
+    }
     if offered.is_empty() {
         "on/off only".to_string()
     } else {
@@ -429,23 +453,88 @@ mod tests {
             Some(BacklightChange::Duration(duration(15)))
         );
         assert_eq!(
+            BacklightAction::HandsInDuration {
+                duration: duration(45)
+            }
+            .change(),
+            Some(BacklightChange::HandsInDuration(duration(45)))
+        );
+        assert_eq!(
+            BacklightAction::ResetTimers.change(),
+            Some(BacklightChange::RestoreFactoryDurations)
+        );
+        assert_eq!(
             BacklightAction::Wow { set: Switch::On }.change(),
             Some(BacklightChange::Wow(true))
         );
     }
 
+    fn state_with_controls(controls: BacklightControls) -> BacklightState {
+        BacklightState {
+            enabled: true,
+            mode: BacklightMode::Automatic,
+            status: BacklightStatus::AlsAutomatic,
+            current_level: 2,
+            nb_levels: 8,
+            power_save: false,
+            controls,
+            duration: None,
+            powered_duration: None,
+            effect: BacklightEffect::Static,
+            supported_effects: openlogi_core::hid::BacklightEffects::default(),
+            wow: false,
+            hands_in_duration: None,
+            oob_duration: None,
+            oob_hands_in_duration: None,
+            oob_powered_duration: None,
+        }
+    }
+
     #[test]
     fn status_lists_only_what_the_keyboard_offers() {
-        assert_eq!(offers(BacklightControls::default()), "on/off only");
-        assert_eq!(offers(BacklightControls::LEVEL), "on/off, level");
         assert_eq!(
-            offers(
+            offers(state_with_controls(BacklightControls::default())),
+            "on/off only"
+        );
+        assert_eq!(
+            offers(state_with_controls(BacklightControls::LEVEL)),
+            "on/off, level"
+        );
+        assert_eq!(
+            offers(state_with_controls(
                 BacklightControls::AUTOMATIC
                     | BacklightControls::LEVEL
                     | BacklightControls::POWER_SAVE
                     | BacklightControls::DURATION
-            ),
-            "on/off, auto, level, battery-saving, duration"
+                    | BacklightControls::HANDS_IN_DURATION
+            )),
+            "on/off, auto, level, battery-saving, duration, hands-in-duration"
+        );
+
+        let mut with_factory = state_with_controls(
+            BacklightControls::DURATION | BacklightControls::HANDS_IN_DURATION,
+        );
+        with_factory.oob_duration = Some(duration(30));
+        assert_eq!(
+            offers(with_factory),
+            "on/off, duration, hands-in-duration, reset-timers"
+        );
+    }
+
+    #[test]
+    fn print_state_formats_hands_in_duration_when_present() {
+        let mut state = state_with_controls(
+            BacklightControls::DURATION | BacklightControls::HANDS_IN_DURATION,
+        );
+        state.duration = Some(duration(30));
+        state.hands_in_duration = Some(duration(60));
+        state.powered_duration = Some(duration(300));
+        let mut out = Vec::new();
+        print_state(&mut out, "current", state).expect("writes to memory buffer");
+        let rendered = String::from_utf8(out).expect("ASCII output");
+        assert!(
+            rendered.contains("duration=30s hands-in=60s powered-duration=300s"),
+            "got: {rendered}"
         );
     }
 
@@ -454,6 +543,10 @@ mod tests {
         assert!(keeps_the_mode(BacklightChange::Enabled(true)));
         assert!(keeps_the_mode(BacklightChange::PowerSave(false)));
         assert!(keeps_the_mode(BacklightChange::Duration(duration(10))));
+        assert!(keeps_the_mode(BacklightChange::HandsInDuration(duration(
+            20
+        ))));
+        assert!(keeps_the_mode(BacklightChange::RestoreFactoryDurations));
         assert!(!keeps_the_mode(BacklightChange::Automatic(false)));
         assert!(!keeps_the_mode(BacklightChange::Level(2)));
     }
