@@ -1165,13 +1165,13 @@ mod tests {
         let root = tmp.path().join("custom_hardware");
         let tiny_png = tmp.path().join("tiny.png");
         write_test_png(&tiny_png, 8, 8);
-        assert!(import_image(&root, "depot_test", CustomImageSlot::Stage, &tiny_png).is_err());
+        import_image(&root, "depot_test", CustomImageSlot::Stage, &tiny_png).unwrap_err();
 
         let layout = CustomHardwareLayout {
             stage_image: Some("../escape.png".to_owned()),
             ..CustomHardwareLayout::default()
         };
-        assert!(save_layout(&root, "depot_test", &layout).is_err());
+        save_layout(&root, "depot_test", &layout).unwrap_err();
     }
 
     #[test]

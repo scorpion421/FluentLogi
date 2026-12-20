@@ -1290,7 +1290,6 @@ fn an_unbound_key_reads_as_its_native_function() {
 
 #[gpui::test]
 fn open_application_editor_binds_the_selected_key(cx: &mut gpui::TestAppContext) {
-    use crate::services::i18n::LOCALE_LOCK;
     use gpui::{Modifiers, VisualTestContext};
     use openlogi_core::binding::ApplicationTarget;
 
@@ -1372,7 +1371,6 @@ fn open_application_editor_binds_the_selected_key(cx: &mut gpui::TestAppContext)
 
 #[gpui::test]
 fn custom_shortcut_editor_binds_the_selected_key(cx: &mut gpui::TestAppContext) {
-    use crate::services::i18n::LOCALE_LOCK;
     use gpui::{Modifiers, VisualTestContext};
 
     fn click(cx: &mut VisualTestContext, selector: &'static str) {
@@ -1436,7 +1434,6 @@ fn custom_shortcut_editor_binds_the_selected_key(cx: &mut gpui::TestAppContext) 
 
 #[gpui::test]
 fn custom_shortcut_save_reports_missing_key(cx: &mut gpui::TestAppContext) {
-    use crate::services::i18n::LOCALE_LOCK;
     use gpui::{Modifiers, VisualTestContext};
 
     fn click(cx: &mut VisualTestContext, selector: &'static str) {

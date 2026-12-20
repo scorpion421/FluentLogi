@@ -183,17 +183,6 @@ pub(super) fn callout_layout_with_overrides(
 
 /// How much wider than the render the pane gets for the cards beside the
 /// board: one band per side that has a key down its edge.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "convenience wrapper used by unit tests; render uses side_bands_width_with_overrides"
-    )
-)]
-pub(super) fn side_bands_width(markers: &[(f32, f32)]) -> f32 {
-    side_bands_width_with_overrides(markers, &[])
-}
-
 pub(super) fn side_bands_width_with_overrides(
     markers: &[(f32, f32)],
     overrides: &[CalloutMarkerOverride],
@@ -208,17 +197,6 @@ pub(super) fn side_bands_width_with_overrides(
 
 /// Extra vertical height reserved below the keyboard render when any keys route
 /// into the bottom callout band.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "convenience wrapper used by unit tests; render uses bottom_band_height_with_overrides"
-    )
-)]
-pub(super) fn bottom_band_height(markers: &[(f32, f32)]) -> f32 {
-    bottom_band_height_with_overrides(markers, &[])
-}
-
 pub(super) fn bottom_band_height_with_overrides(
     markers: &[(f32, f32)],
     overrides: &[CalloutMarkerOverride],

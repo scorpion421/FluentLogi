@@ -888,9 +888,21 @@ pub struct Orchestrator {
     /// Emergency panic safe mode: suppresses all OS-hook, mouse-capture, and
     /// keyboard-capture diversion until the user explicitly resumes remaps.
     panic_safe_mode: bool,
+    /// Whether first-seen online HID++ routes must complete an orphaned-diversion
+    /// sweep strictly before capture plans and volatile settings are published.
+    /// Enabled by the production agent lifecycle; left off in synchronous tests.
+    cold_start_sanitizer_enabled: bool,
     /// Online routes that have already completed the cold-start orphaned
     /// diversion sanitizer pass during this session.
     sanitized_routes: HashSet<DeviceRoute>,
+    /// Online routes whose cold-start sanitizer pass is currently in flight;
+    /// capture plans, keyboard specs, host-switch links, and volatile wheel
+    /// writes stand down on these routes until [`Self::complete_cold_start_sanitize`]
+    /// marks them ready.
+    sanitizing_routes: HashSet<DeviceRoute>,
+    /// Newly discovered routes awaiting cold-start sanitizer task dispatch by
+    /// the lifecycle loop.
+    pending_sanitize_routes: Vec<DeviceRoute>,
     #[cfg(test)]
     published_scroll_inversion: std::sync::atomic::AtomicBool,
     #[cfg(test)]
@@ -1115,7 +1127,10 @@ impl Orchestrator {
             keypad_pages: BTreeMap::new(),
             os_mouse_hook_available: false,
             panic_safe_mode: false,
+            cold_start_sanitizer_enabled: false,
             sanitized_routes: HashSet::new(),
+            sanitizing_routes: HashSet::new(),
+            pending_sanitize_routes: Vec::new(),
             #[cfg(test)]
             published_scroll_inversion: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
@@ -1449,6 +1464,11 @@ impl Orchestrator {
             .iter()
             .filter(|d| d.kind.is_keyboard_family())
             .filter(|d| self.config.device_enabled(&d.config_key))
+            .filter(|d| {
+                !d.route
+                    .as_ref()
+                    .is_some_and(|r| self.sanitizing_routes.contains(r))
+            })
             .filter_map(|dev| {
                 let gaming = gaming_wanted(&self.config, dev);
                 let host_defaults = keyboard_uses_host_defaults(dev);
@@ -1752,10 +1772,11 @@ impl Orchestrator {
             self.config.keyboard.bindings.clone(),
             "keyboard_bindings",
         );
-        publish_arc_if_changed(
-            &self.host_switch_links_tx,
-            host_switch_links(&self.config, &self.devices),
-        );
+        let links: Vec<HostSwitchLink> = host_switch_links(&self.config, &self.devices)
+            .into_iter()
+            .filter(|link| !self.sanitizing_routes.contains(&link.keyboard))
+            .collect();
+        publish_arc_if_changed(&self.host_switch_links_tx, links);
         publish_arc_if_changed(&self.keyboard_specs_tx, self.keyboard_specs_for());
         publish_arc_if_changed(&self.watched_lights_tx, self.watched_lights());
         self.publish_lights();
@@ -1941,7 +1962,9 @@ impl Orchestrator {
             routes
                 .entry(physical_key.clone())
                 .or_insert_with(|| route.clone());
-            if !self.config.device_enabled(&dev.config_key) {
+            if self.sanitizing_routes.contains(&route)
+                || !self.config.device_enabled(&dev.config_key)
+            {
                 continue;
             }
             let rearm_generation = self
@@ -1988,6 +2011,45 @@ impl Orchestrator {
             plans.push(plan);
         }
         CapturePublication::new(plans, routes)
+    }
+
+    /// Enable serialized cold-start orphaned-diversion sanitization so capture
+    /// sessions never arm until a newly discovered route's sanitizer completes.
+    pub fn enable_cold_start_sanitizer(&mut self) {
+        self.cold_start_sanitizer_enabled = true;
+    }
+
+    /// Drain newly discovered routes that need cold-start hardware sanitization
+    /// before their capture sessions and volatile wheel settings may arm.
+    pub fn take_pending_cold_start_sanitizes(&mut self) -> Vec<DeviceRoute> {
+        std::mem::take(&mut self.pending_sanitize_routes)
+    }
+
+    /// Mark `route`'s cold-start sanitizer pass complete, immediately applying
+    /// deferred volatile settings and publishing capture plans for any device
+    /// currently online on `route`.
+    pub fn complete_cold_start_sanitize(&mut self, route: &DeviceRoute) {
+        if !self.sanitizing_routes.remove(route) {
+            return;
+        }
+        let matching_indices: Vec<usize> = self
+            .devices
+            .iter()
+            .enumerate()
+            .filter(|(_, dev)| dev.route.as_ref() == Some(route))
+            .map(|(idx, _)| idx)
+            .collect();
+        if matching_indices.is_empty() {
+            return;
+        }
+        self.sanitized_routes.insert(route.clone());
+        for idx in matching_indices {
+            if self.devices[idx].online {
+                self.reapply_volatile_settings(&self.devices[idx], &self.devices);
+            }
+        }
+        self.rebuild();
+        self.apply_native_wheel_modes();
     }
 
     /// Replace the shared local hardware telemetry store before watchers arm
@@ -2171,37 +2233,38 @@ impl Orchestrator {
             }
         }
         // Cold-start sanitizer: on the first sighting of each online HID++
-        // route with `0x1b04`, clear any orphaned volatile diversions left
-        // behind by a crashed prior process before capture sessions arm.
+        // route with `0x1b04` or wheel diversion features, queue a sanitizer
+        // pass and hold back capture plans + volatile wheel writes on that
+        // route until [`Self::complete_cold_start_sanitize`] finishes. Never
+        // spawn an uncoordinated sanitizer concurrently with capture sessions.
         self.sanitized_routes
             .retain(|route| devices.iter().any(|dev| dev.route.as_ref() == Some(route)));
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        self.sanitizing_routes
+            .retain(|route| devices.iter().any(|dev| dev.route.as_ref() == Some(route)));
+        self.pending_sanitize_routes
+            .retain(|route| devices.iter().any(|dev| dev.route.as_ref() == Some(route)));
+        if self.cold_start_sanitizer_enabled {
             for dev in &devices {
                 if dev.online
                     && let Some(route) = &dev.route
-                    && dev.capabilities.is_some_and(|caps| caps.buttons)
-                    && self.sanitized_routes.insert(route.clone())
+                    && dev
+                        .capabilities
+                        .is_some_and(|caps| caps.buttons || caps.hires_wheel || caps.thumbwheel)
+                    && !self.sanitized_routes.contains(route)
+                    && self.sanitizing_routes.insert(route.clone())
                 {
-                    let op = self.shared.device(route);
-                    let route_for_log = route.clone();
-                    runtime.spawn(async move {
-                        if let Err(error) = op
-                            .run(HidppOperation::FactoryResetHardware, |channel| async move {
-                                openlogi_hid::sanitize_orphaned_diversions_on(&channel, false).await
-                            })
-                            .await
-                        {
-                            debug!(
-                                route = %route_for_log,
-                                %error,
-                                "cold-start orphaned diversion sanitizer skipped"
-                            );
-                        }
-                    });
+                    self.pending_sanitize_routes.push(route.clone());
                 }
             }
         }
         for &idx in &targets {
+            if devices[idx]
+                .route
+                .as_ref()
+                .is_some_and(|route| self.sanitizing_routes.contains(route))
+            {
+                continue;
+            }
             self.reapply_volatile_settings(&devices[idx], &devices);
         }
         self.drive_disabled_keys_recovery(&devices, &targets, &disabled_keys_targets);
@@ -3220,6 +3283,9 @@ impl Orchestrator {
             let Some(route) = dev.route.clone() else {
                 continue;
             };
+            if self.sanitizing_routes.contains(&route) {
+                continue;
+            }
             let Some(change) = self.wheel_mode_change(dev) else {
                 debug!("no configured wheel mode fields - write skipped");
                 continue;

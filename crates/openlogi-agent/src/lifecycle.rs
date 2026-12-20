@@ -698,8 +698,32 @@ impl Running {
                 } else {
                     orchestrator.refresh_inventory(&inventories, &standalone, hid_open_failures);
                 }
+                let pending_sanitizes = orchestrator.take_pending_cold_start_sanitizes();
                 let confirm_settings = orchestrator.needs_reapply_confirmation();
                 drop(orchestrator);
+                for route in pending_sanitizes {
+                    let op = self.shared.device(&route);
+                    let orch = Arc::clone(&self.orchestrator);
+                    tokio::spawn(async move {
+                        if let Err(error) = op
+                            .run(
+                                openlogi_core::hid::HidppOperation::FactoryResetHardware,
+                                |channel| async move {
+                                    openlogi_hid::sanitize_orphaned_diversions_on(&channel, false)
+                                        .await
+                                },
+                            )
+                            .await
+                        {
+                            debug!(
+                                route = %route,
+                                %error,
+                                "cold-start orphaned diversion sanitizer skipped"
+                            );
+                        }
+                        orch.lock().await.complete_cold_start_sanitize(&route);
+                    });
+                }
                 if confirm_settings {
                     refresh.request_settings_confirmation();
                 }

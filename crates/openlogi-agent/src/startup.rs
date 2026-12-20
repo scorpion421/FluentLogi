@@ -72,6 +72,7 @@ pub(crate) async fn bootstrap(config: Config) -> Option<Core> {
         }
     };
     orch.set_telemetry_store(telemetry_store);
+    orch.enable_cold_start_sanitizer();
     let orchestrator = Arc::new(Mutex::new(orch));
     let shared = orchestrator.lock().await.shared();
     let inputs = InputServices::start(&shared)?;

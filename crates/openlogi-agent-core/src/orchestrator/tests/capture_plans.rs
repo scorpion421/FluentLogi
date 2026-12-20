@@ -1209,3 +1209,141 @@ fn elevated_pointer_target_releases_wheel_diversion_and_hook_interception() {
     );
     assert!(orch.shared.scroll_preferences.smooth_scroll_enabled());
 }
+
+#[test]
+fn cold_start_sanitizer_holds_back_mouse_and_keyboard_captures_until_complete() {
+    let mut config = Config::default();
+    config.set_smooth_wheel("serial:mouse1", true);
+    config.set_binding(
+        "serial:mouse1",
+        ButtonId::Forward,
+        Binding::Single(Action::ToggleSmoothScroll),
+    );
+    config.set_binding(
+        "serial:kbd1",
+        ButtonId::Control(openlogi_core::binding::Cid::new(0x00c7)),
+        Binding::Single(Action::BrightnessDown),
+    );
+
+    let inventory = DeviceInventory {
+        receiver: ReceiverInfo {
+            name: "Bolt Receiver".to_string(),
+            vendor_id: 0x046d,
+            product_id: 0xc548,
+            unique_id: Some("acda46f1".to_string()),
+        },
+        paired: vec![
+            PairedDevice {
+                slot: 1,
+                codename: Some("MX Mechanical".to_string()),
+                wpid: Some(0xb366),
+                kind: DeviceKind::Keyboard,
+                online: true,
+                battery: None,
+                model_info: Some(DeviceModelInfo {
+                    entity_count: 1,
+                    serial_number: Some("kbd1".to_string()),
+                    unit_id: [1, 2, 3, 4],
+                    transports: DeviceTransports::default(),
+                    model_ids: [0xb366, 0, 0],
+                    extended_model_id: 0,
+                }),
+                capabilities: Some(Capabilities {
+                    buttons: true,
+                    fn_lock: true,
+                    backlight: true,
+                    ..Capabilities::default()
+                }),
+                divertable_cids: vec![0x00c7],
+                settings_revision: 0,
+                hidpp10: false,
+            },
+            PairedDevice {
+                slot: 3,
+                codename: Some("MX Master 3S".to_string()),
+                wpid: Some(0xb034),
+                kind: DeviceKind::Mouse,
+                online: true,
+                battery: None,
+                model_info: Some(DeviceModelInfo {
+                    entity_count: 1,
+                    serial_number: Some("mouse1".to_string()),
+                    unit_id: [5, 6, 7, 8],
+                    transports: DeviceTransports::default(),
+                    model_ids: [0xb034, 0, 0],
+                    extended_model_id: 0,
+                }),
+                capabilities: Some(Capabilities {
+                    buttons: true,
+                    pointer: true,
+                    hires_wheel: true,
+                    thumbwheel: true,
+                    ..Capabilities::default()
+                }),
+                divertable_cids: vec![0x0053, 0x0056, 0x00c3, 0x00c4],
+                settings_revision: 0,
+                hidpp10: false,
+            },
+        ],
+    };
+
+    let kbd_route = DeviceRoute::Bolt {
+        receiver_uid: "acda46f1".to_string(),
+        slot: 1,
+    };
+    let mouse_route = DeviceRoute::Bolt {
+        receiver_uid: "acda46f1".to_string(),
+        slot: 3,
+    };
+
+    let mut orch = orchestrator(config);
+    orch.enable_cold_start_sanitizer();
+    orch.set_os_mouse_hook_available(true);
+    orch.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+
+    // 1. Both routes are queued for sanitization, and NO capture session is
+    // allowed to arm concurrently while sanitization is in flight.
+    let pending = orch.take_pending_cold_start_sanitizes();
+    assert_eq!(pending, vec![kbd_route.clone(), mouse_route.clone()]);
+    assert!(
+        orch.shared.capture_plans.borrow().plans().is_empty(),
+        "mouse/keyboard capture plans must stay empty while cold-start sanitization runs"
+    );
+    assert!(
+        orch.shared.keyboard_specs.borrow().is_empty(),
+        "keyboard specs must stay empty while cold-start sanitization runs"
+    );
+
+    // 2. Completing keyboard sanitization publishes only the keyboard session;
+    // mouse capture stays gated until its own sanitizer finishes.
+    orch.complete_cold_start_sanitize(&kbd_route);
+    assert_eq!(orch.shared.keyboard_specs.borrow().len(), 1);
+    assert!(
+        orch.shared
+            .capture_plans
+            .borrow()
+            .plans()
+            .iter()
+            .all(|p| p.target.route != mouse_route),
+        "mouse capture must remain gated until mouse route sanitization finishes"
+    );
+
+    // 3. Completing mouse sanitization immediately publishes mouse capture
+    // (including 0x2121 divert_main_wheel) with zero follow-up sanitizer queued.
+    orch.complete_cold_start_sanitize(&mouse_route);
+    let mouse_plan = orch
+        .shared
+        .capture_plans
+        .borrow()
+        .plans()
+        .iter()
+        .find(|p| p.target.route == mouse_route)
+        .cloned()
+        .expect("mouse capture plan published after sanitization completes");
+    assert!(mouse_plan.target.spec.divert_main_wheel.is_some());
+    assert!(orch.take_pending_cold_start_sanitizes().is_empty());
+
+    // 4. Subsequent inventory refreshes do not re-queue already-sanitized routes.
+    orch.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    assert!(orch.take_pending_cold_start_sanitizes().is_empty());
+}

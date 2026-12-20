@@ -12,7 +12,7 @@ use hidpp::{
         CreatableFeature as _,
         disable_keys::{DisableKeysFeature, DisableableKeys},
         disable_keys_by_usage::DisableKeysByUsageFeature,
-        hires_wheel::{HiResWheelFeature, WheelEventTarget},
+        hires_wheel::{HiResWheelFeature, WheelEventTarget, WheelResolution},
         persistent_remappable_action::{HostMask, PersistentRemappableActionFeature},
     },
     protocol::v20::Hidpp20Error,
@@ -273,12 +273,22 @@ async fn restore_wheels_native(device: &Device, channel: &Arc<HidppChannel>, ind
     let mut restored = false;
     if let Ok(Some(info)) = device.root().get_feature(HiResWheelFeature::ID).await {
         let wheel = HiResWheelFeature::new(Arc::clone(channel), index, info.index);
-        if let Ok(mut current) = wheel.get_wheel_mode().await
-            && current.target != WheelEventTarget::Native
-        {
-            current.target = WheelEventTarget::Native;
-            if wheel.set_wheel_mode(current).await.is_ok() {
-                restored = true;
+        if let Ok(mut current) = wheel.get_wheel_mode().await {
+            let needs_target_reset = current.target != WheelEventTarget::Native;
+            // Over Logi Bolt, Unifying, and Lightspeed USB receivers on Windows,
+            // generic mouse HID collections have no Resolution Multiplier scale
+            // factor for vendor `0x2121 HiResWheel`, so leaving `High` active
+            // with `Native` reporting causes 8x-12x line jumps (24-36 lines per
+            // physical ratchet step). Also reset `High` -> `Low` whenever handing
+            // back an orphaned `Diverted` wheel on any OS.
+            let needs_resolution_reset = (needs_target_reset || cfg!(target_os = "windows"))
+                && current.resolution != WheelResolution::Low;
+            if needs_target_reset || needs_resolution_reset {
+                current.target = WheelEventTarget::Native;
+                current.resolution = WheelResolution::Low;
+                if wheel.set_wheel_mode(current).await.is_ok() {
+                    restored = true;
+                }
             }
         }
     }
@@ -455,6 +465,66 @@ mod tests {
                 .iter()
                 .any(|r| r.len() >= 4 && r[2] == DISABLE_BY_USAGE_INDEX && (r[3] >> 4) == 0x03)
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn restore_wheels_resets_diverted_and_windows_high_res_wheel_to_native_low()
+    -> Result<(), WriteError> {
+        const HIRES_WHEEL_INDEX: u8 = 0x09;
+
+        // Test both orphaned `Diverted | High` (0x03) and, on Windows, a wheel
+        // previously stranded in `Native | High` (0x02). Both must be written
+        // back to `Native | Low` (bits 0..=1 cleared) while preserving invert
+        // (0x04) and firmware-owned upper bits (0x80).
+        let modes_to_heal: &[u8] = if cfg!(target_os = "windows") {
+            &[0x87, 0x86]
+        } else {
+            &[0x87]
+        };
+
+        for &initial_mode in modes_to_heal {
+            let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+                if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
+                    return None;
+                }
+                let mut payload = [0u8; 16];
+                match (request[2], request[3] >> 4) {
+                    (0x00, 0x01) => payload[0] = 4,
+                    (0x00, 0x00) => {
+                        if u16::from_be_bytes([request[4], request[5]]) == HiResWheelFeature::ID {
+                            payload[0] = HIRES_WHEEL_INDEX;
+                        }
+                    }
+                    // getWheelMode -> initial_mode
+                    (HIRES_WHEEL_INDEX, 0x01) => payload[0] = initial_mode,
+                    // setWheelMode -> echo written mode byte
+                    (HIRES_WHEEL_INDEX, 0x02) => payload[0] = request[4],
+                    _ => return None,
+                }
+                let mut response = vec![0u8; 7];
+                response[0] = 0x10;
+                response[1..4].copy_from_slice(&request[1..4]);
+                response[4..7].copy_from_slice(&payload[..3]);
+                Some(response)
+            });
+
+            let channel = scripted_channel(raw).await;
+            sanitize_orphaned_diversions_on_channel(&channel, 0xff, false).await?;
+
+            let wheel_writes: Vec<u8> = handle
+                .written_reports()
+                .into_iter()
+                .filter(|r| r.len() >= 5 && r[2] == HIRES_WHEEL_INDEX && (r[3] >> 4) == 0x02)
+                .map(|r| r[4])
+                .collect();
+            // 0x87 / 0x86 with target(0x01) and resolution(0x02) cleared -> 0x84.
+            assert_eq!(
+                wheel_writes,
+                vec![0x84],
+                "initial mode {initial_mode:#04x} must normalize to Native + Low (0x84)"
+            );
+        }
         Ok(())
     }
 }

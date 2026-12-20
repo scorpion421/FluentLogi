@@ -5,6 +5,16 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.1] - 2026-12-20
+
+Fixed a cold-start hardware race condition and Windows `0x2121 HiResWheel` teardown regression that caused hyper-fast 8x-12x native scrolling, unreactive mouse/keyboard bindings, and missing status popups after startup or portable updates.
+
+### Fixed
+
+- **Serialized cold-start hardware sanitizer before capture sessions arm**: Fixed an asynchronous race where the cold-start orphaned-diversion sanitizer (`sanitize_orphaned_diversions_on`) ran concurrently with active mouse (`session::gesture`) and keyboard (`session::keyboard`) capture sessions, completing 1-3 seconds later and silently undiverting freshly armed `0x1b04` buttons, `0x1b04` keyboard special keys, `0x2150` thumbwheels, and `0x2121` smooth wheels until a device setting was manually toggled. First-seen routes now complete cold-start sanitization strictly before `Orchestrator` publishes capture plans, keyboard specs, host-switch links, or volatile wheel writes.
+- **Restored `WheelResolution::Low` alongside `WheelEventTarget::Native` during `0x2121 HiResWheel` sanitization and factory reset**: Fixed `restore_wheels_native` leaving `WheelResolution::High` active when switching `0x2121` back to native OS HID reporting, which caused 8x-12x multi-line jumps per ratchet click on Windows over Logi Bolt, Unifying, and Lightspeed receivers (and healed wheels previously stranded in `Native + High` back to `Native + Low`).
+- **Extended portable self-updater graceful agent shutdown window**: Increased the portable updater's `WM_CLOSE` drain timeout from `3.0 s` to `8.0 s` so `fluentlogi-agent.exe` finishes clean `0x2121` and `0x1b04` teardown during updates instead of being cut short by `TerminateProcess`.
+
 ## [0.9.0] - 2026-12-20
 
 Added an opt-in Developer Mode with a full Visual Hardware Layout Studio for custom hardware images, magnetic hotspot alignment, interactive leader-line drawing, and shareable `.zip` hardware packs, and calibrated out-of-the-box `MX Master 3S` primary-click leader lines.

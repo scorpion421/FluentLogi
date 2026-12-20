@@ -878,7 +878,11 @@ fn stop_processes_under_portable_root(portable_root: &Path) {
         }
     }
 
-    for _ in 0..60 {
+    // Wait up to 8.0 seconds (160 * 50 ms) for the background agent to drain
+    // active HID++ sessions and restore `0x2121 HiResWheel` back to standard
+    // 1x native OS reporting before falling back to `TerminateProcess`. Exits
+    // immediately as soon as all processes under `portable_root` terminate.
+    for _ in 0..160 {
         if pids_within_portable_root(portable_root).is_empty() {
             std::thread::sleep(Duration::from_millis(150));
             return;
