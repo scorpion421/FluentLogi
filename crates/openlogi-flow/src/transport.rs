@@ -51,8 +51,8 @@ pub struct EndpointLimits {
     pub stream_read_timeout: Duration,
     /// How long a connection may receive nothing before it closes. Each end
     /// sends a QUIC keep-alive several times per period, so a live peer
-    /// keeps a quiet connection open — a pairing one waiting for its users
-    /// to compare codes, say — and only a peer that has gone away times out.
+    /// keeps a quiet connection open (a pairing one waiting for its users
+    /// to compare codes, say) and only a peer that has gone away times out.
     pub idle_timeout: Duration,
 }
 
@@ -447,6 +447,12 @@ impl FlowConnection {
     #[must_use]
     pub const fn peer_key(&self) -> PublicKey {
         self.peer_key
+    }
+
+    /// Returns the peer's live remote socket address.
+    #[must_use]
+    pub fn remote_address(&self) -> SocketAddr {
+        self.connection.remote_address()
     }
 
     /// Returns the peer's negotiated Hello message.
@@ -927,6 +933,42 @@ impl IncomingRpc {
         self.send.finish()?;
         Ok(())
     }
+
+    /// Starts a streaming bulk response (`ClipboardData`), returning a writer
+    /// that accepts incremental `Chunk` frames directly from disk without
+    /// buffering the entire payload in memory.
+    pub async fn begin_bulk(mut self, head: Envelope) -> Result<BulkStreamWriter, TransportError> {
+        if !is_bulk_request(self.request.kind) {
+            return Err(TransportError::InvalidRequestKind(self.request.kind));
+        }
+        validate_sequence_frame(&head, FrameKind::ClipboardData)?;
+        head.write_to(&mut self.send).await?;
+        Ok(BulkStreamWriter { send: self.send })
+    }
+}
+
+/// Incremental writer for streaming large bulk `Chunk` sequences over QUIC
+/// with constant memory overhead.
+#[derive(Debug)]
+pub struct BulkStreamWriter {
+    send: SendStream,
+}
+
+impl BulkStreamWriter {
+    /// Validates and writes one `Chunk` frame to the QUIC stream.
+    pub async fn write_chunk(&mut self, chunk: Envelope) -> Result<(), TransportError> {
+        validate_sequence_frame(&chunk, FrameKind::Chunk)?;
+        chunk.write_to(&mut self.send).await?;
+        Ok(())
+    }
+
+    /// Validates and writes the terminal `ChunkEnd` frame and finishes the stream.
+    pub async fn finish(mut self, end: Envelope) -> Result<(), TransportError> {
+        validate_sequence_frame(&end, FrameKind::ChunkEnd)?;
+        end.write_to(&mut self.send).await?;
+        self.send.finish()?;
+        Ok(())
+    }
 }
 
 /// Result of accepting a unidirectional notification stream.
@@ -1263,9 +1305,13 @@ fn is_notification_kind(kind: FrameKind) -> bool {
         FrameKind::PairAbort
             | FrameKind::AnnounceDevices
             | FrameKind::PeerState
+            | FrameKind::LayoutSync
             | FrameKind::HandoffResult
             | FrameKind::HandoffCancel
+            | FrameKind::KeyEvent
+            | FrameKind::KeyFlush
             | FrameKind::ClipboardAnnounce
+            | FrameKind::DragDropOffer
     )
 }
 
@@ -1316,17 +1362,21 @@ fn payload_decodes(envelope: &Envelope) -> bool {
         FrameKind::PeerInfo => decodes!(proto::PeerInfo),
         FrameKind::AnnounceDevices => decodes!(proto::AnnounceDevices),
         FrameKind::PeerState => decodes!(proto::PeerState),
+        FrameKind::LayoutSync => decodes!(proto::LayoutSync),
         FrameKind::HandoffRequest => decodes!(proto::HandoffRequest),
         FrameKind::HandoffAccept => decodes!(proto::HandoffAccept),
         FrameKind::HandoffReject => decodes!(proto::HandoffReject),
         FrameKind::HandoffResult => decodes!(proto::HandoffResult),
         FrameKind::HandoffCancel => decodes!(proto::HandoffCancel),
+        FrameKind::KeyEvent => decodes!(proto::KeyEvent),
+        FrameKind::KeyFlush => decodes!(proto::KeyFlush),
         FrameKind::ClipboardAnnounce => decodes!(proto::ClipboardAnnounce),
         FrameKind::ClipboardFetch => decodes!(proto::ClipboardFetch),
         FrameKind::ClipboardData => decodes!(proto::ClipboardData),
         FrameKind::Chunk => decodes!(proto::Chunk),
         FrameKind::ChunkEnd => decodes!(proto::ChunkEnd),
         FrameKind::FileFetch => decodes!(proto::FileFetch),
+        FrameKind::DragDropOffer => decodes!(proto::DragDropOffer),
         FrameKind::Unspecified | FrameKind::Unknown(_) => false,
     }
 }

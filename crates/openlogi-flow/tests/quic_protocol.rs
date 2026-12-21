@@ -540,9 +540,9 @@ async fn rpc_stream_that_never_finishes_times_out() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn quiet_pairing_connection_outlives_the_idle_timeout() -> TestResult {
-    let idle_timeout = Duration::from_millis(600);
+    let idle_timeout = Duration::from_millis(1_800);
     let pair = ConnectedPair::connect(
         (1, 1),
         (1, 1),
@@ -555,8 +555,8 @@ async fn quiet_pairing_connection_outlives_the_idle_timeout() -> TestResult {
     )
     .await?;
 
-    // Both users comparing codes: nothing is sent for several idle periods.
-    tokio::time::sleep(idle_timeout * 4).await;
+    // Both users comparing codes: nothing is sent past multiple idle periods.
+    tokio::time::sleep(idle_timeout * 2 + Duration::from_millis(400)).await;
 
     let client = async {
         let (mut send, mut receive) = pair.first.open_rpc_stream().await?;

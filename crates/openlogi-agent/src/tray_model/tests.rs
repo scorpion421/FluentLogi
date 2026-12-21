@@ -510,9 +510,12 @@ fn while_openlogi_is_in_front_the_app_row_is_the_one_the_user_came_from() {
 #[test]
 fn the_flow_row_shows_only_while_flow_is_on_and_names_the_connected_computer() {
     let peer = |name: &str, state| FlowPeerStatus {
-        name: FlowPeerName::new(name).expect("a valid name"),
-        public_key: FlowPublicKey::from_bytes([0; 32]),
         state,
+        ..FlowPeerStatus::dormant(
+            FlowPeerName::new(name).expect("a valid name"),
+            FlowPublicKey::from_bytes([0; 32]),
+            None,
+        )
     };
     let mut snapshot = snapshot();
     snapshot.flow.peers = vec![

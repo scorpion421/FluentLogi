@@ -156,6 +156,12 @@ pub enum ActionRequest {
     /// Release all synthetically held modifiers, shortcuts, clicks, and shift
     /// layers immediately (fired on Secure Desktop / UAC / Winlogon transitions).
     ReleaseAllHeldInputs,
+    /// Toggle cross-machine Flow on or off ([`Action::FlowToggle`]).
+    FlowToggle,
+    /// Switch devices and focus to the next connected Flow computer ([`Action::FlowNextPeer`]).
+    FlowNextPeer,
+    /// Switch devices and focus to the named Flow computer ([`Action::FlowSwitchPeer`]).
+    FlowSwitchPeer(String),
 }
 
 /// Application identity captured with a physical press and retained through
@@ -341,6 +347,9 @@ fn agent_request(action: &Action, device_key: Option<&str>) -> Option<ActionRequ
         Action::ToggleMicMute => Some(ActionRequest::ToggleMicMute),
         Action::MuteMic => Some(ActionRequest::SetMicMute(true)),
         Action::UnmuteMic => Some(ActionRequest::SetMicMute(false)),
+        Action::FlowToggle => Some(ActionRequest::FlowToggle),
+        Action::FlowNextPeer => Some(ActionRequest::FlowNextPeer),
+        Action::FlowSwitchPeer(peer) => Some(ActionRequest::FlowSwitchPeer(peer.clone())),
         _ => action
             .easy_switch_host()
             .map(|slot| ActionRequest::SwitchHost { device_key, slot }),
@@ -2139,6 +2148,22 @@ mod tests {
                 .unwrap_or_else(PoisonError::into_inner)
                 .0,
             Some(newer)
+        );
+    }
+
+    #[test]
+    fn flow_actions_route_to_agent_requests() {
+        assert_eq!(
+            agent_request(&Action::FlowToggle, None),
+            Some(ActionRequest::FlowToggle)
+        );
+        assert_eq!(
+            agent_request(&Action::FlowNextPeer, None),
+            Some(ActionRequest::FlowNextPeer)
+        );
+        assert_eq!(
+            agent_request(&Action::FlowSwitchPeer("Work PC".to_owned()), None),
+            Some(ActionRequest::FlowSwitchPeer("Work PC".to_owned()))
         );
     }
 }

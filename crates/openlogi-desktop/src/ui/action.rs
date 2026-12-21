@@ -40,6 +40,7 @@ pub(crate) fn localized_action_label(action: &Action) -> SharedString {
         }
         Action::ModifiedClick(spec) => spec.rendered_label().into(),
         Action::OpenSubRing(id) => tr!("action_ring.open_sub_ring", name => id.clone()),
+        Action::FlowSwitchPeer(peer) => tr!("actions.flow_switch_peer", name => peer.clone()),
         _ => tr!(action
             .translation_key()
             .expect("every payload-free action has a translation key")),

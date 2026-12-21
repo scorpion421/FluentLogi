@@ -9,19 +9,23 @@
 use std::collections::BTreeMap;
 
 use openlogi_core::config::{
-    FlowConfig, FlowConfigError, FlowDevice, FlowEdge, FlowHostSlot, FlowLayout, FlowPeerName,
+    FlowConfig, FlowConfigError, FlowConfigParts, FlowDevice, FlowEdge, FlowHostSlot, FlowLayout,
+    FlowPeerName, FlowTopologyNode, FlowTransferMode, SELF_CHANNEL, TOPOLOGY_SNAP_TOLERANCE_PX,
+    canonicalize_mac_address,
 };
 use openlogi_core::device::DeviceKind;
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_ipc::{
-    FlowLinkState, FlowPairTarget, FlowPairingCommandError, FlowPairingPhase, FlowStatus,
+    FlowDisplayRect, FlowLinkState, FlowPairTarget, FlowPairingCommandError, FlowPairingPhase,
+    FlowPeerStatus, FlowStatus, FlowTransferProgress,
 };
 use tracing::warn;
 
 use super::events::StateEvents;
 use super::{AppState, Load, StateEvent};
 use crate::services::ipc::{
-    CancelFlowPairing, Command, ConfirmFlowPairing, PairFlowPeer, StartFlowPairing, StopFlowPairing,
+    CancelFlowPairing, Command, ConfirmFlowPairing, FlowAutoDetectChannels, FlowCancelTransfer,
+    FlowSwitchToPeer, FlowWakePeer, PairFlowPeer, StartFlowPairing, StopFlowPairing,
 };
 
 /// A computer one of a device's Easy-Switch channels leads to.
@@ -240,7 +244,116 @@ pub(crate) fn placed(
         edge,
         peer: peer.clone(),
     });
+    if !parts.topology.is_empty() {
+        sync_topology_to_layout(&mut parts);
+    }
     FlowConfig::try_from(parts)
+}
+
+const DEFAULT_DESK_W: u32 = 1_920;
+const DEFAULT_DESK_H: u32 = 1_080;
+
+fn sync_topology_to_layout(parts: &mut FlowConfigParts) {
+    let (self_x, self_y, self_w, self_h) = parts
+        .topology
+        .iter()
+        .find(|node| node.host == SELF_CHANNEL)
+        .map_or((0, 0, DEFAULT_DESK_W, DEFAULT_DESK_H), |node| {
+            (
+                node.x_px,
+                node.y_px,
+                node.width_px.max(1),
+                node.height_px.max(1),
+            )
+        });
+
+    let mut nodes = vec![FlowTopologyNode {
+        host: SELF_CHANNEL.to_owned(),
+        x_px: self_x,
+        y_px: self_y,
+        width_px: self_w,
+        height_px: self_h,
+    }];
+    let sw = i32::try_from(self_w).unwrap_or(1_920);
+    let sh = i32::try_from(self_h).unwrap_or(1_080);
+
+    for entry in &parts.layout {
+        let host = entry.peer.to_string();
+        if nodes.iter().any(|n| n.host == host) {
+            continue;
+        }
+        let (pw, ph) = parts
+            .topology
+            .iter()
+            .find(|n| n.host == host)
+            .map_or((self_w, self_h), |n| {
+                (n.width_px.max(1), n.height_px.max(1))
+            });
+        let pwi = i32::try_from(pw).unwrap_or(sw);
+        let phi = i32::try_from(ph).unwrap_or(sh);
+        let (x_px, y_px) = match entry.edge {
+            FlowEdge::Left => (self_x.saturating_sub(pwi), self_y),
+            FlowEdge::Right => (self_x.saturating_add(sw), self_y),
+            FlowEdge::Top => (self_x, self_y.saturating_sub(phi)),
+            FlowEdge::Bottom => (self_x, self_y.saturating_add(sh)),
+        };
+        nodes.push(FlowTopologyNode {
+            host,
+            x_px,
+            y_px,
+            width_px: pw,
+            height_px: ph,
+        });
+    }
+    parts.topology = nodes;
+    parts.topology_revision = parts.topology_revision.saturating_add(1);
+}
+
+/// Snap `(x_px, y_px)` within [`TOPOLOGY_SNAP_TOLERANCE_PX`] (`24 px`) of the
+/// `"self"` desk rectangle's outer borders and centers.
+pub(crate) fn snap_peer_box_to_self(
+    self_node: &FlowTopologyNode,
+    mut x_px: i32,
+    mut y_px: i32,
+    width_px: u32,
+    height_px: u32,
+) -> (i32, i32) {
+    let sw = i32::try_from(self_node.width_px.max(1)).unwrap_or(1_920);
+    let sh = i32::try_from(self_node.height_px.max(1)).unwrap_or(1_080);
+    let pw = i32::try_from(width_px.max(1)).unwrap_or(1_920);
+    let ph = i32::try_from(height_px.max(1)).unwrap_or(1_080);
+    let tol = TOPOLOGY_SNAP_TOLERANCE_PX;
+
+    let self_left = self_node.x_px;
+    let self_right = self_node.x_px.saturating_add(sw);
+    let self_top = self_node.y_px;
+    let self_bottom = self_node.y_px.saturating_add(sh);
+
+    for candidate_x in [
+        self_left.saturating_sub(pw),
+        self_right,
+        self_left,
+        self_right.saturating_sub(pw),
+    ] {
+        if (x_px - candidate_x).abs() <= tol {
+            x_px = candidate_x;
+            break;
+        }
+    }
+
+    for candidate_y in [
+        self_top.saturating_sub(ph),
+        self_bottom,
+        self_top,
+        self_bottom.saturating_sub(ph),
+    ] {
+        if (y_px - candidate_y).abs() <= tol {
+            y_px = candidate_y;
+            break;
+        }
+    }
+
+    (x_px, y_px)
 }
 
 /// `config` with `device` on `slot` for `host`, or no longer reaching `host`
@@ -315,6 +428,13 @@ pub(crate) fn forgotten(
     let mut parts = config.clone().into_parts();
     parts.peers.retain(|entry| &entry.name != peer);
     parts.layout.retain(|layout| &layout.peer != peer);
+    if !parts.topology.is_empty() {
+        let before = parts.topology.len();
+        parts.topology.retain(|node| node.host != peer.as_str());
+        if parts.topology.len() != before {
+            parts.topology_revision = parts.topology_revision.saturating_add(1);
+        }
+    }
     parts.devices = parts
         .devices
         .into_iter()
@@ -347,13 +467,35 @@ impl AppState {
     /// connected or it has not reported the peer.
     #[must_use]
     pub(crate) fn flow_link(&self, peer: &str) -> Option<FlowLinkState> {
+        self.flow_peer_status(peer).map(|status| status.state)
+    }
+
+    /// Full runtime status reported by the agent for `peer`, when connected to
+    /// the agent.
+    #[must_use]
+    pub(crate) fn flow_peer_status(&self, peer: &str) -> Option<&FlowPeerStatus> {
         self.agent_status()?;
         self.agent
             .flow
             .peers
             .iter()
             .find(|status| status.name.as_str() == peer)
-            .map(|status| status.state)
+    }
+
+    /// Multi-monitor layout of this computer as reported by the agent.
+    #[must_use]
+    pub(crate) fn flow_local_displays(&self) -> &[FlowDisplayRect] {
+        if self.agent_status().is_none() {
+            return &[];
+        }
+        &self.agent.flow.local_displays
+    }
+
+    /// Live incoming bulk file transfer progress, when active.
+    #[must_use]
+    pub(crate) fn flow_active_transfer(&self) -> Option<&FlowTransferProgress> {
+        self.agent_status()?;
+        self.agent.flow.active_transfer.as_ref()
     }
 
     /// How ready Flow is to switch.
@@ -493,6 +635,286 @@ impl AppState {
     /// Stop trusting `peer` and remove every reference to it.
     pub(crate) fn commit_flow_forget(&mut self, peer: &FlowPeerName) -> StateEvents {
         self.commit_flow("Flow peer removal", |flow| forgotten(flow, peer))
+    }
+
+    /// Place `peer` at 2D coordinates `(x_px, y_px)` on the shared desk canvas
+    /// with `24 px` magnetic edge snapping, updating `[[flow.topology]]`,
+    /// bumping `topology_revision`, and re-deriving `[[flow.layout]]`.
+    pub(crate) fn commit_flow_topology_placement(
+        &mut self,
+        peer: &FlowPeerName,
+        x_px: i32,
+        y_px: i32,
+        width_px: u32,
+        height_px: u32,
+    ) -> StateEvents {
+        self.commit_flow("Flow 2D topology placement", |flow| {
+            let mut parts = flow.clone().into_parts();
+            if parts.topology.is_empty() {
+                sync_topology_to_layout(&mut parts);
+            }
+            let self_node = parts
+                .topology
+                .iter()
+                .find(|n| n.host == SELF_CHANNEL)
+                .cloned()
+                .unwrap_or_else(|| FlowTopologyNode {
+                    host: SELF_CHANNEL.to_owned(),
+                    x_px: 0,
+                    y_px: 0,
+                    width_px: DEFAULT_DESK_W,
+                    height_px: DEFAULT_DESK_H,
+                });
+            if !parts.topology.iter().any(|n| n.host == SELF_CHANNEL) {
+                parts.topology.insert(0, self_node.clone());
+            }
+            let w = width_px.max(1);
+            let h = height_px.max(1);
+            let (snapped_x, snapped_y) = snap_peer_box_to_self(&self_node, x_px, y_px, w, h);
+            let host = peer.to_string();
+            parts.topology.retain(|n| {
+                n.host == SELF_CHANNEL
+                    || n.host == host
+                    || !(n.x_px == snapped_x && n.y_px == snapped_y)
+            });
+            if let Some(existing) = parts.topology.iter_mut().find(|n| n.host == host) {
+                existing.x_px = snapped_x;
+                existing.y_px = snapped_y;
+                existing.width_px = w;
+                existing.height_px = h;
+            } else {
+                parts.topology.push(FlowTopologyNode {
+                    host,
+                    x_px: snapped_x,
+                    y_px: snapped_y,
+                    width_px: w,
+                    height_px: h,
+                });
+            }
+            parts.topology_revision = parts.topology_revision.saturating_add(1);
+            let mut validated = FlowConfig::try_from(parts)?;
+            let derived = validated.derive_adjacent_edges();
+            if !derived.is_empty() {
+                let mut updated = validated.into_parts();
+                updated.layout = derived;
+                validated = FlowConfig::try_from(updated)?;
+            }
+            Ok(validated)
+        })
+    }
+
+    pub(crate) fn commit_flow_block_corners(&mut self, enabled: bool) -> StateEvents {
+        self.commit_flow("Flow corner guard", |flow| {
+            let mut parts = flow.clone().into_parts();
+            parts.block_corners = enabled;
+            FlowConfig::try_from(parts)
+        })
+    }
+
+    pub(crate) fn commit_flow_corner_deadzone_px(&mut self, deadzone_px: u16) -> StateEvents {
+        self.commit_flow("Flow corner deadzone", |flow| {
+            let mut parts = flow.clone().into_parts();
+            parts.corner_deadzone_px = deadzone_px;
+            FlowConfig::try_from(parts)
+        })
+    }
+
+    pub(crate) fn commit_flow_block_while_dragging(&mut self, enabled: bool) -> StateEvents {
+        self.commit_flow("Flow drag guard", |flow| {
+            let mut parts = flow.clone().into_parts();
+            parts.block_while_dragging = enabled;
+            FlowConfig::try_from(parts)
+        })
+    }
+
+    pub(crate) fn commit_flow_fullscreen_suppression(&mut self, enabled: bool) -> StateEvents {
+        self.commit_flow("Flow fullscreen suppression", |flow| {
+            let mut parts = flow.clone().into_parts();
+            parts.fullscreen_suppression = enabled;
+            FlowConfig::try_from(parts)
+        })
+    }
+
+    pub(crate) fn commit_flow_add_excluded_app(&mut self, raw: &str) -> StateEvents {
+        let trimmed = raw
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(raw)
+            .trim()
+            .to_owned();
+        if trimmed.is_empty() {
+            return StateEvents::none();
+        }
+        self.commit_flow("Flow add excluded app", |flow| {
+            let mut parts = flow.clone().into_parts();
+            if !parts
+                .excluded_apps
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&trimmed))
+            {
+                parts.excluded_apps.push(trimmed);
+            }
+            FlowConfig::try_from(parts)
+        })
+    }
+
+    pub(crate) fn commit_flow_remove_excluded_app(&mut self, index: usize) -> StateEvents {
+        self.commit_flow("Flow remove excluded app", |flow| {
+            let mut parts = flow.clone().into_parts();
+            if index < parts.excluded_apps.len() {
+                parts.excluded_apps.remove(index);
+            }
+            FlowConfig::try_from(parts)
+        })
+    }
+
+    pub(crate) fn commit_flow_transition_key_buffer(&mut self, enabled: bool) -> StateEvents {
+        self.commit_flow("Flow transition key buffer", |flow| {
+            let mut parts = flow.clone().into_parts();
+            parts.transition_key_buffer = enabled;
+            FlowConfig::try_from(parts)
+        })
+    }
+
+    pub(crate) fn commit_flow_transition_buffer_ms(&mut self, buffer_ms: u16) -> StateEvents {
+        self.commit_flow("Flow transition buffer duration", |flow| {
+            let mut parts = flow.clone().into_parts();
+            parts.transition_buffer_ms = buffer_ms;
+            FlowConfig::try_from(parts)
+        })
+    }
+
+    pub(crate) fn commit_flow_virtual_keyboard_kvm(&mut self, enabled: bool) -> StateEvents {
+        self.commit_flow("Flow virtual keyboard KVM", |flow| {
+            let mut parts = flow.clone().into_parts();
+            parts.virtual_keyboard_kvm = enabled;
+            FlowConfig::try_from(parts)
+        })
+    }
+
+    pub(crate) fn commit_flow_clipboard_html(&mut self, enabled: bool) -> StateEvents {
+        self.commit_flow("Flow rich HTML clipboard", |flow| {
+            let mut parts = flow.clone().into_parts();
+            parts.clipboard_html = enabled;
+            FlowConfig::try_from(parts)
+        })
+    }
+
+    pub(crate) fn commit_flow_clipboard_files(&mut self, enabled: bool) -> StateEvents {
+        self.commit_flow("Flow file clipboard", |flow| {
+            let mut parts = flow.clone().into_parts();
+            parts.clipboard_files = enabled;
+            FlowConfig::try_from(parts)
+        })
+    }
+
+    pub(crate) fn commit_flow_transfer_mode(&mut self, mode: FlowTransferMode) -> StateEvents {
+        self.commit_flow("Flow transfer mode", |flow| {
+            let mut parts = flow.clone().into_parts();
+            parts.clipboard_transfer_mode = mode;
+            FlowConfig::try_from(parts)
+        })
+    }
+
+    pub(crate) fn commit_flow_max_file_size_mib(&mut self, max_mib: u32) -> StateEvents {
+        self.commit_flow("Flow max file size", |flow| {
+            let mut parts = flow.clone().into_parts();
+            parts.max_file_size_mib = max_mib;
+            FlowConfig::try_from(parts)
+        })
+    }
+
+    pub(crate) fn commit_flow_drag_drop_enabled(&mut self, enabled: bool) -> StateEvents {
+        self.commit_flow("Flow cross-border drag and drop", |flow| {
+            let mut parts = flow.clone().into_parts();
+            parts.drag_drop_enabled = enabled;
+            FlowConfig::try_from(parts)
+        })
+    }
+
+    pub(crate) fn commit_flow_receive_directory(&mut self, dir: Option<String>) -> StateEvents {
+        self.commit_flow("Flow receive directory", |flow| {
+            let mut parts = flow.clone().into_parts();
+            parts.receive_directory = dir.and_then(|s| {
+                let trimmed = s.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            });
+            FlowConfig::try_from(parts)
+        })
+    }
+
+    pub(crate) fn commit_flow_wake_on_lan_enabled(&mut self, enabled: bool) -> StateEvents {
+        self.commit_flow("Flow Wake-on-LAN", |flow| {
+            let mut parts = flow.clone().into_parts();
+            parts.wake_on_lan_enabled = enabled;
+            FlowConfig::try_from(parts)
+        })
+    }
+
+    pub(crate) fn commit_flow_peer_mac(
+        &mut self,
+        peer: &FlowPeerName,
+        raw_mac: Option<&str>,
+    ) -> Result<StateEvents, FlowConfigError> {
+        let normalized = match raw_mac.map(str::trim) {
+            None | Some("") => None,
+            Some(text) => Some(canonicalize_mac_address(text)?),
+        };
+        let events = self.commit_flow("Flow peer MAC address", |flow| {
+            let mut parts = flow.clone().into_parts();
+            if let Some(entry) = parts.peers.iter_mut().find(|p| &p.name == peer) {
+                entry.mac_address = normalized;
+            }
+            FlowConfig::try_from(parts)
+        });
+        Ok(events)
+    }
+
+    /// Reset Flow options and layout to defaults, optionally keeping paired
+    /// peer keys.
+    pub(crate) fn commit_flow_reset(&mut self, forget_peers: bool) -> StateEvents {
+        self.commit_flow("Flow reset", |flow| {
+            if forget_peers {
+                Ok(FlowConfig::default())
+            } else {
+                let defaults = FlowConfigParts {
+                    peers: flow.peers().to_vec(),
+                    ..FlowConfigParts::default()
+                };
+                FlowConfig::try_from(defaults)
+            }
+        })
+    }
+
+    /// Ask the agent to initiate an immediate Flow handoff to `peer`.
+    pub(crate) fn switch_flow_to_peer(&mut self, peer: &FlowPeerName) -> StateEvents {
+        let _ = self.send_ipc(FlowSwitchToPeer { peer: peer.clone() });
+        StateEvents::none()
+    }
+
+    /// Ask the agent to broadcast Wake-on-LAN magic packets for `peer`.
+    pub(crate) fn wake_flow_peer(&mut self, peer: &FlowPeerName) -> StateEvents {
+        let _ = self.send_ipc(FlowWakePeer { peer: peer.clone() });
+        StateEvents::none()
+    }
+
+    /// Ask the agent to read connected Easy-Switch slots and auto-populate
+    /// `[flow.devices]`.
+    pub(crate) fn auto_detect_flow_channels(&mut self) -> StateEvents {
+        let _ = self.send_ipc(FlowAutoDetectChannels);
+        StateEvents::none()
+    }
+
+    /// Adopt `[flow.devices]` slots after the agent persisted auto-detected
+    /// Easy-Switch channels to `config.toml`.
+    pub(crate) fn apply_flow_channels_auto_detected(&mut self) -> StateEvents {
+        self.reconcile_saved_config()
+    }
+
+    /// Ask the agent to cancel any active incoming Flow file transfer.
+    pub(crate) fn cancel_flow_transfer(&mut self) -> StateEvents {
+        let _ = self.send_ipc(FlowCancelTransfer);
+        StateEvents::none()
     }
 
     fn commit_flow(

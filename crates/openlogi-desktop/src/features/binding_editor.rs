@@ -108,7 +108,10 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         | Action::BrightnessDown
         | Action::MaximizeWindow
         | Action::MinimizeWindow
-        | Action::MoveWindowNextMonitor => "action-icons/monitor.svg",
+        | Action::MoveWindowNextMonitor
+        | Action::FlowToggle
+        | Action::FlowNextPeer
+        | Action::FlowSwitchPeer(_) => "action-icons/monitor.svg",
         Action::LaunchpadShow
         | Action::SwitchApplications
         | Action::OpenCalculator
@@ -150,6 +153,21 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         | Action::ToggleFnLock => "action-icons/keyboard.svg",
         Action::RunAppleScript(_) | Action::RunShellCommand(_) => "action-icons/terminal.svg",
     }
+}
+
+/// Dynamic direct-switch actions (`Action::FlowSwitchPeer`) for every paired
+/// Flow computer in `[flow.peers]`.
+pub(crate) fn paired_flow_peer_actions(cx: &App) -> Vec<Action> {
+    crate::state::AppState::try_read(cx)
+        .map(|state| {
+            state
+                .flow_config()
+                .peers()
+                .iter()
+                .map(|peer| Action::FlowSwitchPeer(peer.name.to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// What a picker offers beyond the catalog, and what of it it leaves out.
@@ -495,6 +513,7 @@ mod tests {
                 openlogi_core::binding::MouseButton::Left,
             )),
             Action::OpenSubRing("editing".to_string()),
+            Action::FlowSwitchPeer("Work PC".to_string()),
         ];
         for action in Action::catalog().into_iter().chain(uncataloged) {
             let path = action_icon_path(&action);

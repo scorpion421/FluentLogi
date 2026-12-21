@@ -1,5 +1,6 @@
-//! The arrangement: this computer in the centre and each peer beyond the edge
-//! of this computer's screen that leads to it.
+//! The 2D desk arrangement: this computer in the centre (with proportional
+//! multi-monitor silhouettes and active corner dead-zone guards) and each peer
+//! beyond the edge of this computer's screen that leads to it.
 //!
 //! A peer moves by dragging its tile onto another edge, or with the arrow
 //! keys once it is selected. Peers with no edge wait in a tray underneath.
@@ -17,15 +18,16 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 use openlogi_core::config::{FlowEdge, FlowPeerName};
+use openlogi_ipc::FlowDisplayRect;
 
 use super::{FlowModel, FlowView, PeerModel, link_dot, link_label};
 use crate::state::{AppState, FlowHost};
 use crate::ui::theme::{self, Palette, PressableStyle as _, Typography as _};
 
-const TILE_W: f32 = 136.;
-const SCREEN_W: f32 = 120.;
-const SCREEN_H: f32 = 68.;
-const TILE_H: f32 = SCREEN_H + 44.;
+const TILE_W: f32 = 144.;
+const SCREEN_W: f32 = 126.;
+const SCREEN_H: f32 = 72.;
+const TILE_H: f32 = SCREEN_H + 46.;
 const GAP_X: f32 = 24.;
 const GAP_Y: f32 = 12.;
 const CANVAS_W: f32 = 3. * TILE_W + 2. * GAP_X;
@@ -71,6 +73,10 @@ impl Render for DraggedPeer {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "renders the 2D multi-monitor arrangement grid, edge bars, drag drop-slots, keyboard edge/topology nudging, and unplaced peer tray"
+)]
 pub(super) fn canvas(
     model: &FlowModel,
     selected: &FlowHost,
@@ -99,7 +105,13 @@ pub(super) fn canvas(
                 .iter()
                 .map(|(peer, edge)| edge_bar(*edge, peer.armed, pal)),
         );
-    grid = grid.child(this_tile(*selected == FlowHost::This, pal, cx));
+    grid = grid.child(this_tile(
+        *selected == FlowHost::This,
+        &model.local_displays,
+        model.config.block_corners,
+        pal,
+        cx,
+    ));
     for (peer, edge) in &placed {
         grid = grid.child(peer_tile(peer, *edge, selected, pal, cx));
     }
@@ -127,18 +139,38 @@ pub(super) fn canvas(
         .gap_4()
         .p(theme::SCREEN_PAD.rems())
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-            let edge = match event.keystroke.key.as_str() {
-                "left" => FlowEdge::Left,
-                "right" => FlowEdge::Right,
-                "up" => FlowEdge::Top,
-                "down" => FlowEdge::Bottom,
+            let (edge, dx, dy) = match event.keystroke.key.as_str() {
+                "left" => (FlowEdge::Left, -120_i32, 0_i32),
+                "right" => (FlowEdge::Right, 120_i32, 0_i32),
+                "up" => (FlowEdge::Top, 0_i32, -120_i32),
+                "down" => (FlowEdge::Bottom, 0_i32, 120_i32),
                 _ => return,
             };
             let FlowHost::Peer(peer) = this.selected.clone() else {
                 return;
             };
             cx.stop_propagation();
-            AppState::apply(cx, |state| state.commit_flow_edge(&peer, edge));
+            if event.keystroke.modifiers.shift {
+                AppState::apply(cx, |state| {
+                    let (base_x, base_y, w, h) = state
+                        .flow_config()
+                        .topology()
+                        .iter()
+                        .find(|node| node.host == peer.as_str())
+                        .map_or((0, 0, 1_920, 1_080), |node| {
+                            (node.x_px, node.y_px, node.width_px, node.height_px)
+                        });
+                    state.commit_flow_topology_placement(
+                        &peer,
+                        base_x.saturating_add(dx),
+                        base_y.saturating_add(dy),
+                        w,
+                        h,
+                    )
+                });
+            } else {
+                AppState::apply(cx, |state| state.commit_flow_edge(&peer, edge));
+            }
         }))
         .child(grid)
         .when(!unplaced.is_empty(), |this| {
@@ -209,13 +241,14 @@ fn edge_bar(edge: FlowEdge, armed: bool, pal: Palette) -> gpui::Div {
         .top(px(y))
         .w(px(w))
         .h(px(h))
-        .rounded_full()
+        .rounded(pal.control_radius)
         .bg(if armed { theme::accent() } else { pal.border })
 }
 
 /// A monitor outline: the visual of one computer.
 fn screen(pal: Palette, this: bool, selected: bool, quiet: bool) -> gpui::Div {
     div()
+        .relative()
         .w(px(SCREEN_W))
         .h(px(SCREEN_H))
         .flex()
@@ -242,6 +275,86 @@ fn screen(pal: Palette, this: bool, selected: bool, quiet: bool) -> gpui::Div {
         } else {
             pal.text_primary
         })
+}
+
+/// Proportional multi-monitor layout inside a computer tile when 2 or more
+/// monitors are reported by the agent.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "display coordinates fit easily within f32 canvas layout precision"
+)]
+fn display_cluster(displays: &[FlowDisplayRect], pal: Palette, this: bool) -> Option<gpui::Div> {
+    if displays.len() < 2 {
+        return None;
+    }
+    let min_x = displays.iter().map(|d| d.x).min()?;
+    let min_y = displays.iter().map(|d| d.y).min()?;
+    let max_x = displays
+        .iter()
+        .map(|d| i64::from(d.x) + i64::from(d.width.max(1)))
+        .max()?;
+    let max_y = displays
+        .iter()
+        .map(|d| i64::from(d.y) + i64::from(d.height.max(1)))
+        .max()?;
+    let span_w = (max_x - i64::from(min_x)).max(1) as f32;
+    let span_h = (max_y - i64::from(min_y)).max(1) as f32;
+
+    let avail_w = SCREEN_W - 18.;
+    let avail_h = SCREEN_H - 22.;
+    let scale = (avail_w / span_w).min(avail_h / span_h);
+    let drawn_w = span_w * scale;
+    let drawn_h = span_h * scale;
+    let offset_x = (SCREEN_W - drawn_w) * 0.5;
+    let offset_y = (SCREEN_H - drawn_h) * 0.5;
+
+    let mut layer = div().absolute().inset_0();
+    for rect in displays {
+        let rx = offset_x + ((i64::from(rect.x) - i64::from(min_x)) as f32) * scale;
+        let ry = offset_y + ((i64::from(rect.y) - i64::from(min_y)) as f32) * scale;
+        let rw = ((rect.width.max(1) as f32) * scale - 1.5).max(8.);
+        let rh = ((rect.height.max(1) as f32) * scale - 1.5).max(6.);
+        let border = if rect.primary || this {
+            theme::accent().opacity(0.55)
+        } else {
+            pal.border
+        };
+        layer = layer.child(
+            div()
+                .absolute()
+                .left(px(rx))
+                .top(px(ry))
+                .w(px(rw))
+                .h(px(rh))
+                .rounded(px(2.))
+                .border_1()
+                .border_color(border)
+                .bg(pal.panel.opacity(0.45)),
+        );
+    }
+    Some(layer)
+}
+
+/// Subtle corner-guard ticks rendered when `[flow].block_corners` protects the
+/// four screen corners from accidental edge handoffs.
+fn corner_deadzone_ticks(pal: Palette) -> gpui::Div {
+    let tick_color = pal.text_muted.opacity(0.55);
+    let tick = |left: f32, top: f32| {
+        div()
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .size(px(5.))
+            .rounded(px(1.))
+            .bg(tick_color)
+    };
+    div()
+        .absolute()
+        .inset_0()
+        .child(tick(3., 3.))
+        .child(tick(SCREEN_W - 12., 3.))
+        .child(tick(3., SCREEN_H - 12.))
+        .child(tick(SCREEN_W - 12., SCREEN_H - 12.))
 }
 
 fn monitor_icon(pal: Palette) -> Icon {
@@ -279,22 +392,33 @@ fn tile_frame(
         .focus_visible(move |style| style.focus_ring(pal))
 }
 
-fn this_tile(selected: bool, pal: Palette, cx: &Context<FlowView>) -> BaseButton {
+fn this_tile(
+    selected: bool,
+    local_displays: &[FlowDisplayRect],
+    block_corners: bool,
+    pal: Palette,
+    cx: &Context<FlowView>,
+) -> BaseButton {
+    let mut monitor = screen(pal, true, selected, false);
+    if let Some(cluster) = display_cluster(local_displays, pal, true) {
+        monitor = monitor.child(cluster);
+    }
+    if block_corners {
+        monitor = monitor.child(corner_deadzone_ticks(pal));
+    }
+    monitor = monitor.child(
+        div()
+            .px_2()
+            .truncate()
+            .text_caption()
+            .text_color(theme::accent())
+            .child(tr!("flow.this_computer")),
+    );
+
     tile_frame("flow-tile-self".into(), tr!("flow.this_computer"), None, pal)
         .selected(selected)
         .on_click(cx.listener(|this, _, _, cx| this.select(FlowHost::This, cx)))
-                // The name sits inside the screen: below it is where the bar of a
-        // bottom edge goes.
-        .child(
-            screen(pal, true, selected, false).child(
-                div()
-                    .px_2()
-                    .truncate()
-                    .text_caption()
-                    .text_color(theme::accent())
-                    .child(tr!("flow.this_computer")),
-            ),
-        )
+        .child(monitor)
 }
 
 fn peer_tile(
@@ -318,11 +442,36 @@ fn peer_tile(
         name: peer.name.clone(),
         pal,
     };
+
+    let mut monitor = screen(pal, false, is_selected, quiet);
+    if let Some(cluster) = display_cluster(&peer.displays, pal, false) {
+        monitor = monitor.child(cluster);
+    } else {
+        monitor = monitor.child(monitor_icon(pal));
+    }
+    if peer.kvm_active {
+        monitor = monitor.child(
+            div()
+                .absolute()
+                .top(px(4.))
+                .right(px(4.))
+                .px_1p5()
+                .py(px(1.))
+                .rounded(pal.control_radius)
+                .border_1()
+                .border_color(theme::accent())
+                .bg(theme::accent_tint())
+                .text_caption()
+                .text_color(theme::accent())
+                .child(tr!("flow.kvm_badge")),
+        );
+    }
+
     tile_frame(tile_id(peer, edge), label, Some(edge), pal)
         .selected(is_selected)
         .on_click(cx.listener(move |this, _, _, cx| this.select(host.clone(), cx)))
         .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-        .child(screen(pal, false, is_selected, quiet).child(monitor_icon(pal)))
+        .child(monitor)
         .child(
             div()
                 .max_w(px(TILE_W))
@@ -380,7 +529,7 @@ fn tray_chip(
         .items_center()
         .gap_2()
         .max_w(px(280.))
-        .rounded_full()
+        .rounded(pal.control_radius)
         .border_1()
         .border_color(if is_selected {
             theme::accent()

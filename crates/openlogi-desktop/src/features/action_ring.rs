@@ -420,6 +420,10 @@ impl Focusable for ActionRingPanel {
 }
 
 impl Render for ActionRingPanel {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "renders profile bar, sub-ring selector, ring preview, switches, and slot library in one responsive layout"
+    )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = theme::palette(cx);
         let (ring, layout, active_sub_ring) = action_ring_editor_state(cx);
@@ -524,6 +528,7 @@ impl Render for ActionRingPanel {
                         Some(workflow_props),
                         &self.library_scroll,
                         pal,
+                        cx,
                     )),
             )
     }

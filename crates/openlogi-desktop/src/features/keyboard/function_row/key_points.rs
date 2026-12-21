@@ -721,7 +721,7 @@ pub(super) fn photo_key_shape(target: &KeyTarget, render_w: f32) -> KeyShape {
 
 /// The MX Creative Keypad's keys on its stock render, or `None` when
 /// `asset` is not that render. Logi's depot marks none of the keypad's keys
-/// - Options+ lays them out itself - so OpenLogi carries their centres,
+/// (Options+ lays them out itself), so OpenLogi carries their centres,
 /// measured off the render the tab shows, the way a marked depot would
 /// place them.
 #[expect(

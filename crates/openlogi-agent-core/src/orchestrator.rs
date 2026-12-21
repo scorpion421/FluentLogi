@@ -1820,6 +1820,7 @@ impl Orchestrator {
     /// Hand Flow its configuration and the devices it may move. Both
     /// updates are no-ops when nothing changed.
     fn publish_flow(&self) {
+        self.shared.flow.update_app_settings(&self.config.app_settings);
         self.shared.flow.update_config(&self.config.flow);
         self.shared.flow.update_devices(
             self.devices
@@ -1841,6 +1842,10 @@ impl Orchestrator {
             unit_id: dev.unit_id,
             kind: dev.kind,
             online: dev.online,
+            supports_change_host: dev
+                .capabilities
+                .is_some_and(|caps| caps.change_host || caps.easy_switch),
+            supports_hosts_info: dev.capabilities.is_some_and(|caps| caps.easy_switch),
         })
     }
 

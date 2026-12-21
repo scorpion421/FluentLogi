@@ -1599,6 +1599,33 @@ impl Agent for MockAgent {
         self.stop_flow().await;
     }
 
+    async fn flow_switch_to_peer(
+        self,
+        _: Context,
+        peer: openlogi_core::config::FlowPeerName,
+    ) -> Result<(), String> {
+        info!(peer = %peer, "flow_switch_to_peer (no-op in the mock)");
+        Ok(())
+    }
+
+    async fn flow_wake_peer(
+        self,
+        _: Context,
+        peer: openlogi_core::config::FlowPeerName,
+    ) -> Result<u32, String> {
+        info!(peer = %peer, "flow_wake_peer (scripted 1 packet in the mock)");
+        Ok(1)
+    }
+
+    async fn flow_auto_detect_channels(self, _: Context) -> Result<u32, String> {
+        info!("flow_auto_detect_channels (no-op in the mock)");
+        Ok(0)
+    }
+
+    async fn flow_cancel_transfer(self, _: Context) {
+        info!("flow_cancel_transfer (no-op in the mock)");
+    }
+
     async fn action_ring_unhover(
         self,
         _: Context,

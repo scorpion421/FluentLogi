@@ -176,6 +176,7 @@ impl PeerSessionHandle {
 /// Owns one reconnecting session worker per configured peer key.
 pub struct SessionManager {
     shutdown: watch::Sender<bool>,
+    nudge: watch::Sender<u64>,
     accept_task: Option<JoinHandle<()>>,
     peer_tasks: Vec<JoinHandle<()>>,
     peers: BTreeMap<PublicKey, PeerSessionHandle>,
@@ -217,6 +218,7 @@ impl SessionManager {
         }
 
         let (shutdown, shutdown_rx) = watch::channel(false);
+        let (nudge, nudge_rx) = watch::channel(0_u64);
         let mut routes = BTreeMap::new();
         let mut handles = BTreeMap::new();
         let mut peer_tasks = Vec::with_capacity(peers.len());
@@ -245,17 +247,25 @@ impl SessionManager {
                 signals,
                 Arc::clone(&provider),
                 policy,
+                nudge_rx.clone(),
                 shutdown_rx.clone(),
             )));
         }
         let accept_task = runtime.spawn(accept_connections(endpoint, routes, shutdown_rx));
         Ok(Self {
             shutdown,
+            nudge,
             accept_task: Some(accept_task),
             peer_tasks,
             peers: handles,
             _provider: provider,
         })
+    }
+
+    /// Wakes all sleeping reconnect timers immediately and resets backoff,
+    /// used when a network adapter transition or user reconnect request occurs.
+    pub fn nudge_reconnect(&self) {
+        self.nudge.send_modify(|epoch| *epoch = epoch.wrapping_add(1));
     }
 
     /// Returns the handle for one configured peer.
@@ -362,6 +372,10 @@ struct PeerSignals {
     connection: watch::Sender<Option<Arc<FlowConnection>>>,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "peer supervisor task owns endpoint, config, incoming channel, signals, state provider, retry policy, nudge, and shutdown"
+)]
 async fn run_peer(
     endpoint: Arc<FlowEndpoint>,
     peer: PeerConfig,
@@ -369,6 +383,7 @@ async fn run_peer(
     signals: PeerSignals,
     provider: Arc<dyn TrustedStateProvider>,
     policy: SessionPolicy,
+    mut nudge: watch::Receiver<u64>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     let mut retry_attempt = 0;
@@ -385,8 +400,12 @@ async fn run_peer(
                 AcquireOutcome::Unavailable => {
                     let delay = retry_delay(policy, peer.public_key, retry_attempt);
                     retry_attempt = retry_attempt.saturating_add(1);
-                    match wait_before_retry(delay, &mut incoming, &mut shutdown).await {
+                    match wait_before_retry(delay, &mut incoming, &mut nudge, &mut shutdown).await {
                         WaitOutcome::Connection(connection) => connection,
+                        WaitOutcome::Nudged => {
+                            retry_attempt = 0;
+                            continue;
+                        }
                         WaitOutcome::Elapsed => continue,
                         WaitOutcome::Shutdown => return,
                     }
@@ -420,12 +439,16 @@ async fn run_peer(
                 match wait_before_retry(
                     retry_delay(policy, peer.public_key, retry_attempt),
                     &mut incoming,
+                    &mut nudge,
                     &mut shutdown,
                 )
                 .await
                 {
                     WaitOutcome::Connection(replacement) => {
                         pending_connection = Some(replacement);
+                    }
+                    WaitOutcome::Nudged => {
+                        retry_attempt = 0;
                     }
                     WaitOutcome::Elapsed => {
                         retry_attempt = 1;
@@ -538,6 +561,7 @@ async fn dial_candidates(
 
 enum WaitOutcome {
     Connection(Arc<FlowConnection>),
+    Nudged,
     Elapsed,
     Shutdown,
 }
@@ -545,6 +569,7 @@ enum WaitOutcome {
 async fn wait_before_retry(
     delay: Duration,
     incoming: &mut mpsc::Receiver<FlowConnection>,
+    nudge: &mut watch::Receiver<u64>,
     shutdown: &mut watch::Receiver<bool>,
 ) -> WaitOutcome {
     if *shutdown.borrow() {
@@ -556,6 +581,7 @@ async fn wait_before_retry(
             Some(candidate) => WaitOutcome::Connection(Arc::new(candidate)),
             None => WaitOutcome::Elapsed,
         },
+        Ok(()) = nudge.changed() => WaitOutcome::Nudged,
         _ = shutdown.changed() => WaitOutcome::Shutdown,
     }
 }

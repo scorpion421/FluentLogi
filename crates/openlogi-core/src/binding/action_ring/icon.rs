@@ -339,6 +339,7 @@ macro_rules! derive_action_icon {
                     Action::OpenApplication(_) => Self::Applications,
                     Action::ModifiedClick(_) => Self::Pointer,
                     Action::OpenSubRing(_) => Self::Grid,
+                    Action::FlowSwitchPeer(_) => Self::NextDesktop,
                 }
             }
         }

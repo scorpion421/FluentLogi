@@ -15,7 +15,7 @@ use std::{
     collections::BTreeSet,
     ffi::OsString,
     fs::{self, File, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{BufWriter, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError,
@@ -31,7 +31,7 @@ use thiserror::Error;
 use crate::{
     frame::{Envelope, FrameError, FrameKind, InboundRole, MAX_CHUNK_LEN},
     generated as proto,
-    transport::{BulkRpcResponse, FlowConnection, TransportError, message_envelope},
+    transport::{BulkRpcResponse, FlowConnection, IncomingRpc, TransportError, message_envelope},
 };
 
 #[cfg(target_os = "windows")]
@@ -39,6 +39,8 @@ pub use win32::SystemClipboard;
 
 /// UTF-8 plain-text clipboard representation MIME.
 pub const MIME_TEXT_UTF8: &str = "text/plain;charset=utf-8";
+/// UTF-8 rich HTML fragment/document clipboard representation MIME (`CF_HTML` on Windows).
+pub const MIME_TEXT_HTML: &str = "text/html";
 /// Lossless PNG image clipboard representation MIME.
 pub const MIME_IMAGE_PNG: &str = "image/png";
 /// Standard BMP image clipboard representation MIME (14-byte `BITMAPFILEHEADER` + DIB).
@@ -48,8 +50,11 @@ pub const MIME_FILE_LIST: &str = "application/x-openlogi-files";
 /// Bulk response MIME carried in [`proto::ClipboardData`] for [`proto::FileFetch`].
 pub const MIME_OCTET_STREAM: &str = "application/octet-stream";
 
-/// Maximum cumulative byte budget for one clipboard generation (64 MiB).
+/// Maximum byte budget for in-memory text, HTML, and image representations (64 MiB).
 pub const MAX_CLIPBOARD_BYTES: u64 = 64 * 1024 * 1024;
+/// Default cumulative byte ceiling for disk-streamed clipboard and drag-and-drop
+/// file transfers (1 GiB; user-configurable up to unlimited via `[flow].max_file_size_mib`).
+pub const DEFAULT_MAX_FILE_TRANSFER_BYTES: u64 = 1024 * 1024 * 1024;
 /// Maximum number of files permitted in a single clipboard file list.
 pub const MAX_CLIPBOARD_FILES: usize = 256;
 /// Maximum raw byte slice per [`proto::Chunk`] so protobuf tag + varint stay
@@ -148,6 +153,8 @@ pub struct LocalClipboardFile {
 pub struct ClipboardSnapshot {
     /// UTF-8 plain text (`text/plain;charset=utf-8`).
     pub text: Option<String>,
+    /// UTF-8 rich HTML (`text/html`, decoded from Windows `CF_HTML`).
+    pub html: Option<String>,
     /// PNG image bytes (`image/png`).
     pub image_png: Option<Arc<[u8]>>,
     /// BMP image bytes (`image/bmp`, 14-byte `BITMAPFILEHEADER` + `CF_DIB`).
@@ -161,6 +168,7 @@ impl ClipboardSnapshot {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.text.is_none()
+            && self.html.is_none()
             && self.image_png.is_none()
             && self.image_bmp.is_none()
             && self.files.is_empty()
@@ -173,6 +181,10 @@ impl ClipboardSnapshot {
             .text
             .as_ref()
             .map_or(0, |t| u64::try_from(t.len()).unwrap_or(u64::MAX));
+        let html_len = self
+            .html
+            .as_ref()
+            .map_or(0, |h| u64::try_from(h.len()).unwrap_or(u64::MAX));
         let png_len = self
             .image_png
             .as_ref()
@@ -186,13 +198,22 @@ impl ClipboardSnapshot {
             .iter()
             .fold(0_u64, |acc, f| acc.saturating_add(f.size_bytes));
         text_len
+            .saturating_add(html_len)
             .saturating_add(png_len)
             .saturating_add(bmp_len)
             .saturating_add(files_len)
     }
 
-    /// Validates cumulative size, file count, and every file's relative path.
+    /// Validates cumulative size against [`DEFAULT_MAX_FILE_TRANSFER_BYTES`],
+    /// file count, and every file's relative path.
     pub fn validate(&self) -> Result<(), ClipboardError> {
+        self.validate_with_limit(DEFAULT_MAX_FILE_TRANSFER_BYTES)
+    }
+
+    /// Validates cumulative size against `max_bytes` (`0` = unlimited), file
+    /// count, and every file's relative path.
+    pub fn validate_with_limit(&self, max_bytes: u64) -> Result<(), ClipboardError> {
+        let ceiling = if max_bytes == 0 { u64::MAX } else { max_bytes };
         if self.files.len() > MAX_CLIPBOARD_FILES {
             return Err(ClipboardError::TooManyFiles {
                 count: self.files.len(),
@@ -200,10 +221,10 @@ impl ClipboardSnapshot {
             });
         }
         let total = self.total_bytes();
-        if total > MAX_CLIPBOARD_BYTES {
+        if total > ceiling {
             return Err(ClipboardError::TooLarge {
                 size: total,
-                max: MAX_CLIPBOARD_BYTES,
+                max: ceiling,
             });
         }
         for file in &self.files {
@@ -218,6 +239,7 @@ impl ClipboardSnapshot {
     pub fn content_digest(&self) -> [u8; 32] {
         compute_content_digest(
             self.text.as_deref(),
+            self.html.as_deref(),
             self.image_png.as_deref(),
             self.image_bmp.as_deref(),
             self.files
@@ -245,12 +267,27 @@ impl ClipboardSnapshot {
     }
 
     /// Builds a [`proto::ClipboardAnnounce`] for `sequence`, gating the
-    /// file-list representation on `allow_files`.
+    /// file-list representation on `allow_files` and allowing HTML when present.
     #[must_use]
     pub fn announce(&self, sequence: u64, allow_files: bool) -> Option<proto::ClipboardAnnounce> {
+        self.announce_with_capabilities(sequence, allow_files, true)
+    }
+
+    /// Builds a [`proto::ClipboardAnnounce`] for `sequence`, gating file-list
+    /// and HTML representations on negotiated peer capabilities.
+    #[must_use]
+    pub fn announce_with_capabilities(
+        &self,
+        sequence: u64,
+        allow_files: bool,
+        allow_html: bool,
+    ) -> Option<proto::ClipboardAnnounce> {
         let mut formats = Vec::new();
         if let Some(text) = &self.text {
             formats.push(format_descriptor(MIME_TEXT_UTF8, text.as_bytes()));
+        }
+        if allow_html && let Some(html) = &self.html {
+            formats.push(format_descriptor(MIME_TEXT_HTML, html.as_bytes()));
         }
         if let Some(png) = &self.image_png {
             formats.push(format_descriptor(MIME_IMAGE_PNG, png));
@@ -287,6 +324,13 @@ impl ClipboardSnapshot {
                     .map(|t| t.as_bytes().to_vec())
                     .ok_or_else(|| {
                         ClipboardError::InvalidFormat("text format unavailable".into())
+                    })?,
+                MIME_TEXT_HTML => self
+                    .html
+                    .as_ref()
+                    .map(|h| h.as_bytes().to_vec())
+                    .ok_or_else(|| {
+                        ClipboardError::InvalidFormat("HTML format unavailable".into())
                     })?,
                 MIME_IMAGE_PNG => self.image_png.as_ref().map(|b| b.to_vec()).ok_or_else(|| {
                     ClipboardError::InvalidFormat("PNG format unavailable".into())
@@ -392,8 +436,50 @@ pub struct RemoteClipboardFile {
     pub relative_path: String,
     /// Modification timestamp in Unix milliseconds, or `0`.
     pub modified_at_ms: u64,
-    /// Complete verified file contents.
+    /// Complete verified file contents (used for small files and in-memory tests;
+    /// empty when `disk_backing` carries a pre-streamed temporary file).
     pub data: Vec<u8>,
+    /// Optional pre-streamed verified temporary file `(path, size_bytes)` so
+    /// multi-hundred-megabyte or gigabyte transfers never allocate a `Vec<u8>`.
+    pub disk_backing: Option<(PathBuf, u64)>,
+}
+
+impl RemoteClipboardFile {
+    /// Constructs an in-memory transferred file record.
+    #[must_use]
+    pub fn from_bytes(relative_path: String, modified_at_ms: u64, data: Vec<u8>) -> Self {
+        Self {
+            relative_path,
+            modified_at_ms,
+            data,
+            disk_backing: None,
+        }
+    }
+
+    /// Constructs a disk-backed transferred file record streamed straight to `path`.
+    #[must_use]
+    pub fn from_disk(
+        relative_path: String,
+        modified_at_ms: u64,
+        path: PathBuf,
+        size_bytes: u64,
+    ) -> Self {
+        Self {
+            relative_path,
+            modified_at_ms,
+            data: Vec::new(),
+            disk_backing: Some((path, size_bytes)),
+        }
+    }
+
+    /// Exact byte length of this transferred file.
+    #[must_use]
+    pub fn size_bytes(&self) -> u64 {
+        match &self.disk_backing {
+            Some((_, size)) => *size,
+            None => u64::try_from(self.data.len()).unwrap_or(u64::MAX),
+        }
+    }
 }
 
 /// Assembled clipboard payload fetched from a trusted Flow peer over mTLS QUIC.
@@ -401,12 +487,18 @@ pub struct RemoteClipboardFile {
 pub struct RemoteClipboardPayload {
     /// UTF-8 plain text, when fetched.
     pub text: Option<String>,
+    /// UTF-8 rich HTML, when fetched.
+    pub html: Option<String>,
     /// PNG image bytes, when fetched.
     pub image_png: Option<Vec<u8>>,
     /// BMP image bytes, when fetched.
     pub image_bmp: Option<Vec<u8>>,
     /// Transferred files, when fetched.
     pub files: Vec<RemoteClipboardFile>,
+    /// Optional pre-saved drop paths (used when Cross-Border Drag and Drop
+    /// already wrote the files into the user's Flow Receive Directory so
+    /// `CF_HDROP` points directly to the permanent files).
+    pub pre_staged_drop_paths: Vec<PathBuf>,
 }
 
 impl RemoteClipboardPayload {
@@ -414,9 +506,11 @@ impl RemoteClipboardPayload {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.text.is_none()
+            && self.html.is_none()
             && self.image_png.is_none()
             && self.image_bmp.is_none()
             && self.files.is_empty()
+            && self.pre_staged_drop_paths.is_empty()
     }
 
     /// Returns the cumulative byte count across all fetched representations.
@@ -426,6 +520,10 @@ impl RemoteClipboardPayload {
             .text
             .as_ref()
             .map_or(0, |t| u64::try_from(t.len()).unwrap_or(u64::MAX));
+        let html_len = self
+            .html
+            .as_ref()
+            .map_or(0, |h| u64::try_from(h.len()).unwrap_or(u64::MAX));
         let png_len = self
             .image_png
             .as_ref()
@@ -434,10 +532,12 @@ impl RemoteClipboardPayload {
             .image_bmp
             .as_ref()
             .map_or(0, |b| u64::try_from(b.len()).unwrap_or(u64::MAX));
-        let files_len = self.files.iter().fold(0_u64, |acc, f| {
-            acc.saturating_add(u64::try_from(f.data.len()).unwrap_or(u64::MAX))
-        });
+        let files_len = self
+            .files
+            .iter()
+            .fold(0_u64, |acc, f| acc.saturating_add(f.size_bytes()));
         text_len
+            .saturating_add(html_len)
             .saturating_add(png_len)
             .saturating_add(bmp_len)
             .saturating_add(files_len)
@@ -445,6 +545,13 @@ impl RemoteClipboardPayload {
 
     /// Validates non-emptiness, cumulative size limit, file count, and path safety.
     pub fn validate(&self) -> Result<(), ClipboardError> {
+        self.validate_with_limit(DEFAULT_MAX_FILE_TRANSFER_BYTES)
+    }
+
+    /// Validates non-emptiness, cumulative size against `max_bytes` (`0` = unlimited),
+    /// file count, and path safety.
+    pub fn validate_with_limit(&self, max_bytes: u64) -> Result<(), ClipboardError> {
+        let ceiling = if max_bytes == 0 { u64::MAX } else { max_bytes };
         if self.is_empty() {
             return Err(ClipboardError::InvalidFormat(
                 "remote clipboard payload is empty".to_owned(),
@@ -457,10 +564,10 @@ impl RemoteClipboardPayload {
             });
         }
         let total = self.total_bytes();
-        if total > MAX_CLIPBOARD_BYTES {
+        if total > ceiling {
             return Err(ClipboardError::TooLarge {
                 size: total,
-                max: MAX_CLIPBOARD_BYTES,
+                max: ceiling,
             });
         }
         let mut seen_paths = BTreeSet::new();
@@ -482,14 +589,12 @@ impl RemoteClipboardPayload {
     pub fn content_digest(&self) -> [u8; 32] {
         compute_content_digest(
             self.text.as_deref(),
+            self.html.as_deref(),
             self.image_png.as_deref(),
             self.image_bmp.as_deref(),
-            self.files.iter().map(|f| {
-                (
-                    f.relative_path.as_str(),
-                    u64::try_from(f.data.len()).unwrap_or(u64::MAX),
-                )
-            }),
+            self.files
+                .iter()
+                .map(|f| (f.relative_path.as_str(), f.size_bytes())),
         )
     }
 
@@ -498,6 +603,7 @@ impl RemoteClipboardPayload {
     pub fn to_memory_snapshot(&self) -> ClipboardSnapshot {
         ClipboardSnapshot {
             text: self.text.clone(),
+            html: self.html.clone(),
             image_png: self.image_png.as_ref().map(|b| Arc::from(b.as_slice())),
             image_bmp: self.image_bmp.as_ref().map(|b| Arc::from(b.as_slice())),
             files: self
@@ -505,9 +611,12 @@ impl RemoteClipboardPayload {
                 .iter()
                 .map(|file| LocalClipboardFile {
                     relative_path: file.relative_path.clone(),
-                    size_bytes: u64::try_from(file.data.len()).unwrap_or(u64::MAX),
+                    size_bytes: file.size_bytes(),
                     modified_at_ms: file.modified_at_ms,
-                    source: ClipboardFileSource::Bytes(Arc::from(file.data.as_slice())),
+                    source: match &file.disk_backing {
+                        Some((path, _)) => ClipboardFileSource::Path(path.clone()),
+                        None => ClipboardFileSource::Bytes(Arc::from(file.data.as_slice())),
+                    },
                 })
                 .collect(),
         }
@@ -524,6 +633,13 @@ pub trait ClipboardProvider: Send + Sync {
     /// Captures a new local clipboard snapshot if the clipboard changed since
     /// the previous poll and was not produced by [`Self::write_remote`].
     fn poll_local_change(&self) -> Result<Option<ClipboardSnapshot>, ClipboardError>;
+
+    /// Forces a fresh read of the current local clipboard contents regardless of
+    /// whether the sequence counter changed since the last poll (used when
+    /// Cross-Border Drag and Drop captures an active Explorer selection).
+    fn capture_current(&self) -> Result<Option<ClipboardSnapshot>, ClipboardError> {
+        self.poll_local_change()
+    }
 
     /// Commits a remote clipboard payload to the local clipboard and records the
     /// resulting sequence number and digest so the watcher does not re-announce it.
@@ -622,12 +738,30 @@ fn is_windows_reserved_device(segment: &str) -> bool {
 
 /// Stages `files` safely under `staging_root/{generation}`, enforcing path
 /// sanitization, case-insensitive uniqueness, `create_new` anti-symlink writes,
-/// and [`MAX_CLIPBOARD_BYTES`].
+/// and [`DEFAULT_MAX_FILE_TRANSFER_BYTES`].
 pub fn stage_remote_files(
     staging_root: &Path,
     generation: u64,
     files: &[RemoteClipboardFile],
 ) -> Result<StagedClipboardFiles, ClipboardError> {
+    stage_remote_files_with_limit(
+        staging_root,
+        generation,
+        files,
+        DEFAULT_MAX_FILE_TRANSFER_BYTES,
+    )
+}
+
+/// Stages `files` safely under `staging_root/{generation}`, enforcing `max_bytes`
+/// (`0` = unlimited). Disk-backed temporary files are moved atomically when on
+/// the same volume, avoiding extra copies.
+pub fn stage_remote_files_with_limit(
+    staging_root: &Path,
+    generation: u64,
+    files: &[RemoteClipboardFile],
+    max_bytes: u64,
+) -> Result<StagedClipboardFiles, ClipboardError> {
+    let ceiling = if max_bytes == 0 { u64::MAX } else { max_bytes };
     if files.is_empty() {
         return Err(ClipboardError::InvalidFormat(
             "cannot stage an empty file list".to_owned(),
@@ -644,12 +778,12 @@ pub fn stage_remote_files(
     let mut seen_folded = BTreeSet::new();
     let mut sanitized_paths = Vec::with_capacity(files.len());
     for file in files {
-        let len = u64::try_from(file.data.len()).unwrap_or(u64::MAX);
+        let len = file.size_bytes();
         total_bytes = total_bytes.saturating_add(len);
-        if total_bytes > MAX_CLIPBOARD_BYTES {
+        if total_bytes > ceiling {
             return Err(ClipboardError::TooLarge {
                 size: total_bytes,
-                max: MAX_CLIPBOARD_BYTES,
+                max: ceiling,
             });
         }
         let rel = sanitize_relative_path(&file.relative_path)?;
@@ -687,11 +821,7 @@ pub fn stage_remote_files(
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }
-            let mut handle = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&target)?;
-            handle.write_all(&file.data)?;
+            materialize_remote_file(file, &target)?;
         }
         Ok(top_level_names
             .into_iter()
@@ -711,10 +841,204 @@ pub fn stage_remote_files(
     }
 }
 
+fn materialize_remote_file(file: &RemoteClipboardFile, target: &Path) -> Result<(), ClipboardError> {
+    if let Some((ref src_path, expected_len)) = file.disk_backing {
+        if target.exists() {
+            return Err(ClipboardError::Io(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("target path {} already exists", target.display()),
+            )));
+        }
+        if fs::rename(src_path, target).is_err() {
+            let mut src = File::open(src_path)?;
+            let mut dst = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(target)?;
+            let copied = std::io::copy(&mut src, &mut dst)?;
+            if copied != expected_len {
+                return Err(ClipboardError::IntegrityMismatch);
+            }
+            let _ = fs::remove_file(src_path);
+        }
+        Ok(())
+    } else {
+        let mut handle = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(target)?;
+        handle.write_all(&file.data)?;
+        Ok(())
+    }
+}
+
+/// Garbage-collects stale numeric generation directories under `staging_root`,
+/// keeping at most the `keep_latest` highest-numbered generation directories
+/// and removing any leftover `.part` download files.
+pub fn prune_stale_staging_dirs(staging_root: &Path, keep_latest: usize) {
+    let Ok(entries) = fs::read_dir(staging_root) else {
+        return;
+    };
+    let mut generations: Vec<(u64, PathBuf)> = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("part"))
+            || name == "incoming_parts"
+        {
+            if path.is_dir() {
+                let _ = fs::remove_dir_all(&path);
+            } else {
+                let _ = fs::remove_file(&path);
+            }
+            continue;
+        }
+        if let Ok(gen_id) = name.parse::<u64>()
+            && path.is_dir()
+        {
+            generations.push((gen_id, path));
+        }
+    }
+    generations.sort_by_key(|(id, _)| *id);
+    if generations.len() > keep_latest {
+        let remove_count = generations.len() - keep_latest;
+        for (_, old_path) in generations.into_iter().take(remove_count) {
+            let _ = fs::remove_dir_all(old_path);
+        }
+    }
+}
+
+/// Saves transferred `files` permanently into `receive_dir` for Cross-Border
+/// Drag and Drop, automatically choosing collision-free top-level names
+/// (`report (2).pdf`, `album (2)`) so existing files in `receive_dir` are never
+/// overwritten. Returns the saved top-level paths ready for `CF_HDROP`.
+pub fn save_remote_files_to_receive_dir(
+    receive_dir: &Path,
+    files: &[RemoteClipboardFile],
+    max_bytes: u64,
+) -> Result<Vec<PathBuf>, ClipboardError> {
+    let ceiling = if max_bytes == 0 { u64::MAX } else { max_bytes };
+    if files.is_empty() {
+        return Err(ClipboardError::InvalidFormat(
+            "cannot save an empty drag-and-drop file list".to_owned(),
+        ));
+    }
+    if files.len() > MAX_CLIPBOARD_FILES {
+        return Err(ClipboardError::TooManyFiles {
+            count: files.len(),
+            max: MAX_CLIPBOARD_FILES,
+        });
+    }
+
+    let mut total_bytes = 0_u64;
+    let mut seen_folded = BTreeSet::new();
+    let mut sanitized_paths = Vec::with_capacity(files.len());
+    for file in files {
+        total_bytes = total_bytes.saturating_add(file.size_bytes());
+        if total_bytes > ceiling {
+            return Err(ClipboardError::TooLarge {
+                size: total_bytes,
+                max: ceiling,
+            });
+        }
+        let rel = sanitize_relative_path(&file.relative_path)?;
+        if !seen_folded.insert(file.relative_path.to_ascii_lowercase()) {
+            return Err(ClipboardError::InvalidRelativePath(format!(
+                "duplicate drag-and-drop path {:?}",
+                file.relative_path
+            )));
+        }
+        sanitized_paths.push(rel);
+    }
+
+    fs::create_dir_all(receive_dir)?;
+    let mut top_remap: Vec<(OsString, OsString)> = Vec::new();
+    for rel in &sanitized_paths {
+        let Some(Component::Normal(first)) = rel.components().next() else {
+            continue;
+        };
+        if top_remap
+            .iter()
+            .any(|(orig, _)| orig.eq_ignore_ascii_case(first))
+        {
+            continue;
+        }
+        let chosen = unique_top_level_name(receive_dir, first);
+        top_remap.push((first.to_os_string(), chosen));
+    }
+
+    let mut created_top_paths: Vec<PathBuf> = Vec::new();
+    for (file, rel) in files.iter().zip(&sanitized_paths) {
+        let mut comps = rel.components();
+        let Some(Component::Normal(first)) = comps.next() else {
+            continue;
+        };
+        let mapped_top = top_remap
+            .iter()
+            .find(|(orig, _)| orig.eq_ignore_ascii_case(first))
+            .map_or_else(|| first.to_os_string(), |(_, chosen)| chosen.clone());
+        let top_path = receive_dir.join(&mapped_top);
+        if !created_top_paths.contains(&top_path) {
+            created_top_paths.push(top_path.clone());
+        }
+        let mut target = top_path;
+        for rest in comps {
+            target.push(rest);
+        }
+        if !target.starts_with(receive_dir) {
+            return Err(ClipboardError::InvalidRelativePath(
+                file.relative_path.clone(),
+            ));
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        materialize_remote_file(file, &target)?;
+    }
+
+    Ok(created_top_paths)
+}
+
+fn unique_top_level_name(dir: &Path, desired: &std::ffi::OsStr) -> OsString {
+    if !dir.join(desired).exists() {
+        return desired.to_os_string();
+    }
+    let desired_path = Path::new(desired);
+    let stem = desired_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file");
+    let ext = desired_path.extension().and_then(|e| e.to_str());
+    for index in 2_u32..10_000 {
+        let candidate = match ext {
+            Some(ext) if !ext.is_empty() => format!("{stem} ({index}).{ext}"),
+            _ => format!("{stem} ({index})"),
+        };
+        let candidate_os = OsString::from(&candidate);
+        if !dir.join(&candidate_os).exists() {
+            return candidate_os;
+        }
+    }
+    OsString::from(format!("{stem}-flow"))
+}
+
 /// Collects regular non-symlink files from a list of local clipboard paths
 /// (such as `CF_HDROP` selections), enforcing [`MAX_CLIPBOARD_FILES`] and
-/// [`MAX_CLIPBOARD_BYTES`].
+/// [`DEFAULT_MAX_FILE_TRANSFER_BYTES`].
 pub fn collect_local_files(paths: &[PathBuf]) -> Result<Vec<LocalClipboardFile>, ClipboardError> {
+    collect_local_files_with_limit(paths, DEFAULT_MAX_FILE_TRANSFER_BYTES)
+}
+
+/// Collects regular non-symlink files from `paths`, enforcing `max_bytes` (`0` = unlimited).
+pub fn collect_local_files_with_limit(
+    paths: &[PathBuf],
+    max_bytes: u64,
+) -> Result<Vec<LocalClipboardFile>, ClipboardError> {
+    let ceiling = if max_bytes == 0 { u64::MAX } else { max_bytes };
     let mut out = Vec::new();
     let mut total_bytes = 0_u64;
     let mut seen_folded = BTreeSet::new();
@@ -736,13 +1060,22 @@ pub fn collect_local_files(paths: &[PathBuf]) -> Result<Vec<LocalClipboardFile>,
             push_local_file(
                 &mut out,
                 &mut total_bytes,
+                ceiling,
                 &mut seen_folded,
                 name.to_owned(),
                 root.clone(),
                 &meta,
             )?;
         } else if meta.is_dir() {
-            walk_local_dir(root, name, 0, &mut out, &mut total_bytes, &mut seen_folded)?;
+            walk_local_dir(
+                root,
+                name,
+                0,
+                ceiling,
+                &mut out,
+                &mut total_bytes,
+                &mut seen_folded,
+            )?;
         }
     }
     Ok(out)
@@ -752,6 +1085,7 @@ fn walk_local_dir(
     dir: &Path,
     prefix: &str,
     depth: usize,
+    ceiling: u64,
     out: &mut Vec<LocalClipboardFile>,
     total_bytes: &mut u64,
     seen_folded: &mut BTreeSet<String>,
@@ -780,9 +1114,17 @@ fn walk_local_dir(
             continue;
         }
         if meta.is_file() {
-            push_local_file(out, total_bytes, seen_folded, rel, child, &meta)?;
+            push_local_file(out, total_bytes, ceiling, seen_folded, rel, child, &meta)?;
         } else if meta.is_dir() {
-            walk_local_dir(&child, &rel, depth + 1, out, total_bytes, seen_folded)?;
+            walk_local_dir(
+                &child,
+                &rel,
+                depth + 1,
+                ceiling,
+                out,
+                total_bytes,
+                seen_folded,
+            )?;
         }
     }
     Ok(())
@@ -791,6 +1133,7 @@ fn walk_local_dir(
 fn push_local_file(
     out: &mut Vec<LocalClipboardFile>,
     total_bytes: &mut u64,
+    ceiling: u64,
     seen_folded: &mut BTreeSet<String>,
     relative_path: String,
     path: PathBuf,
@@ -807,10 +1150,10 @@ fn push_local_file(
     }
     let size_bytes = meta.len();
     *total_bytes = total_bytes.saturating_add(size_bytes);
-    if *total_bytes > MAX_CLIPBOARD_BYTES {
+    if *total_bytes > ceiling {
         return Err(ClipboardError::TooLarge {
             size: *total_bytes,
-            max: MAX_CLIPBOARD_BYTES,
+            max: ceiling,
         });
     }
     let modified_at_ms = meta
@@ -826,6 +1169,88 @@ fn push_local_file(
         source: ClipboardFileSource::Path(path),
     });
     Ok(())
+}
+
+/// Encodes a UTF-8 HTML fragment or document into the Windows `"HTML Format"`
+/// (`CF_HTML` Version 0.9) byte stream with exact 10-digit byte offsets and a
+/// trailing NUL byte.
+#[must_use]
+pub fn encode_cf_html(html: &str) -> Vec<u8> {
+    const HEADER_TEMPLATE: &str = "Version:0.9\r\nStartHTML:0000000000\r\nEndHTML:0000000000\r\nStartFragment:0000000000\r\nEndFragment:0000000000\r\n";
+    const PREFIX: &str = "<html>\r\n<body>\r\n<!--StartFragment-->";
+    const SUFFIX: &str = "<!--EndFragment-->\r\n</body>\r\n</html>";
+
+    let start_html = HEADER_TEMPLATE.len();
+    let start_fragment = start_html + PREFIX.len();
+    let end_fragment = start_fragment + html.len();
+    let end_html = end_fragment + SUFFIX.len();
+
+    let header = format!(
+        "Version:0.9\r\nStartHTML:{start_html:010}\r\nEndHTML:{end_html:010}\r\nStartFragment:{start_fragment:010}\r\nEndFragment:{end_fragment:010}\r\n"
+    );
+    let mut out = Vec::with_capacity(end_html + 1);
+    out.extend_from_slice(header.as_bytes());
+    out.extend_from_slice(PREFIX.as_bytes());
+    out.extend_from_slice(html.as_bytes());
+    out.extend_from_slice(SUFFIX.as_bytes());
+    out.push(0);
+    out
+}
+
+/// Decodes a Windows `"HTML Format"` (`CF_HTML`) byte buffer into a clean UTF-8
+/// HTML fragment (or full HTML document when fragment markers are absent).
+#[must_use]
+pub fn decode_cf_html(bytes: &[u8]) -> Option<String> {
+    const START_MARKER: &str = "<!--StartFragment-->";
+    const END_MARKER: &str = "<!--EndFragment-->";
+
+    let trimmed = match bytes.iter().position(|&b| b == 0) {
+        Some(nul) => &bytes[..nul],
+        None => bytes,
+    };
+    let text = std::str::from_utf8(trimmed).ok()?;
+
+    let parse_offset = |tag: &str| -> Option<usize> {
+        let idx = text.find(tag)?;
+        let rest = &text[idx + tag.len()..];
+        let line_end = rest.find(['\r', '\n']).unwrap_or(rest.len());
+        rest[..line_end].trim().parse::<usize>().ok()
+    };
+
+    if let (Some(start), Some(end)) = (
+        parse_offset("StartFragment:"),
+        parse_offset("EndFragment:"),
+    ) && start < end
+        && end <= trimmed.len()
+        && let Ok(fragment) = std::str::from_utf8(&trimmed[start..end])
+    {
+        let clean = fragment.trim();
+        if !clean.is_empty() {
+            return Some(clean.to_owned());
+        }
+    }
+
+    if let Some(s) = text.find(START_MARKER) {
+        let content_start = s + START_MARKER.len();
+        if let Some(rel_end) = text[content_start..].find(END_MARKER) {
+            let clean = text[content_start..content_start + rel_end].trim();
+            if !clean.is_empty() {
+                return Some(clean.to_owned());
+            }
+        }
+    }
+
+    if let (Some(start), Some(end)) = (parse_offset("StartHTML:"), parse_offset("EndHTML:"))
+        && start < end
+        && end <= trimmed.len()
+        && let Ok(doc) = std::str::from_utf8(&trimmed[start..end])
+    {
+        let clean = doc.trim();
+        if !clean.is_empty() {
+            return Some(clean.to_owned());
+        }
+    }
+    None
 }
 
 /// Encodes a UTF-8 string into NUL-terminated UTF-16LE bytes for `CF_UNICODETEXT`.
@@ -1202,6 +1627,301 @@ pub async fn fetch_bulk_bytes(
     }
 }
 
+/// Streams a local file (`ClipboardFileSource`) over an open `FileFetch`
+/// [`IncomingRpc`] in `64 KiB` [`proto::Chunk`] frames with constant memory
+/// usage and an incremental SHA-256 `ChunkEnd` trailer.
+#[expect(
+    clippy::too_many_lines,
+    reason = "streams both in-memory and disk-backed files in 64 KiB QUIC chunks with size verification and incremental SHA-256"
+)]
+pub async fn stream_local_file_bulk(
+    rpc: IncomingRpc,
+    sequence: u64,
+    source: ClipboardFileSource,
+    offset: u64,
+    max_bytes: u64,
+) -> Result<(), BulkFetchError> {
+    let ceiling = if max_bytes == 0 { u64::MAX } else { max_bytes };
+    match source {
+        ClipboardFileSource::Bytes(bytes) => {
+            let total = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+            if total > ceiling {
+                return Err(ClipboardError::TooLarge {
+                    size: total,
+                    max: ceiling,
+                }
+                .into());
+            }
+            if offset > total {
+                return Err(ClipboardError::InvalidFormat(format!(
+                    "file offset {offset} exceeds size {total}"
+                ))
+                .into());
+            }
+            let start = usize::try_from(offset).unwrap_or(bytes.len());
+            let tail = &bytes[start..];
+            let head = message_envelope(
+                FrameKind::ClipboardData,
+                &proto::ClipboardData {
+                    sequence,
+                    mime: MIME_OCTET_STREAM.to_owned(),
+                    total_size: total.saturating_sub(offset),
+                    ..Default::default()
+                },
+            )?;
+            let mut writer = rpc.begin_bulk(head).await?;
+            let mut hasher = Sha256::new();
+            for slice in tail.chunks(MAX_CHUNK_DATA_LEN) {
+                hasher.update(slice);
+                let chunk = message_envelope(
+                    FrameKind::Chunk,
+                    &proto::Chunk {
+                        data: slice.to_vec(),
+                        ..Default::default()
+                    },
+                )?;
+                writer.write_chunk(chunk).await?;
+            }
+            let end = message_envelope(
+                FrameKind::ChunkEnd,
+                &proto::ChunkEnd {
+                    sha256: Some(hasher.finalize().to_vec()),
+                    ..Default::default()
+                },
+            )?;
+            writer.finish(end).await?;
+            Ok(())
+        }
+        ClipboardFileSource::Path(path) => {
+            let (mut file, actual_size) =
+                tokio::task::spawn_blocking(move || -> Result<(File, u64), ClipboardError> {
+                    let mut f = File::open(&path)?;
+                    let len = f.metadata()?.len();
+                    if offset > len {
+                        return Err(ClipboardError::InvalidFormat(format!(
+                            "file offset {offset} exceeds file size {len}"
+                        )));
+                    }
+                    if offset > 0 {
+                        f.seek(SeekFrom::Start(offset))?;
+                    }
+                    Ok((f, len))
+                })
+                .await
+                .map_err(|_| {
+                    ClipboardError::Access("clipboard file open task failed".to_owned())
+                })??;
+
+            if actual_size > ceiling {
+                return Err(ClipboardError::TooLarge {
+                    size: actual_size,
+                    max: ceiling,
+                }
+                .into());
+            }
+            let remaining_expected = actual_size - offset;
+            let head = message_envelope(
+                FrameKind::ClipboardData,
+                &proto::ClipboardData {
+                    sequence,
+                    mime: MIME_OCTET_STREAM.to_owned(),
+                    total_size: remaining_expected,
+                    ..Default::default()
+                },
+            )?;
+            let mut writer = rpc.begin_bulk(head).await?;
+            let mut hasher = Sha256::new();
+            let mut sent_bytes = 0_u64;
+
+            loop {
+                let (returned_file, buf) = tokio::task::spawn_blocking(
+                    move || -> Result<(File, Vec<u8>), ClipboardError> {
+                        let mut chunk = vec![0_u8; MAX_CHUNK_DATA_LEN];
+                        let n = file.read(&mut chunk)?;
+                        chunk.truncate(n);
+                        Ok((file, chunk))
+                    },
+                )
+                .await
+                .map_err(|_| {
+                    ClipboardError::Access("clipboard file chunk read task failed".to_owned())
+                })??;
+                file = returned_file;
+                if buf.is_empty() {
+                    break;
+                }
+                sent_bytes = sent_bytes.saturating_add(u64::try_from(buf.len()).unwrap_or(0));
+                if sent_bytes > remaining_expected {
+                    return Err(ClipboardError::InvalidFormat(
+                        "source file grew during streaming transfer".to_owned(),
+                    )
+                    .into());
+                }
+                hasher.update(&buf);
+                let chunk = message_envelope(
+                    FrameKind::Chunk,
+                    &proto::Chunk {
+                        data: buf,
+                        ..Default::default()
+                    },
+                )?;
+                writer.write_chunk(chunk).await?;
+            }
+
+            if sent_bytes != remaining_expected {
+                return Err(ClipboardError::InvalidFormat(
+                    "source file shrank during streaming transfer".to_owned(),
+                )
+                .into());
+            }
+            let end = message_envelope(
+                FrameKind::ChunkEnd,
+                &proto::ChunkEnd {
+                    sha256: Some(hasher.finalize().to_vec()),
+                    ..Default::default()
+                },
+            )?;
+            writer.finish(end).await?;
+            Ok(())
+        }
+    }
+}
+
+/// Streams a bulk `FileFetch` response directly into `dest_path` on disk via a
+/// sibling `.part` file, verifying `max_bytes` (`0` = unlimited), exact byte
+/// count, and incremental SHA-256 digest before atomically renaming into place.
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "streaming verified disk download requires connection, envelope, sequence, path, budget, digest, and progress hook"
+)]
+pub async fn fetch_bulk_to_file(
+    connection: &FlowConnection,
+    request: Envelope,
+    expected_sequence: u64,
+    expected_mime: &str,
+    dest_path: &Path,
+    max_bytes: u64,
+    expected_sha256: Option<&[u8]>,
+    mut on_progress: impl FnMut(u64, u64),
+) -> Result<u64, BulkFetchError> {
+    let ceiling = if max_bytes == 0 { u64::MAX } else { max_bytes };
+    match connection.call_bulk(request).await? {
+        BulkRpcResponse::Error(err_frame) => {
+            let decoded = err_frame
+                .decode::<proto::Error>(InboundRole::Request)
+                .map_err(|_| TransportError::InvalidPayload(FrameKind::Error))?;
+            Err(BulkFetchError::PeerRejected {
+                code: decoded.code.to_i32(),
+                detail: decoded.detail,
+            })
+        }
+        BulkRpcResponse::Data(mut stream) => {
+            let head = stream
+                .head()
+                .decode::<proto::ClipboardData>(InboundRole::Request)
+                .map_err(|_| TransportError::InvalidPayload(FrameKind::ClipboardData))?;
+            if head.sequence != expected_sequence || head.mime != expected_mime {
+                return Err(ClipboardError::InvalidFormat(format!(
+                    "ClipboardData head mismatch (got seq={} mime={:?}, expected seq={} mime={:?})",
+                    head.sequence, head.mime, expected_sequence, expected_mime
+                ))
+                .into());
+            }
+            if head.total_size > ceiling {
+                return Err(ClipboardError::TooLarge {
+                    size: head.total_size,
+                    max: ceiling,
+                }
+                .into());
+            }
+
+            if let Some(parent) = dest_path.parent() {
+                fs::create_dir_all(parent).map_err(ClipboardError::Io)?;
+            }
+            let part_path = dest_path.with_extension("flow.part");
+            let _ = fs::remove_file(&part_path);
+            let writer_file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&part_path)
+                .map_err(ClipboardError::Io)?;
+            let mut writer = BufWriter::with_capacity(256 * 1024, writer_file);
+            let mut hasher = Sha256::new();
+            let mut received: u64 = 0;
+            let mut chunk_end_sha256: Option<Vec<u8>> = None;
+            let mut saw_end = false;
+
+            let stream_outcome: Result<(), BulkFetchError> = async {
+                on_progress(0, head.total_size);
+                while let Some(frame) = stream.next_frame().await? {
+                    match frame.kind {
+                        FrameKind::Chunk => {
+                            let chunk = frame
+                                .decode::<proto::Chunk>(InboundRole::Request)
+                                .map_err(|_| TransportError::InvalidPayload(FrameKind::Chunk))?;
+                            let chunk_len = u64::try_from(chunk.data.len()).unwrap_or(u64::MAX);
+                            let next_len = received.saturating_add(chunk_len);
+                            if next_len > head.total_size {
+                                return Err(ClipboardError::TooLarge {
+                                    size: next_len,
+                                    max: head.total_size,
+                                }
+                                .into());
+                            }
+                            hasher.update(&chunk.data);
+                            writer.write_all(&chunk.data).map_err(ClipboardError::Io)?;
+                            received = next_len;
+                            on_progress(received, head.total_size);
+                        }
+                        FrameKind::ChunkEnd => {
+                            let end = frame
+                                .decode::<proto::ChunkEnd>(InboundRole::Request)
+                                .map_err(|_| TransportError::InvalidPayload(FrameKind::ChunkEnd))?;
+                            chunk_end_sha256 = end.sha256;
+                            saw_end = true;
+                            break;
+                        }
+                        other => return Err(TransportError::UnexpectedResponse(other).into()),
+                    }
+                }
+                writer.flush().map_err(ClipboardError::Io)?;
+                Ok(())
+            }
+            .await;
+
+            drop(writer);
+            if let Err(err) = stream_outcome {
+                let _ = fs::remove_file(&part_path);
+                return Err(err);
+            }
+            if !saw_end || received != head.total_size {
+                let _ = fs::remove_file(&part_path);
+                return Err(ClipboardError::IntegrityMismatch.into());
+            }
+            let digest = hasher.finalize();
+            if let Some(ref end_sha) = chunk_end_sha256
+                && end_sha.as_slice() != digest.as_slice()
+            {
+                let _ = fs::remove_file(&part_path);
+                return Err(ClipboardError::IntegrityMismatch.into());
+            }
+            if let Some(announced_sha) = expected_sha256
+                && announced_sha != digest.as_slice()
+            {
+                let _ = fs::remove_file(&part_path);
+                return Err(ClipboardError::IntegrityMismatch.into());
+            }
+            let _ = fs::remove_file(dest_path);
+            if let Err(err) = fs::rename(&part_path, dest_path) {
+                let _ = fs::remove_file(&part_path);
+                return Err(ClipboardError::Io(err).into());
+            }
+            Ok(received)
+        }
+    }
+}
+
 fn format_descriptor(mime: &str, bytes: &[u8]) -> proto::ClipboardFormat {
     let digest = Sha256::digest(bytes);
     proto::ClipboardFormat {
@@ -1214,16 +1934,24 @@ fn format_descriptor(mime: &str, bytes: &[u8]) -> proto::ClipboardFormat {
 
 fn compute_content_digest<'a>(
     text: Option<&str>,
+    html: Option<&str>,
     png: Option<&[u8]>,
     bmp: Option<&[u8]>,
     files: impl IntoIterator<Item = (&'a str, u64)>,
 ) -> [u8; 32] {
     let mut hasher = Sha256::new();
-    hasher.update(b"openlogi-flow-clipboard-v1\0");
+    hasher.update(b"openlogi-flow-clipboard-v2\0");
     if let Some(text) = text {
         hasher.update([1_u8]);
         hasher.update(u64::try_from(text.len()).unwrap_or(u64::MAX).to_le_bytes());
         hasher.update(text.as_bytes());
+    } else {
+        hasher.update([0_u8]);
+    }
+    if let Some(html) = html {
+        hasher.update([1_u8]);
+        hasher.update(u64::try_from(html.len()).unwrap_or(u64::MAX).to_le_bytes());
+        hasher.update(html.as_bytes());
     } else {
         hasher.update([0_u8]);
     }
@@ -1327,6 +2055,7 @@ impl MemoryClipboard {
             state: Mutex::new(MemoryState {
                 current: ClipboardSnapshot {
                     text: None,
+                    html: None,
                     image_png: None,
                     image_bmp: None,
                     files: Vec::new(),
@@ -1349,6 +2078,7 @@ impl MemoryClipboard {
             state: Mutex::new(MemoryState {
                 current: ClipboardSnapshot {
                     text: None,
+                    html: None,
                     image_png: None,
                     image_bmp: None,
                     files: Vec::new(),
@@ -1448,6 +2178,15 @@ impl ClipboardProvider for MemoryClipboard {
             return Ok(None);
         }
         state.last_digest = Some(digest);
+        Ok(Some(state.current.clone()))
+    }
+
+    fn capture_current(&self) -> Result<Option<ClipboardSnapshot>, ClipboardError> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.current.is_empty() {
+            return Ok(None);
+        }
+        state.current.validate()?;
         Ok(Some(state.current.clone()))
     }
 
@@ -1551,21 +2290,13 @@ mod tests {
     fn stage_remote_files_creates_hierarchy_and_collects_top_level_drop_paths() {
         let tmp = TempTestDir::new("stage");
         let files = vec![
-            RemoteClipboardFile {
-                relative_path: "readme.txt".to_owned(),
-                modified_at_ms: 1_700_000_000_000,
-                data: b"hello flow".to_vec(),
-            },
-            RemoteClipboardFile {
-                relative_path: "album/one.bin".to_owned(),
-                modified_at_ms: 0,
-                data: vec![1, 2, 3],
-            },
-            RemoteClipboardFile {
-                relative_path: "album/nested/two.bin".to_owned(),
-                modified_at_ms: 0,
-                data: vec![4, 5],
-            },
+            RemoteClipboardFile::from_bytes(
+                "readme.txt".to_owned(),
+                1_700_000_000_000,
+                b"hello flow".to_vec(),
+            ),
+            RemoteClipboardFile::from_bytes("album/one.bin".to_owned(), 0, vec![1, 2, 3]),
+            RemoteClipboardFile::from_bytes("album/nested/two.bin".to_owned(), 0, vec![4, 5]),
         ];
 
         let staged = stage_remote_files(&tmp.0, 7, &files).unwrap();
@@ -1677,5 +2408,50 @@ mod tests {
             assert!(chunk.payload.len() <= MAX_CHUNK_LEN);
         }
         assert_eq!(end.kind, FrameKind::ChunkEnd);
+    }
+
+    #[test]
+    fn cf_html_encodes_exact_offsets_and_decodes_fragment_cleanly() {
+        let fragment = "<p>Hello <b>FluentLogi Flow 2.0</b>!</p>";
+        let encoded = encode_cf_html(fragment);
+        assert_eq!(encoded.last(), Some(&0));
+        let decoded = decode_cf_html(&encoded).expect("valid CF_HTML");
+        assert_eq!(decoded, fragment);
+    }
+
+    #[test]
+    fn save_to_receive_dir_avoids_overwriting_existing_files_and_prunes_stale_staging() {
+        let tmp = TempTestDir::new("receive");
+        let inbox = tmp.0.join("FluentLogi Flow");
+        fs::create_dir_all(&inbox).unwrap();
+        fs::write(inbox.join("report.pdf"), b"existing").unwrap();
+
+        let disk_temp = tmp.0.join("incoming.part");
+        fs::write(&disk_temp, b"new-streamed-report").unwrap();
+        let files = vec![RemoteClipboardFile::from_disk(
+            "report.pdf".to_owned(),
+            0,
+            disk_temp,
+            19,
+        )];
+        let saved = save_remote_files_to_receive_dir(&inbox, &files, 0).unwrap();
+        assert_eq!(saved, vec![inbox.join("report (2).pdf")]);
+        assert_eq!(fs::read(inbox.join("report.pdf")).unwrap(), b"existing");
+        assert_eq!(
+            fs::read(inbox.join("report (2).pdf")).unwrap(),
+            b"new-streamed-report"
+        );
+
+        let stage_root = tmp.0.join("staging");
+        for gen_id in [1_u64, 2, 3, 4] {
+            fs::create_dir_all(stage_root.join(gen_id.to_string())).unwrap();
+        }
+        fs::write(stage_root.join("orphan.part"), b"partial").unwrap();
+        prune_stale_staging_dirs(&stage_root, 2);
+        assert!(!stage_root.join("1").exists());
+        assert!(!stage_root.join("2").exists());
+        assert!(stage_root.join("3").exists());
+        assert!(stage_root.join("4").exists());
+        assert!(!stage_root.join("orphan.part").exists());
     }
 }

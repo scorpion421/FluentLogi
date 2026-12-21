@@ -53,6 +53,7 @@ pub(super) struct WorkflowSlotProps<'a> {
 
 #[expect(
     clippy::too_many_arguments,
+    clippy::too_many_lines,
     reason = "slot editor aggregates the slot entry, power-user inputs, sub-ring list, and inline workflow editor"
 )]
 pub(super) fn action_library(
@@ -65,6 +66,7 @@ pub(super) fn action_library(
     workflow: Option<WorkflowSlotProps<'_>>,
     library_scroll: &ScrollHandle,
     pal: Palette,
+    cx: &gpui::App,
 ) -> impl IntoElement {
     let current_action = current.map(ActionRingEntry::action).cloned();
     let current_label = current_action
@@ -158,7 +160,12 @@ pub(super) fn action_library(
                     &power_user.shell_command,
                     pal,
                 ))
-                .children(action_sections(slot, current_action.as_ref(), pal)),
+                .children(action_sections(
+                    slot,
+                    current_action.as_ref(),
+                    &crate::features::binding_editor::paired_flow_peer_actions(cx),
+                    pal,
+                )),
             library_scroll,
             pal,
         ))
@@ -528,10 +535,11 @@ fn power_user_action(kind: PowerUserKind, text: String) -> Option<Action> {
 fn action_sections(
     slot: ActionRingSlot,
     current: Option<&Action>,
+    extra_actions: &[Action],
     pal: Palette,
 ) -> impl Iterator<Item = impl IntoElement> {
     let mut index = 0usize;
-    ring_catalog().into_iter().map(move |(category, actions)| {
+    ring_catalog_with_extra(extra_actions).into_iter().map(move |(category, actions)| {
         v_flex()
             .child(editor_section(
                 rust_i18n::t!(category.translation_key()),
@@ -575,9 +583,9 @@ fn action_sections(
     })
 }
 
-fn ring_catalog() -> Vec<(Category, Vec<Action>)> {
+fn ring_catalog_with_extra(extra: &[Action]) -> Vec<(Category, Vec<Action>)> {
     let mut sections: Vec<(Category, Vec<Action>)> = Vec::new();
-    for action in Action::catalog() {
+    for action in Action::catalog().into_iter().chain(extra.iter().cloned()) {
         if RingAction::new(action.clone()).is_err() {
             continue;
         }
@@ -586,7 +594,9 @@ fn ring_catalog() -> Vec<(Category, Vec<Action>)> {
             .iter_mut()
             .find(|(candidate, _)| *candidate == category)
         {
-            actions.push(action);
+            if !actions.contains(&action) {
+                actions.push(action);
+            }
         } else {
             sections.push((category, vec![action]));
         }
@@ -646,6 +656,7 @@ mod tests {
                 None,
                 &self.library_scroll,
                 theme::palette(cx),
+                cx,
             ))
         }
     }
@@ -802,7 +813,8 @@ mod tests {
 
     #[test]
     fn ring_catalog_is_categorized_and_excludes_invalid_actions() {
-        let sections = ring_catalog();
+        let peer_switch = Action::FlowSwitchPeer("Work PC".to_string());
+        let sections = ring_catalog_with_extra(std::slice::from_ref(&peer_switch));
         assert!(
             sections
                 .iter()
@@ -813,6 +825,9 @@ mod tests {
             .flat_map(|(_, actions)| actions)
             .collect::<Vec<_>>();
         assert!(actions.contains(&Action::MissionControl));
+        assert!(actions.contains(&Action::FlowToggle));
+        assert!(actions.contains(&Action::FlowNextPeer));
+        assert!(actions.contains(&peer_switch));
         assert!(!actions.contains(&Action::None));
         assert!(!actions.contains(&Action::ShowActionsRing));
     }

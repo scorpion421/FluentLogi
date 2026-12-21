@@ -45,11 +45,13 @@ fn config() -> Config {
                 name: name("Work PC"),
                 public_key: public_key(1),
                 addresses: Vec::new(),
+                mac_address: None,
             },
             FlowPeer {
                 name: name("Lab"),
                 public_key: public_key(2),
                 addresses: Vec::new(),
+                mac_address: None,
             },
         ],
         layout: vec![FlowLayout {
@@ -57,6 +59,7 @@ fn config() -> Config {
             peer: name("Work PC"),
         }],
         devices: Vec::new(),
+        ..FlowConfigParts::default()
     })
     .unwrap();
     config
@@ -88,18 +91,19 @@ fn snapshot() -> AgentSnapshot {
         flow: FlowStatus {
             enabled: true,
             peers: vec![
-                FlowPeerStatus {
-                    name: name("Work PC"),
-                    public_key: public_key(1),
-                    state: FlowLinkState::Connected,
+                {
+                    let mut p = FlowPeerStatus::dormant(name("Work PC"), public_key(1), None);
+                    p.state = FlowLinkState::Connected;
+                    p
                 },
-                FlowPeerStatus {
-                    name: name("Lab"),
-                    public_key: public_key(2),
-                    state: FlowLinkState::Lost,
-                },
+                FlowPeerStatus::dormant(
+                    name("Lab"),
+                    public_key(2),
+                    Some("aa:bb:cc:dd:ee:ff".into()),
+                ),
             ],
             pairing: None,
+            ..FlowStatus::default()
         },
         config_revision: openlogi_core::config::ConfigRevision::default(),
     }
@@ -424,5 +428,65 @@ fn window_commands_remain_available_while_pairing(cx: &mut TestAppContext) {
     assert!(matches!(
         commands.try_recv(),
         Ok(Command::StopFlowPairing(_))
+    ));
+}
+
+#[gpui::test]
+fn flow_2_0_peer_actions_auto_channels_and_studio_settings_work(cx: &mut TestAppContext) {
+    use openlogi_core::config::FlowTransferMode;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let (visual, mut commands) = open_window_to_agent(cx);
+    visual.simulate_resize(gpui::size(px(1200.), px(2000.)));
+    draw(visual);
+    while commands.try_recv().is_ok() {}
+
+    // 1. Auto-detect channels toolbar button sends FlowAutoDetectChannels IPC.
+    click(visual, "flow-auto-channels");
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(Command::FlowAutoDetectChannels(_))
+    ));
+
+    // 2. Flow 2.0 edge guards, keyboard KVM, and transfer options write `[flow]`.
+    click(visual, "flow-deadzone-48");
+    assert_eq!(flow(visual).corner_deadzone_px, 48);
+
+    click(visual, "flow-virtual-kvm");
+    assert!(flow(visual).virtual_keyboard_kvm);
+
+    click(visual, "flow-transfer-eager");
+    assert_eq!(
+        flow(visual).clipboard_transfer_mode,
+        FlowTransferMode::Eager
+    );
+
+    click(visual, "flow-maxsize-4096");
+    assert_eq!(flow(visual).max_file_size_mib, 4_096);
+
+    // 3. Inline two-step reset restores defaults while keeping paired peers.
+    click(visual, "flow-reset-arm");
+    assert!(visual.debug_bounds("flow-reset-keep-peers").is_some());
+    click(visual, "flow-reset-keep-peers");
+    assert_eq!(flow(visual).corner_deadzone_px, 32);
+    assert!(!flow(visual).virtual_keyboard_kvm);
+    assert_eq!(flow(visual).peers().len(), 2);
+
+    // Re-enable Flow so direct peer switch is active, then test Switch now & Wake PC (WoL).
+    click(visual, "flow-enabled");
+    while commands.try_recv().is_ok() {}
+
+    click(visual, "flow-tray-Work PC");
+    click(visual, "flow-peer-switch-now");
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(Command::FlowSwitchToPeer(req)) if req.peer == name("Work PC")
+    ));
+
+    click(visual, "flow-tray-Lab");
+    click(visual, "flow-peer-wake");
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(Command::FlowWakePeer(req)) if req.peer == name("Lab")
     ));
 }

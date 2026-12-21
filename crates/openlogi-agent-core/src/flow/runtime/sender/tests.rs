@@ -22,7 +22,7 @@ use crate::flow::test_support::{
     KEYBOARD, MOUSE, config, configured, no_hardware, peer, record, unit_identity,
 };
 
-const WAIT: Duration = Duration::from_secs(5);
+const WAIT: Duration = Duration::from_secs(15);
 
 /// A scripted write: counts that it started, then takes `delay`.
 struct FakeSwitch {

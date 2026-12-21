@@ -1,5 +1,6 @@
 //! The Flow window: where this computer sits among its peers, which devices
-//! follow the pointer to each one, and whether Flow can switch now.
+//! follow the pointer to each one, Flow 2.0 edge guards, keyboard KVM, file
+//! transfer controls, Wake-on-LAN, and live transfer status.
 //!
 //! Every change goes through [`AppState`]'s `commit_flow_*` methods into
 //! `[flow]`; each peer's link state comes from the agent's snapshot. A new
@@ -12,7 +13,7 @@ mod pairing;
 mod tests;
 
 use gpui::{
-    App, Context, Entity, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, Entity, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Size, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px, rgb,
 };
@@ -21,16 +22,17 @@ use gpui_kit::component::{
     Icon, IconName, Sizable as _,
     button::Button,
     h_flex,
+    input::{InputEvent, InputState},
     radio::{Radio, RadioGroup},
     v_flex,
 };
 use openlogi_core::config::{FlowConfig, FlowEdge, FlowPeerName};
-use openlogi_ipc::FlowLinkState;
+use openlogi_ipc::{FlowDisplayRect, FlowLinkState, FlowPlatform, FlowTransferProgress};
 
 use crate::state::{
     AppState, FlowDeviceRow, FlowHealth, FlowHost, FlowIssue, FlowReadiness, StateEvent,
 };
-use crate::ui::components::Toggle;
+use crate::ui::components::{Toggle, localize_placeholder};
 use crate::ui::theme::{self, Palette, Typography as _};
 use crate::windows::{self, AuxWindow};
 
@@ -39,7 +41,7 @@ pub fn open(cx: &mut App) {
     windows::open_or_focus(
         |reg| &mut reg.flow,
         window_title(),
-        Size::new(px(980.), px(640.)),
+        Size::new(px(1080.), px(700.)),
         FlowView::new,
         cx,
     );
@@ -57,40 +59,63 @@ struct FlowModel {
     readiness: FlowReadiness,
     devices: Vec<FlowDeviceRow>,
     peers: Vec<PeerModel>,
+    local_displays: Vec<FlowDisplayRect>,
+    active_transfer: Option<FlowTransferProgress>,
 }
 
 struct PeerModel {
     name: FlowPeerName,
-    /// Every edge that leads to the peer; the window makes one, but a
-    /// hand-edited `[flow.layout]` can name several.
+    /// Every edge that leads to the peer; solved from 2D topology when present,
+    /// falling back to `[flow.layout]`.
     edges: Vec<FlowEdge>,
     link: Option<FlowLinkState>,
     /// The agent arms this peer's edge: connected, with a device to hand over.
     armed: bool,
+    machine_name: Option<String>,
+    platform: FlowPlatform,
+    displays: Vec<FlowDisplayRect>,
+    mac_address: Option<String>,
+    flow_enabled_on_peer: Option<bool>,
+    kvm_active: bool,
 }
 
 impl FlowModel {
     fn read(state: &AppState) -> Self {
         let config = state.flow_config().clone();
+        let effective_layout = config.effective_layout();
         let readiness = state.flow_readiness();
         let peers = config
             .peers()
             .iter()
-            .map(|peer| PeerModel {
-                name: peer.name.clone(),
-                edges: config
-                    .layout()
-                    .iter()
-                    .filter(|layout| layout.peer == peer.name)
-                    .map(|layout| layout.edge)
-                    .collect(),
-                link: state.flow_link(peer.name.as_str()),
-                armed: config.enabled
-                    && readiness.routes.iter().any(|route| route.peer == peer.name),
+            .map(|peer| {
+                let status = state.flow_peer_status(peer.name.as_str());
+                let mac_address = peer
+                    .mac_address
+                    .clone()
+                    .or_else(|| status.and_then(|s| s.mac_address.clone()));
+                PeerModel {
+                    name: peer.name.clone(),
+                    edges: effective_layout
+                        .iter()
+                        .filter(|layout| layout.peer == peer.name)
+                        .map(|layout| layout.edge)
+                        .collect(),
+                    link: status.map(|s| s.state),
+                    armed: config.enabled
+                        && readiness.routes.iter().any(|route| route.peer == peer.name),
+                    machine_name: status.and_then(|s| s.machine_name.clone()),
+                    platform: status.map_or(FlowPlatform::Unknown, |s| s.platform),
+                    displays: status.map_or_else(Vec::new, |s| s.displays.clone()),
+                    mac_address,
+                    flow_enabled_on_peer: status.and_then(|s| s.flow_enabled_on_peer),
+                    kvm_active: status.is_some_and(|s| s.kvm_active),
+                }
             })
             .collect();
         Self {
             devices: state.flow_devices(),
+            local_displays: state.flow_local_displays().to_vec(),
+            active_transfer: state.flow_active_transfer().cloned(),
             config,
             readiness,
             peers,
@@ -109,17 +134,71 @@ pub struct FlowView {
     selected: FlowHost,
     /// The Add Computer dialog's form, while the dialog is open.
     pairing: Option<Entity<pairing::PairingForm>>,
+    pub(super) excluded_app_input: Entity<InputState>,
+    pub(super) receive_dir_input: Entity<InputState>,
+    pub(super) peer_mac_input: Entity<InputState>,
+    synced_receive_dir: Option<String>,
+    synced_peer_mac: Option<(FlowPeerName, Option<String>)>,
+    pub(super) peer_mac_invalid: bool,
+    pub(super) reset_armed: bool,
     appearance_obs: Option<Subscription>,
     #[expect(dead_code, reason = "held to repaint on Flow and agent changes")]
     state_obs: Subscription,
     #[expect(dead_code, reason = "held to stop pairing when the window goes")]
     release_obs: Subscription,
+    #[expect(dead_code, reason = "held for Enter-to-submit on Flow 2.0 text inputs")]
+    input_obs: Vec<Subscription>,
 }
 
 impl FlowView {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
+        let excluded_app_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr!("flow.excluded_apps_placeholder"))
+        });
+        let receive_dir_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr!("flow.receive_directory_default"))
+        });
+        let peer_mac_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr!("flow.mac_address_placeholder"))
+        });
+
+        let sub_excluded = cx.subscribe_in(
+            &excluded_app_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_excluded_app(window, cx);
+                }
+            },
+        );
+        let sub_receive = cx.subscribe_in(
+            &receive_dir_input,
+            window,
+            |this, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_receive_dir(cx);
+                }
+            },
+        );
+        let sub_mac = cx.subscribe_in(
+            &peer_mac_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    if this.peer_mac_invalid {
+                        this.peer_mac_invalid = false;
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.submit_peer_mac(window, cx);
+                }
+                _ => {}
+            },
+        );
+
         let state_obs = cx.subscribe_in(
             &AppState::global(cx),
             window,
@@ -145,16 +224,142 @@ impl FlowView {
             focus_handle,
             selected: FlowHost::This,
             pairing: None,
+            excluded_app_input,
+            receive_dir_input,
+            peer_mac_input,
+            synced_receive_dir: None,
+            synced_peer_mac: None,
+            peer_mac_invalid: false,
+            reset_armed: false,
             appearance_obs: None,
             state_obs,
             release_obs,
+            input_obs: vec![sub_excluded, sub_receive, sub_mac],
         }
     }
 
     pub(super) fn select(&mut self, host: FlowHost, cx: &mut Context<Self>) {
         if self.selected != host {
             self.selected = host;
+            self.peer_mac_invalid = false;
             cx.notify();
+        }
+    }
+
+    pub(super) fn submit_excluded_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.excluded_app_input.read(cx).value().to_string();
+        if raw.trim().is_empty() {
+            return;
+        }
+        self.excluded_app_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        AppState::apply(cx, |state| state.commit_flow_add_excluded_app(&raw));
+    }
+
+    pub(super) fn submit_receive_dir(&mut self, cx: &mut Context<Self>) {
+        let raw = self.receive_dir_input.read(cx).value().to_string();
+        let next = (!raw.trim().is_empty()).then(|| raw.trim().to_owned());
+        self.synced_receive_dir.clone_from(&next);
+        AppState::apply(cx, |state| state.commit_flow_receive_directory(next));
+    }
+
+    pub(super) fn reset_receive_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.synced_receive_dir = None;
+        self.receive_dir_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        AppState::apply(cx, |state| state.commit_flow_receive_directory(None));
+    }
+
+    pub(super) fn submit_peer_mac(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let FlowHost::Peer(peer) = self.selected.clone() else {
+            return;
+        };
+        let raw = self.peer_mac_input.read(cx).value().to_string();
+        let mut invalid = false;
+        let mut saved_value: Option<String> = None;
+        AppState::update(cx, |state, cx| {
+            match state.commit_flow_peer_mac(&peer, Some(&raw)) {
+                Ok(events) => {
+                    saved_value = state
+                        .flow_config()
+                        .peer(peer.as_str())
+                        .and_then(|p| p.mac_address.clone());
+                    events.emit(cx);
+                }
+                Err(_) => {
+                    invalid = true;
+                }
+            }
+        });
+        self.peer_mac_invalid = invalid;
+        if !invalid {
+            let formatted = saved_value.clone().unwrap_or_default();
+            self.synced_peer_mac = Some((peer, saved_value));
+            self.peer_mac_input
+                .update(cx, |input, cx| input.set_value(formatted, window, cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn clear_peer_mac(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let FlowHost::Peer(peer) = self.selected.clone() else {
+            return;
+        };
+        self.peer_mac_invalid = false;
+        self.synced_peer_mac = Some((peer.clone(), None));
+        self.peer_mac_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        AppState::update(cx, |state, cx| {
+            if let Ok(events) = state.commit_flow_peer_mac(&peer, None) {
+                events.emit(cx);
+            }
+        });
+        cx.notify();
+    }
+
+    fn sync_inputs(&mut self, model: &FlowModel, window: &mut Window, cx: &mut Context<Self>) {
+        localize_placeholder(
+            &self.excluded_app_input,
+            tr!("flow.excluded_apps_placeholder"),
+            window,
+            cx,
+        );
+        localize_placeholder(
+            &self.receive_dir_input,
+            tr!("flow.receive_directory_default"),
+            window,
+            cx,
+        );
+        localize_placeholder(
+            &self.peer_mac_input,
+            tr!("flow.mac_address_placeholder"),
+            window,
+            cx,
+        );
+
+        if self.synced_receive_dir != model.config.receive_directory {
+            self.synced_receive_dir
+                .clone_from(&model.config.receive_directory);
+            let value = model
+                .config
+                .receive_directory
+                .clone()
+                .unwrap_or_default();
+            self.receive_dir_input
+                .update(cx, |input, cx| input.set_value(value, window, cx));
+        }
+
+        if let FlowHost::Peer(name) = &self.selected
+            && let Some(peer) = model.peer(name)
+        {
+            let target = (peer.name.clone(), peer.mac_address.clone());
+            if self.synced_peer_mac.as_ref() != Some(&target) {
+                let text = peer.mac_address.clone().unwrap_or_default();
+                self.synced_peer_mac = Some(target);
+                self.peer_mac_invalid = false;
+                self.peer_mac_input
+                    .update(cx, |input, cx| input.set_value(text, window, cx));
+            }
         }
     }
 }
@@ -176,6 +381,9 @@ impl Render for FlowView {
         {
             self.selected = FlowHost::This;
         }
+        if let Some(ref model) = model {
+            self.sync_inputs(model, window, cx);
+        }
 
         let canvas_bg = theme::window_canvas_bg(window, pal);
         let ui_font = theme::active_ui_font(cx);
@@ -190,6 +398,8 @@ impl Render for FlowView {
                 this.child(windows::aux_title_bar(window_title(), cx))
             })
             .when_some(model, |this, model| {
+                let selected = self.selected.clone();
+                let inspector_el = inspector::panel(self, &model, &selected, pal, window, cx);
                 this.child(toolbar(&model, pal, cx)).child(
                     h_flex()
                         .flex_1()
@@ -199,23 +409,23 @@ impl Render for FlowView {
                             v_flex()
                                 .flex_1()
                                 .min_w_0()
-                                .child(arrangement::canvas(&model, &self.selected, pal, cx))
+                                .child(arrangement::canvas(&model, &selected, pal, cx))
                                 .child(footer(&model, pal)),
                         )
-                        .child(inspector::panel(&model, &self.selected, pal, window, cx)),
+                        .child(inspector_el),
                 )
             })
     }
 }
 
-/// The switch that turns Flow on, its status in one line, and the way to add
-/// another computer.
+/// The switch that turns Flow on, its status in one line, auto-channel
+/// discovery, and the way to add another computer.
 fn toolbar(model: &FlowModel, pal: Palette, cx: &Context<FlowView>) -> impl IntoElement {
     h_flex()
         .flex_none()
         .h(px(theme::HEADER_H))
         .px(theme::SCREEN_PAD.rems())
-        .gap_4()
+        .gap_3()
         .items_center()
         .border_b_1()
         .border_color(pal.border)
@@ -245,6 +455,16 @@ fn toolbar(model: &FlowModel, pal: Palette, cx: &Context<FlowView>) -> impl Into
         )
         .child(div().flex_1())
         .child(
+            Button::new("flow-auto-channels")
+                .outline()
+                .icon(IconName::Loader)
+                .label(tr!("flow.auto_detect_channels"))
+                .debug_selector(|| "flow-auto-channels".into())
+                .on_click(|_, _, cx| {
+                    AppState::apply(cx, AppState::auto_detect_flow_channels);
+                }),
+        )
+        .child(
             Button::new("flow-add")
                 .outline()
                 .icon(IconName::Plus)
@@ -254,7 +474,8 @@ fn toolbar(model: &FlowModel, pal: Palette, cx: &Context<FlowView>) -> impl Into
         )
 }
 
-/// The readiness summary, trigger choice, and clipboard sync toggle under the arrangement.
+/// Active file-transfer banner, readiness summary, trigger choice, and
+/// clipboard sync toggle under the arrangement.
 fn footer(model: &FlowModel, pal: Palette) -> impl IntoElement {
     let require_modifier = model.config.require_modifier;
     let clipboard_sync = model.config.clipboard_sync;
@@ -265,6 +486,9 @@ fn footer(model: &FlowModel, pal: Palette) -> impl IntoElement {
         .gap_3()
         .border_t_1()
         .border_color(pal.border)
+        .when_some(model.active_transfer.as_ref(), |footer, progress| {
+            footer.child(transfer_banner(progress, pal))
+        })
         // With no peer the arrangement's empty state already says so.
         .when(model.readiness.health != FlowHealth::NoPeers, |footer| {
             footer.child(summary(&model.readiness, pal))
@@ -322,6 +546,84 @@ fn footer(model: &FlowModel, pal: Palette) -> impl IntoElement {
                     ),
                 ),
         )
+}
+
+fn transfer_banner(progress: &FlowTransferProgress, pal: Palette) -> impl IntoElement {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "UI progress fraction needs only display precision"
+    )]
+    let ratio = if progress.total_bytes == 0 {
+        0.0_f32
+    } else {
+        (progress.transferred_bytes as f32 / progress.total_bytes as f32).clamp(0.0, 1.0)
+    };
+    let summary_text = tr!(
+        "flow.transfer_active",
+        files => progress.file_name.clone(),
+        transferred => format_byte_count(progress.transferred_bytes),
+        total => format_byte_count(progress.total_bytes),
+    );
+    v_flex()
+        .debug_selector(|| "flow-transfer-banner".into())
+        .p_2p5()
+        .gap_2()
+        .rounded(pal.card_radius)
+        .border_1()
+        .border_color(pal.border)
+        .bg(pal.panel)
+        .child(
+            h_flex()
+                .gap_3()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_caption()
+                        .child(summary_text),
+                )
+                .child(
+                    Button::new("flow-cancel-transfer")
+                        .outline()
+                        .small()
+                        .label(tr!("flow.transfer_cancel"))
+                        .debug_selector(|| "flow-cancel-transfer".into())
+                        .on_click(|_, _, cx| {
+                            AppState::apply(cx, AppState::cancel_flow_transfer);
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(px(4.))
+                .rounded(pal.control_radius)
+                .bg(pal.muted)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .w(gpui::relative(ratio))
+                        .bg(theme::accent()),
+                ),
+        )
+}
+
+fn format_byte_count(bytes: u64) -> String {
+    const MIB: u64 = 1024 * 1024;
+    const KIB: u64 = 1024;
+    if bytes >= MIB {
+        let whole = bytes / MIB;
+        let tenths = (bytes % MIB) * 10 / MIB;
+        format!("{whole}.{tenths} MiB")
+    } else if bytes >= KIB {
+        format!("{} KiB", bytes / KIB)
+    } else {
+        format!("{bytes} B")
+    }
 }
 
 /// What Flow does now, and what keeps each peer that does not work from

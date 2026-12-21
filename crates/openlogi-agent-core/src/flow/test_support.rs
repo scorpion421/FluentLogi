@@ -60,9 +60,11 @@ pub(super) fn config_with_key(public_key: FlowPublicKey, devices: Vec<FlowDevice
             name: peer(),
             public_key,
             addresses: Vec::new(),
+            mac_address: None,
         }],
         layout: Vec::new(),
         devices,
+        ..FlowConfigParts::default()
     })
     .expect("valid Flow config")
 }
@@ -79,6 +81,8 @@ pub(super) fn record(device: &str, kind: DeviceKind, unit: u8, online: bool) -> 
         unit_id: [0, 0, 0, unit],
         kind,
         online,
+        supports_change_host: true,
+        supports_hosts_info: true,
     }
 }
 

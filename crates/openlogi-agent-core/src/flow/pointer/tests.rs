@@ -84,6 +84,10 @@ impl Pointer for Fake {
                 control: state.control,
                 ..KeyModifiers::default()
             },
+            mouse_button_down: false,
+            foreground_elevated: false,
+            foreground_fullscreen: false,
+            foreground_exe: None,
         })
     }
 
@@ -119,6 +123,7 @@ fn right_edge(require_modifier: bool) -> PointerSettings {
     PointerSettings {
         sides: ArmedSides::from_sides([EdgeSide::Right]),
         require_modifier,
+        ..PointerSettings::default()
     }
 }
 
@@ -261,6 +266,7 @@ fn a_corner_arrival_does_not_touch_the_neighboring_edge() {
     state.configure(PointerSettings {
         sides: ArmedSides::from_sides([EdgeSide::Top, EdgeSide::Bottom]),
         require_modifier: false,
+        ..PointerSettings::default()
     });
 
     for (t, start) in [(0.0, ms(0)), (1.0, ms(1_000))] {
@@ -387,4 +393,46 @@ fn a_thread_without_a_pointer_exits_and_ignores_commands() {
     thread.configure(right_edge(false));
     thread.waker().moved();
     thread.stop();
+}
+
+#[test]
+fn corner_deadzone_blocks_corners_and_velocity_projects_entry_inset() {
+    let fake = Fake::with_displays(&[(0.0, 0.0, 1920.0, 1080.0)]);
+    let mut state = PointerLoop::new(fake.clone(), Duration::ZERO);
+    state.configure(PointerSettings {
+        sides: ArmedSides::from_sides([EdgeSide::Right]),
+        require_modifier: false,
+        corner_deadzone_px: 32,
+        ..PointerSettings::default()
+    });
+
+    // Top-right close button zone (y = 12 < 32 px) is protected.
+    fake.at(1500.0, 12.0, false);
+    assert!(state.sample(ms(0)).is_none());
+    fake.at(1919.5, 12.0, false);
+    assert!(state.sample(ms(10)).is_none());
+    assert!(state.sample(ms(400)).is_none());
+
+    // Center of right edge (y = 540) crosses normally.
+    fake.at(1500.0, 540.0, false);
+    assert!(state.sample(ms(1_000)).is_none());
+    fake.at(1919.5, 540.0, false);
+    assert!(state.sample(ms(1_010)).is_some());
+
+    // Velocity-projected entry lands deeper than static 2.0 px inset.
+    let edges = exposed_edges(&[DisplayBounds {
+        x: 0.0,
+        y: 0.0,
+        width: 1920.0,
+        height: 1080.0,
+    }]);
+    let mut fast_entry = entry(proto::Side::Left, 0.5);
+    fast_entry.velocity = Some(proto::Vec2 {
+        x: 1.5,
+        y: 0.0,
+        ..Default::default()
+    })
+    .into();
+    let landed = entry_position(&edges, &fast_entry).expect("valid velocity entry");
+    assert!(landed.x > 10.0 && landed.x <= 48.0, "landed.x = {}", landed.x);
 }

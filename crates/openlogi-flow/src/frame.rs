@@ -51,6 +51,8 @@ pub enum FrameKind {
     AnnounceDevices,
     /// Peer-state notification.
     PeerState,
+    /// Shared 2D topology and reciprocal edge synchronization.
+    LayoutSync,
     /// Device handoff request.
     HandoffRequest,
     /// Accepted handoff.
@@ -61,6 +63,10 @@ pub enum FrameKind {
     HandoffResult,
     /// Handoff cancellation notification.
     HandoffCancel,
+    /// Tunneled keyboard press/release notification.
+    KeyEvent,
+    /// Atomic release of all tunneled keys and modifiers.
+    KeyFlush,
     /// Clipboard availability notification.
     ClipboardAnnounce,
     /// Clipboard payload request.
@@ -73,6 +79,8 @@ pub enum FrameKind {
     ChunkEnd,
     /// Clipboard file request.
     FileFetch,
+    /// Cross-border drag-and-drop transfer offer.
+    DragDropOffer,
     /// A discriminator unknown to this implementation.
     Unknown(u16),
 }
@@ -99,17 +107,21 @@ impl FrameKind {
             Self::PeerInfo => 0x21,
             Self::AnnounceDevices => 0x22,
             Self::PeerState => 0x23,
+            Self::LayoutSync => 0x24,
             Self::HandoffRequest => 0x30,
             Self::HandoffAccept => 0x31,
             Self::HandoffReject => 0x32,
             Self::HandoffResult => 0x33,
             Self::HandoffCancel => 0x34,
+            Self::KeyEvent => 0x35,
+            Self::KeyFlush => 0x36,
             Self::ClipboardAnnounce => 0x40,
             Self::ClipboardFetch => 0x41,
             Self::ClipboardData => 0x42,
             Self::Chunk => 0x43,
             Self::ChunkEnd => 0x44,
             Self::FileFetch => 0x45,
+            Self::DragDropOffer => 0x46,
             Self::Unknown(value) => value,
         }
     }
@@ -151,17 +163,21 @@ impl From<u16> for FrameKind {
             0x21 => Self::PeerInfo,
             0x22 => Self::AnnounceDevices,
             0x23 => Self::PeerState,
+            0x24 => Self::LayoutSync,
             0x30 => Self::HandoffRequest,
             0x31 => Self::HandoffAccept,
             0x32 => Self::HandoffReject,
             0x33 => Self::HandoffResult,
             0x34 => Self::HandoffCancel,
+            0x35 => Self::KeyEvent,
+            0x36 => Self::KeyFlush,
             0x40 => Self::ClipboardAnnounce,
             0x41 => Self::ClipboardFetch,
             0x42 => Self::ClipboardData,
             0x43 => Self::Chunk,
             0x44 => Self::ChunkEnd,
             0x45 => Self::FileFetch,
+            0x46 => Self::DragDropOffer,
             other => Self::Unknown(other),
         }
     }

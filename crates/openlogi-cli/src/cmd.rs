@@ -9,6 +9,7 @@ pub mod backlight;
 pub mod camera;
 pub mod diag;
 pub mod fixture;
+pub mod flow;
 pub mod hardware_reset;
 #[cfg(target_os = "macos")]
 mod input_monitoring;
@@ -45,6 +46,8 @@ pub enum Command {
     /// Export and import portable per-application profile bundles.
     #[command(subcommand)]
     Profile(profile::ProfileCmd),
+    /// Inspect and control cross-machine Flow 2.0 peers, handoff, channels, and Wake-on-LAN.
+    Flow(flow::FlowArgs),
     /// Emergency panic reset: undivert controls, unlock keys, and enter or exit safe mode.
     PanicReset(panic_reset::PanicResetArgs),
     /// Reset mutable hardware state on matched Logitech HID++ devices to factory defaults.
@@ -71,6 +74,7 @@ impl Command {
             Self::Fixture(cmd) => cmd.run().await?,
             Self::Light(cmd) => cmd.run().await?,
             Self::Profile(cmd) => cmd.run().await?,
+            Self::Flow(args) => flow::run(args).await?,
             Self::PanicReset(args) => panic_reset::run(args).await?,
             Self::HardwareReset(args) => hardware_reset::run(args).await?,
         }

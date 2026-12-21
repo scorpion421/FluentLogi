@@ -209,6 +209,281 @@ pub fn gesture_cursor_locked() -> bool {
     GESTURE_CURSOR_LOCKED.load(Ordering::Acquire)
 }
 
+/// Raw physical keystroke intercepted by the OS keyboard hook while the Flow
+/// keyboard tunnel lease is armed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlowRawKey {
+    /// Hardware scan code (Set 1 on Windows).
+    pub scan_code: u16,
+    /// Whether the key carries the extended (`0xE0`) scan-code prefix.
+    pub extended: bool,
+    /// `true` on key down, `false` on key up.
+    pub pressed: bool,
+    /// Platform virtual-key code (`VK_*` on Windows), or `0` when unknown.
+    pub vk_code: u16,
+}
+
+/// Event emitted from the OS keyboard hook's Flow tunnel fast path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlowKeyTunnelEvent {
+    /// Forwarded physical key press or release.
+    Key(FlowRawKey),
+    /// User pressed a local emergency return chord (`Ctrl+Alt+Home` or
+    /// `Left Shift + Right Shift + Esc`), immediately disarming interception.
+    EmergencyReturn,
+}
+
+/// Non-blocking sink receiving intercepted [`FlowKeyTunnelEvent`]s.
+///
+/// Returning `false` signals backpressure or a closed consumer, causing the
+/// hook to disarm the tunnel immediately and fail open locally.
+pub type FlowKeyTunnelSink = Arc<dyn Fn(FlowKeyTunnelEvent) -> bool + Send + Sync + 'static>;
+
+static FLOW_TUNNEL_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+/// Monotonic millisecond deadline (`> 0`) after [`FLOW_TUNNEL_EPOCH`] until
+/// which physical keystrokes are intercepted for Flow. `0` means disarmed.
+static FLOW_TUNNEL_LEASE_UNTIL_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static FLOW_TUNNEL_SINK: std::sync::RwLock<Option<FlowKeyTunnelSink>> =
+    std::sync::RwLock::new(None);
+/// 256-bit lock-free bitmap tracking physical keys `(scan_code & 0x7f, extended)`
+/// that went down locally while the tunnel was disarmed, ensuring their later
+/// `KeyUp` always passes through to the local OS even if the tunnel armed in between.
+static LOCALLY_HELD_SCANCODES: [std::sync::atomic::AtomicU64; 4] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+fn flow_tunnel_now_ms() -> u64 {
+    let epoch = FLOW_TUNNEL_EPOCH.get_or_init(std::time::Instant::now);
+    // Add 1 so a live monotonic timestamp is never 0 (which denotes disarmed).
+    u64::try_from(epoch.elapsed().as_millis())
+        .unwrap_or(u64::MAX - 1)
+        .saturating_add(1)
+}
+
+fn scancode_bit_coord(scan_code: u16, extended: bool) -> (usize, u64) {
+    let slot = ((scan_code as usize) & 0x7f) | (if extended { 0x80 } else { 0 });
+    (slot >> 6, 1_u64 << (slot & 63))
+}
+
+fn record_local_scancode(scan_code: u16, extended: bool, pressed: bool) {
+    let (word, mask) = scancode_bit_coord(scan_code, extended);
+    if pressed {
+        LOCALLY_HELD_SCANCODES[word].fetch_or(mask, Ordering::AcqRel);
+    } else {
+        LOCALLY_HELD_SCANCODES[word].fetch_and(!mask, Ordering::AcqRel);
+    }
+}
+
+fn take_local_scancode_if_held(scan_code: u16, extended: bool) -> bool {
+    let (word, mask) = scancode_bit_coord(scan_code, extended);
+    (LOCALLY_HELD_SCANCODES[word].fetch_and(!mask, Ordering::AcqRel) & mask) != 0
+}
+
+/// Install or clear the non-blocking Flow key-tunnel sink. Clearing the sink
+/// also disarms any active tunnel lease immediately.
+pub fn set_flow_key_tunnel_sink(sink: Option<FlowKeyTunnelSink>) {
+    if sink.is_none() {
+        FLOW_TUNNEL_LEASE_UNTIL_MS.store(0, Ordering::Release);
+    }
+    if let Ok(mut guard) = FLOW_TUNNEL_SINK.write() {
+        *guard = sink;
+    }
+}
+
+/// Arm or renew the Flow keyboard tunnel lease for `duration_ms` from now.
+///
+/// Even if the async runtime stalls completely, the low-level keyboard hook
+/// enforces this monotonic deadline on every keystroke and fails open once it
+/// expires. Passing `0` disarms the tunnel immediately.
+pub fn arm_flow_key_tunnel_lease(duration_ms: u64) {
+    if duration_ms == 0 {
+        FLOW_TUNNEL_LEASE_UNTIL_MS.store(0, Ordering::Release);
+        return;
+    }
+    let until = flow_tunnel_now_ms().saturating_add(duration_ms);
+    FLOW_TUNNEL_LEASE_UNTIL_MS.store(until, Ordering::Release);
+}
+
+/// Immediately disarm Flow keyboard tunnel interception.
+pub fn disarm_flow_key_tunnel() {
+    FLOW_TUNNEL_LEASE_UNTIL_MS.store(0, Ordering::Release);
+}
+
+/// Returns whether the Flow keyboard tunnel lease is currently active and
+/// unexpired.
+#[must_use]
+pub fn is_flow_key_tunnel_armed() -> bool {
+    let until = FLOW_TUNNEL_LEASE_UNTIL_MS.load(Ordering::Acquire);
+    until != 0 && flow_tunnel_now_ms() <= until
+}
+
+/// Evaluate one non-injected physical keystroke against the Flow keyboard
+/// tunnel lease and anti-lockout guards.
+///
+/// Always fails open (`PassThrough`) when disarmed, when the monotonic lease
+/// has expired, when the emergency panic chord (`Left Shift + Right Shift + Esc`)
+/// is pressed, when a locally-pressed key is being released, or when the sink
+/// rejects delivery. Pressing `Ctrl + Alt + Home` disarms the tunnel, emits
+/// [`FlowKeyTunnelEvent::EmergencyReturn`], and suppresses the `Home` keystroke.
+pub fn try_intercept_flow_tunnel_key(
+    key: FlowRawKey,
+    both_shifts_held: impl FnOnce() -> bool,
+    ctrl_alt_held: impl FnOnce() -> bool,
+) -> EventDisposition {
+    const VK_ESCAPE_CODE: u16 = 0x1B;
+    const VK_HOME_CODE: u16 = 0x24;
+
+    let until = FLOW_TUNNEL_LEASE_UNTIL_MS.load(Ordering::Acquire);
+    if until == 0 {
+        record_local_scancode(key.scan_code, key.extended, key.pressed);
+        return EventDisposition::PassThrough;
+    }
+    if flow_tunnel_now_ms() > until {
+        FLOW_TUNNEL_LEASE_UNTIL_MS.store(0, Ordering::Release);
+        record_local_scancode(key.scan_code, key.extended, key.pressed);
+        return EventDisposition::PassThrough;
+    }
+
+    // Anti-lockout #1: Existing global panic chord (`Left Shift + Right Shift + Esc`)
+    // disarms the tunnel immediately and passes straight through to the panic handler.
+    if key.vk_code == VK_ESCAPE_CODE && both_shifts_held() {
+        FLOW_TUNNEL_LEASE_UNTIL_MS.store(0, Ordering::Release);
+        if let Ok(guard) = FLOW_TUNNEL_SINK.try_read()
+            && let Some(sink) = guard.as_ref()
+        {
+            let _ = sink(FlowKeyTunnelEvent::EmergencyReturn);
+        }
+        record_local_scancode(key.scan_code, key.extended, key.pressed);
+        return EventDisposition::PassThrough;
+    }
+
+    // Anti-lockout #2: Dedicated local return chord (`Ctrl + Alt + Home`)
+    // immediately recalls keyboard & pointer focus without leaking `Home`.
+    if key.vk_code == VK_HOME_CODE && ctrl_alt_held() {
+        FLOW_TUNNEL_LEASE_UNTIL_MS.store(0, Ordering::Release);
+        if key.pressed
+            && let Ok(guard) = FLOW_TUNNEL_SINK.try_read()
+            && let Some(sink) = guard.as_ref()
+        {
+            let _ = sink(FlowKeyTunnelEvent::EmergencyReturn);
+        }
+        return EventDisposition::Suppress;
+    }
+
+    // Anti-stuck-modifier guard: if a key went down locally BEFORE the tunnel
+    // armed (such as `Ctrl` held while crossing the Flow edge), its `KeyUp`
+    // must reach the local OS so the modifier never stays stuck locally.
+    if !key.pressed && take_local_scancode_if_held(key.scan_code, key.extended) {
+        return EventDisposition::PassThrough;
+    }
+
+    let delivered = FLOW_TUNNEL_SINK
+        .try_read()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|sink| sink(FlowKeyTunnelEvent::Key(key))))
+        .unwrap_or(false);
+
+    if delivered {
+        EventDisposition::Suppress
+    } else {
+        FLOW_TUNNEL_LEASE_UNTIL_MS.store(0, Ordering::Release);
+        record_local_scancode(key.scan_code, key.extended, key.pressed);
+        EventDisposition::PassThrough
+    }
+}
+
+#[cfg(test)]
+mod flow_tunnel_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn flow_tunnel_enforces_lease_expiry_emergency_return_and_local_keyup_passthrough() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        disarm_flow_key_tunnel();
+        let events: Arc<Mutex<Vec<FlowKeyTunnelEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink_events = Arc::clone(&events);
+        set_flow_key_tunnel_sink(Some(Arc::new(move |ev| {
+            sink_events.lock().unwrap().push(ev);
+            true
+        })));
+
+        // 1. Disarmed: Ctrl goes down locally and passes through.
+        let ctrl_down = FlowRawKey {
+            scan_code: 0x1D,
+            extended: false,
+            pressed: true,
+            vk_code: 0x11,
+        };
+        assert_eq!(
+            try_intercept_flow_tunnel_key(ctrl_down, || false, || false),
+            EventDisposition::PassThrough
+        );
+
+        // 2. Arm tunnel for 500 ms. Releasing the locally-pressed Ctrl MUST pass
+        // through locally so local Windows never keeps Ctrl stuck.
+        arm_flow_key_tunnel_lease(500);
+        assert!(is_flow_key_tunnel_armed());
+        let ctrl_up = FlowRawKey {
+            pressed: false,
+            ..ctrl_down
+        };
+        assert_eq!(
+            try_intercept_flow_tunnel_key(ctrl_up, || false, || false),
+            EventDisposition::PassThrough
+        );
+
+        // 3. A newly pressed key ('A') is suppressed locally and forwarded to the sink.
+        let a_down = FlowRawKey {
+            scan_code: 0x1E,
+            extended: false,
+            pressed: true,
+            vk_code: 0x41,
+        };
+        assert_eq!(
+            try_intercept_flow_tunnel_key(a_down, || false, || false),
+            EventDisposition::Suppress
+        );
+        assert_eq!(
+            events.lock().unwrap().as_slice(),
+            &[FlowKeyTunnelEvent::Key(a_down)]
+        );
+
+        // 4. Pressing Ctrl+Alt+Home immediately disarms the tunnel and emits EmergencyReturn.
+        let home_down = FlowRawKey {
+            scan_code: 0x47,
+            extended: true,
+            pressed: true,
+            vk_code: 0x24,
+        };
+        assert_eq!(
+            try_intercept_flow_tunnel_key(home_down, || false, || true),
+            EventDisposition::Suppress
+        );
+        assert!(!is_flow_key_tunnel_armed());
+        assert_eq!(
+            events.lock().unwrap().last(),
+            Some(&FlowKeyTunnelEvent::EmergencyReturn)
+        );
+
+        // 5. Self-expiring lease: arm for 1 ms, wait 5 ms -> automatically fails open.
+        arm_flow_key_tunnel_lease(1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(
+            try_intercept_flow_tunnel_key(a_down, || false, || false),
+            EventDisposition::PassThrough
+        );
+        assert!(!is_flow_key_tunnel_armed());
+        set_flow_key_tunnel_sink(None);
+    }
+}
+
 /// Flip the vertical delta of a scroll [`MouseEvent`], leaving every other
 /// variant untouched.
 ///

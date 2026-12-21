@@ -108,6 +108,7 @@ fn parts_build_a_config_and_refuse_a_broken_edit() {
         name: name.clone(),
         public_key: KEY.parse().unwrap(),
         addresses: Vec::new(),
+        mac_address: None,
     };
     let device = FlowDevice::new(
         PhysicalDeviceKey::parse("unit:0f1e2d3c").unwrap(),

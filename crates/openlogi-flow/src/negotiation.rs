@@ -13,6 +13,14 @@ pub enum Capability {
     ClipboardText,
     /// Clipboard file-list representations and individual file fetches.
     ClipboardFiles,
+    /// Shared 2D desktop topology and reciprocal edge synchronization.
+    TopologySync,
+    /// Low-latency tunneled keyboard events (`KeyEvent` and `KeyFlush`).
+    KeyboardTunnel,
+    /// Cross-border file and text drag-and-drop handoff offers.
+    CrossDragDrop,
+    /// Rich `text/html` (`CF_HTML`) clipboard representations.
+    ClipboardHtml,
 }
 
 /// Successful result of negotiating two `Hello` messages.
@@ -120,12 +128,19 @@ impl SendGate {
             return false;
         }
         match kind {
+            FrameKind::LayoutSync => self.may_send_capability(Capability::TopologySync),
+            FrameKind::KeyEvent | FrameKind::KeyFlush => {
+                self.may_send_capability(Capability::KeyboardTunnel)
+            }
+            FrameKind::DragDropOffer => self.may_send_capability(Capability::CrossDragDrop),
             FrameKind::ClipboardAnnounce | FrameKind::ClipboardFetch => {
                 self.may_send_capability(Capability::ClipboardText)
+                    || self.may_send_capability(Capability::ClipboardHtml)
             }
             FrameKind::FileFetch => self.may_send_capability(Capability::ClipboardFiles),
             FrameKind::ClipboardData | FrameKind::Chunk | FrameKind::ChunkEnd => {
                 self.may_send_capability(Capability::ClipboardText)
+                    || self.may_send_capability(Capability::ClipboardHtml)
                     || self.may_send_capability(Capability::ClipboardFiles)
             }
             _ => true,
@@ -139,6 +154,10 @@ fn known_capabilities(values: &[EnumValue<proto::Capability>]) -> BTreeSet<Capab
         .filter_map(|value| match value.to_i32() {
             1 => Some(Capability::ClipboardText),
             2 => Some(Capability::ClipboardFiles),
+            3 => Some(Capability::TopologySync),
+            4 => Some(Capability::KeyboardTunnel),
+            5 => Some(Capability::CrossDragDrop),
+            6 => Some(Capability::ClipboardHtml),
             _ => None,
         })
         .collect()
@@ -213,6 +232,26 @@ mod tests {
         assert!(gate.may_send_kind(FrameKind::FileFetch));
         assert!(gate.may_send_kind(FrameKind::ClipboardData));
         assert!(gate.may_send_kind(FrameKind::Chunk));
+        assert!(!gate.may_send_kind(FrameKind::LayoutSync));
+        assert!(!gate.may_send_kind(FrameKind::KeyEvent));
+        assert!(!gate.may_send_kind(FrameKind::KeyFlush));
+        assert!(!gate.may_send_kind(FrameKind::DragDropOffer));
         assert!(!gate.may_send_kind(FrameKind::Unknown(0x99)));
+
+        let flow2_gate = SendGate::new(Negotiated {
+            version: 1,
+            capabilities: BTreeSet::from([
+                Capability::TopologySync,
+                Capability::KeyboardTunnel,
+                Capability::CrossDragDrop,
+                Capability::ClipboardHtml,
+            ]),
+        });
+        assert!(flow2_gate.may_send_kind(FrameKind::LayoutSync));
+        assert!(flow2_gate.may_send_kind(FrameKind::KeyEvent));
+        assert!(flow2_gate.may_send_kind(FrameKind::KeyFlush));
+        assert!(flow2_gate.may_send_kind(FrameKind::DragDropOffer));
+        assert!(flow2_gate.may_send_kind(FrameKind::ClipboardAnnounce));
+        assert!(flow2_gate.may_send_kind(FrameKind::ClipboardFetch));
     }
 }

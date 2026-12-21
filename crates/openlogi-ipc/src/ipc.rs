@@ -233,7 +233,13 @@ pub use succession::Identity;
 ///      `BacklightState::{hands_in_duration, oob_duration,
 ///      oob_hands_in_duration, oob_powered_duration}`, and
 ///      `BacklightChange::{HandsInDuration, RestoreFactoryDurations}` appended.
-pub const PROTOCOL_VERSION: u32 = 57;
+/// v58: Flow 2.0 extensions: `Action::{FlowToggle, FlowNextPeer,
+///      FlowSwitchPeer}`, `FlowDisplayRect`, `FlowTransferProgress`,
+///      `FlowPeerStatus::{machine_name, platform, displays, mac_address,
+///      flow_enabled_on_peer, kvm_active}`, `FlowStatus::{active_transfer,
+///      local_displays}`, and `Agent::{flow_switch_to_peer, flow_wake_peer,
+///      flow_auto_detect_channels, flow_cancel_transfer}` appended.
+pub const PROTOCOL_VERSION: u32 = 58;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -406,6 +412,34 @@ pub struct ObservedLight {
     pub changed_on_light: ChangedOnLight,
 }
 
+/// One display rectangle in a Flow computer's desktop coordinate space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlowDisplayRect {
+    /// Left coordinate in desktop pixels / points.
+    pub x: i32,
+    /// Top coordinate in desktop pixels / points.
+    pub y: i32,
+    /// Display width (`> 0`).
+    pub width: u32,
+    /// Display height (`> 0`).
+    pub height: u32,
+    /// Whether this display is the computer's primary monitor.
+    pub primary: bool,
+}
+
+/// Live bulk file or drag-and-drop transfer progress reported by Flow.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlowTransferProgress {
+    /// Remote peer sending or receiving the transfer.
+    pub peer: FlowPeerName,
+    /// Active relative file name being transferred.
+    pub file_name: String,
+    /// Cumulative bytes transferred so far across the current batch.
+    pub transferred_bytes: u64,
+    /// Total expected bytes across the current batch.
+    pub total_bytes: u64,
+}
+
 /// Cross-machine Flow state at the snapshot's low update rate.
 ///
 /// Ping sequence numbers, round-trip times, and last-seen timestamps stay out
@@ -421,6 +455,12 @@ pub struct FlowStatus {
     /// enabled. `None` while pairing is closed: never started, stopped,
     /// expired, or lost with an agent restart. See [`FlowPairingPhase`].
     pub pairing: Option<FlowPairingPhase>,
+    /// Currently streaming incoming file or drag-and-drop transfer, if any.
+    #[serde(default)]
+    pub active_transfer: Option<FlowTransferProgress>,
+    /// This computer's own multi-monitor display layout for the 2D Flow Studio.
+    #[serde(default)]
+    pub local_displays: Vec<FlowDisplayRect>,
 }
 
 /// One configured Flow peer and the state of its session.
@@ -432,6 +472,47 @@ pub struct FlowPeerStatus {
     pub public_key: FlowPublicKey,
     /// The state of the application session with the peer.
     pub state: FlowLinkState,
+    /// Remote host name reported via `Hello` / `PeerInfo`, when connected.
+    #[serde(default)]
+    pub machine_name: Option<String>,
+    /// Remote operating system reported via `Hello` / `PeerInfo`.
+    #[serde(default)]
+    pub platform: FlowPlatform,
+    /// Multi-monitor display geometry reported by the peer via `PeerInfo`.
+    #[serde(default)]
+    pub displays: Vec<FlowDisplayRect>,
+    /// Configured or passively learned LAN MAC address (`AA:BB:CC:DD:EE:FF`)
+    /// for Wake-on-LAN.
+    #[serde(default)]
+    pub mac_address: Option<String>,
+    /// Whether Flow is currently enabled on the peer (`PeerState.flow_enabled`).
+    #[serde(default)]
+    pub flow_enabled_on_peer: Option<bool>,
+    /// Whether this computer's keyboard is actively tunneled to this peer.
+    #[serde(default)]
+    pub kvm_active: bool,
+}
+
+impl FlowPeerStatus {
+    /// Build a disconnected status entry for `name` and `public_key`.
+    #[must_use]
+    pub const fn dormant(
+        name: FlowPeerName,
+        public_key: FlowPublicKey,
+        mac_address: Option<String>,
+    ) -> Self {
+        Self {
+            name,
+            public_key,
+            state: FlowLinkState::Lost,
+            machine_name: None,
+            platform: FlowPlatform::Unknown,
+            displays: Vec::new(),
+            mac_address,
+            flow_enabled_on_peer: None,
+            kvm_active: false,
+        }
+    }
 }
 
 /// The state of the application session with one Flow peer.
@@ -476,9 +557,10 @@ pub struct FlowPairingPeer {
 /// The operating system a Flow computer runs, as it reports it.
 ///
 /// Append new variants only: the enum crosses the bincode IPC.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FlowPlatform {
     /// The computer did not say, or named a platform this build does not know.
+    #[default]
     Unknown,
     /// macOS.
     Macos,
@@ -1595,4 +1677,16 @@ pub trait Agent {
         route: DeviceRoute,
         host: Option<u8>,
     ) -> Result<PersistentRemapSummary, WriteError>;
+    /// Trigger an immediate software Flow handoff (and keyboard tunnel, when
+    /// enabled) to `peer` without requiring a physical cursor edge crossing.
+    async fn flow_switch_to_peer(peer: FlowPeerName) -> Result<(), String>;
+    /// Broadcast IEEE 802.3 Wake-on-LAN magic packets to `peer`'s configured
+    /// or passively learned MAC address, returning the datagram count sent.
+    async fn flow_wake_peer(peer: FlowPeerName) -> Result<u32, String>;
+    /// Probe connected HID++ `0x1814`/`0x1815` devices and peer `AnnounceDevices`
+    /// records to auto-populate `[flow.devices]` Easy-Switch channels, returning
+    /// the number of device channel entries updated.
+    async fn flow_auto_detect_channels() -> Result<u32, String>;
+    /// Abort any currently running incoming bulk clipboard or file transfer.
+    async fn flow_cancel_transfer();
 }

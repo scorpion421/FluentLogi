@@ -95,6 +95,7 @@ fn with_peer(
             name: name.clone(),
             public_key: peer.public_key,
             addresses: address.into_iter().collect(),
+            mac_address: None,
         });
         name
     };

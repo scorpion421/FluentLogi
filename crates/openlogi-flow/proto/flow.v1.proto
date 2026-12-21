@@ -23,21 +23,21 @@ package openlogi.flow.v1;
 // Frame kinds
 // ---------------------------------------------------------------------------
 
-// Discriminator carried in the frame envelope (see FLOW-PROTOCOL.md §Framing).
+// Discriminator carried in the frame envelope (see FLOW-PROTOCOL.md Framing).
 // Values are the wire u16. Ranges are partitioned by family; allocate new
 // kinds at the end of their family range.
 enum FrameKind {
   FRAME_KIND_UNSPECIFIED = 0x0000;  // never sent; Hello is 0x0001 so that an
                                     // all-zero header is invalid, not a Hello
 
-  // Link family, 0x0001-0x000F — frozen forever (pre-negotiation).
+  // Link family, 0x0001-0x000F - frozen forever (pre-negotiation).
   FRAME_KIND_HELLO = 0x0001;
   FRAME_KIND_HELLO_REJECT = 0x0002;
   FRAME_KIND_ERROR = 0x0003;
   FRAME_KIND_PING = 0x0004;
   FRAME_KIND_PONG = 0x0005;
 
-  // Pairing family, 0x0010-0x001F — allowed on untrusted sessions.
+  // Pairing family, 0x0010-0x001F - allowed on untrusted sessions.
   FRAME_KIND_PAIR_START = 0x0010;
   FRAME_KIND_PAIR_PROMPTED = 0x0011;
   FRAME_KIND_PAIR_CONFIRM = 0x0012;
@@ -51,6 +51,7 @@ enum FrameKind {
   FRAME_KIND_PEER_INFO = 0x0021;
   FRAME_KIND_ANNOUNCE_DEVICES = 0x0022;
   FRAME_KIND_PEER_STATE = 0x0023;
+  FRAME_KIND_LAYOUT_SYNC = 0x0024;
 
   // Handoff family, 0x0030-0x003F.
   FRAME_KIND_HANDOFF_REQUEST = 0x0030;
@@ -58,14 +59,17 @@ enum FrameKind {
   FRAME_KIND_HANDOFF_REJECT = 0x0032;
   FRAME_KIND_HANDOFF_RESULT = 0x0033;
   FRAME_KIND_HANDOFF_CANCEL = 0x0034;
+  FRAME_KIND_KEY_EVENT = 0x0035;
+  FRAME_KIND_KEY_FLUSH = 0x0036;
 
-  // Clipboard family, 0x0040-0x004F — capability-gated.
+  // Clipboard family, 0x0040-0x004F - capability-gated.
   FRAME_KIND_CLIPBOARD_ANNOUNCE = 0x0040;
   FRAME_KIND_CLIPBOARD_FETCH = 0x0041;
   FRAME_KIND_CLIPBOARD_DATA = 0x0042;
   FRAME_KIND_CHUNK = 0x0043;
   FRAME_KIND_CHUNK_END = 0x0044;
   FRAME_KIND_FILE_FETCH = 0x0045;
+  FRAME_KIND_DRAG_DROP_OFFER = 0x0046;
 }
 
 // ---------------------------------------------------------------------------
@@ -87,7 +91,7 @@ message Hello {
   bytes public_key = 3;
 
   // 16 random bytes, fresh on every connection. The pairing transcript hashes
-  // both Hellos (FLOW-PROTOCOL.md §Pairing), so this nonce binds a pairing
+  // both Hellos (FLOW-PROTOCOL.md Pairing), so this nonce binds a pairing
   // code to the one connection that displayed it.
   bytes session_nonce = 4;
 
@@ -118,6 +122,10 @@ enum Capability {
   CAPABILITY_UNSPECIFIED = 0;
   CAPABILITY_CLIPBOARD_TEXT = 1;
   CAPABILITY_CLIPBOARD_FILES = 2;
+  CAPABILITY_TOPOLOGY_SYNC = 3;
+  CAPABILITY_KEYBOARD_TUNNEL = 4;
+  CAPABILITY_CROSS_DRAG_DROP = 5;
+  CAPABILITY_CLIPBOARD_HTML = 6;
 }
 
 message HelloReject {
@@ -131,7 +139,7 @@ message HelloReject {
 enum RejectReason {
   REJECT_REASON_UNSPECIFIED = 0;
   REJECT_REASON_VERSION_DISJOINT = 1;
-  REJECT_REASON_KEY_MISMATCH = 2;   // Hello.public_key ≠ TLS identity
+  REJECT_REASON_KEY_MISMATCH = 2;   // Hello.public_key != TLS identity
   REJECT_REASON_MALFORMED = 3;
 }
 
@@ -177,7 +185,7 @@ message Pong {
 // one, so a man-in-the-middle cannot steer two sessions to the same code.
 // Both sides derive the 6-digit code from the Hello transcript, the two public
 // keys, and the two pairing nonces (exact derivation: FLOW-PROTOCOL.md
-// §Pairing). The user comparing screens is the authentication.
+// Pairing). The user comparing screens is the authentication.
 
 // Request: begin pairing. The responder may show who is pairing (machine name,
 // key fingerprint) but has no code to show until PairReveal arrives.
@@ -273,7 +281,7 @@ message Rect {
 }
 
 // Notification: the complete set of Flow-relevant devices as seen by the
-// announcing peer — sent when a session becomes trusted and again on every
+// announcing peer - sent when a session becomes trusted and again on every
 // inventory change (level-triggered whole state, never a delta, so a lost or
 // reordered announce heals on the next one).
 message AnnounceDevices {
@@ -309,7 +317,7 @@ message HostSlot {
 // we have not modeled yet becomes a new IdentifierKind, not a schema change.
 message DeviceIdentity {
   repeated DeviceIdentifier ids = 1;
-  // Presentation only — never used for correlation.
+  // Presentation only - never used for correlation.
   string name = 2;
   DeviceCategory category = 3;
   // Model numbers per transport, presentation/diagnostics only (model ids
@@ -319,7 +327,7 @@ message DeviceIdentity {
 
 message DeviceIdentifier {
   IdentifierKind kind = 1;
-  // Canonical bytes for that kind (FLOW-PROTOCOL.md §Device identity):
+  // Canonical bytes for that kind (FLOW-PROTOCOL.md Device identity):
   // SERIAL = UTF-8 string bytes, UNIT_ID = big-endian u32,
   // BLUETOOTH_ADDRESS = 6 bytes.
   bytes value = 2;
@@ -355,7 +363,7 @@ enum DeviceTransport {
   DEVICE_TRANSPORT_USB = 3;
 }
 
-// Notification: coarse peer state for remote GUIs. Quantized on purpose —
+// Notification: coarse peer state for remote GUIs. Quantized on purpose -
 // never per-heartbeat facts (the same churn rule as the local IPC snapshot).
 message PeerState {
   bool flow_enabled = 1;
@@ -364,11 +372,38 @@ message PeerState {
   uint64 revision = 3;
 }
 
+// Notification: shared 2D desktop topology and reciprocal edge synchronization.
+// Capability-gated by CAPABILITY_TOPOLOGY_SYNC.
+message LayoutSync {
+  // Monotonic revision counter used to discard stale topology broadcasts.
+  uint64 revision = 1;
+  // 2D bounding placements of peers on the shared virtual Flow desk.
+  repeated TopologyNode nodes = 2;
+  // Explicit directed edge bindings between peers.
+  repeated EdgeBinding bindings = 3;
+}
+
+message TopologyNode {
+  // Raw 32-byte Ed25519 public key identifying the machine.
+  bytes public_key = 1;
+  string machine_name = 2;
+  sint32 x_px = 3;
+  sint32 y_px = 4;
+  uint32 width_px = 5;
+  uint32 height_px = 6;
+}
+
+message EdgeBinding {
+  bytes from_public_key = 1;
+  Side from_side = 2;
+  bytes to_public_key = 3;
+}
+
 // ---------------------------------------------------------------------------
 // Handoff family
 // ---------------------------------------------------------------------------
 //
-// Sequence (FLOW-PROTOCOL.md §Handoff has the full state machine):
+// Sequence (FLOW-PROTOCOL.md Handoff has the full state machine):
 //   sender  --HandoffRequest-->  receiver          (bi-stream)
 //   sender  <--HandoffAccept--   receiver          (same stream)
 //   sender: ChangeHost.set_current_host(...)       (the point of no return)
@@ -393,8 +428,8 @@ message EntryPoint {
   // The RECEIVER's edge being entered (already translated by the sender's
   // layout: exiting my right edge toward you = entering your left edge).
   Side side = 1;
-  // Normalized 0..1 along that edge (top→bottom for vertical edges,
-  // left→right for horizontal), measured on the sender's exiting edge. The
+  // Normalized 0..1 along that edge (top->bottom for vertical edges,
+  // left->right for horizontal), measured on the sender's exiting edge. The
   // receiver maps it proportionally onto its own exposed edge segments and
   // clamps to the nearest valid point.
   double t = 2;
@@ -473,6 +508,38 @@ enum HandoffCancelReason {
   HANDOFF_CANCEL_REASON_SHUTDOWN = 3;
 }
 
+// Notification: low-latency tunneled keyboard event (transition buffer or Software KVM).
+// Capability-gated by CAPABILITY_KEYBOARD_TUNNEL.
+message KeyEvent {
+  // Hardware Set-1 scan code.
+  uint32 scan_code = 1;
+  // True when the scan code carries the E0 extended prefix.
+  bool extended = 2;
+  // True on key press, false on key release.
+  bool pressed = 3;
+  // Optional platform virtual-key fallback when scan_code is 0.
+  uint32 vk_code = 4;
+  // Optional UTF-32 codepoint fallback for Unicode character synthesis.
+  uint32 unicode_scalar = 5;
+  // Monotonic per-tunnel sequence counter.
+  uint64 sequence = 6;
+}
+
+// Notification: atomic release of all currently held tunneled keys and modifiers.
+// Capability-gated by CAPABILITY_KEYBOARD_TUNNEL.
+message KeyFlush {
+  KeyFlushReason reason = 1;
+}
+
+enum KeyFlushReason {
+  KEY_FLUSH_REASON_UNSPECIFIED = 0;
+  KEY_FLUSH_REASON_TRANSITION_COMPLETE = 1;
+  KEY_FLUSH_REASON_FOCUS_RETURNED = 2;
+  KEY_FLUSH_REASON_TIMEOUT = 3;
+  KEY_FLUSH_REASON_SECURE_DESKTOP = 4;
+  KEY_FLUSH_REASON_EMERGENCY_CHORD = 5;
+}
+
 // ---------------------------------------------------------------------------
 // Clipboard family (capability-gated)
 // ---------------------------------------------------------------------------
@@ -491,8 +558,8 @@ message ClipboardAnnounce {
 }
 
 message ClipboardFormat {
-  // IANA media type, e.g. "text/plain;charset=utf-8", "image/png", or the
-  // private "application/x-openlogi-files" whose payload is FileList.
+  // IANA media type, e.g. "text/plain;charset=utf-8", "text/html", "image/png",
+  // or "application/x-openlogi-files" whose payload is FileList.
   // An open set by design: a new representation is a new mime string, not a
   // schema change.
   string mime = 1;
@@ -519,7 +586,7 @@ message ClipboardData {
 }
 
 // One slice of a bulk payload. Ordering is the stream's; size cap is
-// CHUNK_MAX (FLOW-PROTOCOL.md §Framing).
+// CHUNK_MAX (FLOW-PROTOCOL.md Framing).
 message Chunk {
   bytes data = 1;
 }
@@ -546,10 +613,22 @@ message FileEntry {
 
 // Request: stream one file from the announced file list.
 // Response: ClipboardData head (mime "application/octet-stream"), Chunks,
-// ChunkEnd — identical shape to any other bulk fetch.
+// ChunkEnd - identical shape to any other bulk fetch.
 message FileFetch {
   uint64 sequence = 1;
   // Index into the FileList of that sequence.
   uint32 file_index = 2;
   uint64 offset = 3;
+}
+
+// Notification: marks an announced clipboard sequence as an active cross-border
+// drag-and-drop transfer triggered while crossing an armed screen edge.
+// Capability-gated by CAPABILITY_CROSS_DRAG_DROP.
+message DragDropOffer {
+  // Matches ClipboardAnnounce.sequence carrying the dragged files or text.
+  uint64 sequence = 1;
+  // Normalized arrival coordinate (0..1) along the entered screen edge.
+  double entry_t = 2;
+  // Materialize dragged files straight into the receiver's Flow receive directory.
+  bool save_to_receive_dir = 3;
 }

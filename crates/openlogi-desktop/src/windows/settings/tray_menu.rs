@@ -587,18 +587,26 @@ enum PreviewRow {
 }
 
 fn expand_preview_rows(items: &[TrayMenuEntry], state: Option<&AppState>) -> Vec<PreviewRow> {
-    let (smooth_on, momentum_on) = state.map_or((false, false), |st| {
+    let (smooth_on, momentum_on, flow_on) = state.map_or((false, false, false), |st| {
         let settings = st.app_settings();
         (
             settings.effective_smooth_scroll_policy().mode == SmoothWheelMode::Selective,
             settings.momentum_scrolling.enabled,
+            st.flow_config().enabled,
         )
     });
     let devices = state.map_or(&[][..], AppState::devices);
     let mut rows = Vec::with_capacity(items.len());
 
     for entry in items.iter().filter(|e| e.enabled) {
-        append_preview_item(&entry.item, devices, smooth_on, momentum_on, &mut rows);
+        append_preview_item(
+            &entry.item,
+            devices,
+            smooth_on,
+            momentum_on,
+            flow_on,
+            &mut rows,
+        );
     }
 
     normalize_preview_rows(&mut rows);
@@ -610,6 +618,7 @@ fn append_preview_item(
     devices: &[crate::state::DeviceRecord],
     smooth_on: bool,
     momentum_on: bool,
+    flow_on: bool,
     rows: &mut Vec<PreviewRow>,
 ) {
     match kind {
@@ -667,12 +676,17 @@ fn append_preview_item(
                     tr!("tray.state_off")
                 }),
                 TrayMenuItemKind::MicMuteToggle => Some(tr!("tray.state_off")),
+                TrayMenuItemKind::FlowStatus => Some(if flow_on {
+                    tr!("tray.state_on")
+                } else {
+                    tr!("tray.state_off")
+                }),
                 _ => None,
             };
             rows.push(PreviewRow::Item {
                 label: item_catalog_label(other),
                 badge,
-                has_submenu: false,
+                has_submenu: matches!(other, TrayMenuItemKind::FlowStatus),
                 destructive: matches!(other, TrayMenuItemKind::Quit),
             });
         }

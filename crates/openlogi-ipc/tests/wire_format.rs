@@ -124,7 +124,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 57);
+    assert_eq!(PROTOCOL_VERSION, 58);
 }
 
 #[test]
@@ -847,7 +847,7 @@ fn agent_snapshot() {
     };
     assert_wire(
         &snapshot,
-        "010001010705302e362e36010000000000000000000000000000\
+        "010001010705302e362e360100000000000000000000000000000000\
          e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     );
 
@@ -858,7 +858,7 @@ fn agent_snapshot() {
     };
     assert_wire(
         &observed,
-        "03010001010705302e362e36010000000000000000000000000000\
+        "03010001010705302e362e360100000000000000000000000000000000\
          e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     );
 }
@@ -870,7 +870,7 @@ fn flow_status() {
     assert_wire(&FlowLinkState::Connected, "00");
     assert_wire(&FlowLinkState::Degraded, "01");
     assert_wire(&FlowLinkState::Lost, "02");
-    assert_wire(&FlowStatus::default(), "000000");
+    assert_wire(&FlowStatus::default(), "0000000000");
     assert_wire(
         &FlowStatus {
             enabled: true,
@@ -878,12 +878,20 @@ fn flow_status() {
                 name: FlowPeerName::new("desk").expect("valid peer name"),
                 public_key: FlowPublicKey::from_bytes([0xab; 32]),
                 state: FlowLinkState::Degraded,
+                machine_name: None,
+                platform: FlowPlatform::Unknown,
+                displays: Vec::new(),
+                mac_address: None,
+                flow_enabled_on_peer: None,
+                kvm_active: false,
             }],
             pairing: Some(FlowPairingPhase::Searching),
+            active_transfer: None,
+            local_displays: Vec::new(),
         },
         "0101046465736b48656432353531393a\
          61626162616261626162616261626162616261626162616261626162616261626162616261626162\
-         616261626162616261626162616261626162616261626162010100",
+         6162616261626162616261626162616261626162616261620100000000000001000000",
     );
 }
 

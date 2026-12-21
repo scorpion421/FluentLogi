@@ -1,19 +1,22 @@
 //! One running Flow generation.
 //!
-//! [`FlowRuntime::start`] binds the endpoint, starts mDNS, the peer sessions
-//! and the pointer thread, and hands every piece of mutable Flow state to one
-//! actor task. Nothing else holds Flow state, so there is no lock to wait on:
-//! peer tasks and the pointer thread send the actor events, and the actor only
-//! queues frames for the peer writers. A configuration change ends the
-//! generation and starts a new one.
+//! [`FlowRuntime::start`] binds the endpoint, starts mDNS + UDP subnet
+//! discovery + IPv4 adapter change watching, the peer sessions and the pointer
+//! thread, and hands every piece of mutable Flow state to one actor task.
+//! Nothing else holds Flow state, so there is no lock to wait on: peer tasks
+//! and the pointer thread send the actor events, and the actor only queues
+//! frames for the peer writers. A configuration change ends the generation and
+//! starts a new one.
 
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use openlogi_core::config::{FlowConfig, FlowPeer};
-use openlogi_flow::clipboard::{ClipboardProvider, ClipboardSnapshot, SystemClipboard};
+use openlogi_core::config::{AppSettings, FlowConfig, FlowPeer, FlowPeerName, FlowPublicKey};
+use openlogi_flow::clipboard::{
+    ClipboardProvider, ClipboardSnapshot, SystemClipboard, default_staging_root,
+};
 use openlogi_flow::discovery::{
     CandidateSource, DEFAULT_PORT, DiscoveryError, ManualCandidateSource, MdnsAdvertiser,
     MdnsCandidateSource, MdnsRecord,
@@ -28,11 +31,14 @@ use openlogi_flow::session::{
 use openlogi_flow::transport::{
     FlowEndpoint, IncomingRpc, MachineIdentity, PeerTrust, TransportError,
 };
+use openlogi_flow::udp_discovery::{AdapterWatcher, UdpSubnetDiscovery};
+use openlogi_hook::FlowKeyTunnelEvent;
 use thiserror::Error;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
+use super::auto_channels::PeerAnnouncedSnapshot;
 use super::devices::InventoryDevice;
 use super::identity::{self, IdentityLoadError};
 use super::pointer::{PointerThread, PointerWaker};
@@ -44,21 +50,38 @@ mod sender;
 #[cfg(test)]
 mod tests;
 
-use actor::{Actor, ActorInputs, ActorPeer};
+use actor::{Actor, ActorContext, ActorInputs, ActorPeer};
 pub(crate) use sender::FlowHardware;
 use sender::SendReport;
 
 pub(super) const PROTOCOL_MIN: u32 = 1;
 pub(super) const PROTOCOL_MAX: u32 = 1;
-/// Events from the peer tasks waiting for the actor.
-const EVENT_QUEUE: usize = 64;
+/// Events from the peer tasks and key-tunnel hook waiting for the actor.
+const EVENT_QUEUE: usize = 256;
 /// Transfer frames waiting for one peer's writer.
-const FRAME_QUEUE: usize = 16;
+const FRAME_QUEUE: usize = 64;
 /// Edge crossings waiting for the actor. A crossing that does not fit is
 /// stale by the time the actor could act on it.
 const CROSSING_QUEUE: usize = 1;
 
-/// What the actor hears from the peer tasks.
+/// Commands sent to the running generation's actor from [`super::FlowController`].
+pub(crate) enum FlowControlCommand {
+    /// Switch devices and focus immediately to `peer`.
+    SwitchToPeer {
+        peer: FlowPeerName,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// Return each connected peer's latest `AnnounceDevices` snapshot.
+    SnapshotPeerAnnounces {
+        reply: oneshot::Sender<Vec<PeerAnnouncedSnapshot>>,
+    },
+    /// Abort any in-flight incoming bulk clipboard or drag-and-drop transfer.
+    CancelTransfer,
+    /// Immediately wake reconnecting peer sessions out of backoff.
+    NudgeReconnect,
+}
+
+/// What the actor hears from the peer tasks, key tunnel, and background probes.
 enum Event {
     /// A peer's link state, sent once at start and on every change.
     Link { peer: PublicKey, state: LinkState },
@@ -73,18 +96,33 @@ enum Event {
     },
     /// A background local clipboard poll finished.
     ClipboardPollDone(Option<ClipboardSnapshot>),
+    /// The peer's `GetPeerInfo` RPC returned display geometry and host metadata.
+    PeerInfoFetched {
+        peer: PublicKey,
+        info: proto::PeerInfo,
+    },
+    /// Passive ARP lookup resolved a peer's LAN MAC address.
+    PeerMacLearned { peer: PublicKey, mac: String },
+    /// Intercepted physical keystroke or emergency return chord from `openlogi-hook`.
+    KeyTunnel(FlowKeyTunnelEvent),
 }
 
 /// What a generation needs from the agent.
 pub(crate) struct FlowStart {
     /// The configuration this generation runs.
     pub(crate) config: Arc<FlowConfig>,
+    /// Live application HUD/locale settings for Flow status toasts.
+    pub(crate) app_settings: watch::Receiver<Arc<AppSettings>>,
     /// This host's devices, republished on every change.
     pub(crate) inventory: watch::Receiver<Arc<[InventoryDevice]>>,
     /// Where the generation publishes its peer status.
     pub(crate) observable: Arc<ObservableState>,
     /// The device access outgoing transfers use.
     pub(crate) hardware: FlowHardware,
+    /// Bumped whenever background persistence updates `config.toml`.
+    pub(crate) saved: watch::Sender<u64>,
+    /// Control commands from IPC / actions / CLI.
+    pub(crate) commands: mpsc::Receiver<FlowControlCommand>,
 }
 
 /// Why a generation could not start.
@@ -125,10 +163,12 @@ pub(crate) struct FlowRuntime {
     stop: watch::Sender<bool>,
     actor: JoinHandle<()>,
     tasks: Vec<JoinHandle<()>>,
-    sessions: SessionManager,
+    sessions: Arc<SessionManager>,
     endpoint: Arc<FlowEndpoint>,
     waker: PointerWaker,
     advertiser: Option<MdnsAdvertiser>,
+    udp_discovery: Option<Arc<UdpSubnetDiscovery>>,
+    adapter_watcher: Option<AdapterWatcher>,
 }
 
 /// Start the three tasks of each configured peer: link-state forwarding,
@@ -169,11 +209,15 @@ fn spawn_links(
 struct Binding {
     identity: MachineIdentity,
     address: SocketAddr,
-    /// Advertise and browse with mDNS. Tests use manual addresses only.
+    /// Advertise and browse with mDNS and UDP subnet discovery. Tests use
+    /// manual addresses only.
     mdns: bool,
     /// Open the session's pointer probe. Without it, as on Wayland or with
     /// no display, the generation still receives handoffs.
     probe: bool,
+    /// Allow background `config.toml` persistence for learned MACs and
+    /// `LayoutSync` updates (`true` in production, `false` in loopback tests).
+    persist_to_disk: bool,
     /// Platform clipboard provider for cross-host clipboard and file sync.
     clipboard: Arc<dyn ClipboardProvider>,
 }
@@ -184,6 +228,20 @@ impl FlowRuntime {
         let identity = tokio::task::spawn_blocking(identity::load)
             .await
             .map_err(|_| FlowRuntimeError::IdentityTask)??;
+        let max_file_bytes = if start.config.max_file_size_mib == 0 {
+            0
+        } else {
+            u64::from(start.config.max_file_size_mib).saturating_mul(1024 * 1024)
+        };
+        #[cfg(target_os = "windows")]
+        let clipboard: Arc<dyn ClipboardProvider> = Arc::new(
+            SystemClipboard::with_staging_root_and_limit(default_staging_root(), max_file_bytes),
+        );
+        #[cfg(not(target_os = "windows"))]
+        let clipboard: Arc<dyn ClipboardProvider> = {
+            let _ = (max_file_bytes, default_staging_root);
+            Arc::new(SystemClipboard::new())
+        };
         Self::start_on(
             start,
             Binding {
@@ -191,26 +249,36 @@ impl FlowRuntime {
                 address: SocketAddr::from((Ipv6Addr::UNSPECIFIED, DEFAULT_PORT)),
                 mdns: true,
                 probe: true,
-                clipboard: Arc::new(SystemClipboard::new()),
+                persist_to_disk: true,
+                clipboard,
             },
         )
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "wires QUIC endpoint, mDNS/UDP subnet discovery, AdapterWatcher, pointer loop, clipboard watcher, and Actor supervisor together"
+    )]
     fn start_on(start: FlowStart, binding: Binding) -> Result<Self, FlowRuntimeError> {
         let FlowStart {
             config,
+            app_settings,
             inventory,
             observable,
             hardware,
+            saved,
+            commands,
         } = start;
         let Binding {
             identity,
             address,
             mdns,
             probe,
+            persist_to_disk,
             clipboard,
         } = binding;
         let local_key = identity.public_key();
+        let local_public_key = FlowPublicKey::from_bytes(*local_key.as_bytes());
         let peer_keys: Vec<PublicKey> = config
             .peers()
             .iter()
@@ -220,13 +288,33 @@ impl FlowRuntime {
             address,
             identity,
             PeerTrust::pinned(peer_keys.iter().copied()),
-            hello_with_clipboard(local_key, config.clipboard_sync),
+            hello_for_config(local_key, &config),
         )?);
-        let (advertiser, browser) = if mdns {
-            (advertise(&endpoint)?, browse())
+        let endpoint_port = endpoint.local_addr()?.port();
+        let (advertiser, browser, udp_discovery, adapter_watcher) = if mdns {
+            let udp = UdpSubnetDiscovery::start(
+                local_key,
+                endpoint_port,
+                PROTOCOL_MIN,
+                PROTOCOL_MAX,
+            )
+            .map(Arc::new)
+            .inspect_err(|error| {
+                warn!(%error, "Flow UDP subnet discovery is unavailable; mDNS and manual addresses still work");
+            })
+            .ok();
+            (
+                advertise(&endpoint)?,
+                browse(),
+                udp,
+                Some(AdapterWatcher::start()),
+            )
         } else {
-            (None, None)
+            (None, None, None, None)
         };
+        let udp_source: Option<Arc<dyn CandidateSource>> = udp_discovery
+            .as_ref()
+            .map(|u| Arc::clone(u) as Arc<dyn CandidateSource>);
 
         let (stop, stop_rx) = watch::channel(false);
         let (events_tx, events_rx) = mpsc::channel(EVENT_QUEUE);
@@ -246,35 +334,64 @@ impl FlowRuntime {
         // The actor publishes the initial state before any session can
         // become trusted and read it.
         let mut actor = Actor::new(
-            Arc::clone(&config),
-            peers,
-            inventory,
-            state_tx,
-            pointer,
-            observable,
-            hardware,
-            clipboard,
+            ActorContext {
+                local_public_key,
+                config: Arc::clone(&config),
+                app_settings,
+                peers,
+                inventory,
+                state: state_tx,
+                pointer,
+                observable,
+                hardware,
+                clipboard,
+                saved,
+                persist_to_disk,
+            },
             ActorInputs {
                 events: events_rx,
                 events_tx: events_tx.clone(),
                 crossings: crossings_rx,
+                commands,
                 stop: stop_rx.clone(),
             },
         );
 
-        let sessions = SessionManager::start(
+        let sessions = Arc::new(SessionManager::start(
             Arc::clone(&endpoint),
-            config
-                .peers()
-                .iter()
-                .zip(&peer_keys)
-                .map(|(peer, key)| peer_config(peer, *key, browser.as_ref())),
+            config.peers().iter().zip(&peer_keys).map(|(peer, key)| {
+                peer_config(peer, *key, browser.as_ref(), udp_source.as_ref())
+            }),
             Arc::new(WholeState(state_rx.clone())),
             SessionPolicy::default(),
-        )?;
+        )?);
 
-        actor.attach(&sessions);
-        let tasks = spawn_links(&sessions, writers, &events_tx, &state_rx, &stop_rx);
+        actor.attach(Arc::clone(&sessions));
+        let mut tasks = spawn_links(&sessions, writers, &events_tx, &state_rx, &stop_rx);
+        if let Some(ref watcher) = adapter_watcher {
+            let mut rx = watcher.subscribe();
+            let sessions_nudge = Arc::clone(&sessions);
+            let udp_nudge = udp_discovery.clone();
+            let mut stop_watch = stop_rx;
+            tasks.push(tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        _ = stop_watch.changed() => break,
+                        res = rx.changed() => {
+                            if res.is_err() {
+                                break;
+                            }
+                            debug!("IPv4 network interfaces changed; nudging Flow sessions and UDP beacons");
+                            if let Some(ref udp) = udp_nudge {
+                                udp.reannounce();
+                            }
+                            sessions_nudge.nudge_reconnect();
+                        }
+                    }
+                }
+            }));
+        }
+
         info!(peers = peer_keys.len(), "Flow runtime started");
         Ok(Self {
             stop,
@@ -284,6 +401,8 @@ impl FlowRuntime {
             endpoint,
             waker,
             advertiser,
+            udp_discovery,
+            adapter_watcher,
         })
     }
 
@@ -307,10 +426,14 @@ impl FlowRuntime {
         for task in &self.tasks {
             task.abort();
         }
+        drop(self.adapter_watcher);
+        drop(self.udp_discovery);
         if self.actor.await.is_err() {
             warn!("the Flow actor panicked");
         }
-        self.sessions.shutdown().await;
+        if let Some(sessions) = Arc::into_inner(self.sessions) {
+            sessions.shutdown().await;
+        }
         drop(self.advertiser);
         // Every connection is closed, so this is the last reference unless a
         // response task still holds a stream; then the socket closes when it
@@ -331,16 +454,21 @@ fn unix_millis() -> u64 {
         .unwrap_or(0)
 }
 
-/// Where the session looks for `peer`: mDNS when available, then its manual
-/// addresses. Addresses are hints; the pinned key decides trust.
+/// Where the session looks for `peer`: mDNS and UDP subnet beacons when
+/// available, then its manual addresses. Addresses are hints; the pinned key
+/// decides trust.
 fn peer_config(
     peer: &FlowPeer,
     key: PublicKey,
     browser: Option<&Arc<dyn CandidateSource>>,
+    udp: Option<&Arc<dyn CandidateSource>>,
 ) -> PeerConfig {
     let mut sources = Vec::<Arc<dyn CandidateSource>>::new();
     if let Some(browser) = browser {
         sources.push(Arc::clone(browser));
+    }
+    if let Some(udp) = udp {
+        sources.push(Arc::clone(udp));
     }
     if !peer.addresses.is_empty() {
         sources.push(Arc::new(ManualCandidateSource::new(
@@ -391,6 +519,29 @@ pub(super) fn hello(local_key: PublicKey) -> proto::Hello {
     }
 }
 
+pub(super) fn hello_for_config(local_key: PublicKey, config: &FlowConfig) -> proto::Hello {
+    let mut message = hello(local_key);
+    let mut caps = vec![proto::Capability::TopologySync.into()];
+    if config.transition_key_buffer || config.virtual_keyboard_kvm {
+        caps.push(proto::Capability::KeyboardTunnel.into());
+    }
+    if config.clipboard_sync {
+        caps.push(proto::Capability::ClipboardText.into());
+        if config.clipboard_html {
+            caps.push(proto::Capability::ClipboardHtml.into());
+        }
+        if config.clipboard_files {
+            caps.push(proto::Capability::ClipboardFiles.into());
+            if config.drag_drop_enabled {
+                caps.push(proto::Capability::CrossDragDrop.into());
+            }
+        }
+    }
+    message.capabilities = caps;
+    message
+}
+
+#[cfg(test)]
 pub(super) fn hello_with_clipboard(local_key: PublicKey, clipboard_sync: bool) -> proto::Hello {
     let mut message = hello(local_key);
     if clipboard_sync {
@@ -430,7 +581,7 @@ pub(super) fn machine_name() -> String {
     let host = gethostname::gethostname().to_string_lossy().into_owned();
     let name = host.strip_suffix(".local").unwrap_or(&host).trim();
     if name.is_empty() {
-        "OpenLogi".to_owned()
+        "FluentLogi".to_owned()
     } else {
         name.to_owned()
     }

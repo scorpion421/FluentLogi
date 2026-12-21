@@ -34,6 +34,17 @@ impl DeviceRecord {
                 .is_some_and(|capabilities| capabilities.pointer)
             && supports_host_switch(self)
     }
+
+    /// Whether this record is an Easy-Switch-capable pointing device that can
+    /// link with a keyboard from its own Device tab (`Switch together`).
+    pub(crate) fn is_host_switch_pointing_device(&self) -> bool {
+        is_pointing_device(self) && supports_host_switch(self)
+    }
+
+    /// Whether the Device tab should display the `Switch together` card.
+    pub(crate) fn supports_switch_together(&self) -> bool {
+        self.is_host_switch_keyboard() || self.is_host_switch_pointing_device()
+    }
 }
 
 fn is_pointing_device(record: &DeviceRecord) -> bool {
@@ -46,87 +57,129 @@ fn is_pointing_device(record: &DeviceRecord) -> bool {
         )
 }
 
+fn is_pure_keyboard(record: &DeviceRecord) -> bool {
+    record.kind == DeviceKind::Keyboard
+        && !record
+            .capabilities
+            .is_some_and(|capabilities| capabilities.pointer)
+}
+
 impl AppState {
-    /// Easy-Switch-capable pointing devices available to follow the active
-    /// keyboard. Offline known devices remain configurable and apply later.
+    /// Easy-Switch partner devices available to link with the active keyboard
+    /// or pointing device. Offline known devices remain configurable and apply
+    /// later.
     #[must_use]
     pub(crate) fn current_host_switch_targets(&self) -> Vec<HostSwitchTarget> {
-        let Some(keyboard_key) = self
-            .current_record()
-            .filter(|record| record.is_host_switch_keyboard())
-            .and_then(DeviceRecord::persistent_config_key)
-        else {
+        let Some(current) = self.current_record() else {
             return Vec::new();
         };
-        let selected = self.config.host_switch_targets(keyboard_key);
-        self.devices
-            .records
-            .iter()
-            .filter_map(|record| {
-                let key = record.persistent_config_key()?;
-                let selected = selected.iter().any(|selected| selected == key);
-                // A target that lost ChangeHost stays listed while selected,
-                // so it can still be removed.
-                if !is_pointing_device(record) || !(selected || supports_host_switch(record)) {
-                    return None;
-                }
-                Some(HostSwitchTarget {
-                    key: key.to_string(),
-                    name: record.display_name.clone(),
-                    online: record.is_online(),
-                    selected,
+        let Some(current_key) = current.persistent_config_key() else {
+            return Vec::new();
+        };
+        if current.is_host_switch_keyboard() {
+            let selected = self.config.host_switch_targets(current_key);
+            return self
+                .devices
+                .records
+                .iter()
+                .filter_map(|record| {
+                    let key = record.persistent_config_key()?;
+                    let selected = selected.iter().any(|selected| selected == key);
+                    // A target that lost ChangeHost stays listed while selected,
+                    // so it can still be removed.
+                    if !is_pointing_device(record) || !(selected || supports_host_switch(record)) {
+                        return None;
+                    }
+                    Some(HostSwitchTarget {
+                        key: key.to_string(),
+                        name: record.display_name.clone(),
+                        online: record.is_online(),
+                        selected,
+                    })
                 })
-            })
-            .collect()
+                .collect();
+        }
+        if current.is_host_switch_pointing_device() {
+            return self
+                .devices
+                .records
+                .iter()
+                .filter_map(|record| {
+                    let key = record.persistent_config_key()?;
+                    let selected = self
+                        .config
+                        .host_switch_targets(key)
+                        .iter()
+                        .any(|target| target == current_key);
+                    if !is_pure_keyboard(record) || !(selected || supports_host_switch(record)) {
+                        return None;
+                    }
+                    Some(HostSwitchTarget {
+                        key: key.to_string(),
+                        name: record.display_name.clone(),
+                        online: record.is_online(),
+                        selected,
+                    })
+                })
+                .collect();
+        }
+        Vec::new()
     }
 
-    /// Add one target to the active keyboard's linked switch group, then
-    /// reload the agent so its existing host-switch watcher uses the new
-    /// relationship.
+    /// Add one partner to the active device's linked switch group, then reload
+    /// the agent so its existing host-switch watcher uses the new relationship.
     pub(crate) fn link_host_switch_target(&mut self, target_key: &str) -> StateEvents {
         let events = self.for_current_device(StateEvent::DeviceConfigChanged);
-        let Some((keyboard_key, _)) = self
+        let Some((keyboard_key, pointing_key, _)) = self
             .listed_host_switch_target(target_key)
-            .filter(|(_, target)| !target.selected)
+            .filter(|(_, _, target)| !target.selected)
         else {
             return events;
         };
         self.config.edit(|config| {
-            config.link_host_switch_target(&keyboard_key, target_key);
+            config.link_host_switch_target(&keyboard_key, &pointing_key);
         });
         self.persist_and_reload("Easy-Switch target");
         events
     }
 
-    /// Remove one target from the active keyboard's linked switch group, then
+    /// Remove one partner from the active device's linked switch group, then
     /// reload the agent.
     pub(crate) fn unlink_host_switch_target(&mut self, target_key: &str) -> StateEvents {
         let events = self.for_current_device(StateEvent::DeviceConfigChanged);
-        let Some((keyboard_key, _)) = self
+        let Some((keyboard_key, pointing_key, _)) = self
             .listed_host_switch_target(target_key)
-            .filter(|(_, target)| target.selected)
+            .filter(|(_, _, target)| target.selected)
         else {
             return events;
         };
         self.config.edit(|config| {
-            config.unlink_host_switch_target(&keyboard_key, target_key);
+            config.unlink_host_switch_target(&keyboard_key, &pointing_key);
         });
         self.persist_and_reload("Easy-Switch target");
         events
     }
 
-    /// The active keyboard's configuration key and the listed row for
-    /// `target_key`. Only a listed row is ever written.
-    fn listed_host_switch_target(&self, target_key: &str) -> Option<(String, HostSwitchTarget)> {
+    /// Resolve `(keyboard_key, pointing_key, listed_row)` for `target_key`
+    /// regardless of whether the currently open Device tab belongs to the
+    /// keyboard or the pointing device. Only a listed row is ever written.
+    fn listed_host_switch_target(
+        &self,
+        target_key: &str,
+    ) -> Option<(String, String, HostSwitchTarget)> {
         let target = self
             .current_host_switch_targets()
             .into_iter()
             .find(|target| target.key == target_key)?;
-        let keyboard_key = self
-            .current_record()
-            .and_then(DeviceRecord::persistent_config_key)?
-            .to_string();
-        Some((keyboard_key, target))
+        let current = self.current_record()?;
+        let current_key = current.persistent_config_key()?.to_string();
+        if current.is_host_switch_keyboard() {
+            Some((current_key, target_key.to_string(), target))
+        } else if current.is_host_switch_pointing_device() {
+            Some((target_key.to_string(), current_key, target))
+        } else {
+            None
+        }
     }
 }
 
@@ -312,5 +365,39 @@ mod tests {
                 .any(|target| target == "unit:090a0b0c")
         );
         assert!(matches!(receiver.try_recv(), Ok(Command::ReloadConfig(_))));
+    }
+
+    #[test]
+    fn a_pointing_device_lists_and_toggles_change_host_keyboards() {
+        let (mut state, mut receiver) = state();
+        let mouse_idx = state
+            .devices()
+            .iter()
+            .position(|record| record.config_key == "unit:0d0e0f10")
+            .expect("MX Master 3 record present");
+        assert!(state.devices.select(mouse_idx));
+        while receiver.try_recv().is_ok() {}
+
+        assert_eq!(
+            state.current_host_switch_targets(),
+            [HostSwitchTarget {
+                key: "unit:01020304".to_string(),
+                name: "MX Keys".to_string(),
+                online: true,
+                selected: false,
+            }]
+        );
+
+        let _ = state.link_host_switch_target("unit:01020304");
+        assert_eq!(
+            state.config.host_switch_targets("unit:01020304"),
+            ["unit:0d0e0f10"]
+        );
+        assert!(state.current_host_switch_targets()[0].selected);
+        assert!(matches!(receiver.try_recv(), Ok(Command::ReloadConfig(_))));
+
+        let _ = state.unlink_host_switch_target("unit:01020304");
+        assert!(state.config.host_switch_targets("unit:01020304").is_empty());
+        assert!(!state.current_host_switch_targets()[0].selected);
     }
 }

@@ -746,6 +746,10 @@ pub struct FlowPeer {
     pub name: String,
     /// The state of the session with it.
     pub state: FlowLinkState,
+    /// Known LAN MAC address for Wake-on-LAN, when configured or learned.
+    pub mac_address: Option<String>,
+    /// Whether software `KVM` keyboard forwarding is active toward this peer.
+    pub kvm_active: bool,
 }
 
 impl FlowPeer {
@@ -777,15 +781,20 @@ impl FlowRow {
                 .map(|peer| FlowPeer {
                     name: peer.name.as_str().to_owned(),
                     state: peer.state,
+                    mac_address: peer.mac_address.clone(),
+                    kvm_active: peer.kvm_active,
                 })
                 .collect(),
         })
     }
 
-    /// What the row says on its right: the computer Flow is connected to, or
-    /// that it is connected to none.
+    /// What the row says on its right: active software KVM target, the computer
+    /// Flow is connected to, or that it is connected to none.
     #[must_use]
     pub fn detail(&self) -> String {
+        if let Some(kvm_peer) = self.peers.iter().find(|peer| peer.kvm_active) {
+            return format!("KVM -> {}", kvm_peer.name);
+        }
         let reachable = |state| self.peers.iter().find(|peer| peer.state == state);
         reachable(FlowLinkState::Connected)
             .or_else(|| reachable(FlowLinkState::Degraded))

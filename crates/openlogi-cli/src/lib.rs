@@ -753,4 +753,55 @@ mod tests {
         ])
         .expect_err("--device and --all must conflict");
     }
+
+    #[test]
+    fn flow_subcommands_and_json_flag_parse_cleanly() {
+        use cmd::flow::FlowCmd;
+
+        let bare = Cli::try_parse_from(["fluentlogi", "flow"]).expect("bare flow parses");
+        match bare.cmd.expect("subcommand") {
+            Command::Flow(args) => {
+                assert!(!args.json);
+                assert!(args.action.is_none());
+            }
+            other => panic!("expected Flow, got {other:?}"),
+        }
+
+        let switch =
+            Cli::try_parse_from(["fluentlogi", "flow", "switch", "Work PC", "--json"])
+                .expect("flow switch --json parses");
+        match switch.cmd.expect("subcommand") {
+            Command::Flow(args) => {
+                assert!(args.json);
+                assert_eq!(
+                    args.action,
+                    Some(FlowCmd::Switch {
+                        peer: "Work PC".to_owned()
+                    })
+                );
+            }
+            other => panic!("expected Flow, got {other:?}"),
+        }
+
+        let wake = Cli::try_parse_from(["fluentlogi", "flow", "wake", "Studio"])
+            .expect("flow wake parses");
+        match wake.cmd.expect("subcommand") {
+            Command::Flow(args) => {
+                assert_eq!(
+                    args.action,
+                    Some(FlowCmd::Wake {
+                        peer: "Studio".to_owned()
+                    })
+                );
+            }
+            other => panic!("expected Flow, got {other:?}"),
+        }
+
+        let auto_ch = Cli::try_parse_from(["fluentlogi", "flow", "auto-channels"])
+            .expect("flow auto-channels parses");
+        match auto_ch.cmd.expect("subcommand") {
+            Command::Flow(args) => assert_eq!(args.action, Some(FlowCmd::AutoChannels)),
+            other => panic!("expected Flow, got {other:?}"),
+        }
+    }
 }

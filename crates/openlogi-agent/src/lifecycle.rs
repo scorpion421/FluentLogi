@@ -37,8 +37,11 @@ use openlogi_agent_core::watchers::foreground_app::ForegroundUpdate;
 use openlogi_agent_core::watchers::input_monitoring::InputMonitoring;
 use openlogi_agent_core::watchers::inventory::{InventoryEvent, InventoryRefresh};
 use openlogi_agent_core::watchers::light::LightEvent;
-use openlogi_core::config::{Config, ConfigEdit, SmoothWheelMode};
+use openlogi_core::config::{
+    Config, ConfigEdit, FlowPeerName, PopupSignalContext, PopupTriggerKind, SmoothWheelMode,
+};
 use openlogi_hook::Hook;
+use openlogi_ipc::StatusToastIcon;
 use tokio::sync::Mutex;
 use tracing::{debug, info, warn};
 
@@ -446,6 +449,15 @@ impl Armed {
                     ActionRequest::ReleaseAllHeldInputs => {
                         running.inputs.dispatcher.cancel_all_buttons();
                     }
+                    ActionRequest::FlowToggle => {
+                        running.toggle_flow().await;
+                    }
+                    ActionRequest::FlowNextPeer => {
+                        running.flow_next_peer().await;
+                    }
+                    ActionRequest::FlowSwitchPeer(peer) => {
+                        running.flow_switch_peer(peer).await;
+                    }
                 },
                 Ok(()) = ring.changed() => {
                     running.apply_held_pointer().await;
@@ -561,6 +573,79 @@ impl Running {
             }
             Ok(Err(error)) => warn!(%error, "smooth-scrolling toggle failed to save"),
             Err(error) => warn!(%error, "smooth-scrolling toggle task panicked"),
+        }
+    }
+
+    /// Toggle `[flow].enabled` in `config.toml`, reload live state, and flash
+    /// a floating status popup.
+    async fn toggle_flow(&self) {
+        let edit_result =
+            tokio::task::spawn_blocking(move || -> Result<(bool, openlogi_core::config::AppSettings), String> {
+                let path = openlogi_core::paths::config_path().map_err(|e| e.to_string())?;
+                let mut edit = ConfigEdit::load(&path).map_err(|e| e.to_string())?;
+                let next = !edit.config().flow.enabled;
+                edit.config_mut().flow.enabled = next;
+                let settings = edit.config().app_settings.clone();
+                edit.commit().map_err(|e| e.to_string())?;
+                Ok((next, settings))
+            })
+            .await;
+
+        match edit_result {
+            Ok(Ok((enabled, settings))) => {
+                if let Err(error) = self.server.reload_from_disk().await {
+                    warn!(
+                        error = %error.message,
+                        "Flow toggle saved, but agent reload failed"
+                    );
+                } else {
+                    info!(enabled, "toggled Flow via action or tray");
+                    let signal = PopupSignalContext {
+                        trigger: PopupTriggerKind::HostOrFlowChanged,
+                        active: Some(enabled),
+                        state_label: if enabled {
+                            "On".to_owned()
+                        } else {
+                            "Off".to_owned()
+                        },
+                        device: None,
+                        app: None,
+                        value: None,
+                        default_title: if enabled {
+                            "Flow: Enabled".to_owned()
+                        } else {
+                            "Flow: Paused".to_owned()
+                        },
+                        subtitle: None,
+                    };
+                    let _ = self.observable.status_toast().announce_signal(
+                        &settings,
+                        &signal,
+                        StatusToastIcon::HostSwitch,
+                        settings.popup_events.host_switch,
+                    );
+                }
+            }
+            Ok(Err(error)) => warn!(%error, "Flow toggle failed to save"),
+            Err(error) => warn!(%error, "Flow toggle task panicked"),
+        }
+    }
+
+    async fn flow_next_peer(&self) {
+        match self.shared.flow.switch_to_next_peer().await {
+            Ok(peer) => info!(%peer, "Flow action switched to next peer"),
+            Err(error) => warn!(%error, "Flow switch-to-next-peer action refused"),
+        }
+    }
+
+    async fn flow_switch_peer(&self, peer: String) {
+        let Ok(peer_name) = FlowPeerName::new(peer.trim()) else {
+            warn!(peer, "Flow switch action carried an invalid peer name");
+            return;
+        };
+        match self.shared.flow.switch_to_peer(peer_name.clone()).await {
+            Ok(()) => info!(peer = %peer_name, "Flow action switched to peer"),
+            Err(error) => warn!(peer = %peer_name, %error, "Flow switch-to-peer action refused"),
         }
     }
 

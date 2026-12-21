@@ -451,6 +451,30 @@ impl Agent for TestAgent {
         unreachable!("profile capture must never pair a computer")
     }
 
+    async fn flow_switch_to_peer(
+        self,
+        _: TarpcContext,
+        _peer: openlogi_core::config::FlowPeerName,
+    ) -> Result<(), String> {
+        unreachable!("profile capture must never switch Flow computers")
+    }
+
+    async fn flow_wake_peer(
+        self,
+        _: TarpcContext,
+        _peer: openlogi_core::config::FlowPeerName,
+    ) -> Result<u32, String> {
+        unreachable!("profile capture must never send Wake-on-LAN")
+    }
+
+    async fn flow_auto_detect_channels(self, _: TarpcContext) -> Result<u32, String> {
+        unreachable!("profile capture must never mutate Flow channels")
+    }
+
+    async fn flow_cancel_transfer(self, _: TarpcContext) {
+        unreachable!("profile capture must never cancel Flow transfers")
+    }
+
     async fn action_ring_unhover(
         self,
         _: TarpcContext,

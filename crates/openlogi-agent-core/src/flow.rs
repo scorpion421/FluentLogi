@@ -6,11 +6,13 @@
 //! the agent's orchestration rather than in the OS capture crate.
 //! [`FlowController`] is the agent's entry point.
 
+mod auto_channels;
 mod controller;
 mod devices;
 pub mod edge;
 mod handoff;
 mod identity;
+mod key_tunnel;
 mod pairing;
 mod pointer;
 mod runtime;

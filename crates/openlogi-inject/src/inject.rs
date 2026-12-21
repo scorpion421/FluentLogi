@@ -959,6 +959,46 @@ pub fn ax_navigate_browser(pid: i32, forward: bool) -> bool {
     }
 }
 
+/// Injects one raw hardware scan-code edge received over the Flow keyboard tunnel.
+pub fn inject_raw_scancode(scan_code: u16, extended: bool, pressed: bool, vk_code: u16) {
+    #[cfg(target_os = "windows")]
+    {
+        windows::inject_raw_scancode(scan_code, extended, pressed, vk_code);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (scan_code, extended, pressed, vk_code);
+    }
+}
+
+/// Cancels an in-progress local mouse drag before Flow hands the pointer to
+/// another computer, and copies the dragged selection in Windows Explorer when
+/// `copy_explorer_selection` is `true`.
+pub fn cancel_local_drag(copy_explorer_selection: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        windows::cancel_local_drag(copy_explorer_selection);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = copy_explorer_selection;
+    }
+}
+
+/// Returns whether the interactive input desktop is accessible (`false` on
+/// Windows UAC Secure Desktop or `Winlogon` lock screen).
+#[must_use]
+pub fn is_input_desktop_accessible() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        windows::is_input_desktop_accessible()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        true
+    }
+}
+
 /// Integer scroll units ready for a platform API.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct QuantizedScroll {

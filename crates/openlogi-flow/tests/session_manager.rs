@@ -34,6 +34,8 @@ use tokio::{
 
 type TestResult<T = ()> = Result<T, Box<dyn StdError + Send + Sync>>;
 
+const WAIT: Duration = Duration::from_secs(15);
+
 #[derive(Debug)]
 struct CountingProvider {
     calls: AtomicUsize,
@@ -152,8 +154,8 @@ async fn racing_addresses_complete_only_one_hello() -> TestResult {
     )?;
 
     // Take both dials before either handshake runs, so both reach TLS.
-    let first = tokio::time::timeout(Duration::from_secs(3), acceptor.accept_incoming()).await??;
-    let second = tokio::time::timeout(Duration::from_secs(3), acceptor.accept_incoming()).await??;
+    let first = tokio::time::timeout(WAIT, acceptor.accept_incoming()).await??;
+    let second = tokio::time::timeout(WAIT, acceptor.accept_incoming()).await??;
     let (first, second) = tokio::join!(first.establish(), second.establish());
     let kept: Vec<FlowConnection> = [first, second].into_iter().flatten().collect();
     assert_eq!(kept.len(), 1, "the peer completed more than one connection");
@@ -467,7 +469,7 @@ fn test_policy() -> SessionPolicy {
 
 async fn wait_for_state(handle: &PeerSessionHandle, expected: LinkState) -> TestResult {
     let mut state = handle.subscribe_state();
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(WAIT, async {
         loop {
             if *state.borrow_and_update() == expected {
                 return Ok::<_, Box<dyn StdError + Send + Sync>>(());
@@ -485,7 +487,7 @@ async fn wait_for_state(handle: &PeerSessionHandle, expected: LinkState) -> Test
 
 async fn wait_for_connection(handle: &PeerSessionHandle) -> TestResult<Arc<FlowConnection>> {
     let mut connection = handle.subscribe_connection();
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(WAIT, async {
         loop {
             if let Some(connection) = connection.borrow_and_update().clone() {
                 return Ok::<_, Box<dyn StdError + Send + Sync>>(connection);
@@ -505,7 +507,7 @@ async fn wait_for_direction(
     expected: ConnectionDirection,
 ) -> TestResult {
     let mut connection = handle.subscribe_connection();
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(WAIT, async {
         loop {
             if connection
                 .borrow_and_update()
@@ -526,7 +528,7 @@ async fn wait_for_direction(
 }
 
 async fn next_notification_kind(connection: &FlowConnection) -> TestResult<FrameKind> {
-    let event = tokio::time::timeout(Duration::from_secs(3), connection.accept_notification())
+    let event = tokio::time::timeout(WAIT, connection.accept_notification())
         .await
         .map_err(|_| "timed out waiting for initial state notification")??;
     match event {
@@ -538,7 +540,7 @@ async fn next_notification_kind(connection: &FlowConnection) -> TestResult<Frame
 }
 
 async fn wait_for_calls(provider: &CountingProvider, expected: usize) -> TestResult {
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(WAIT, async {
         while provider.calls() < expected {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }

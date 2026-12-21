@@ -12,8 +12,8 @@
 //! with zero bytes, as Options+ does, so a shorter name clears the old
 //! bytes. Options+ truncates a long name to fit; this layer refuses it
 //! instead, so a multi-byte UTF-8 character is never cut in half. Only a
-//! device whose capabilities include `SET_NAME` is written — the bit Options+
-//! gates on — and only a paired slot, the only kind Options+ offers to
+//! device whose capabilities include `SET_NAME` is written (the bit Options+
+//! gates on) and only a paired slot, the only kind Options+ offers to
 //! rename. The name is read back afterwards.
 
 use std::sync::Arc;
@@ -23,6 +23,7 @@ use hidpp::{
     device::Device,
     feature::{
         CreatableFeature as _,
+        change_host::ChangeHostFeature,
         hosts_info::{
             HOST_NAME_CHUNK_LEN, HostBusType, HostIndex, HostOsType, HostSlotStatus,
             HostsInfoCapabilities, HostsInfoFeature,
@@ -223,7 +224,8 @@ pub async fn get_easy_switch_hosts_on(
     get_easy_switch_hosts_on_channel(shared.channel(), shared.device_index()).await
 }
 
-async fn get_easy_switch_hosts_on_channel(
+/// Read the Easy-Switch slots on an already-open [`HidppChannel`].
+pub async fn get_easy_switch_hosts_on_channel(
     channel: &Arc<HidppChannel>,
     index: u8,
 ) -> Result<EasySwitchHosts, WriteError> {
@@ -287,6 +289,29 @@ async fn rename_easy_switch_host_on_channel(
     }
     debug!(index, slot, "host name written");
     Ok(after)
+}
+
+/// Read `(current_host, host_count)` from HID++ `0x1814 ChangeHost` on an
+/// already-open [`SharedChannel`]. Works even on devices that lack `0x1815 HostsInfo`.
+pub async fn get_change_host_info_on(shared: &SharedChannel) -> Result<(u8, u8), WriteError> {
+    get_change_host_info_on_channel(shared.channel(), shared.device_index()).await
+}
+
+/// Read `(current_host, host_count)` from HID++ `0x1814 ChangeHost` on an
+/// already-open [`HidppChannel`].
+pub async fn get_change_host_info_on_channel(
+    channel: &Arc<HidppChannel>,
+    index: u8,
+) -> Result<(u8, u8), WriteError> {
+    let mut device = Device::new(Arc::clone(channel), index)
+        .await
+        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    let feature = open_feature::<ChangeHostFeature>(&mut device).await?;
+    let info = feature
+        .get_host_info()
+        .await
+        .map_err(|e| classify_hidpp_error(e, HidppOperation::ReadHosts, ChangeHostFeature::ID))?;
+    Ok((info.current_host, info.host_count))
 }
 
 #[cfg(test)]

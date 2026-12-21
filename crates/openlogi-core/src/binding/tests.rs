@@ -454,6 +454,7 @@ fn persisted_action_variant_names_are_stable() {
             MouseButton::Left,
         )),
         Action::OpenSubRing("media".into()),
+        Action::FlowSwitchPeer("Work PC".into()),
         Action::DpiShift,
         Action::GShift,
     ]);
@@ -484,6 +485,9 @@ fn persisted_action_variant_names_are_stable() {
         "EasySwitchChannel3",
         "EmojiPicker",
         "Find",
+        "FlowNextPeer",
+        "FlowSwitchPeer",
+        "FlowToggle",
         "GShift",
         "HorizontalScrollLeft",
         "HorizontalScrollRight",

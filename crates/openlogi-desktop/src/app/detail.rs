@@ -1156,9 +1156,9 @@ fn device_tab(
     let keyboard = AppState::try_read(cx)
         .and_then(AppState::current_record)
         .is_some_and(|record| record.kind == DeviceKind::Keyboard);
-    let host_switch_keyboard = AppState::try_read(cx)
+    let show_switch_together = AppState::try_read(cx)
         .and_then(AppState::current_record)
-        .is_some_and(DeviceRecord::is_host_switch_keyboard);
+        .is_some_and(DeviceRecord::supports_switch_together);
     let show_backlight = backlight::BacklightFacts::current(cx)
         .as_ref()
         .is_some_and(backlight::BacklightFacts::is_visible);
@@ -1187,7 +1187,7 @@ fn device_tab(
             .children(confirmed_host_slots_card(pal, cx))
             .children(keyboard_report_rate_card(pal, cx))
             .children(persistent_remaps_card(pal, cx))
-            .when(host_switch_keyboard, |column| {
+            .when(show_switch_together, |column| {
                 column.child(PanelCard::new(
                     tr!("device.switch_together"),
                     Icon::empty().path("action-icons/refresh-cw.svg"),

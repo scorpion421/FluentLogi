@@ -26,10 +26,11 @@ use windows_sys::Win32::{
 };
 
 use super::{
-    ClipboardError, ClipboardProvider, ClipboardSnapshot, MAX_CLIPBOARD_BYTES,
-    RemoteClipboardPayload, bmp_to_dib, collect_local_files, decode_cf_hdrop_utf16,
-    decode_utf16le_nul, default_staging_root, dib_to_bmp, encode_cf_hdrop_utf16,
-    encode_utf16le_nul, stage_remote_files, trim_png_padding,
+    ClipboardError, ClipboardProvider, ClipboardSnapshot, DEFAULT_MAX_FILE_TRANSFER_BYTES,
+    MAX_CLIPBOARD_BYTES, RemoteClipboardPayload, bmp_to_dib, collect_local_files_with_limit,
+    decode_cf_hdrop_utf16, decode_cf_html, decode_utf16le_nul, default_staging_root, dib_to_bmp,
+    encode_cf_hdrop_utf16, encode_cf_html, encode_utf16le_nul, prune_stale_staging_dirs,
+    stage_remote_files_with_limit, trim_png_padding,
 };
 
 const CF_DIB: u32 = 8;
@@ -46,6 +47,7 @@ const MAX_STAGED_GENERATIONS: usize = 8;
 #[derive(Debug)]
 pub struct SystemClipboard {
     staging_root: PathBuf,
+    max_file_bytes: u64,
     state: Mutex<Win32ClipboardState>,
 }
 
@@ -74,9 +76,19 @@ impl SystemClipboard {
     /// Creates a system clipboard handle with an explicit staging directory.
     #[must_use]
     pub fn with_staging_root(staging_root: PathBuf) -> Self {
+        Self::with_staging_root_and_limit(staging_root, DEFAULT_MAX_FILE_TRANSFER_BYTES)
+    }
+
+    /// Creates a system clipboard handle with an explicit staging directory
+    /// and configurable cumulative file transfer limit (`0` = unlimited),
+    /// pruning stale staging generations left by prior sessions.
+    #[must_use]
+    pub fn with_staging_root_and_limit(staging_root: PathBuf, max_file_bytes: u64) -> Self {
+        prune_stale_staging_dirs(&staging_root, MAX_STAGED_GENERATIONS);
         let initial_seq = current_sequence_number();
         Self {
             staging_root,
+            max_file_bytes,
             state: Mutex::new(Win32ClipboardState {
                 last_polled_seq: initial_seq,
                 suppressed_seq: None,
@@ -104,14 +116,15 @@ impl ClipboardProvider for SystemClipboard {
             }
         }
 
-        let (text, image_png, image_bmp, drop_paths) = read_system_clipboard()?;
+        let (text, html, image_png, image_bmp, drop_paths) = read_system_clipboard()?;
         let files = if drop_paths.is_empty() {
             Vec::new()
         } else {
-            collect_local_files(&drop_paths)?
+            collect_local_files_with_limit(&drop_paths, self.max_file_bytes)?
         };
         let snapshot = ClipboardSnapshot {
             text,
+            html,
             image_png,
             image_bmp,
             files,
@@ -131,7 +144,7 @@ impl ClipboardProvider for SystemClipboard {
         if snapshot.is_empty() {
             return Ok(None);
         }
-        snapshot.validate()?;
+        snapshot.validate_with_limit(self.max_file_bytes)?;
         let digest = snapshot.content_digest();
         if state.last_digest == Some(digest) {
             return Ok(None);
@@ -140,29 +153,56 @@ impl ClipboardProvider for SystemClipboard {
         Ok(Some(snapshot))
     }
 
+    fn capture_current(&self) -> Result<Option<ClipboardSnapshot>, ClipboardError> {
+        let (text, html, image_png, image_bmp, drop_paths) = read_system_clipboard()?;
+        let files = if drop_paths.is_empty() {
+            Vec::new()
+        } else {
+            collect_local_files_with_limit(&drop_paths, self.max_file_bytes)?
+        };
+        let snapshot = ClipboardSnapshot {
+            text,
+            html,
+            image_png,
+            image_bmp,
+            files,
+        };
+        if snapshot.is_empty() {
+            return Ok(None);
+        }
+        snapshot.validate_with_limit(self.max_file_bytes)?;
+        Ok(Some(snapshot))
+    }
+
     fn write_remote(
         &self,
         generation: u64,
         payload: &RemoteClipboardPayload,
     ) -> Result<(), ClipboardError> {
-        payload.validate()?;
+        payload.validate_with_limit(self.max_file_bytes)?;
 
         let text_utf16 = payload.text.as_deref().map(encode_utf16le_nul);
+        let html_cf = payload.html.as_deref().map(encode_cf_html);
         let png_bytes = payload.image_png.as_deref();
         let dib_bytes = payload.image_bmp.as_deref().map(bmp_to_dib).transpose()?;
 
-        let staged = if payload.files.is_empty() {
+        let staged = if !payload.pre_staged_drop_paths.is_empty() || payload.files.is_empty() {
             None
         } else {
-            Some(stage_remote_files(
+            Some(stage_remote_files_with_limit(
                 &self.staging_root,
                 generation,
                 &payload.files,
+                self.max_file_bytes,
             )?)
         };
-        let hdrop_bytes = if let Some(ref staged_files) = staged {
-            let wide_paths: Vec<Vec<u16>> = staged_files
-                .drop_paths
+        let drop_slice: Option<&[PathBuf]> = if payload.pre_staged_drop_paths.is_empty() {
+            staged.as_ref().map(|s| s.drop_paths.as_slice())
+        } else {
+            Some(&payload.pre_staged_drop_paths)
+        };
+        let hdrop_bytes = if let Some(paths) = drop_slice {
+            let wide_paths: Vec<Vec<u16>> = paths
                 .iter()
                 .map(|path| path.as_os_str().encode_wide().collect())
                 .collect();
@@ -174,6 +214,7 @@ impl ClipboardProvider for SystemClipboard {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let write_result = write_system_clipboard(
             text_utf16.as_deref(),
+            html_cf.as_deref(),
             png_bytes,
             dib_bytes.as_deref(),
             hdrop_bytes.as_deref(),
@@ -213,6 +254,28 @@ fn png_clipboard_format() -> u32 {
         const PNG_WIDE: [u16; 4] = [b'P' as u16, b'N' as u16, b'G' as u16, 0];
         // SAFETY: PNG_WIDE is a static NUL-terminated UTF-16 string.
         unsafe { RegisterClipboardFormatW(PNG_WIDE.as_ptr()) }
+    })
+}
+
+fn html_clipboard_format() -> u32 {
+    static FORMAT: OnceLock<u32> = OnceLock::new();
+    *FORMAT.get_or_init(|| {
+        const HTML_WIDE: [u16; 12] = [
+            b'H' as u16,
+            b'T' as u16,
+            b'M' as u16,
+            b'L' as u16,
+            b' ' as u16,
+            b'F' as u16,
+            b'o' as u16,
+            b'r' as u16,
+            b'm' as u16,
+            b'a' as u16,
+            b't' as u16,
+            0,
+        ];
+        // SAFETY: HTML_WIDE is a static NUL-terminated UTF-16 string.
+        unsafe { RegisterClipboardFormatW(HTML_WIDE.as_ptr()) }
     })
 }
 
@@ -421,6 +484,7 @@ fn set_format_bytes(format: u32, bytes: &[u8]) -> Result<(), ClipboardError> {
 
 type CapturedClipboard = (
     Option<String>,
+    Option<String>,
     Option<Arc<[u8]>>,
     Option<Arc<[u8]>>,
     Vec<PathBuf>,
@@ -434,6 +498,11 @@ fn read_system_clipboard() -> Result<CapturedClipboard, ClipboardError> {
         Some(raw) => decode_utf16le_nul(&raw)
             .ok()
             .filter(|decoded| !decoded.is_empty()),
+        None => None,
+    };
+
+    let html = match read_format_bytes(html_clipboard_format(), max_bytes)? {
+        Some(raw) => decode_cf_html(&raw),
         None => None,
     };
 
@@ -462,11 +531,12 @@ fn read_system_clipboard() -> Result<CapturedClipboard, ClipboardError> {
         None => Vec::new(),
     };
 
-    Ok((text, image_png, image_bmp, drop_paths))
+    Ok((text, html, image_png, image_bmp, drop_paths))
 }
 
 fn write_system_clipboard(
     text_utf16: Option<&[u8]>,
+    html_cf: Option<&[u8]>,
     png_bytes: Option<&[u8]>,
     dib_bytes: Option<&[u8]>,
     hdrop_bytes: Option<&[u8]>,
@@ -478,6 +548,9 @@ fn write_system_clipboard(
     }
     if let Some(bytes) = text_utf16 {
         set_format_bytes(CF_UNICODETEXT, bytes)?;
+    }
+    if let Some(bytes) = html_cf {
+        set_format_bytes(html_clipboard_format(), bytes)?;
     }
     if let Some(bytes) = png_bytes {
         set_format_bytes(png_clipboard_format(), bytes)?;

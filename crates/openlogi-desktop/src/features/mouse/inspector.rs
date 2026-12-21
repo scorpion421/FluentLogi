@@ -1447,7 +1447,17 @@ fn action_library(
     cx: &Context<MouseModelView>,
 ) -> impl IntoElement {
     let query = picker.search.read(cx).value();
-    let rows = action_rows_with(id_prefix, current, &query, offer, on_pick, pal);
+    let mut combined_extra: Vec<Action> = offer.extra.to_vec();
+    for peer_action in crate::features::binding_editor::paired_flow_peer_actions(cx) {
+        if !combined_extra.contains(&peer_action) {
+            combined_extra.push(peer_action);
+        }
+    }
+    let merged_offer = ActionOffer {
+        extra: &combined_extra,
+        hidden: offer.hidden,
+    };
+    let rows = action_rows_with(id_prefix, current, &query, merged_offer, on_pick, pal);
     v_flex()
         .gap_2()
         .pt_1()

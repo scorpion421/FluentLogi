@@ -54,6 +54,7 @@ fn config(devices: Vec<FlowDevice>) -> FlowConfig {
                 name: name(peer),
                 public_key: FlowPublicKey::from_bytes([byte; 32]),
                 addresses: Vec::new(),
+                mac_address: None,
             })
             .collect(),
         layout: vec![
@@ -67,6 +68,7 @@ fn config(devices: Vec<FlowDevice>) -> FlowConfig {
             },
         ],
         devices,
+        ..FlowConfigParts::default()
     })
     .unwrap()
 }
@@ -449,9 +451,11 @@ fn a_computer_the_agent_paired_is_adopted_before_the_next_save() {
             name: name("devbox"),
             public_key: FlowPublicKey::from_bytes([9; 32]),
             addresses: Vec::new(),
+            mac_address: None,
         }],
         layout: Vec::new(),
         devices: Vec::new(),
+        ..FlowConfigParts::default()
     })
     .unwrap();
     agent_file.save(&saved).unwrap();
@@ -468,6 +472,7 @@ fn a_computer_the_agent_paired_is_adopted_before_the_next_save() {
             },
             name: name("devbox"),
         }),
+        ..FlowStatus::default()
     });
     assert!(state.flow_config().peer("devbox").is_some());
     assert!(
@@ -481,4 +486,36 @@ fn a_computer_the_agent_paired_is_adopted_before_the_next_save() {
         edge_of(&Config::load_from_path(&path).unwrap().flow, "devbox"),
         Some(FlowEdge::Left)
     );
+}
+
+#[test]
+fn topology_placement_snaps_within_24px_and_derives_layout_and_bumps_revision() {
+    let resolver = AssetResolver::new();
+    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut initial = Config::ephemeral();
+    initial.flow = config(Vec::new());
+    let mut state = AppState::new(Sources::in_memory(initial, &resolver, commands));
+
+    // Place `den` 14 px past the right edge of `self` (1920 + 14 = 1934):
+    // magnetic snapping pulls it flush to `x = 1920`, deriving `FlowEdge::Right`.
+    let _ = state.commit_flow_topology_placement(&name("den"), 1_934, 6, 1_920, 1_080);
+    let flow = state.flow_config();
+    assert!(flow.topology_revision >= 1);
+    let den_node = flow
+        .topology()
+        .iter()
+        .find(|node| node.host == "den")
+        .expect("den node placed in topology");
+    assert_eq!((den_node.x_px, den_node.y_px), (1_920, 0));
+    assert_eq!(edge_of(flow, "den"), Some(FlowEdge::Right));
+
+    // Resetting Flow while keeping peers clears topology & layout and keeps all 3 peers.
+    let _ = state.commit_flow_reset(false);
+    assert_eq!(state.flow_config().peers().len(), 3);
+    assert!(state.flow_config().layout().is_empty());
+    assert!(state.flow_config().topology().is_empty());
+
+    // Resetting with `forget_peers = true` clears peers too.
+    let _ = state.commit_flow_reset(true);
+    assert!(state.flow_config().peers().is_empty());
 }

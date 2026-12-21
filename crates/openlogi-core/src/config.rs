@@ -49,8 +49,12 @@ pub use file::{ConfigError, ConfigFile};
 #[cfg(all(test, feature = "fs"))]
 use file::{backup_existing_config, config_backup_path};
 pub use flow::{
-    FlowConfig, FlowConfigError, FlowConfigParts, FlowDevice, FlowEdge, FlowHostSlot, FlowLayout,
-    FlowPeer, FlowPeerName, FlowPublicKey, SELF_CHANNEL,
+    DEFAULT_CORNER_DEADZONE_PX, DEFAULT_EXCLUDED_APPS, DEFAULT_MAX_FILE_SIZE_MIB,
+    DEFAULT_TRANSITION_BUFFER_MS, FlowAdjacentSegment, FlowConfig, FlowConfigError,
+    FlowConfigParts, FlowDevice, FlowEdge, FlowHostSlot, FlowLayout, FlowPeer, FlowPeerName,
+    FlowPublicKey, FlowTopologyNode, FlowTransferMode, MAX_CORNER_DEADZONE_PX,
+    MAX_TRANSITION_BUFFER_MS, MIN_TRANSITION_BUFFER_MS, SELF_CHANNEL, TOPOLOGY_SNAP_TOLERANCE_PX,
+    canonicalize_mac_address,
 };
 pub use function_key::FunctionKey;
 pub use identity::canonical_device_key;

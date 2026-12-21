@@ -20,7 +20,7 @@ use openlogi_agent_core::observable::ObservableState;
 use openlogi_agent_core::orchestrator::{self, Orchestrator, SharedHandles};
 use openlogi_agent_core::runtime::ActionDispatcher;
 use openlogi_core::binding::ActionRingSlot;
-use openlogi_core::config::{ConfigFile, ConfigRevision, Lighting};
+use openlogi_core::config::{ConfigFile, ConfigRevision, FlowPeerName, Lighting};
 use openlogi_core::device::DeviceInventory;
 use openlogi_hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
@@ -670,6 +670,26 @@ impl Agent for AgentServer {
 
     async fn stop_flow_pairing(self, _: Context) {
         self.shared.flow.pairing().stop().await;
+    }
+
+    async fn flow_switch_to_peer(self, _: Context, peer: FlowPeerName) -> Result<(), String> {
+        self.shared.flow.switch_to_peer(peer).await
+    }
+
+    async fn flow_wake_peer(self, _: Context, peer: FlowPeerName) -> Result<u32, String> {
+        self.shared.flow.wake_peer(peer).await
+    }
+
+    async fn flow_auto_detect_channels(self, _: Context) -> Result<u32, String> {
+        let count = self.shared.flow.auto_detect_channels().await?;
+        if count > 0 {
+            let _ = self.reload(None).await;
+        }
+        Ok(count)
+    }
+
+    async fn flow_cancel_transfer(self, _: Context) {
+        self.shared.flow.cancel_transfer();
     }
 
     async fn action_ring_unhover(
@@ -1455,10 +1475,10 @@ pub async fn run(server: AgentServer) {
     }
 }
 
-/// Reload `config.toml` each time Flow pairing saved a peer in it, so the
-/// peer reaches Flow and the snapshot the way a saved edit would.
+/// Reload `config.toml` whenever Flow pairing or Flow runtime background
+/// persistence saved a peer, learned MAC, auto-detected channel, or `LayoutSync`.
 async fn reload_after_flow_pairing(server: AgentServer) {
-    let mut saved = server.shared.flow.pairing().saved();
+    let mut saved = server.shared.flow.saved();
     while saved.changed().await.is_ok() {
         // A failed reload logged why and kept the config it had.
         let _ = server.reload(None).await;

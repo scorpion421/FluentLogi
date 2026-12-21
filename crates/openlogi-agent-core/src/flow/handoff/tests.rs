@@ -339,6 +339,7 @@ fn entry_point_enters_the_receiver_through_the_opposite_side() {
             side: exit,
             t: 0.4,
             velocity: Velocity { x: 120.0, y: -3.0 },
+            drag_active: false,
         });
         assert_eq!(entry.side.as_known(), Some(enter));
         assert!((entry.t - 0.4).abs() < f64::EPSILON);

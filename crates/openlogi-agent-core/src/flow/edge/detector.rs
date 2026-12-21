@@ -61,6 +61,8 @@ pub struct EdgeCrossing {
     pub t: f64,
     /// Finite-difference velocity when this approach first touched the edge.
     pub velocity: Velocity,
+    /// True when the user crossed while actively holding a mouse button for Cross-Border Drag & Drop.
+    pub drag_active: bool,
 }
 
 /// Tunable thresholds for [`EdgeDetector`].
@@ -173,6 +175,7 @@ pub struct EdgeDetector {
     edges: ExposedEdges,
     armed_sides: ArmedSides,
     params: EdgeDetectorParams,
+    corner_deadzone: f64,
     previous: Option<TimedPosition>,
     contact: Option<Contact>,
     latched: bool,
@@ -191,11 +194,28 @@ impl EdgeDetector {
             edges,
             armed_sides,
             params,
+            corner_deadzone: 0.0,
             previous: None,
             contact: None,
             latched: false,
             last_crossing: None,
         }
+    }
+
+    /// Configures the per-corner deadzone in desktop units (`0.0` disables corner protection).
+    pub fn set_corner_deadzone(&mut self, deadzone: f64) {
+        self.corner_deadzone = if deadzone.is_finite() && deadzone > 0.0 {
+            deadzone
+        } else {
+            0.0
+        };
+        self.contact = None;
+    }
+
+    /// Returns whether `position` lies within `distance` of any armed exposed edge.
+    #[must_use]
+    pub fn is_within_armed_distance(&self, position: DesktopPoint, distance: f64) -> bool {
+        is_near_armed_edge(&self.edges, position, distance, self.armed_sides)
     }
 
     /// Replace display geometry after a platform reconfiguration notification.
@@ -261,6 +281,7 @@ impl EdgeDetector {
             &self.edges,
             position,
             self.params.edge_tolerance,
+            self.corner_deadzone,
             self.armed_sides,
         );
         let preferred_segment = self.contact.map(|contact| contact.segment_index);
@@ -299,6 +320,7 @@ impl EdgeDetector {
             side: candidate.side,
             t: normalized_position(&self.edges, candidate.segment_index, position),
             velocity: contact.approach_velocity,
+            drag_active: false,
         };
         self.contact = None;
         self.latched = true;
@@ -343,6 +365,7 @@ fn candidates(
     edges: &ExposedEdges,
     position: DesktopPoint,
     tolerance: f64,
+    corner_deadzone: f64,
     armed_sides: ArmedSides,
 ) -> Vec<Candidate> {
     edges
@@ -352,7 +375,7 @@ fn candidates(
         .enumerate()
         .filter(|(_, segment)| {
             armed_sides.contains(segment.side())
-                && contains_with_tolerance(*segment, position, tolerance)
+                && contains_with_tolerance(*segment, position, tolerance, corner_deadzone)
         })
         .map(|(segment_index, segment)| Candidate {
             segment_index,
@@ -440,11 +463,22 @@ fn normal_coordinate(segment: EdgeSegment, position: DesktopPoint) -> f64 {
 /// Whether `position` touches `segment`: within `tolerance` across it and in
 /// its half-open span along it. The end is excluded because the point there
 /// leads into the display that ends the exposed stretch, or lies off this one.
-fn contains_with_tolerance(segment: EdgeSegment, position: DesktopPoint, tolerance: f64) -> bool {
+fn contains_with_tolerance(
+    segment: EdgeSegment,
+    position: DesktopPoint,
+    tolerance: f64,
+    corner_deadzone: f64,
+) -> bool {
     let along = along_coordinate(segment, position);
+    let len = (segment.end() - segment.start()).max(0.0);
+    // Cap corner deadzone to 25% of each end so narrow synthetic or portrait
+    // segments always retain at least their central 50% active span.
+    let inset = corner_deadzone.clamp(0.0, len * 0.25);
+    let start = segment.start() + inset;
+    let end = segment.end() - inset;
     (normal_coordinate(segment, position) - segment.coordinate()).abs() <= tolerance
-        && along >= segment.start()
-        && along < segment.end()
+        && along >= start
+        && along < end
 }
 
 fn distance_to(segment: EdgeSegment, position: DesktopPoint) -> f64 {

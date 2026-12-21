@@ -335,6 +335,9 @@ impl Runtime {
             ipc::GuiUpdate::FlowPairingRefused(refusal) => cx.update(|cx| {
                 AppState::apply(cx, |state| state.apply_flow_pairing_refusal(refusal));
             }),
+            ipc::GuiUpdate::FlowChannelsAutoDetected => cx.update(|cx| {
+                AppState::apply(cx, AppState::apply_flow_channels_auto_detected);
+            }),
             ipc::GuiUpdate::ConfigLoadResult { result } => {
                 cx.update(|cx| apply_config_load(result, cx));
             }

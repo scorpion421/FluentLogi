@@ -21,13 +21,14 @@ use windows_sys::Win32::System::LibraryLoader::{
 };
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::System::Shutdown::LockWorkStation;
+use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDesktop};
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, GetCurrentProcess, OpenProcessToken,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_HWHEEL,
-    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE,
+    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
     MOUSEEVENTF_XUP, MOUSEINPUT, SendInput,
 };
@@ -1496,6 +1497,83 @@ fn mouse_input(flags: u32, data: i32) -> INPUT {
             },
         },
     }
+}
+
+/// Injects one raw hardware scan-code (or virtual-key fallback) edge received
+/// over the Flow keyboard tunnel. `SendInput` stamps `LLKHF_INJECTED` so the
+/// local `WH_KEYBOARD_LL` hook ignores it automatically.
+pub(super) fn inject_raw_scancode(scan_code: u16, extended: bool, pressed: bool, vk_code: u16) {
+    let mut flags = if pressed { 0 } else { KEYEVENTF_KEYUP };
+    if extended {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    let (w_vk, w_scan) = if scan_code != 0 {
+        flags |= KEYEVENTF_SCANCODE;
+        (0, scan_code)
+    } else if vk_code != 0 {
+        (vk_code, 0)
+    } else {
+        return;
+    };
+    let input = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: w_vk,
+                wScan: w_scan,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: usize::try_from(super::SYNTHETIC_EVENT_USER_DATA).unwrap_or(0),
+            },
+        },
+    };
+    send_inputs(&[input]);
+}
+
+/// Cancels an active local left-button drag (`Escape` + `LeftUp`) before Flow
+/// hands the pointer across a screen edge, and optionally synthesizes `Ctrl+C`
+/// when `copy_explorer_selection` is `true` so Windows Explorer copies the
+/// selected dragged items onto `CF_HDROP` without dropping them locally.
+pub(super) fn cancel_local_drag(copy_explorer_selection: bool) {
+    const VK_ESCAPE_CODE: u16 = 0x1B;
+    const VK_C_CODE: u16 = 0x43;
+    let layout = ForegroundLayout::current();
+    let esc = Key::for_vk(VK_ESCAPE_CODE, layout);
+    let cancel_inputs = [
+        key_input(esc, false),
+        key_input(esc, true),
+        mouse_input(MOUSEEVENTF_LEFTUP, 0),
+    ];
+    send_inputs(&cancel_inputs);
+    if copy_explorer_selection {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        let ctrl = Key::for_vk(VK_CONTROL, layout);
+        let c_key = Key::for_vk(VK_C_CODE, layout);
+        let copy_inputs = [
+            key_input(ctrl, false),
+            key_input(c_key, false),
+            key_input(c_key, true),
+            key_input(ctrl, true),
+        ];
+        send_inputs(&copy_inputs);
+        std::thread::sleep(std::time::Duration::from_millis(35));
+    }
+}
+
+/// Returns `true` when the active interactive input desktop is accessible to
+/// this user-mode process (`false` while UAC Secure Desktop or `Winlogon` lock
+/// screen owns input).
+pub(super) fn is_input_desktop_accessible() -> bool {
+    const DESKTOP_READOBJECTS: u32 = 0x0001;
+    // SAFETY: OpenInputDesktop probes whether the current desktop can be opened
+    // by this process token; a non-null handle is closed immediately.
+    let desktop = unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS) };
+    if desktop.is_null() {
+        return false;
+    }
+    // SAFETY: `desktop` was just returned by OpenInputDesktop and is non-null.
+    let _ = unsafe { CloseDesktop(desktop) };
+    true
 }
 
 #[cfg(test)]

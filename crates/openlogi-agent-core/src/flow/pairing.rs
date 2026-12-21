@@ -45,6 +45,7 @@ use openlogi_flow::transport::{
     FlowConnection, FlowEndpoint, IncomingConnection, IncomingRpc, MachineIdentity,
     NotificationEvent, PeerTrust, RpcEvent, TransportError, error_envelope, message_envelope,
 };
+use openlogi_flow::udp_discovery::UdpSubnetDiscovery;
 use openlogi_ipc::{
     FlowIdentity, FlowPairTarget, FlowPairingCommandError, FlowPairingFailure, FlowPairingPeer,
     FlowPairingPhase, FlowPlatform,
@@ -127,9 +128,12 @@ enum Command {
 }
 
 impl FlowPairing {
-    /// Pairing as the agent runs it, closed until [`Self::start`].
-    pub(crate) fn new(observable: Arc<ObservableState>) -> Self {
-        Self::with_setup(
+    /// Pairing sharing the Flow controller's config-saved notification channel.
+    pub(crate) fn new_with_saved(
+        observable: Arc<ObservableState>,
+        saved: watch::Sender<u64>,
+    ) -> Self {
+        Self::with_setup_and_saved(
             observable,
             Setup {
                 address: SocketAddr::from((Ipv6Addr::UNSPECIFIED, PAIRING_PORT)),
@@ -138,15 +142,25 @@ impl FlowPairing {
                 config: None,
                 code_timeout: None,
             },
+            saved,
         )
     }
 
+    #[cfg(test)]
     fn with_setup(observable: Arc<ObservableState>, setup: Setup) -> Self {
+        Self::with_setup_and_saved(observable, setup, watch::channel(0).0)
+    }
+
+    fn with_setup_and_saved(
+        observable: Arc<ObservableState>,
+        setup: Setup,
+        saved: watch::Sender<u64>,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 setup,
                 observable,
-                saved: watch::channel(0).0,
+                saved,
                 open: Mutex::new(None),
             }),
         }
@@ -285,6 +299,7 @@ struct Session {
     local_key: PublicKey,
     _advertiser: Option<MdnsAdvertiser>,
     browser: Option<PairingBrowser>,
+    udp: Option<Arc<UdpSubnetDiscovery>>,
     commands: mpsc::Receiver<Command>,
     events: mpsc::Sender<Tagged>,
     event_queue: mpsc::Receiver<Tagged>,
@@ -536,10 +551,28 @@ impl Session {
             .local_addr()
             .map_err(|error| unavailable(&error))?
             .port();
-        let (advertiser, browser) = if inner.setup.mdns {
-            (advertise(local_key, port), browse())
+        let (advertiser, browser, udp) = if inner.setup.mdns {
+            let udp = UdpSubnetDiscovery::start(local_key, 0, PROTOCOL_MIN, PROTOCOL_MAX)
+                .map(Arc::new)
+                .inspect_err(|error| {
+                    debug!(%error, "Flow pairing UDP subnet discovery unavailable");
+                })
+                .ok();
+            if let Some(ref udp_disc) = udp
+                && let Ok(record) = MdnsRecord::new(local_key, PROTOCOL_MIN, PROTOCOL_MAX)
+            {
+                udp_disc.set_pairing_advert(Some((
+                    PairingAdvert {
+                        record,
+                        machine_name: machine_name(),
+                        platform: platform(),
+                    },
+                    port,
+                )));
+            }
+            (advertise(local_key, port), browse(), udp)
         } else {
-            (None, None)
+            (None, None, None)
         };
         let (commands_tx, commands) = mpsc::channel(COMMAND_QUEUE);
         let (events, event_queue) = mpsc::channel(EVENT_QUEUE);
@@ -549,6 +582,7 @@ impl Session {
             local_key,
             _advertiser: advertiser,
             browser,
+            udp,
             commands,
             events,
             event_queue,
@@ -565,6 +599,7 @@ impl Session {
 
     async fn run(mut self) {
         let mut nearby = self.browser.as_ref().map(PairingBrowser::subscribe);
+        let mut udp_nearby = self.udp.as_ref().map(|u| u.subscribe_pairing());
         let endpoint = Arc::clone(&self.endpoint);
         loop {
             let idle = self.attempt.is_none();
@@ -589,11 +624,18 @@ impl Session {
                     Ok(incoming) => self.incoming(incoming),
                     Err(_) => break,
                 },
-                changed = changed(nearby.as_mut()), if nearby.is_some() => {
-                    if changed {
-                        self.nearby_changed(nearby.as_ref());
+                changed_mdns = changed(nearby.as_mut()), if nearby.is_some() => {
+                    if changed_mdns {
+                        self.nearby_changed(nearby.as_ref(), udp_nearby.as_ref());
                     } else {
                         nearby = None;
+                    }
+                }
+                changed_udp = changed(udp_nearby.as_mut()), if udp_nearby.is_some() => {
+                    if changed_udp {
+                        self.nearby_changed(nearby.as_ref(), udp_nearby.as_ref());
+                    } else {
+                        udp_nearby = None;
                     }
                 }
                 () = until(deadline) => self.deadline(),
@@ -609,10 +651,11 @@ impl Session {
         let Self {
             endpoint: own,
             browser,
+            udp,
             _advertiser: advertiser,
             ..
         } = self;
-        drop((own, browser, advertiser));
+        drop((own, browser, udp, advertiser));
         // Closing frees the pairing port for the next time pairing opens.
         if let Some(endpoint) = Arc::into_inner(endpoint) {
             let _ = timeout(LINGER, endpoint.close()).await;
@@ -828,17 +871,32 @@ impl Session {
         self.inner.observable.set_flow_pairing(None);
     }
 
-    fn nearby_changed(&mut self, nearby: Option<&watch::Receiver<Vec<PairingCandidate>>>) {
-        let Some(nearby) = nearby else {
-            return;
-        };
+    fn nearby_changed(
+        &mut self,
+        mdns_nearby: Option<&watch::Receiver<Vec<PairingCandidate>>>,
+        udp_nearby: Option<&watch::Receiver<Vec<PairingCandidate>>>,
+    ) {
         let local_key = self.local_key;
-        self.nearby = nearby
-            .borrow()
-            .iter()
-            .filter(|candidate| candidate.advert.record.public_key != local_key)
-            .cloned()
-            .collect();
+        let mut merged: Vec<PairingCandidate> = Vec::new();
+        for source in [mdns_nearby, udp_nearby].into_iter().flatten() {
+            for candidate in source.borrow().iter() {
+                if candidate.advert.record.public_key == local_key {
+                    continue;
+                }
+                if let Some(existing) = merged.iter_mut().find(|c| {
+                    c.advert.record.public_key == candidate.advert.record.public_key
+                }) {
+                    for addr in &candidate.addresses {
+                        if !existing.addresses.contains(addr) {
+                            existing.addresses.push(*addr);
+                        }
+                    }
+                } else {
+                    merged.push(candidate.clone());
+                }
+            }
+        }
+        self.nearby = merged;
     }
 
     fn deadline(&mut self) {

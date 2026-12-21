@@ -42,6 +42,10 @@ impl Probe {
                 y: position.y,
             },
             modifiers: modifiers(flags),
+            mouse_button_down: false,
+            foreground_elevated: false,
+            foreground_fullscreen: false,
+            foreground_exe: None,
         })
     }
 

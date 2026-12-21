@@ -27,15 +27,18 @@ use openlogi_agent_core::runtime::{ActionDispatcher, ActionRequest};
 use openlogi_core::binding::Action;
 use openlogi_core::brand::{self, DeeplinkCommand};
 use openlogi_core::config::{
-    Appearance, Config, ConfigEdit, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift, SmoothWheelMode,
-    TrayLeftClickAction, TrayMenuItemKind, TrayTooltipConfig, TrayTooltipItemKind,
+    Appearance, Config, ConfigEdit, FlowPeerName, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift,
+    SmoothWheelMode, TrayLeftClickAction, TrayMenuItemKind, TrayTooltipConfig,
+    TrayTooltipItemKind,
 };
 use openlogi_core::device::DeviceKind;
 use openlogi_core::diagnostics::ConnectionKind;
 use openlogi_core::hid::{
     DeviceRoute, Dpi, SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus, WriteError,
 };
-use openlogi_ipc::{AgentSnapshot, TrayFlyoutIcon, TrayFlyoutInvocation, TrayFlyoutNode};
+use openlogi_ipc::{
+    AgentSnapshot, FlowLinkState, TrayFlyoutIcon, TrayFlyoutInvocation, TrayFlyoutNode,
+};
 use tracing::{debug, info, warn};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::HBRUSH;
@@ -357,6 +360,8 @@ pub(crate) enum TrayAction {
     ToggleSmoothScroll,
     ToggleMomentumScroll,
     DispatchAction(Action),
+    WakeFlowPeer(FlowPeerName),
+    OpenFlowReceiveFolder,
     ReloadConfig,
     RunCustomCommand(String),
     ResumeFromPanic,
@@ -864,14 +869,7 @@ fn append_configured_item(
             nodes.push(build_active_profile_item(snapshot, model, actions));
         }
         TrayMenuItemKind::FlowStatus => {
-            let flow_on = snapshot.is_some_and(|snap| snap.flow.enabled);
-            nodes.push(toggle_item(
-                t!("tray.item_flow_status").into_owned(),
-                TrayFlyoutIcon::Flow,
-                flow_on,
-                TrayAction::OpenGui(DeeplinkCommand::OpenFlow),
-                actions,
-            ));
+            nodes.push(build_flow_submenu(snapshot, model, config, actions));
         }
         TrayMenuItemKind::MicMuteToggle => {
             nodes.push(build_mic_mute_item(actions));
@@ -1110,6 +1108,108 @@ fn build_active_profile_item(
         enabled: true,
         destructive: false,
         action_id: Some(push_action(actions, TrayAction::OpenGui(deeplink))),
+    }
+}
+
+fn build_flow_submenu(
+    snapshot: Option<&AgentSnapshot>,
+    model: Option<&TrayMenu>,
+    config: &Config,
+    actions: &mut Vec<TrayAction>,
+) -> TrayFlyoutNode {
+    let flow_on = snapshot.map_or(config.flow.enabled, |snap| snap.flow.enabled);
+    let badge = if flow_on {
+        model
+            .and_then(|m| m.flow.as_ref())
+            .map_or_else(|| t!("tray.state_on").into_owned(), crate::tray_model::FlowRow::detail)
+    } else {
+        t!("tray.state_off").into_owned()
+    };
+
+    let mut items = Vec::new();
+    items.push(toggle_item(
+        t!("flow.enable").into_owned(),
+        TrayFlyoutIcon::Flow,
+        flow_on,
+        TrayAction::DispatchAction(Action::FlowToggle),
+        actions,
+    ));
+
+    if let Some(snap) = snapshot
+        && !snap.flow.peers.is_empty()
+    {
+        items.push(TrayFlyoutNode::Separator);
+        for peer in &snap.flow.peers {
+            let peer_name = peer.name.as_str();
+            match peer.state {
+                FlowLinkState::Connected => {
+                    items.push(TrayFlyoutNode::Item {
+                        title: t!("flow.switch_to_named", name => peer_name).into_owned(),
+                        subtitle: peer.machine_name.clone(),
+                        badge: Some(if peer.kvm_active {
+                            "KVM".to_owned()
+                        } else {
+                            t!("flow.link_connected").into_owned()
+                        }),
+                        icon: Some(TrayFlyoutIcon::Flow),
+                        checked: peer.kvm_active,
+                        enabled: flow_on,
+                        destructive: false,
+                        action_id: Some(push_action(
+                            actions,
+                            TrayAction::DispatchAction(Action::FlowSwitchPeer(
+                                peer_name.to_owned(),
+                            )),
+                        )),
+                    });
+                }
+                FlowLinkState::Degraded | FlowLinkState::Lost => {
+                    let can_wake = config.flow.wake_on_lan_enabled && peer.mac_address.is_some();
+                    if can_wake {
+                        items.push(TrayFlyoutNode::Item {
+                            title: t!("flow.wake_named", name => peer_name).into_owned(),
+                            subtitle: peer.mac_address.clone(),
+                            badge: Some(t!("flow.link_offline").into_owned()),
+                            icon: Some(TrayFlyoutIcon::Refresh),
+                            checked: false,
+                            enabled: true,
+                            destructive: false,
+                            action_id: Some(push_action(
+                                actions,
+                                TrayAction::WakeFlowPeer(peer.name.clone()),
+                            )),
+                        });
+                    } else {
+                        items.push(info_item(format!(
+                            "{peer_name} \u{00b7} {}",
+                            t!("flow.link_offline")
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
+    items.push(TrayFlyoutNode::Separator);
+    items.push(leaf_item(
+        t!("flow.open_receive_folder").into_owned(),
+        Some(TrayFlyoutIcon::AppWindow),
+        TrayAction::OpenFlowReceiveFolder,
+        actions,
+    ));
+    items.push(leaf_item(
+        t!("tray.flow_settings").into_owned(),
+        Some(TrayFlyoutIcon::Settings),
+        TrayAction::OpenGui(DeeplinkCommand::OpenFlow),
+        actions,
+    ));
+
+    TrayFlyoutNode::Submenu {
+        title: t!("tray.item_flow_status").into_owned(),
+        subtitle: None,
+        badge: Some(badge),
+        icon: Some(TrayFlyoutIcon::Flow),
+        items,
     }
 }
 
@@ -1955,6 +2055,35 @@ fn execute_tray_action_headless(action: TrayAction) {
                 backend.dispatcher.dispatch(&act, None);
             } else {
                 warn!("tray action dispatch ignored - backend not armed yet");
+            }
+        }
+        TrayAction::WakeFlowPeer(peer) => {
+            if let Some(backend) = BACKEND.get() {
+                let server = backend.server.clone();
+                backend.runtime.spawn(async move {
+                    match server.shared.flow.wake_peer(peer.clone()).await {
+                        Ok(sent) => info!(%peer, sent, "tray sent Wake-on-LAN magic packets"),
+                        Err(error) => warn!(%peer, %error, "tray Wake-on-LAN request failed"),
+                    }
+                });
+            }
+        }
+        TrayAction::OpenFlowReceiveFolder => {
+            let custom = current_config().flow.receive_directory.clone();
+            let open_dir = move || {
+                if let Ok(dir) =
+                    openlogi_core::paths::resolve_flow_receive_dir(custom.as_deref())
+                {
+                    let _ = std::fs::create_dir_all(&dir);
+                    if let Err(error) = opener::open(&dir) {
+                        warn!(path = %dir.display(), %error, "tray could not open Flow receive folder");
+                    }
+                }
+            };
+            if let Some(backend) = BACKEND.get() {
+                backend.runtime.spawn_blocking(open_dir);
+            } else {
+                open_dir();
             }
         }
         TrayAction::ReloadConfig => dispatch_reload_config(),
@@ -2884,5 +3013,75 @@ mod tests {
         let decoded_non_bmp =
             String::from_utf16(&fitted_non_bmp[..fitted_non_bmp.len() - 1]).expect("valid UTF-16");
         assert!(decoded_non_bmp.ends_with("..."));
+    }
+
+    #[test]
+    fn flow_status_tray_item_builds_submenu_with_toggle_switch_wol_and_folder() {
+        use openlogi_core::config::{FlowConfig, FlowConfigParts, FlowPeer, FlowPeerName, FlowPublicKey};
+        use openlogi_ipc::{FlowLinkState, FlowPeerStatus, FlowStatus};
+
+        rust_i18n::set_locale("en");
+        let mut snapshot = bolt_mouse_snapshot(true, None);
+        let work_name = FlowPeerName::new("Work PC").expect("valid peer name");
+        let lab_name = FlowPeerName::new("Lab PC").expect("valid peer name");
+
+        let mut work_status =
+            FlowPeerStatus::dormant(work_name.clone(), FlowPublicKey::from_bytes([1; 32]), None);
+        work_status.state = FlowLinkState::Connected;
+        work_status.kvm_active = true;
+
+        let mut lab_status = FlowPeerStatus::dormant(
+            lab_name.clone(),
+            FlowPublicKey::from_bytes([2; 32]),
+            Some("AA:BB:CC:DD:EE:FF".to_owned()),
+        );
+        lab_status.state = FlowLinkState::Lost;
+
+        snapshot.flow = FlowStatus {
+            enabled: true,
+            peers: vec![work_status, lab_status],
+            pairing: None,
+            active_transfer: None,
+            local_displays: Vec::new(),
+        };
+
+        let mut config = Config::default();
+        config.flow = FlowConfig::try_from(FlowConfigParts {
+            enabled: true,
+            wake_on_lan_enabled: true,
+            peers: vec![
+                FlowPeer {
+                    name: work_name.clone(),
+                    public_key: FlowPublicKey::from_bytes([1; 32]),
+                    addresses: Vec::new(),
+                    mac_address: None,
+                },
+                FlowPeer {
+                    name: lab_name.clone(),
+                    public_key: FlowPublicKey::from_bytes([2; 32]),
+                    addresses: Vec::new(),
+                    mac_address: Some("AA:BB:CC:DD:EE:FF".to_owned()),
+                },
+            ],
+            ..FlowConfigParts::default()
+        })
+        .expect("valid flow config");
+        config.app_settings.tray_menu.items =
+            vec![TrayMenuEntry::new(TrayMenuItemKind::FlowStatus)];
+
+        let (nodes, actions) = build_flyout_menu(Some(&snapshot), &config, &HashMap::new());
+        assert_eq!(nodes.len(), 1);
+        let TrayFlyoutNode::Submenu { items, badge, .. } = &nodes[0] else {
+            panic!("expected FlowStatus to render as a Submenu");
+        };
+        assert_eq!(badge.as_deref(), Some("KVM -> Work PC"));
+        assert!(actions.contains(&TrayAction::DispatchAction(Action::FlowToggle)));
+        assert!(actions.contains(&TrayAction::DispatchAction(Action::FlowSwitchPeer(
+            "Work PC".to_owned()
+        ))));
+        assert!(actions.contains(&TrayAction::WakeFlowPeer(lab_name)));
+        assert!(actions.contains(&TrayAction::OpenFlowReceiveFolder));
+        assert!(actions.contains(&TrayAction::OpenGui(DeeplinkCommand::OpenFlow)));
+        assert!(items.len() >= 6);
     }
 }

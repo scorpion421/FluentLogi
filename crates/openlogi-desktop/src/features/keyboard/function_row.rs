@@ -4021,12 +4021,14 @@ impl FunctionRowView {
             );
         }
 
+        let flow_peer_actions = crate::features::binding_editor::paired_flow_peer_actions(cx);
         let catalog_rows = panel_action_rows(
             &target,
             current.as_ref(),
             &query,
             normal_layer,
             active_long_press.is_some(),
+            &flow_peer_actions,
             &on_pick,
             view,
             &pal,
@@ -4676,6 +4678,7 @@ fn panel_action_rows(
     query: &str,
     normal_layer: bool,
     in_long_press: bool,
+    flow_peer_actions: &[Action],
     on_pick: &PickFn,
     view: &Entity<FunctionRowView>,
     pal: &Palette,
@@ -4687,12 +4690,21 @@ fn panel_action_rows(
         KeyTarget::FunctionKey(_) => &Action::NEEDS_FIRING_DEVICE,
         _ => &[],
     };
-    let extra = keyboard_held_actions(is_device_target, normal_layer, in_long_press);
+    let mut combined_extra =
+        keyboard_held_actions(is_device_target, normal_layer, in_long_press).to_vec();
+    for peer_action in flow_peer_actions {
+        if !combined_extra.contains(peer_action) {
+            combined_extra.push(peer_action.clone());
+        }
+    }
     let mut children = action_rows_with(
         "panel-action",
         current,
         query,
-        ActionOffer { extra, hidden },
+        ActionOffer {
+            extra: &combined_extra,
+            hidden,
+        },
         on_pick,
         *pal,
     );

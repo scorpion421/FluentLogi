@@ -120,20 +120,31 @@ impl MockFlow {
             peers: flow
                 .peers()
                 .iter()
-                .map(|peer| FlowPeerStatus {
-                    name: peer.name.clone(),
-                    public_key: peer.public_key,
-                    state: if flow.enabled {
+                .map(|peer| {
+                    let state = if flow.enabled {
                         self.links
                             .get(peer.name.as_str())
                             .copied()
                             .unwrap_or(FlowLinkState::Connected)
                     } else {
                         FlowLinkState::Lost
-                    },
+                    };
+                    let mut status = FlowPeerStatus::dormant(
+                        peer.name.clone(),
+                        peer.public_key,
+                        peer.mac_address.clone(),
+                    );
+                    status.state = state;
+                    if state == FlowLinkState::Connected {
+                        status.machine_name = Some(peer.name.to_string());
+                        status.platform = FlowPlatform::Windows;
+                    }
+                    status
                 })
                 .collect(),
             pairing: self.phase(),
+            active_transfer: None,
+            local_displays: Vec::new(),
         }
     }
 

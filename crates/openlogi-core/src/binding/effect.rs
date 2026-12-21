@@ -401,7 +401,10 @@ impl Action {
             | Action::BacklightLevelUp
             | Action::BacklightLevelDown
             | Action::ToggleFnLock
-            | Action::OpenSubRing(_) => Effect::AgentSide,
+            | Action::OpenSubRing(_)
+            | Action::FlowToggle
+            | Action::FlowNextPeer
+            | Action::FlowSwitchPeer(_) => Effect::AgentSide,
 
             Action::ScrollUp => Effect::Scroll { dx: 0, dy: 1 },
             Action::ScrollDown => Effect::Scroll { dx: 0, dy: -1 },

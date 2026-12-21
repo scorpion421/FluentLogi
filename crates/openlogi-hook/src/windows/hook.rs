@@ -22,8 +22,8 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F1, VK_LWIN, VK_MENU, VK_RWIN,
-    VK_SHIFT,
+    GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F1, VK_LSHIFT, VK_LWIN,
+    VK_MENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
 use windows_sys::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
@@ -32,8 +32,8 @@ use windows_sys::Win32::UI::Input::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     EnumChildWindows, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
-    HC_ACTION, HWND_MESSAGE, IsWindowVisible, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG,
-    MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, RegisterClassW,
+    HC_ACTION, HWND_MESSAGE, IsWindowVisible, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED,
+    LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, RegisterClassW,
     SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, UnregisterClassW, WH_KEYBOARD_LL,
     WH_MOUSE_LL, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
     WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN,
@@ -704,6 +704,30 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
     let Some(data) = (unsafe { key_hook_data(lparam) }) else {
         return call_next(code, wparam, lparam);
     };
+    if data.flags & LLKHF_INJECTED == 0
+        && let Some(pressed) = match u32::try_from(wparam).ok() {
+            Some(WM_KEYDOWN | WM_SYSKEYDOWN) => Some(true),
+            Some(WM_KEYUP | WM_SYSKEYUP) => Some(false),
+            _ => None,
+        }
+    {
+        let extended = data.flags & LLKHF_EXTENDED != 0;
+        let scan_code = u16::try_from(data.scanCode & 0xFFFF).unwrap_or(0);
+        let vk_code = u16::try_from(data.vkCode & 0xFFFF).unwrap_or(0);
+        if crate::try_intercept_flow_tunnel_key(
+            crate::FlowRawKey {
+                scan_code,
+                extended,
+                pressed,
+                vk_code,
+            },
+            || key_held(VK_LSHIFT) && key_held(VK_RSHIFT),
+            || key_held(VK_CONTROL) && key_held(VK_MENU),
+        ) == EventDisposition::Suppress
+        {
+            return 1;
+        }
+    }
     let Some(event) = translate_key(wparam, data, current_modifiers) else {
         return call_next(code, wparam, lparam);
     };

@@ -25,9 +25,9 @@ use openlogi_core::config::ConfigRevision;
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
 use openlogi_hook::Hook;
 use openlogi_ipc::{
-    AgentSnapshot, AgentStatus, FlowPairingPhase, FlowPeerStatus, FlowStatus, ForegroundApps,
-    Generation, InventoryHealth, OBSERVE_HOLD, Observation, ObservedLight, PROTOCOL_VERSION,
-    PairingPhase, RECENT_APPS, SecureInput, VirtualKeyboardStatus,
+    AgentSnapshot, AgentStatus, FlowDisplayRect, FlowPairingPhase, FlowPeerStatus, FlowStatus,
+    FlowTransferProgress, ForegroundApps, Generation, InventoryHealth, OBSERVE_HOLD, Observation,
+    ObservedLight, PROTOCOL_VERSION, PairingPhase, RECENT_APPS, SecureInput, VirtualKeyboardStatus,
 };
 use tokio::sync::watch;
 
@@ -235,12 +235,42 @@ impl ObservableState {
     /// leaving the pairing session alone. The same state twice notifies
     /// nobody.
     pub fn set_flow_peers(&self, enabled: bool, peers: Vec<FlowPeerStatus>) {
+        self.set_flow_runtime_state(enabled, peers, None, Vec::new());
+    }
+
+    /// Publish full Flow runtime state (enabled flag, peer statuses, active
+    /// bulk transfer progress, and local monitor geometry), leaving pairing
+    /// untouched.
+    pub fn set_flow_runtime_state(
+        &self,
+        enabled: bool,
+        peers: Vec<FlowPeerStatus>,
+        active_transfer: Option<FlowTransferProgress>,
+        local_displays: Vec<FlowDisplayRect>,
+    ) {
         self.update(|snapshot| {
-            if snapshot.flow.enabled == enabled && snapshot.flow.peers == peers {
+            if snapshot.flow.enabled == enabled
+                && snapshot.flow.peers == peers
+                && snapshot.flow.active_transfer == active_transfer
+                && snapshot.flow.local_displays == local_displays
+            {
                 return false;
             }
             snapshot.flow.enabled = enabled;
             snapshot.flow.peers = peers;
+            snapshot.flow.active_transfer = active_transfer;
+            snapshot.flow.local_displays = local_displays;
+            true
+        });
+    }
+
+    /// Publish or clear live incoming Flow bulk file transfer progress.
+    pub fn set_flow_transfer_progress(&self, progress: Option<FlowTransferProgress>) {
+        self.update(|snapshot| {
+            if snapshot.flow.active_transfer == progress {
+                return false;
+            }
+            snapshot.flow.active_transfer = progress;
             true
         });
     }

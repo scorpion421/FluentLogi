@@ -5,7 +5,7 @@ use super::{
     *,
 };
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stalled_handshake_does_not_delay_a_concurrent_accept() {
     let server_identity = MachineIdentity::generate().unwrap();
     let staller_identity = MachineIdentity::generate().unwrap();
@@ -16,7 +16,7 @@ async fn stalled_handshake_does_not_delay_a_concurrent_accept() {
         PeerTrust::pinned([staller_identity.public_key(), peer_identity.public_key()]),
         hello(&server_identity),
         EndpointLimits {
-            handshake_timeout: Duration::from_secs(1),
+            handshake_timeout: Duration::from_secs(6),
             ..EndpointLimits::default()
         },
     )

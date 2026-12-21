@@ -17,6 +17,8 @@ pub mod pairing;
 pub mod sas;
 pub mod session;
 pub mod transport;
+pub mod udp_discovery;
+pub mod wol;
 
 /// Types generated from the authoritative Flow protobuf schema.
 // Buffa emits compatibility suppressions and intentionally mechanical code.

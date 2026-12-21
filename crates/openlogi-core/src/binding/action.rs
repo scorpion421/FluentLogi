@@ -360,6 +360,12 @@ pub enum Action {
     ModifiedClick(ModifiedClick),
     /// Open a nested Actions Ring sub-ring by its configured identifier.
     OpenSubRing(String),
+    /// Toggle cross-machine Flow on or off.
+    FlowToggle,
+    /// Switch devices and focus to the next connected Flow computer.
+    FlowNextPeer,
+    /// Switch devices and focus directly to the named Flow computer.
+    FlowSwitchPeer(String),
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -496,6 +502,8 @@ macro_rules! for_each_unit_action {
             EasySwitchChannel1 "Easy-Switch Channel 1" "actions.easy_switch_channel_1" System Channel1,
             EasySwitchChannel2 "Easy-Switch Channel 2" "actions.easy_switch_channel_2" System Channel2,
             EasySwitchChannel3 "Easy-Switch Channel 3" "actions.easy_switch_channel_3" System Channel3,
+            FlowToggle "Toggle Flow" "actions.flow_toggle" System Globe,
+            FlowNextPeer "Flow: Next Computer" "actions.flow_next_peer" System NextDesktop,
             // Media
             PlayPause "Play / Pause" "actions.play_pause" Media Play,
             NextTrack "Next Track" "actions.next_track" Media NextTrack,
@@ -557,6 +565,7 @@ macro_rules! derive_action_core {
                     Action::HoldModifier(mods) => format!("Hold {}", mods.rendered_label()),
                     Action::ModifiedClick(spec) => spec.rendered_label(),
                     Action::OpenSubRing(id) => format!("Sub-Ring: {id}"),
+                    Action::FlowSwitchPeer(peer) => format!("Flow: Switch to {peer}"),
                 }
             }
 
@@ -580,7 +589,8 @@ macro_rules! derive_action_core {
                     | Action::TapKeyHoldingModifiers(_)
                     | Action::HoldModifier(_)
                     | Action::ModifiedClick(_)
-                    | Action::OpenSubRing(_) => None,
+                    | Action::OpenSubRing(_)
+                    | Action::FlowSwitchPeer(_) => None,
                 }
             }
 
@@ -614,7 +624,9 @@ macro_rules! derive_action_core {
                     | Action::HoldModifier(_) => Category::Editing,
                     Action::SetDpiPreset(_) => Category::Dpi,
                     Action::ModifiedClick(_) => Category::Mouse,
-                    Action::OpenApplication(_) | Action::OpenSubRing(_) => Category::System,
+                    Action::OpenApplication(_)
+                    | Action::OpenSubRing(_)
+                    | Action::FlowSwitchPeer(_) => Category::System,
                 }
             }
 

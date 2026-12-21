@@ -64,7 +64,8 @@ pub use dpi::{
 pub use dpi_led::{DpiLed, set_dpi_led_on};
 pub(crate) use easy_switch::read_name as read_host_friendly_name;
 pub use easy_switch::{
-    get_easy_switch_hosts, get_easy_switch_hosts_on, rename_easy_switch_host,
+    get_change_host_info_on, get_change_host_info_on_channel, get_easy_switch_hosts,
+    get_easy_switch_hosts_on, get_easy_switch_hosts_on_channel, rename_easy_switch_host,
     rename_easy_switch_host_on,
 };
 pub use error::{HidppFeatureErrorKind, HidppOperation, WriteError};

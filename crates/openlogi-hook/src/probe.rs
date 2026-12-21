@@ -56,13 +56,21 @@ impl DisplayBounds {
     }
 }
 
-/// The cursor position and the held modifier keys, read together.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The cursor position, held modifiers, mouse-button state, and foreground context.
+#[derive(Clone, Debug, PartialEq)]
 pub struct PointerState {
     /// Where the cursor is.
     pub position: DesktopPoint,
     /// Which modifier keys are held.
     pub modifiers: KeyModifiers,
+    /// Whether any primary/secondary/middle mouse button is currently held down.
+    pub mouse_button_down: bool,
+    /// Whether the active foreground window is UIPI-elevated above this process.
+    pub foreground_elevated: bool,
+    /// Whether the active foreground window occupies a full monitor borderlessly.
+    pub foreground_fullscreen: bool,
+    /// Lowercase or native executable basename of the active foreground window, if readable.
+    pub foreground_exe: Option<String>,
 }
 
 /// Why [`PointerProbe::warp`] did not move the cursor.

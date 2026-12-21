@@ -46,6 +46,12 @@ pub const LOCALES_DIR_NAME: &str = "locales";
 /// visual layout overrides. Deliberately separated from `data_dir()/assets`
 /// so clearing the downloaded Logitech asset cache never deletes user files.
 pub const CUSTOM_HARDWARE_DIR_NAME: &str = "custom_hardware";
+/// Subdirectory under [`data_dir`] (in portable mode or when `Downloads` is
+/// absent) holding files received via Flow Cross-Border Drag and Drop.
+pub const FLOW_RECEIVED_DIR_NAME: &str = "flow_received";
+/// Folder name created under the user's `Downloads` directory in installed mode
+/// for files received via Flow Cross-Border Drag and Drop.
+pub const FLOW_DOWNLOADS_FOLDER_NAME: &str = "FluentLogi Flow";
 
 /// Which of the two side-by-side installs a process belongs to.
 ///
@@ -393,6 +399,37 @@ pub fn custom_hardware_dir() -> Result<PathBuf, PathsError> {
     Ok(data_dir()?.join(CUSTOM_HARDWARE_DIR_NAME))
 }
 
+/// Default directory where files received via Flow Cross-Border Drag and Drop
+/// are saved when `[flow].receive_directory` is unset (`None`).
+///
+/// - Portable mode: `<portable_root>\data\flow_received` (strictly inside the
+///   portable directory so zero files leak onto the host PC's `Downloads`).
+/// - Installed mode: `<home_dir>/Downloads/FluentLogi Flow` when `<home_dir>/Downloads`
+///   exists, falling back to `<data_dir>/flow_received`.
+pub fn default_flow_receive_dir() -> Result<PathBuf, PathsError> {
+    if Profile::current() == Profile::Production
+        && let Some(root) = portable_root()
+    {
+        return Ok(root.join("data").join(FLOW_RECEIVED_DIR_NAME));
+    }
+    if let Ok(home) = home_dir() {
+        let downloads = home.join("Downloads");
+        if downloads.is_dir() {
+            return Ok(downloads.join(FLOW_DOWNLOADS_FOLDER_NAME));
+        }
+    }
+    Ok(data_dir()?.join(FLOW_RECEIVED_DIR_NAME))
+}
+
+/// Resolve the effective Flow receive directory from an optional user override
+/// (`[flow].receive_directory`). Blank strings fall back to [`default_flow_receive_dir`].
+pub fn resolve_flow_receive_dir(custom: Option<&str>) -> Result<PathBuf, PathsError> {
+    if let Some(trimmed) = custom.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(PathBuf::from(trimmed));
+    }
+    default_flow_receive_dir()
+}
+
 /// Directory for logs and other rebuildable process state - the agent's
 /// rotated log files live here.
 ///
@@ -625,5 +662,16 @@ mod portable_tests {
                 "Windows custom hardware path must not contain forward slashes: {rendered}"
             );
         }
+    }
+
+    #[test]
+    fn flow_receive_dir_honors_custom_override_and_defaults_cleanly() {
+        let custom = resolve_flow_receive_dir(Some("  D:\\FlowInbox  ")).expect("custom dir");
+        assert_eq!(custom, PathBuf::from("D:\\FlowInbox"));
+        let fallback = resolve_flow_receive_dir(Some("   ")).expect("default dir");
+        assert_eq!(
+            fallback,
+            default_flow_receive_dir().expect("default flow dir")
+        );
     }
 }

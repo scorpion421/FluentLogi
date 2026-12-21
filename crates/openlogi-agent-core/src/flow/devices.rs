@@ -28,6 +28,10 @@ pub(crate) struct InventoryDevice {
     pub(crate) kind: DeviceKind,
     /// Whether the device is present and awake on this host.
     pub(crate) online: bool,
+    /// Whether the device supports HID++ `0x1814 ChangeHost`.
+    pub(crate) supports_change_host: bool,
+    /// Whether the device supports HID++ `0x1815 HostsInfo`.
+    pub(crate) supports_hosts_info: bool,
 }
 
 /// One configured Flow device joined with its inventory record.
@@ -215,6 +219,10 @@ impl LocalDevices {
 
 /// The identity peers correlate the device by. `None` when the inventory has
 /// neither a serial nor a unit id for it.
+pub(crate) fn identity_for_record(record: &InventoryDevice) -> Option<proto::DeviceIdentity> {
+    identity(&record.key, record)
+}
+
 fn identity(key: &PhysicalDeviceKey, record: &InventoryDevice) -> Option<proto::DeviceIdentity> {
     let mut ids = Vec::with_capacity(2);
     if let Some(serial) = record.serial.as_deref().filter(|serial| !serial.is_empty()) {

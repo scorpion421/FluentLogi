@@ -16,7 +16,7 @@
 
 use std::future::Future;
 
-use openlogi_core::config::{ConfigRevision, Lighting};
+use openlogi_core::config::{ConfigRevision, FlowPeerName, Lighting};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
     EasySwitchHosts, FnLockState, ForceSensingInfo, HardwareResetReport, HardwareTelemetry,
@@ -1052,6 +1052,85 @@ impl Request for StopFlowPairing {
     fn deliver(self, _: Result<Self::Answer, Unavailable>, _: &UpdateSender) {}
 }
 
+/// Immediately initiate a Flow handoff to `peer`.
+pub struct FlowSwitchToPeer {
+    pub peer: FlowPeerName,
+}
+
+impl Request for FlowSwitchToPeer {
+    type Answer = Result<(), String>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .flow_switch_to_peer(context::current(), self.peer.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        if let Ok(Err(error)) = outcome {
+            warn!(%error, peer = %self.peer, "Flow switch-to-peer refused by agent");
+        }
+    }
+}
+
+/// Send Wake-on-LAN magic packets to `peer`.
+pub struct FlowWakePeer {
+    pub peer: FlowPeerName,
+}
+
+impl Request for FlowWakePeer {
+    type Answer = Result<u32, String>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .flow_wake_peer(context::current(), self.peer.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        if let Ok(Err(error)) = outcome {
+            warn!(%error, peer = %self.peer, "Flow Wake-on-LAN refused by agent");
+        }
+    }
+}
+
+/// Auto-detect paired Easy-Switch slots across connected devices and reconcile
+/// the updated `config.toml` into GUI state.
+pub struct FlowAutoDetectChannels;
+
+impl Request for FlowAutoDetectChannels {
+    type Answer = Result<u32, String>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client.flow_auto_detect_channels(context::current()).await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        match outcome {
+            Ok(Ok(_)) => {
+                let _ = updates.send(GuiUpdate::FlowChannelsAutoDetected);
+            }
+            Ok(Err(error)) => {
+                warn!(%error, "Flow channel auto-detection failed");
+            }
+            Err(Unavailable) => {}
+        }
+    }
+}
+
+/// Cancel any active incoming Flow bulk file transfer.
+pub struct FlowCancelTransfer;
+
+impl Request for FlowCancelTransfer {
+    type Answer = ();
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client.flow_cancel_transfer(context::current()).await
+    }
+
+    fn deliver(self, _: Result<Self::Answer, Unavailable>, _: &UpdateSender) {}
+}
+
 /// Remove one pairing from its receiver, answered as
 /// [`GuiUpdate::DeviceUnpaired`] so local state changes only once the
 /// receiver has let the pairing go.
@@ -1413,6 +1492,10 @@ commands! {
     ConfirmFlowPairing,
     CancelFlowPairing,
     StopFlowPairing,
+    FlowSwitchToPeer,
+    FlowWakePeer,
+    FlowAutoDetectChannels,
+    FlowCancelTransfer,
     PreviewHudOverlay,
     PreviewCustomToast,
     #[cfg(any(target_os = "macos", target_os = "windows"))]

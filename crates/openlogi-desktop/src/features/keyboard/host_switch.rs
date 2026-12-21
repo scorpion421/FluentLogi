@@ -17,8 +17,26 @@ use crate::ui::theme::{self, Typography as _};
 
 /// Render the controlled table. AppState remains the sole owner of the
 /// selection; each row only asks it to link or unlink that row's device.
+#[expect(
+    clippy::too_many_lines,
+    reason = "renders unified keyboard/pointer Switch together copy, empty state, and controlled target toggle table"
+)]
 pub(crate) fn target_table(cx: &mut App) -> impl IntoElement {
     let pal = theme::palette(cx);
+    let is_pointing = AppState::try_read(cx)
+        .and_then(AppState::current_record)
+        .is_some_and(|record| !record.kind.is_keyboard_family());
+    let (desc_label, empty_label) = if is_pointing {
+        (
+            tr!("device.switch_description_pointer"),
+            tr!("device.no_switch_targets_pointer"),
+        )
+    } else {
+        (
+            tr!("device.switch_description"),
+            tr!("device.no_switch_targets"),
+        )
+    };
     let targets =
         AppState::try_read(cx).map_or_else(Default::default, AppState::current_host_switch_targets);
     v_flex()
@@ -28,7 +46,7 @@ pub(crate) fn target_table(cx: &mut App) -> impl IntoElement {
             div()
                 .text_body()
                 .text_color(pal.text_muted)
-                .child(tr!("device.switch_description")),
+                .child(desc_label),
         )
         .when(targets.is_empty(), |column| {
             column.child(
@@ -37,7 +55,7 @@ pub(crate) fn target_table(cx: &mut App) -> impl IntoElement {
                     .py_4()
                     .text_body()
                     .text_color(pal.text_muted)
-                    .child(tr!("device.no_switch_targets")),
+                    .child(empty_label),
             )
         })
         .when(!targets.is_empty(), |column| {

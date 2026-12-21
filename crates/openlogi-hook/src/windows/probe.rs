@@ -11,18 +11,33 @@
 
 use std::io;
 use std::ptr;
+use std::sync::OnceLock;
 
-use windows_sys::Win32::Foundation::{LPARAM, POINT, RECT, TRUE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_ACCESS_DENIED, HANDLE, HWND, LPARAM, POINT, RECT, TRUE,
+};
 use windows_sys::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromWindow,
+};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GWL_STYLE, GetClassNameW, GetCursorPos, GetDesktopWindow, GetForegroundWindow, GetShellWindow,
+    GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, SetCursorPos, WS_CAPTION,
+    WS_THICKFRAME,
+};
 use windows_sys::core::BOOL;
 
 use super::hook::key_held;
@@ -62,8 +77,18 @@ impl Drop for ThreadDpiGuard {
     }
 }
 
-/// The Windows probe. Win32 needs no connection, so it holds nothing.
-pub(crate) struct Probe;
+struct CachedForegroundWindow {
+    hwnd: isize,
+    elevated: bool,
+    exe_name: Option<String>,
+}
+
+/// The Windows probe. Caches foreground-window process facts by `HWND` so
+/// pointer sampling allocates nothing during continuous mouse motion.
+#[derive(Default)]
+pub(crate) struct Probe {
+    cached_fg: Option<CachedForegroundWindow>,
+}
 
 impl Probe {
     #[expect(
@@ -71,13 +96,9 @@ impl Probe {
         reason = "the probe API is the same on every platform; X11 can fail to connect"
     )]
     pub(crate) fn connect() -> Option<Self> {
-        Some(Self)
+        Some(Self::default())
     }
 
-    #[expect(
-        clippy::unused_self,
-        reason = "the probe API is the same on every platform; X11 needs its connection here"
-    )]
     pub(crate) fn state(&mut self) -> Option<PointerState> {
         let _dpi = ThreadDpiGuard::per_monitor_v2();
         let mut point = POINT { x: 0, y: 0 };
@@ -85,6 +106,10 @@ impl Probe {
         if unsafe { GetCursorPos(&raw mut point) } == 0 {
             return None;
         }
+        let mouse_button_down =
+            key_held(VK_LBUTTON) || key_held(VK_RBUTTON) || key_held(VK_MBUTTON);
+        let (foreground_elevated, foreground_fullscreen, foreground_exe) =
+            self.inspect_foreground_window();
         Some(PointerState {
             position: DesktopPoint {
                 x: f64::from(point.x),
@@ -96,7 +121,44 @@ impl Probe {
                 option: key_held(VK_MENU),
                 command: key_held(VK_LWIN) || key_held(VK_RWIN),
             },
+            mouse_button_down,
+            foreground_elevated,
+            foreground_fullscreen,
+            foreground_exe,
         })
+    }
+
+    fn inspect_foreground_window(&mut self) -> (bool, bool, Option<String>) {
+        // SAFETY: Read-only Win32 window handle query.
+        let hwnd: HWND = unsafe { GetForegroundWindow() };
+        if hwnd.is_null() {
+            return (false, false, None);
+        }
+        // SAFETY: Read-only comparison against standard desktop/shell HWNDs.
+        if hwnd == unsafe { GetDesktopWindow() } || hwnd == unsafe { GetShellWindow() } {
+            return (false, false, None);
+        }
+        if is_desktop_shell_class(hwnd) {
+            return (false, false, None);
+        }
+
+        let hwnd_key = hwnd as isize;
+        let (elevated, exe_name) = match &self.cached_fg {
+            Some(cached) if cached.hwnd == hwnd_key => (cached.elevated, cached.exe_name.clone()),
+            _ => {
+                let (target_elevated, exe_name) = query_window_process_facts(hwnd);
+                let uipi_isolated = target_elevated && !current_process_is_elevated();
+                self.cached_fg = Some(CachedForegroundWindow {
+                    hwnd: hwnd_key,
+                    elevated: uipi_isolated,
+                    exe_name: exe_name.clone(),
+                });
+                (uipi_isolated, exe_name)
+            }
+        };
+
+        let fullscreen = is_borderless_fullscreen(hwnd);
+        (elevated, fullscreen, exe_name)
     }
 
     #[expect(
@@ -208,6 +270,138 @@ fn screen_pixel(coordinate: f64) -> i32 {
     coordinate
         .round()
         .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+}
+
+fn is_desktop_shell_class(hwnd: HWND) -> bool {
+    let mut class_buf = [0_u16; 64];
+    // SAFETY: `class_buf` is stack-allocated with capacity 64 u16 units.
+    let len = unsafe { GetClassNameW(hwnd, class_buf.as_mut_ptr(), 64) };
+    if len <= 0 {
+        return false;
+    }
+    let Ok(len) = usize::try_from(len) else {
+        return false;
+    };
+    let class_name = String::from_utf16_lossy(&class_buf[..len.min(class_buf.len())]);
+    matches!(
+        class_name.as_str(),
+        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+    )
+}
+
+fn is_borderless_fullscreen(hwnd: HWND) -> bool {
+    // SAFETY: `GetWindowLongW` reads window style bits without side effects.
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) };
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "Win32 window styles are 32-bit bitmasks returned as signed i32"
+    )]
+    let style_bits = style as u32;
+    if (style_bits & (WS_CAPTION | WS_THICKFRAME)) != 0 {
+        return false;
+    }
+    let mut win_rect = RECT::default();
+    // SAFETY: `win_rect` is a valid writable `RECT`.
+    if unsafe { GetWindowRect(hwnd, &raw mut win_rect) } == 0 || !is_valid_monitor_rect(win_rect) {
+        return false;
+    }
+    // SAFETY: `MonitorFromWindow` returns the nearest monitor handle for `hwnd`.
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    if monitor.is_null() {
+        return false;
+    }
+    let Ok(cb_size) = u32::try_from(size_of::<MONITORINFO>()) else {
+        return false;
+    };
+    let mut info = MONITORINFO {
+        cbSize: cb_size,
+        ..MONITORINFO::default()
+    };
+    // SAFETY: `monitor` is non-null and `info.cbSize` is initialized.
+    if unsafe { GetMonitorInfoW(monitor, &raw mut info) } == 0 {
+        return false;
+    }
+    let mon = info.rcMonitor;
+    win_rect.left <= mon.left
+        && win_rect.top <= mon.top
+        && win_rect.right >= mon.right
+        && win_rect.bottom >= mon.bottom
+}
+
+fn current_process_is_elevated() -> bool {
+    static SELF_ELEVATED: OnceLock<bool> = OnceLock::new();
+    *SELF_ELEVATED.get_or_init(|| {
+        // SAFETY: `GetCurrentProcess` returns a pseudo-handle requiring no close.
+        let current = unsafe { GetCurrentProcess() };
+        process_handle_is_elevated(current)
+    })
+}
+
+fn process_handle_is_elevated(process: HANDLE) -> bool {
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: `token` is a valid writable handle slot.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) } == 0 || token.is_null() {
+        return false;
+    }
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut ret_len: u32 = 0;
+    let Ok(buf_size) = u32::try_from(size_of::<TOKEN_ELEVATION>()) else {
+        // SAFETY: `token` was opened by `OpenProcessToken` above.
+        unsafe {
+            CloseHandle(token);
+        }
+        return false;
+    };
+    // SAFETY: `elevation` is a writable `TOKEN_ELEVATION` of size `buf_size`.
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            (&raw mut elevation).cast(),
+            buf_size,
+            &raw mut ret_len,
+        )
+    };
+    // SAFETY: `token` was opened by `OpenProcessToken` above.
+    unsafe {
+        CloseHandle(token);
+    }
+    ok != 0 && elevation.TokenIsElevated != 0
+}
+
+fn query_window_process_facts(hwnd: HWND) -> (bool, Option<String>) {
+    let mut pid: u32 = 0;
+    // SAFETY: `pid` is a valid writable `u32`.
+    let _ = unsafe { GetWindowThreadProcessId(hwnd, &raw mut pid) };
+    if pid == 0 {
+        return (false, None);
+    }
+    // SAFETY: Opening with `PROCESS_QUERY_LIMITED_INFORMATION` is read-only.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        let denied = io::Error::last_os_error().raw_os_error()
+            == i32::try_from(ERROR_ACCESS_DENIED).ok();
+        return (denied, None);
+    }
+    let elevated = process_handle_is_elevated(process);
+    let mut path_buf = [0_u16; 512];
+    let mut len: u32 = 512;
+    // SAFETY: `path_buf` holds `len` writable u16 code units.
+    let named = unsafe { QueryFullProcessImageNameW(process, 0, path_buf.as_mut_ptr(), &raw mut len) };
+    // SAFETY: `process` is a valid handle returned by `OpenProcess`.
+    unsafe {
+        CloseHandle(process);
+    }
+    let exe_name = if named != 0 && (len as usize) <= path_buf.len() {
+        let full = String::from_utf16_lossy(&path_buf[..len as usize]);
+        full.rsplit(['\\', '/'])
+            .next()
+            .filter(|base| !base.is_empty())
+            .map(str::to_owned)
+    } else {
+        None
+    };
+    (elevated, exe_name)
 }
 
 #[cfg(test)]

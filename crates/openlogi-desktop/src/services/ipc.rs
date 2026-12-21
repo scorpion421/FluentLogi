@@ -75,7 +75,8 @@ pub use request::PollEventMonitor;
 pub use request::PreviewTrayFlyout;
 pub use request::{
     CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, FactoryResetHardware,
-    LoadConfig, PairDevice, PairFlowPeer, PreviewCustomToast, PreviewHudOverlay, ReadBacklight,
+    FlowAutoDetectChannels, FlowCancelTransfer, FlowSwitchToPeer, FlowWakePeer, LoadConfig,
+    PairDevice, PairFlowPeer, PreviewCustomToast, PreviewHudOverlay, ReadBacklight,
     ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadFnLock, ReadForceSensing,
     ReadHardwareTelemetry, ReadOnboard, ReadPersistentRemaps, ReadPointerSpeed, ReadReportRate,
     ReadSidetone, ReadSmartShift, ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt,
@@ -252,6 +253,9 @@ pub enum GuiUpdate {
     /// The agent did not take a Flow pairing command, or could not be
     /// reached for it.
     FlowPairingRefused(FlowPairingRefusal),
+    /// The agent auto-detected Easy-Switch Flow channels and persisted them to
+    /// `config.toml`; the GUI should reconcile the saved file immediately.
+    FlowChannelsAutoDetected,
     /// Whether the receiver let a pairing go. Answers [`UnpairDevice`].
     DeviceUnpaired {
         /// The pairing the receiver was asked to drop.
