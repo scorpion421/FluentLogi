@@ -346,6 +346,7 @@ pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_ke
     // `ActionRingConfig` has its own notion of "unset". Two configured rings
     // cannot be merged - the slots are positional - so the canonical one wins
     // and the displaced one is logged, as elsewhere.
+    device.use_custom_action_ring |= legacy.use_custom_action_ring;
     if device.action_ring.is_default() {
         device.action_ring = legacy.action_ring.clone();
     } else if !legacy.action_ring.is_default() && device.action_ring != legacy.action_ring {

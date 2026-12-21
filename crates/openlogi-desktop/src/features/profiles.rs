@@ -186,10 +186,10 @@ pub(crate) fn action_ring_profile_scope_bar(
     cx: &mut App,
 ) -> Option<ProfileScopeShell> {
     let state = AppState::try_read(cx)?;
-    if !state.current_device_is_persistent() {
+    if !state.editing_shared_action_ring_scope() && !state.current_device_is_persistent() {
         return None;
     }
-    let key = state.current_record()?.device_key();
+    let key = state.action_ring_profile_target_key()?;
     let reset_key = key.clone();
     let remove_all_key = key.clone();
     let editing_app = state.editing_action_ring_app().map(str::to_string);

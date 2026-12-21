@@ -42,10 +42,14 @@ static IID_I_AUDIO_ENDPOINT_VOLUME: GUID = GUID {
     data4: [0x97, 0x22, 0x0C, 0xF7, 0x40, 0x78, 0x22, 0x9A],
 };
 
+/// `EDataFlow::eRender`.
+const E_RENDER: i32 = 0;
 /// `EDataFlow::eCapture`.
 const E_CAPTURE: i32 = 1;
 /// `ERole::eConsole`.
 const E_CONSOLE: i32 = 0;
+/// `ERole::eMultimedia`.
+const E_MULTIMEDIA: i32 = 1;
 /// `ERole::eCommunications`.
 const E_COMMUNICATIONS: i32 = 2;
 /// `HRESULT_FROM_WIN32(ERROR_NOT_FOUND)` (`0x80070490`).
@@ -135,6 +139,7 @@ type ActivateFn =
     unsafe extern "system" fn(*mut c_void, *const GUID, u32, *mut c_void, *mut *mut c_void) -> i32;
 type SetMuteFn = unsafe extern "system" fn(*mut c_void, i32, *const GUID) -> i32;
 type GetMuteFn = unsafe extern "system" fn(*mut c_void, *mut i32) -> i32;
+type GetMasterVolumeLevelScalarFn = unsafe extern "system" fn(*mut c_void, *mut f32) -> i32;
 
 /// Open the default capture endpoint's `IAudioEndpointVolume` interface,
 /// preferring `eCommunications` and falling back to `eConsole`.
@@ -188,6 +193,14 @@ fn open_default_capture_volume() -> Result<Option<ComPtr>, String> {
 }
 
 fn get_default_capture_device(enumerator: &ComPtr, role: i32) -> Result<Option<ComPtr>, String> {
+    get_default_endpoint_device(enumerator, E_CAPTURE, role)
+}
+
+fn get_default_endpoint_device(
+    enumerator: &ComPtr,
+    data_flow: i32,
+    role: i32,
+) -> Result<Option<ComPtr>, String> {
     let mut device_raw: *mut c_void = ptr::null_mut();
     // SAFETY: `IMMDeviceEnumerator::GetDefaultAudioEndpoint` is vtable slot 4.
     let hr = unsafe {
@@ -195,17 +208,86 @@ fn get_default_capture_device(enumerator: &ComPtr, role: i32) -> Result<Option<C
             *const c_void,
             GetDefaultAudioEndpointFn,
         >(enumerator.vtable_entry(4));
-        get_default(enumerator.as_ptr(), E_CAPTURE, role, &raw mut device_raw)
+        get_default(enumerator.as_ptr(), data_flow, role, &raw mut device_raw)
     };
     if hr == E_NOTFOUND {
         return Ok(None);
     }
     if hr < 0 || device_raw.is_null() {
         return Err(format!(
-            "IMMDeviceEnumerator::GetDefaultAudioEndpoint(role={role}) failed: {hr:#010x}"
+            "IMMDeviceEnumerator::GetDefaultAudioEndpoint(flow={data_flow}, role={role}) failed: {hr:#010x}"
         ));
     }
     Ok(Some(ComPtr(device_raw)))
+}
+
+fn open_default_render_volume() -> Result<Option<ComPtr>, String> {
+    let mut enumerator_raw: *mut c_void = ptr::null_mut();
+    // SAFETY: valid CLSID/IID pointers and out-pointer; wrapped in `ComPtr` on success.
+    let hr = unsafe {
+        CoCreateInstance(
+            &raw const CLSID_MM_DEVICE_ENUMERATOR,
+            ptr::null_mut(),
+            CLSCTX_ALL,
+            &raw const IID_IMM_DEVICE_ENUMERATOR,
+            &raw mut enumerator_raw,
+        )
+    };
+    if hr < 0 || enumerator_raw.is_null() {
+        return Err(format!(
+            "CoCreateInstance(MMDeviceEnumerator) failed: {hr:#010x}"
+        ));
+    }
+    let enumerator = ComPtr(enumerator_raw);
+
+    let device = if let Ok(Some(dev)) =
+        get_default_endpoint_device(&enumerator, E_RENDER, E_MULTIMEDIA)
+    {
+        dev
+    } else {
+        let Some(dev) = get_default_endpoint_device(&enumerator, E_RENDER, E_CONSOLE)? else {
+            return Ok(None);
+        };
+        dev
+    };
+
+    let mut volume_raw: *mut c_void = ptr::null_mut();
+    // SAFETY: `IMMDevice::Activate` is vtable slot 3 on `IMMDevice`.
+    let hr = unsafe {
+        let activate: ActivateFn =
+            std::mem::transmute::<*const c_void, ActivateFn>(device.vtable_entry(3));
+        activate(
+            device.as_ptr(),
+            &raw const IID_I_AUDIO_ENDPOINT_VOLUME,
+            CLSCTX_ALL,
+            ptr::null_mut(),
+            &raw mut volume_raw,
+        )
+    };
+    if hr < 0 || volume_raw.is_null() {
+        return Err(format!(
+            "IMMDevice::Activate(IAudioEndpointVolume) failed: {hr:#010x}"
+        ));
+    }
+    Ok(Some(ComPtr(volume_raw)))
+}
+
+fn get_master_volume_scalar(volume: &ComPtr) -> Result<f32, String> {
+    let mut level: f32 = 0.0;
+    // SAFETY: `IAudioEndpointVolume::GetMasterVolumeLevelScalar` is vtable slot 9.
+    let hr = unsafe {
+        let get_scalar: GetMasterVolumeLevelScalarFn =
+            std::mem::transmute::<*const c_void, GetMasterVolumeLevelScalarFn>(
+                volume.vtable_entry(9),
+            );
+        get_scalar(volume.as_ptr(), &raw mut level)
+    };
+    if hr < 0 {
+        return Err(format!(
+            "IAudioEndpointVolume::GetMasterVolumeLevelScalar failed: {hr:#010x}"
+        ));
+    }
+    Ok(level.clamp(0.0, 1.0))
 }
 
 fn get_mute(volume: &ComPtr) -> Result<bool, String> {
@@ -233,6 +315,24 @@ fn set_mute(volume: &ComPtr, muted: bool) -> Result<(), String> {
         return Err(format!("IAudioEndpointVolume::SetMute failed: {hr:#010x}"));
     }
     Ok(())
+}
+
+/// Read the system default speaker/headphone volume percentage (`0..=100`) and
+/// mute state (`Ok(None)` when no render endpoint is present).
+pub(crate) fn read_master_speaker_volume() -> Result<Option<(u8, bool)>, String> {
+    let _com = ComGuard::init()?;
+    let Some(volume) = open_default_render_volume()? else {
+        return Ok(None);
+    };
+    let scalar = get_master_volume_scalar(&volume)?;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "scalar is clamped to 0.0..=1.0 so rounded percentage is in 0..=100"
+    )]
+    let percent = (scalar * 100.0).round() as u8;
+    let muted = get_mute(&volume)?;
+    Ok(Some((percent, muted)))
 }
 
 /// Read the system default microphone mute state (`Ok(None)` when no capture

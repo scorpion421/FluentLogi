@@ -60,6 +60,7 @@ pub(crate) async fn bootstrap(config: Config) -> Option<Core> {
     #[cfg(target_os = "macos")]
     seed_permission_facts(&observable);
     let initial_hotkey = config.app_settings.smooth_scroll_hotkey.clone();
+    let initial_ring_hotkey = config.action_ring.shortcut.clone();
     let mut orch = Orchestrator::new(config, Arc::clone(&observable));
     let telemetry_store = match openlogi_core::paths::data_dir() {
         Ok(dir) => HardwareTelemetryStore::open(dir.join(TELEMETRY_FILE_NAME)),
@@ -78,11 +79,15 @@ pub(crate) async fn bootstrap(config: Config) -> Option<Core> {
     let inputs = InputServices::start(&shared)?;
     #[cfg(target_os = "windows")]
     {
-        crate::hotkey_windows::spawn(inputs.trigger_tx.clone(), initial_hotkey);
+        crate::hotkey_windows::spawn(
+            inputs.trigger_tx.clone(),
+            initial_hotkey,
+            initial_ring_hotkey,
+        );
         crate::resume_windows::set_trigger_sender(inputs.trigger_tx.clone());
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = initial_hotkey;
+    let _ = (initial_hotkey, initial_ring_hotkey);
     let backlight_overlay = BacklightOverlayManager::default();
 
     // Shared between the hook callback (which mirrors events into it) and

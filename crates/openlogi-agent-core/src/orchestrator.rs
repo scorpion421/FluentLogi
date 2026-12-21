@@ -43,7 +43,7 @@ use openlogi_ipc::{InventoryHealth, LockKeyChange, NoticeKind, SavedConfig, Stat
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
-use crate::action_ring::ActionRingSessionSpec;
+use crate::action_ring::{ActionRingSessionSpec, LiveRingStatusSnapshot};
 use crate::capture_plan::{
     CapturePublication, PlanDevice, SharedCapturePlans, buttons_unlike_focus, hardware_remaps_for,
     hidpp_side_gesture_maps_for, plan_for_device, shift_bindings_for,
@@ -3337,21 +3337,137 @@ impl Orchestrator {
         }
     }
 
-    /// Snapshot the active device and effective ring layout for a new
-    /// invocation. `None` means the ring is disabled, empty, or has no active
-    /// persistent device. The returned layout is owned so later config and
-    /// foreground-app changes cannot alter an already-open ring session.
+    /// Snapshot live system and hardware readouts for status-aware Actions Ring bubbles.
+    #[must_use]
+    pub fn live_ring_status(
+        &self,
+        device_key: Option<&str>,
+        speaker_volume: Option<(u8, bool)>,
+        mic_muted: Option<bool>,
+    ) -> LiveRingStatusSnapshot {
+        let mouse_dev = device_key
+            .and_then(|key| {
+                self.devices.iter().find(|dev| {
+                    dev.config_key == key
+                        && dev.online
+                        && dev.capabilities.is_some_and(|c| c.pointer)
+                })
+            })
+            .or_else(|| {
+                self.current_device()
+                    .filter(|dev| dev.online && dev.capabilities.is_some_and(|c| c.pointer))
+            })
+            .or_else(|| {
+                self.devices
+                    .iter()
+                    .find(|dev| dev.online && dev.capabilities.is_some_and(|c| c.pointer))
+            });
+
+        let active_dpi = mouse_dev.and_then(|dev| {
+            self.shared
+                .dpi_cycle
+                .read()
+                .ok()
+                .and_then(|cycles| cycles.current(&dev.config_key))
+                .or_else(|| configured_dpi_for_app(&self.config, dev, self.current_app.as_deref()))
+                .map(Dpi::into_inner)
+        });
+
+        let smartshift_free_spin = mouse_dev.and_then(|dev| {
+            let route_cached = dev.route.as_ref().and_then(|route| {
+                self.shared
+                    .baseline_smartshift
+                    .read()
+                    .ok()
+                    .and_then(|map| map.get(route).copied())
+                    .map(|status| status.mode == openlogi_hid::SmartShiftMode::Free)
+            });
+            route_cached.or_else(|| {
+                configured_smartshift_for_app(&self.config, dev, self.current_app.as_deref())
+                    .map(|smartshift| smartshift.mode == openlogi_core::config::WheelMode::Free)
+            })
+        });
+
+        let flow_connected_peers = self.observable.read(|snap| {
+            snap.flow
+                .peers
+                .iter()
+                .filter(|peer| peer.state == openlogi_ipc::FlowLinkState::Connected)
+                .count()
+        });
+
+        LiveRingStatusSnapshot {
+            speaker_volume,
+            mic_muted,
+            smooth_scroll_on: self
+                .config
+                .app_settings
+                .effective_smooth_scroll_policy()
+                .mode
+                != openlogi_core::config::SmoothWheelMode::Off,
+            active_dpi,
+            smartshift_free_spin,
+            backlight_level: None,
+            flow_enabled: self.config.flow.enabled,
+            flow_connected_peers,
+        }
+    }
+
+    /// Resolve the online DPI-capable mouse `(config_key, route)` for 2-way
+    /// [`openlogi_core::binding::RingAdjustSpec::MouseDpi`] scrubbing.
+    #[must_use]
+    pub fn resolve_mouse_dpi_target(
+        &self,
+        device_key: Option<&str>,
+    ) -> Option<(String, DeviceRoute)> {
+        let dev = device_key
+            .and_then(|key| {
+                self.devices.iter().find(|d| {
+                    d.config_key == key
+                        && d.online
+                        && d.route.is_some()
+                        && d.capabilities.is_some_and(|c| c.pointer)
+                })
+            })
+            .or_else(|| {
+                self.current_device().filter(|d| {
+                    d.online && d.route.is_some() && d.capabilities.is_some_and(|c| c.pointer)
+                })
+            })
+            .or_else(|| {
+                self.devices.iter().find(|d| {
+                    d.online
+                        && self.config.device_enabled(&d.config_key)
+                        && d.route.is_some()
+                        && d.capabilities.is_some_and(|c| c.pointer)
+                })
+            })?;
+        Some((dev.config_key.clone(), dev.route.clone()?))
+    }
+
+    /// Snapshot the effective ring layout for a new invocation using cached
+    /// device state and default audio readouts.
     #[must_use]
     pub fn action_ring_session(
         &self,
         triggering_device: Option<&str>,
     ) -> Option<ActionRingSessionSpec> {
-        let key = triggering_device.or_else(|| self.current_key())?;
-        let device = self
-            .devices
-            .iter()
-            .find(|device| device.config_key == key)?;
-        let ring = self.config.action_ring(key);
+        self.action_ring_session_with_audio(triggering_device, true, None, None)
+    }
+
+    /// Snapshot the effective ring layout and live status readouts for a new
+    /// invocation. Works both when triggered by a specific device and when
+    /// opened device-lessly via global keyboard shortcut, System Tray, Desktop
+    /// preview, or CLI (even with zero paired hardware devices).
+    #[must_use]
+    pub fn action_ring_session_with_audio(
+        &self,
+        triggering_device: Option<&str>,
+        trigger_held: bool,
+        speaker_volume: Option<(u8, bool)>,
+        mic_muted: Option<bool>,
+    ) -> Option<ActionRingSessionSpec> {
+        let ring = self.config.effective_action_ring(triggering_device);
         if !ring.enabled {
             return None;
         }
@@ -3359,20 +3475,51 @@ impl Orchestrator {
         if layout.slots.is_empty() {
             return None;
         }
-        let haptic_route = (device.online
-            && ring.haptics
-            && device
-                .capabilities
-                .is_some_and(|capabilities| capabilities.haptic_feedback))
-        .then(|| device.route.clone())
-        .flatten();
+        let effective_device_key = triggering_device
+            .map(str::to_owned)
+            .or_else(|| self.current_key().map(str::to_owned));
+        let haptic_route = if ring.haptics {
+            let preferred = triggering_device
+                .and_then(|key| self.devices.iter().find(|d| d.config_key == key))
+                .or_else(|| self.current_device());
+            preferred
+                .filter(|d| {
+                    d.online
+                        && d.capabilities
+                            .is_some_and(|capabilities| capabilities.haptic_feedback)
+                })
+                .and_then(|d| d.route.clone())
+                .or_else(|| {
+                    self.devices
+                        .iter()
+                        .find(|d| {
+                            d.online
+                                && self.config.device_enabled(&d.config_key)
+                                && d.capabilities
+                                    .is_some_and(|capabilities| capabilities.haptic_feedback)
+                        })
+                        .and_then(|d| d.route.clone())
+                })
+        } else {
+            None
+        };
+        let live_status =
+            self.live_ring_status(effective_device_key.as_deref(), speaker_volume, mic_muted);
         Some(ActionRingSessionSpec {
-            device_key: key.to_owned(),
+            device_key: effective_device_key,
             haptic_route,
             layout,
             sub_rings: ring.sub_rings.clone(),
             language: self.config.app_settings.language.clone(),
             size: ring.size,
+            activation_mode: ring.activation_mode,
+            hold_threshold: std::time::Duration::from_millis(u64::from(ring.hold_threshold_ms)),
+            folder_dwell_ms: ring.folder_dwell_ms,
+            opacity_percent: ring.opacity_percent,
+            timeout_seconds: ring.timeout_seconds,
+            show_number_badges: ring.show_number_badges,
+            trigger_held,
+            live_status,
         })
     }
 

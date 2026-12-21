@@ -2,8 +2,12 @@
 //! button bindings, thumbwheel controls, DPI overrides, and SmartShift wheel
 //! modes.
 
+use std::collections::BTreeMap;
+
 use super::{Config, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift, WheelMode};
-use crate::binding::{Action, ButtonId};
+use crate::binding::{
+    Action, ActionRingEntry, ActionRingLayout, ActionRingSlot, ButtonId, RingAction, RingAdjustSpec,
+};
 use crate::hid::{Dpi, SmartShiftAutoDisengage};
 
 /// A curated per-application profile preset for common Windows 11 workflows.
@@ -157,12 +161,108 @@ pub fn starter_template_by_id(template_id: &str) -> Option<&'static StarterAppTe
     STARTER_TEMPLATES.iter().find(|tpl| tpl.id == template_id)
 }
 
+/// Build the curated per-application [`ActionRingLayout`] for `template_id`,
+/// including 2-way analog adjustment bubbles tailored to that workflow.
+#[expect(
+    clippy::expect_used,
+    reason = "starter template actions are statically known to satisfy RingAction's invariant"
+)]
+fn starter_ring_entry(action: Action, adjust: Option<RingAdjustSpec>, keep_open: bool) -> ActionRingEntry {
+    let validated = RingAction::new(action).expect("valid starter ring action");
+    let mut entry = match adjust {
+        Some(spec) => ActionRingEntry::with_adjust(validated, spec),
+        None => ActionRingEntry::new(validated),
+    };
+    if keep_open {
+        entry.set_keep_open(true);
+    }
+    entry
+}
+
+#[must_use]
+pub fn starter_template_ring_layout(template_id: &str) -> Option<ActionRingLayout> {
+    use ActionRingSlot as S;
+    let plain = |action: Action| starter_ring_entry(action, None, false);
+    let adjustable = |action: Action, adjust: RingAdjustSpec| {
+        starter_ring_entry(action, Some(adjust), false)
+    };
+
+    let entries: [(S, ActionRingEntry); 8] = match template_id {
+        "web-browsers" => [
+            (S::Top, plain(Action::NewTab)),
+            (S::TopRight, adjustable(Action::NewTab, RingAdjustSpec::BrowserTabs)),
+            (S::Right, plain(Action::BrowserForward)),
+            (S::BottomRight, adjustable(Action::ZoomReset, RingAdjustSpec::Zoom)),
+            (S::Bottom, plain(Action::CloseTab)),
+            (S::BottomLeft, plain(Action::ReopenTab)),
+            (S::Left, plain(Action::BrowserBack)),
+            (S::TopLeft, plain(Action::Find)),
+        ],
+        "code-editors" => [
+            (S::Top, plain(Action::Save)),
+            (S::TopRight, adjustable(Action::NewTab, RingAdjustSpec::BrowserTabs)),
+            (S::Right, plain(Action::Paste)),
+            (S::BottomRight, adjustable(Action::ZoomReset, RingAdjustSpec::Zoom)),
+            (S::Bottom, plain(Action::Find)),
+            (S::BottomLeft, plain(Action::Undo)),
+            (S::Left, plain(Action::Copy)),
+            (S::TopLeft, plain(Action::Redo)),
+        ],
+        "spreadsheets" => [
+            (S::Top, plain(Action::Save)),
+            (S::TopRight, plain(Action::Copy)),
+            (S::Right, adjustable(Action::MiddleClick, RingAdjustSpec::HorizontalScroll)),
+            (S::BottomRight, adjustable(Action::ZoomReset, RingAdjustSpec::Zoom)),
+            (S::Bottom, plain(Action::Find)),
+            (S::BottomLeft, plain(Action::Undo)),
+            (S::Left, plain(Action::Paste)),
+            (S::TopLeft, plain(Action::Redo)),
+        ],
+        "creative-design" => [
+            (S::Top, plain(Action::Save)),
+            (S::TopRight, adjustable(Action::Undo, RingAdjustSpec::BrushSize)),
+            (S::Right, adjustable(Action::ZoomReset, RingAdjustSpec::Zoom)),
+            (S::BottomRight, adjustable(Action::CycleDpiPresets, RingAdjustSpec::MouseDpi)),
+            (S::Bottom, plain(Action::CaptureRegion)),
+            (S::BottomLeft, plain(Action::Undo)),
+            (S::Left, plain(Action::Copy)),
+            (S::TopLeft, plain(Action::Redo)),
+        ],
+        "video-editing" => [
+            (S::Top, plain(Action::PlayPause)),
+            (S::TopRight, adjustable(Action::ZoomReset, RingAdjustSpec::Zoom)),
+            (S::Right, adjustable(Action::MiddleClick, RingAdjustSpec::HorizontalScroll)),
+            (S::BottomRight, adjustable(Action::MuteVolume, RingAdjustSpec::SystemVolume)),
+            (S::Bottom, plain(Action::Save)),
+            (S::BottomLeft, plain(Action::Undo)),
+            (S::Left, plain(Action::Cut)),
+            (S::TopLeft, plain(Action::Redo)),
+        ],
+        "meetings" => [
+            (S::Top, starter_ring_entry(Action::ToggleMicMute, None, true)),
+            (S::TopRight, plain(Action::EmojiPicker)),
+            (S::Right, adjustable(Action::MuteVolume, RingAdjustSpec::SystemVolume)),
+            (S::BottomRight, plain(Action::CaptureRegion)),
+            (S::Bottom, plain(Action::ShowDesktop)),
+            (S::BottomLeft, plain(Action::Paste)),
+            (S::Left, plain(Action::Copy)),
+            (S::TopLeft, plain(Action::VoiceTyping)),
+        ],
+        _ => return None,
+    };
+
+    Some(ActionRingLayout {
+        slots: BTreeMap::from(entries),
+    })
+}
+
 /// Apply the starter template named `template_id` onto `device_key` inside
 /// `config`. Returns `true` when the template existed and was applied.
 pub fn apply_starter_template(config: &mut Config, device_key: &str, template_id: &str) -> bool {
     let Some(template) = starter_template_by_id(template_id) else {
         return false;
     };
+    let ring_layout = starter_template_ring_layout(template_id);
     for &app_key in template.app_keys {
         for (button, action) in template.bindings {
             config.set_per_app_binding(device_key, app_key, *button, Some(action.clone()));
@@ -172,6 +272,12 @@ pub fn apply_starter_template(config: &mut Config, device_key: &str, template_id
         }
         if let Some(smartshift) = template.smartshift_override {
             config.set_per_app_smartshift(device_key, app_key, Some(smartshift));
+        }
+        if let Some(layout) = &ring_layout {
+            config
+                .target_action_ring_mut(Some(device_key))
+                .per_app
+                .insert(app_key.to_owned(), layout.clone());
         }
     }
     true
@@ -245,5 +351,24 @@ mod tests {
             .per_app_overrides(dev, "exe:ms-teams.exe")
             .expect("teams bindings");
         assert_eq!(teams.get(&ButtonId::Back), Some(&Action::ToggleMicMute));
+        let ring = cfg.action_ring(dev);
+        for app_key in [
+            "exe:msedge.exe",
+            "exe:code.exe",
+            "exe:excel.exe",
+            "exe:Photoshop.exe",
+            "exe:Resolve.exe",
+            "exe:ms-teams.exe",
+        ] {
+            assert!(
+                ring.per_app.contains_key(app_key),
+                "starter template must populate per-app Actions Ring layout for {app_key}"
+            );
+        }
+        assert_eq!(
+            ring.per_app["exe:Photoshop.exe"].slots[&ActionRingSlot::TopRight].adjust(),
+            Some(&RingAdjustSpec::BrushSize)
+        );
+        assert!(ring.per_app["exe:ms-teams.exe"].slots[&ActionRingSlot::Top].keep_open());
     }
 }

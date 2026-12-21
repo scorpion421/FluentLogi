@@ -98,6 +98,29 @@ impl DeviceProfileBundle {
     }
 }
 
+/// Shared cross-device Actions Ring layouts carried inside a [`ProfileBundle`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedRingBundle {
+    /// Default shared Actions Ring layout when customized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_ring: Option<ActionRingLayout>,
+    /// Named nested sub-ring layouts (up to 3 levels deep).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sub_rings: BTreeMap<String, ActionRingLayout>,
+    /// Per-application shared Actions Ring layouts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_app_rings: BTreeMap<String, ActionRingLayout>,
+}
+
+impl SharedRingBundle {
+    /// Whether this shared ring slice carries zero customized layouts.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.default_ring.is_none() && self.sub_rings.is_empty() && self.per_app_rings.is_empty()
+    }
+}
+
 /// Shareable export/import document containing either one application profile
 /// or all device bindings, Actions Rings, and per-application overrides.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +136,9 @@ pub struct ProfileBundle {
     /// Referenced cross-platform application aliases.
     #[serde(default, skip_serializing_if = "AppAliases::is_empty")]
     pub apps: AppAliases,
+    /// Shared cross-device Actions Ring layouts when customized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_ring: Option<SharedRingBundle>,
     /// Exported per-device profile slices keyed by device config key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub devices: BTreeMap<String, DeviceProfileBundle>,
@@ -124,6 +150,7 @@ impl Default for ProfileBundle {
             bundle_version: PROFILE_BUNDLE_VERSION,
             app_filter: None,
             apps: AppAliases::default(),
+            shared_ring: None,
             devices: BTreeMap::new(),
         }
     }
@@ -202,11 +229,9 @@ impl Config {
                 let mut per_app_rings = BTreeMap::new();
                 let mut sub_rings = BTreeMap::new();
                 if let Some(ring) = device.action_ring.per_app.get(filter) {
-                    for entry in ring.slots.values() {
-                        if let crate::binding::Action::OpenSubRing(sub_id) = entry.action()
-                            && let Some(sub_layout) = device.action_ring.sub_rings.get(sub_id)
-                        {
-                            sub_rings.insert(sub_id.clone(), sub_layout.clone());
+                    for sub_id in device.action_ring.reachable_sub_rings_from(ring) {
+                        if let Some(sub_layout) = device.action_ring.sub_rings.get(&sub_id) {
+                            sub_rings.insert(sub_id, sub_layout.clone());
                         }
                     }
                     per_app_rings.insert(filter.to_string(), ring.clone());
@@ -248,10 +273,38 @@ impl Config {
             }
         }
 
+        let shared_slice = if let Some(filter) = app_filter {
+            let mut per_app_rings = BTreeMap::new();
+            let mut sub_rings = BTreeMap::new();
+            if let Some(ring) = self.action_ring.per_app.get(filter) {
+                for sub_id in self.action_ring.reachable_sub_rings_from(ring) {
+                    if let Some(sub_layout) = self.action_ring.sub_rings.get(&sub_id) {
+                        sub_rings.insert(sub_id, sub_layout.clone());
+                    }
+                }
+                per_app_rings.insert(filter.to_string(), ring.clone());
+            }
+            SharedRingBundle {
+                default_ring: None,
+                sub_rings,
+                per_app_rings,
+            }
+        } else {
+            let default_ring = (self.action_ring.default != ActionRingLayout::default())
+                .then(|| self.action_ring.default.clone());
+            SharedRingBundle {
+                default_ring,
+                sub_rings: self.action_ring.sub_rings.clone(),
+                per_app_rings: self.action_ring.per_app.clone(),
+            }
+        };
+        let shared_ring = (!shared_slice.is_empty()).then_some(shared_slice);
+
         ProfileBundle {
             bundle_version: PROFILE_BUNDLE_VERSION,
             app_filter: app_filter.map(str::to_owned),
             apps,
+            shared_ring,
             devices,
         }
     }
@@ -278,78 +331,122 @@ impl Config {
             }
         }
 
-        for (device_key, slice) in &bundle.devices {
-            let device = self.devices.entry(device_key.clone()).or_default();
+        if let Some(shared) = &bundle.shared_ring {
+            imported += self.import_shared_ring_bundle(shared, overwrite);
+        }
 
-            for (button, binding) in &slice.bindings {
-                if overwrite || !device.bindings.contains_key(button) {
-                    device.bindings.insert(*button, binding.clone());
-                    imported += 1;
-                }
-            }
-            for (button, action) in &slice.gshift_bindings {
-                if overwrite || !device.gshift_bindings.contains_key(button) {
-                    device.gshift_bindings.insert(*button, action.clone());
-                    imported += 1;
-                }
-            }
-            if let Some(default_ring) = &slice.default_ring
-                && (overwrite || device.action_ring.default == ActionRingLayout::default())
-            {
-                device.action_ring.default = default_ring.clone();
+        for (device_key, slice) in &bundle.devices {
+            imported += self.import_device_profile_slice(device_key, slice, overwrite);
+        }
+
+        imported
+    }
+
+    fn import_shared_ring_bundle(&mut self, shared: &SharedRingBundle, overwrite: bool) -> usize {
+        let mut imported = 0;
+        if let Some(default_ring) = &shared.default_ring
+            && (overwrite || self.action_ring.default == ActionRingLayout::default())
+        {
+            self.action_ring.default = default_ring.clone();
+            imported += 1;
+        }
+        for (sub_id, layout) in &shared.sub_rings {
+            if overwrite || !self.action_ring.sub_rings.contains_key(sub_id) {
+                self.action_ring
+                    .sub_rings
+                    .insert(sub_id.clone(), layout.clone());
                 imported += 1;
             }
-            for (sub_id, layout) in &slice.sub_rings {
-                if overwrite || !device.action_ring.sub_rings.contains_key(sub_id) {
-                    device
-                        .action_ring
-                        .sub_rings
-                        .insert(sub_id.clone(), layout.clone());
-                    imported += 1;
-                }
+        }
+        for (app_key, ring_layout) in &shared.per_app_rings {
+            if overwrite || !self.action_ring.per_app.contains_key(app_key) {
+                self.action_ring
+                    .per_app
+                    .insert(app_key.clone(), ring_layout.clone());
+                imported += 1;
             }
-            for (app_key, app_map) in &slice.per_app_bindings {
-                if app_map.is_empty() {
-                    continue;
-                }
-                if overwrite || !device.per_app_bindings.contains_key(app_key) {
-                    device
-                        .per_app_bindings
-                        .insert(app_key.clone(), app_map.clone());
-                    imported += 1;
-                } else if let Some(existing) = device.per_app_bindings.get_mut(app_key) {
-                    let mut added_any = false;
-                    for (btn, act) in app_map {
-                        if !existing.contains_key(btn) {
-                            existing.insert(*btn, act.clone());
-                            added_any = true;
-                        }
+        }
+        self.action_ring.sanitize_sub_ring_graph();
+        imported
+    }
+
+    fn import_device_profile_slice(
+        &mut self,
+        device_key: &str,
+        slice: &DeviceProfileBundle,
+        overwrite: bool,
+    ) -> usize {
+        let mut imported = 0;
+        let device = self.devices.entry(device_key.to_owned()).or_default();
+
+        for (button, binding) in &slice.bindings {
+            if overwrite || !device.bindings.contains_key(button) {
+                device.bindings.insert(*button, binding.clone());
+                imported += 1;
+            }
+        }
+        for (button, action) in &slice.gshift_bindings {
+            if overwrite || !device.gshift_bindings.contains_key(button) {
+                device.gshift_bindings.insert(*button, action.clone());
+                imported += 1;
+            }
+        }
+        if let Some(default_ring) = &slice.default_ring
+            && (overwrite || device.action_ring.default == ActionRingLayout::default())
+        {
+            device.action_ring.default = default_ring.clone();
+            imported += 1;
+        }
+        for (sub_id, layout) in &slice.sub_rings {
+            if overwrite || !device.action_ring.sub_rings.contains_key(sub_id) {
+                device
+                    .action_ring
+                    .sub_rings
+                    .insert(sub_id.clone(), layout.clone());
+                imported += 1;
+            }
+        }
+        for (app_key, app_map) in &slice.per_app_bindings {
+            if app_map.is_empty() {
+                continue;
+            }
+            if overwrite || !device.per_app_bindings.contains_key(app_key) {
+                device
+                    .per_app_bindings
+                    .insert(app_key.clone(), app_map.clone());
+                imported += 1;
+            } else if let Some(existing) = device.per_app_bindings.get_mut(app_key) {
+                let mut added_any = false;
+                for (btn, act) in app_map {
+                    if !existing.contains_key(btn) {
+                        existing.insert(*btn, act.clone());
+                        added_any = true;
                     }
-                    if added_any {
-                        imported += 1;
-                    }
                 }
-            }
-            for (app_key, ring_layout) in &slice.per_app_rings {
-                if overwrite || !device.action_ring.per_app.contains_key(app_key) {
-                    device
-                        .action_ring
-                        .per_app
-                        .insert(app_key.clone(), ring_layout.clone());
+                if added_any {
                     imported += 1;
                 }
             }
-            for (app_key, &dpi) in &slice.per_app_dpi {
-                if overwrite || !device.per_app_dpi.contains_key(app_key) {
-                    device.per_app_dpi.insert(app_key.clone(), dpi);
-                    imported += 1;
-                }
+        }
+        for (app_key, ring_layout) in &slice.per_app_rings {
+            if overwrite || !device.action_ring.per_app.contains_key(app_key) {
+                device
+                    .action_ring
+                    .per_app
+                    .insert(app_key.clone(), ring_layout.clone());
+                imported += 1;
             }
-            for (app_key, &ss) in &slice.per_app_smartshift {
-                if overwrite || !device.per_app_smartshift.contains_key(app_key) {
-                    device.per_app_smartshift.insert(app_key.clone(), ss);
-                    imported += 1;
-                }
+        }
+        for (app_key, &dpi) in &slice.per_app_dpi {
+            if overwrite || !device.per_app_dpi.contains_key(app_key) {
+                device.per_app_dpi.insert(app_key.clone(), dpi);
+                imported += 1;
+            }
+        }
+        for (app_key, &ss) in &slice.per_app_smartshift {
+            if overwrite || !device.per_app_smartshift.contains_key(app_key) {
+                device.per_app_smartshift.insert(app_key.clone(), ss);
+                imported += 1;
             }
         }
 

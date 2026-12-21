@@ -46,6 +46,10 @@ pub const LOCALES_DIR_NAME: &str = "locales";
 /// visual layout overrides. Deliberately separated from `data_dir()/assets`
 /// so clearing the downloaded Logitech asset cache never deletes user files.
 pub const CUSTOM_HARDWARE_DIR_NAME: &str = "custom_hardware";
+/// Subdirectory under [`data_dir`] holding user-imported custom Actions Ring
+/// slot icons (`SVG`, `PNG`, `WebP`). Stored outside `data_dir()/assets` so
+/// clearing downloaded hardware assets never deletes user icons.
+pub const CUSTOM_ICONS_DIR_NAME: &str = "custom_icons";
 /// Subdirectory under [`data_dir`] (in portable mode or when `Downloads` is
 /// absent) holding files received via Flow Cross-Border Drag and Drop.
 pub const FLOW_RECEIVED_DIR_NAME: &str = "flow_received";
@@ -399,6 +403,43 @@ pub fn custom_hardware_dir() -> Result<PathBuf, PathsError> {
     Ok(data_dir()?.join(CUSTOM_HARDWARE_DIR_NAME))
 }
 
+/// Directory for user-imported Actions Ring icons (`SVG`, `PNG`, `WebP`).
+///
+/// Kept outside `data_dir()/assets` and separated between portable and
+/// installed distributions:
+///
+/// - Portable mode: `<portable_root>\data\custom_icons`.
+/// - Windows (installed): `%APPDATA%\FluentLogi\data\custom_icons`.
+/// - Unix: `$XDG_DATA_HOME/fluentlogi/custom_icons`.
+pub fn custom_icons_dir() -> Result<PathBuf, PathsError> {
+    Ok(data_dir()?.join(CUSTOM_ICONS_DIR_NAME))
+}
+
+/// Resolve a stored Actions Ring custom icon path.
+///
+/// Relative filenames (such as `"macro-a1b2c3d4.svg"`) resolve inside
+/// [`custom_icons_dir`] so portable copies survive folder or drive-letter
+/// changes; existing absolute paths are returned unchanged. Relative paths
+/// containing `..` parent traversal segments are rejected.
+#[must_use]
+pub fn resolve_custom_icon_path(stored: &str) -> Option<PathBuf> {
+    let trimmed = stored.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = Path::new(trimmed);
+    if candidate.is_absolute() {
+        return Some(candidate.to_path_buf());
+    }
+    if candidate
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    Some(custom_icons_dir().ok()?.join(candidate))
+}
+
 /// Default directory where files received via Flow Cross-Border Drag and Drop
 /// are saved when `[flow].receive_directory` is unset (`None`).
 ///
@@ -672,6 +713,26 @@ mod portable_tests {
         assert_eq!(
             fallback,
             default_flow_receive_dir().expect("default flow dir")
+        );
+    }
+
+    #[test]
+    fn custom_icons_dir_resolves_relative_names_and_rejects_parent_traversal() {
+        let icons_dir = custom_icons_dir().expect("custom icons dir");
+        assert_eq!(
+            icons_dir,
+            data_dir().expect("data dir").join(CUSTOM_ICONS_DIR_NAME)
+        );
+        assert_eq!(
+            resolve_custom_icon_path("  brush-1234.svg  "),
+            Some(icons_dir.join("brush-1234.svg"))
+        );
+        assert_eq!(resolve_custom_icon_path("   "), None);
+        assert_eq!(resolve_custom_icon_path("../secret.svg"), None);
+        let abs = std::env::temp_dir().join("ring-icon.png");
+        assert_eq!(
+            resolve_custom_icon_path(&abs.to_string_lossy()),
+            Some(abs)
         );
     }
 }

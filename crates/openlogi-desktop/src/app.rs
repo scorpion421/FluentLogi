@@ -63,6 +63,8 @@ pub(crate) use home::{glow_canvas, keyboard_glow};
 enum Route {
     /// The device gallery.
     Home,
+    /// Shared cross-device Actions Ring Studio accessible even with zero paired devices.
+    ActionsRing,
     /// A single device's settings, identified by its user-facing record key.
     Device { record_key: String },
     /// App-wide settings rendered inline inside the main window.
@@ -459,6 +461,7 @@ impl AppView {
         let is_current =
             |key| AppState::try_read(cx).is_some_and(|state| state.is_current_device(key));
         let on_home = matches!(self.route, Route::Home);
+        let on_actions_ring = matches!(self.route, Route::ActionsRing);
         let on_device = matches!(self.route, Route::Device { .. });
         // The Secure Input bar shows only while a key binding exists, and the
         // Keys tab's own view repaints only itself.
@@ -474,9 +477,10 @@ impl AppView {
             | StateEvent::DeviceConfigChanged(_)
             | StateEvent::FlowChanged
             | StateEvent::LanguageChanged => true,
-            StateEvent::ForegroundChanged => on_device,
+            StateEvent::ForegroundChanged => on_device || on_actions_ring,
             StateEvent::BindingsChanged(key) => {
-                footer_tracks_bindings()
+                on_actions_ring
+                    || footer_tracks_bindings()
                     || (on_device
                         && matches!(
                             self.active_tab,
@@ -486,7 +490,8 @@ impl AppView {
                                 | DetailTab::Pointer
                                 | DetailTab::Device
                         )
-                        && is_current(key))
+                        && (is_current(key)
+                            || key.as_str() == crate::state::SHARED_ACTION_RING_SCOPE))
             }
             StateEvent::DpiChanged(key)
             | StateEvent::FnLockChanged(key)
@@ -562,11 +567,13 @@ impl AppView {
     /// route to its detail screen.
     fn open_device(&mut self, record_key: String, cx: &mut Context<Self>) {
         AppState::apply(cx, |state| {
-            state
+            let unpin = state.set_force_shared_action_ring_editor(false);
+            let sel = state
                 .devices()
                 .iter()
                 .position(|record| record.record_key() == record_key)
-                .map_or_else(StateEvents::none, |idx| state.select_device(idx))
+                .map_or_else(StateEvents::none, |idx| state.select_device(idx));
+            unpin.and(sel)
         });
         AppState::load_current_device_reads(cx);
         self.route = Route::Device { record_key };
@@ -576,6 +583,13 @@ impl AppView {
             .map(|state| state.read(cx))
             .and_then(AppState::current_record)
             .map_or(DetailTab::Device, DetailTab::default_for);
+        cx.notify();
+    }
+
+    /// Open the top-level cross-device Actions Ring Studio.
+    pub(crate) fn open_actions_ring(&mut self, cx: &mut Context<Self>) {
+        AppState::apply(cx, |state| state.set_force_shared_action_ring_editor(true));
+        self.route = Route::ActionsRing;
         cx.notify();
     }
 
@@ -868,7 +882,7 @@ impl AppView {
         // the selection fell back to another device) pop quietly back to the
         // gallery rather than render a different device under the same screen.
         let show_device = match &self.route {
-            Route::Home | Route::Settings { .. } => false,
+            Route::Home | Route::ActionsRing | Route::Settings { .. } => false,
             Route::Device { record_key } => AppState::try_global(cx)
                 .map(|state| state.read(cx))
                 .and_then(AppState::current_record)
@@ -877,10 +891,28 @@ impl AppView {
         if !show_device && matches!(self.route, Route::Device { .. }) {
             self.route = Route::Home;
         }
+        let show_actions_ring = matches!(self.route, Route::ActionsRing);
 
-        window.set_window_title(&widgets::main_window_title(show_device, false, cx));
+        if show_actions_ring {
+            window.set_window_title(&format!("FluentLogi - {}", tr!("action_ring.actions_ring")));
+        } else {
+            window.set_window_title(&widgets::main_window_title(show_device, false, cx));
+        }
 
-        let (header_el, content_el) = if show_device {
+        let (header_el, content_el) = if show_actions_ring {
+            self.camera_preview
+                .update(cx, |preview, cx| preview.set_target(None, cx));
+            (
+                widgets::actions_ring_header(cx).into_any_element(),
+                detail::action_ring_workspace(
+                    &self.action_ring_panel,
+                    &self.profile_icons,
+                    &self.app_catalog,
+                    cx,
+                )
+                .into_any_element(),
+            )
+        } else if show_device {
             // Resolve the active section once for both the navigation rail and
             // its workspace. The stored tab may not belong to this device - it
             // can linger across a hot-plug onto a different kind - so fall back

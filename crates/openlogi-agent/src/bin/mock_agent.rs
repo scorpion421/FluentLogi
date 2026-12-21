@@ -1756,6 +1756,51 @@ impl Agent for MockAgent {
             feature_hex: 0x1c00,
         })
     }
+
+    async fn action_ring_activate_with_options(
+        self,
+        _: Context,
+        _session_id: u64,
+        _slot: ActionRingSlot,
+        _force_keep_open: bool,
+    ) -> Result<(), ActionRingCommandError> {
+        Ok(())
+    }
+
+    async fn action_ring_adjust(
+        self,
+        _: Context,
+        _session_id: u64,
+        _slot: ActionRingSlot,
+        _steps: i32,
+    ) -> Result<(), ActionRingCommandError> {
+        Ok(())
+    }
+
+    async fn action_ring_dwell_sub_ring(
+        self,
+        _: Context,
+        _session_id: u64,
+        _slot: ActionRingSlot,
+    ) -> Result<bool, ActionRingCommandError> {
+        Ok(false)
+    }
+
+    async fn action_ring_open(
+        self,
+        _: Context,
+        _device_key: Option<String>,
+    ) -> Result<bool, String> {
+        Ok(true)
+    }
+
+    async fn action_ring_dismiss(self, _: Context) -> bool {
+        false
+    }
+
+    async fn action_ring_hotkey_conflict(self, _: Context) -> Option<String> {
+        None
+    }
 }
 
 #[cfg(test)]

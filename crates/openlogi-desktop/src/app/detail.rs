@@ -425,6 +425,15 @@ fn keys_tab(
         .child(keyboard_model.clone())
 }
 
+pub(super) fn action_ring_workspace(
+    panel: &gpui::Entity<ActionRingPanel>,
+    profile_icons: &ProfileIconCache,
+    app_catalog: &gpui::Entity<AppCatalogPicker>,
+    cx: &mut Context<AppView>,
+) -> impl IntoElement {
+    action_ring_tab(panel, profile_icons, app_catalog, cx)
+}
+
 fn action_ring_tab(
     panel: &gpui::Entity<ActionRingPanel>,
     profile_icons: &ProfileIconCache,
@@ -443,7 +452,7 @@ fn action_ring_tab(
         ))
         .child(tab_body(
             DetailTab::ActionsRing,
-            ContentWidth::Medium,
+            ContentWidth::ExtraLarge,
             panel.clone(),
         ))
 }

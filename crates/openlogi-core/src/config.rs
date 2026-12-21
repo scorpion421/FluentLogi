@@ -65,6 +65,7 @@ pub use popup_rules::{
 };
 pub use profile_bundle::{
     DeviceProfileBundle, PROFILE_BUNDLE_VERSION, ProfileBundle, ProfileBundleError,
+    SharedRingBundle,
 };
 pub use revision::ConfigRevision;
 pub use settings::LightSettings;
@@ -86,12 +87,18 @@ pub use tray_menu::{
 };
 
 use crate::app::AppAliases;
-use crate::binding::Action;
+use crate::binding::{Action, ActionRingConfig};
 #[cfg(all(test, feature = "fs"))]
 use crate::binding::{Binding, ButtonId, GestureDirection};
 /// The schema version the current build produces. Bumped whenever the
 /// persisted shape or enum vocabulary changes; readers inspect this value
 /// before consuming the rest of the file.
+///
+/// v13 adds the top-level shared `[action_ring]` table (including global
+/// keyboard shortcut, 2-way analog slot adjusters, multi-level sub-rings, and
+/// behavior/opacity/timeout settings) plus per-device `use_custom_action_ring`
+/// opt-in overrides. Pre-v13 customized device rings promote automatically into
+/// `[action_ring]` on load without losing multi-device differences.
 ///
 /// v12 adds selective per-application smooth-scrolling policies
 /// ([`SmoothWheelPolicy`] and [`SmoothWheelMode`]) on devices and app settings.
@@ -161,7 +168,7 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// next save; [`Config::load_from_path`] accepts supported versions `1` through
 /// [`SCHEMA_VERSION`] so an invalid or forward file fails loudly instead of
 /// silently losing bindings.
-pub const SCHEMA_VERSION: u32 = 12;
+pub const SCHEMA_VERSION: u32 = 13;
 
 /// Top-level config document.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -182,6 +189,10 @@ pub struct Config {
     /// Cross-machine Flow handoff configuration.
     #[serde(default, skip_serializing_if = "FlowConfig::is_default")]
     pub flow: FlowConfig,
+    /// Shared cross-device Actions Ring settings, global keyboard shortcut,
+    /// sub-rings, and per-application ring layouts.
+    #[serde(default, skip_serializing_if = "ActionRingConfig::is_default")]
+    pub action_ring: ActionRingConfig,
     /// When set (see [`Self::ephemeral`]), [`Self::save_atomic`] is a no-op:
     /// this config never writes the on-disk file. Never true for a loaded or
     /// default-constructed config.
@@ -220,6 +231,7 @@ impl Default for Config {
             app_settings: AppSettings::default(),
             selected_device: None,
             flow: FlowConfig::default(),
+            action_ring: ActionRingConfig::default(),
             devices: BTreeMap::new(),
             ephemeral: false,
             keyboard: KeyboardConfig::default(),

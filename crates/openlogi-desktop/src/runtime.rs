@@ -297,6 +297,11 @@ impl Runtime {
             ipc::GuiUpdate::Snapshot(snapshot) => {
                 self.apply_snapshot(&snapshot, cx);
                 self.snapshot = Some(*snapshot);
+                cx.update(|cx| {
+                    if let Some(state) = AppState::try_read(cx) {
+                        state.refresh_action_ring_hotkey_conflict();
+                    }
+                });
             }
             ipc::GuiUpdate::Reconnecting => {
                 cx.update(|cx| AppState::apply(cx, AppState::agent_link_lost));
@@ -342,7 +347,12 @@ impl Runtime {
                 cx.update(|cx| apply_config_load(result, cx));
             }
             ipc::GuiUpdate::ConfigReloadResult { context, result } => {
-                cx.update(|cx| apply_saved_config_reload(context, result, cx));
+                cx.update(|cx| {
+                    apply_saved_config_reload(context, result, cx);
+                    if let Some(state) = AppState::try_read(cx) {
+                        state.refresh_action_ring_hotkey_conflict();
+                    }
+                });
             }
             ipc::GuiUpdate::DpiWritten {
                 key,
@@ -448,6 +458,13 @@ impl Runtime {
                 cx.update(|cx| {
                     AppState::apply(cx, |state| {
                         state.apply_persistent_remaps_reset(&key, &route, result)
+                    });
+                });
+            }
+            ipc::GuiUpdate::ActionRingHotkeyConflict(conflict) => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_action_ring_hotkey_conflict(conflict)
                     });
                 });
             }

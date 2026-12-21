@@ -4,19 +4,53 @@
 //! agent executes the selected action. The types live beside [`Action`] because
 //! they are persisted directly in `config.toml` and shared by the agent and GUI.
 
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use super::key_combo::{KeyCombo, KeyboardUsage};
+use super::modifiers::Modifiers;
 use super::Action;
 use crate::app::{AppAliases, overlay_for, profile_key_for};
 
 mod icon;
 
 pub use icon::ActionRingIcon;
+
+/// Default hold duration (in milliseconds) before releasing the trigger activates the hovered slot.
+pub const DEFAULT_HOLD_THRESHOLD_MS: u16 = 250;
+/// Minimum configurable hold-to-choose threshold in milliseconds.
+pub const MIN_HOLD_THRESHOLD_MS: u16 = 150;
+/// Maximum configurable hold-to-choose threshold in milliseconds.
+pub const MAX_HOLD_THRESHOLD_MS: u16 = 1500;
+
+/// Default hover-dwell duration (in milliseconds) before a folder slot auto-opens while the trigger is held (`0` disables auto-open).
+pub const DEFAULT_FOLDER_DWELL_MS: u16 = 240;
+/// Minimum active folder hover-dwell duration in milliseconds.
+pub const MIN_FOLDER_DWELL_MS: u16 = 120;
+/// Maximum active folder hover-dwell duration in milliseconds.
+pub const MAX_FOLDER_DWELL_MS: u16 = 800;
+
+/// Default ring surface opacity percentage.
+pub const DEFAULT_RING_OPACITY_PERCENT: u8 = 92;
+/// Minimum configurable ring opacity percentage.
+pub const MIN_RING_OPACITY_PERCENT: u8 = 40;
+/// Maximum configurable ring opacity percentage.
+pub const MAX_RING_OPACITY_PERCENT: u8 = 100;
+
+/// Default auto-close timeout in seconds (`0` disables automatic timeout dismissal).
+pub const DEFAULT_RING_TIMEOUT_SECONDS: u8 = 15;
+/// Minimum active auto-close timeout in seconds.
+pub const MIN_RING_TIMEOUT_SECONDS: u8 = 3;
+/// Maximum active auto-close timeout in seconds.
+pub const MAX_RING_TIMEOUT_SECONDS: u8 = 60;
+
+/// Maximum nested sub-ring folder depth reachable from the root ring.
+pub const MAX_SUB_RING_DEPTH: usize = 3;
 
 /// One of the eight fixed positions in an Actions Ring, clockwise from the top.
 ///
@@ -125,6 +159,335 @@ impl ActionRingSlot {
             Self::TopLeft => 7,
         }
     }
+
+    /// One-based keyboard quick-pick badge (`1..=8`, clockwise from [`Self::Top`]).
+    #[must_use]
+    pub const fn number_badge(self) -> u8 {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "slot index is bounded in 0..8"
+        )]
+        {
+            (self.index() as u8) + 1
+        }
+    }
+
+    /// Resolve a `1..=8` keyboard quick-pick digit to its clockwise slot.
+    #[must_use]
+    pub const fn from_number_badge(badge: u8) -> Option<Self> {
+        match badge {
+            1..=8 => Some(Self::ALL[(badge - 1) as usize]),
+            _ => None,
+        }
+    }
+
+    /// Neighboring slot one step clockwise (`forward == true`) or counter-clockwise.
+    #[must_use]
+    pub const fn step_clockwise(self, forward: bool) -> Self {
+        let idx = self.index();
+        let next = if forward { (idx + 1) % 8 } else { (idx + 7) % 8 };
+        Self::ALL[next]
+    }
+}
+
+/// How trigger press and release interact with Actions Ring slot selection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionRingActivationMode {
+    /// Short tap leaves the ring open for pointer or keyboard selection;
+    /// holding past `hold_threshold_ms` activates the hovered slot on release.
+    #[default]
+    ClickAndHold,
+    /// Trigger only toggles the ring open or closed; releasing never activates a slot.
+    ClickOnly,
+    /// Radial drag-and-release mode: releasing the trigger always activates the
+    /// hovered slot (or closes when centered).
+    HoldOnly,
+}
+
+impl ActionRingActivationMode {
+    /// All activation modes in Settings display order.
+    pub const ALL: [Self; 3] = [Self::ClickAndHold, Self::ClickOnly, Self::HoldOnly];
+}
+
+/// Subtle semantic Fluent 2 border accent for an Actions Ring bubble.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RingSlotAccent {
+    /// Fluent accent blue.
+    Blue,
+    /// Calm cyan/teal tint.
+    Teal,
+    /// Positive/active green tint.
+    Green,
+    /// Warm amber tint.
+    Amber,
+    /// Soft coral/red alert tint.
+    Coral,
+    /// Neutral slate outline.
+    Slate,
+}
+
+impl RingSlotAccent {
+    /// All slot accents in Settings display order.
+    pub const ALL: [Self; 6] = [
+        Self::Blue,
+        Self::Teal,
+        Self::Green,
+        Self::Amber,
+        Self::Coral,
+        Self::Slate,
+    ];
+}
+
+/// Two-way analog adjustment attached to an Actions Ring slot for scroll wheel,
+/// thumbwheel, horizontal drag, or arrow-key scrubbing.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RingAdjustSpec {
+    /// Master speaker volume (`VolumeDown` / `VolumeUp`).
+    SystemVolume,
+    /// Display brightness (`BrightnessDown` / `BrightnessUp`).
+    DisplayBrightness,
+    /// Document or canvas zoom (`ZoomOut` / `ZoomIn`).
+    Zoom,
+    /// Browser or editor tabs (`PrevTab` / `NextTab`).
+    BrowserTabs,
+    /// Virtual desktops (`PreviousDesktop` / `NextDesktop`).
+    VirtualDesktops,
+    /// Open windows in Z-order (`Alt+Shift+Esc` / `Alt+Esc` on Windows).
+    ApplicationSwitcher,
+    /// Media playback track (`PrevTrack` / `NextTrack`).
+    MediaTrack,
+    /// Browser or editor history (`BrowserBack` / `BrowserForward`).
+    HistoryNavigation,
+    /// Creative brush or tool size (`BrushSizeDown` / `BrushSizeUp`).
+    BrushSize,
+    /// Keyboard backlight brightness (`BacklightLevelDown` / `BacklightLevelUp`).
+    KeyboardBacklight,
+    /// Mouse sensor DPI in 50 DPI increments.
+    MouseDpi,
+    /// Horizontal scrolling (`HorizontalScrollLeft` / `HorizontalScrollRight`).
+    HorizontalScroll,
+    /// Custom decrement (`-`) and increment (`+`) action pair.
+    CustomPair {
+        /// Action executed on negative steps (`-`).
+        decrement: Box<RingAction>,
+        /// Action executed on positive steps (`+`).
+        increment: Box<RingAction>,
+    },
+}
+
+impl RingAdjustSpec {
+    /// All built-in parameterless 2-way presets in UI catalog order.
+    pub const PRESETS: [Self; 12] = [
+        Self::SystemVolume,
+        Self::DisplayBrightness,
+        Self::Zoom,
+        Self::BrowserTabs,
+        Self::VirtualDesktops,
+        Self::ApplicationSwitcher,
+        Self::MediaTrack,
+        Self::HistoryNavigation,
+        Self::BrushSize,
+        Self::KeyboardBacklight,
+        Self::MouseDpi,
+        Self::HorizontalScroll,
+    ];
+
+    /// Localization catalog key for built-in presets, or `"action_ring.adjust_custom_pair"` for custom pairs.
+    #[must_use]
+    pub const fn translation_key(&self) -> &'static str {
+        match self {
+            Self::SystemVolume => "action_ring.adjust_system_volume",
+            Self::DisplayBrightness => "action_ring.adjust_display_brightness",
+            Self::Zoom => "action_ring.adjust_zoom",
+            Self::BrowserTabs => "action_ring.adjust_browser_tabs",
+            Self::VirtualDesktops => "action_ring.adjust_virtual_desktops",
+            Self::ApplicationSwitcher => "action_ring.adjust_application_switcher",
+            Self::MediaTrack => "action_ring.adjust_media_track",
+            Self::HistoryNavigation => "action_ring.adjust_history_navigation",
+            Self::BrushSize => "action_ring.adjust_brush_size",
+            Self::KeyboardBacklight => "action_ring.adjust_keyboard_backlight",
+            Self::MouseDpi => "action_ring.adjust_mouse_dpi",
+            Self::HorizontalScroll => "action_ring.adjust_horizontal_scroll",
+            Self::CustomPair { .. } => "action_ring.adjust_custom_pair",
+        }
+    }
+
+    /// Concise English fallback label describing what this 2-way control adjusts.
+    #[must_use]
+    pub fn english_label(&self) -> String {
+        match self {
+            Self::SystemVolume => "Volume".to_owned(),
+            Self::DisplayBrightness => "Brightness".to_owned(),
+            Self::Zoom => "Zoom".to_owned(),
+            Self::BrowserTabs => "Tabs".to_owned(),
+            Self::VirtualDesktops => "Desktops".to_owned(),
+            Self::ApplicationSwitcher => "Windows".to_owned(),
+            Self::MediaTrack => "Track".to_owned(),
+            Self::HistoryNavigation => "History".to_owned(),
+            Self::BrushSize => "Brush size".to_owned(),
+            Self::KeyboardBacklight => "Backlight".to_owned(),
+            Self::MouseDpi => "Mouse DPI".to_owned(),
+            Self::HorizontalScroll => "Horizontal scroll".to_owned(),
+            Self::CustomPair {
+                decrement,
+                increment,
+            } => format!(
+                "{} / {}",
+                decrement.action().label(),
+                increment.action().label()
+            ),
+        }
+    }
+
+    /// Recommended click action when assigning this 2-way preset to an empty slot.
+    #[must_use]
+    pub fn default_click_action(&self) -> Action {
+        match self {
+            Self::SystemVolume => Action::MuteVolume,
+            Self::DisplayBrightness => Action::BrightnessUp,
+            Self::Zoom => Action::ZoomReset,
+            Self::BrowserTabs => Action::NewTab,
+            Self::VirtualDesktops => Action::MissionControl,
+            Self::ApplicationSwitcher => Action::SwitchApplications,
+            Self::MediaTrack => Action::PlayPause,
+            Self::HistoryNavigation => Action::ReloadPage,
+            Self::BrushSize => Action::Undo,
+            Self::KeyboardBacklight => Action::CycleBacklightEffect,
+            Self::MouseDpi => Action::CycleDpiPresets,
+            Self::HorizontalScroll => Action::MiddleClick,
+            Self::CustomPair { increment, .. } => increment.action().clone(),
+        }
+    }
+
+    /// Default icon matching this 2-way preset.
+    #[must_use]
+    pub fn default_icon(&self) -> ActionRingIcon {
+        match self {
+            Self::SystemVolume => ActionRingIcon::Volume,
+            Self::DisplayBrightness => ActionRingIcon::Monitor,
+            Self::Zoom => ActionRingIcon::Search,
+            Self::BrowserTabs => ActionRingIcon::NextTab,
+            Self::VirtualDesktops => ActionRingIcon::NextDesktop,
+            Self::ApplicationSwitcher => ActionRingIcon::Applications,
+            Self::MediaTrack => ActionRingIcon::Play,
+            Self::HistoryNavigation => ActionRingIcon::Reload,
+            Self::BrushSize => ActionRingIcon::Palette,
+            Self::KeyboardBacklight => ActionRingIcon::Star,
+            Self::MouseDpi => ActionRingIcon::Gauge,
+            Self::HorizontalScroll => ActionRingIcon::ScrollRight,
+            Self::CustomPair { increment, .. } => ActionRingIcon::for_action(increment.action()),
+        }
+    }
+
+    /// Executable step [`Action`] for one positive (`+`) or negative (`-`) tick,
+    /// or `None` when handled natively by a device/hardware subsystem (`MouseDpi`).
+    #[must_use]
+    pub fn step_action(&self, positive: bool) -> Option<Action> {
+        match self {
+            Self::SystemVolume => Some(if positive {
+                Action::VolumeUp
+            } else {
+                Action::VolumeDown
+            }),
+            Self::DisplayBrightness => Some(if positive {
+                Action::BrightnessUp
+            } else {
+                Action::BrightnessDown
+            }),
+            Self::Zoom => Some(if positive {
+                Action::ZoomIn
+            } else {
+                Action::ZoomOut
+            }),
+            Self::BrowserTabs => Some(if positive {
+                Action::NextTab
+            } else {
+                Action::PrevTab
+            }),
+            Self::VirtualDesktops => Some(if positive {
+                Action::NextDesktop
+            } else {
+                Action::PreviousDesktop
+            }),
+            Self::ApplicationSwitcher => Some(application_switcher_step_action(positive)),
+            Self::MediaTrack => Some(if positive {
+                Action::NextTrack
+            } else {
+                Action::PrevTrack
+            }),
+            Self::HistoryNavigation => Some(if positive {
+                Action::BrowserForward
+            } else {
+                Action::BrowserBack
+            }),
+            Self::BrushSize => Some(if positive {
+                Action::BrushSizeUp
+            } else {
+                Action::BrushSizeDown
+            }),
+            Self::KeyboardBacklight => Some(if positive {
+                Action::BacklightLevelUp
+            } else {
+                Action::BacklightLevelDown
+            }),
+            Self::MouseDpi => None,
+            Self::HorizontalScroll => Some(if positive {
+                Action::HorizontalScrollRight
+            } else {
+                Action::HorizontalScrollLeft
+            }),
+            Self::CustomPair {
+                decrement,
+                increment,
+            } => Some(if positive {
+                increment.action().clone()
+            } else {
+                decrement.action().clone()
+            }),
+        }
+    }
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "HID usages 0x29 (Escape) and 0x2b (Tab) are statically valid KeyboardUsage codes"
+)]
+fn application_switcher_step_action(positive: bool) -> Action {
+    #[cfg(target_os = "windows")]
+    {
+        // On Windows, discrete `Alt+Esc` / `Alt+Shift+Esc` cycles sequentially
+        // through all open windows in Z-order without `Alt+Tab`'s two-window flip.
+        let esc = KeyboardUsage::try_new(0x29).expect("Escape HID usage");
+        let modifiers = if positive {
+            Modifiers::OPTION
+        } else {
+            Modifiers::OPTION | Modifiers::SHIFT
+        };
+        Action::CustomShortcut(KeyCombo::new(modifiers, esc))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let tab = KeyboardUsage::try_new(0x2b).expect("Tab HID usage");
+        let modifiers = if positive {
+            Modifiers::SUPER
+        } else {
+            Modifiers::SUPER | Modifiers::SHIFT
+        };
+        Action::CustomShortcut(KeyCombo::new(modifiers, tab))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let tab = KeyboardUsage::try_new(0x2b).expect("Tab HID usage");
+        let modifiers = if positive {
+            Modifiers::OPTION
+        } else {
+            Modifiers::OPTION | Modifiers::SHIFT
+        };
+        Action::CustomShortcut(KeyCombo::new(modifiers, tab))
+    }
 }
 
 /// Why an [`Action`] cannot be placed in an Actions Ring slot.
@@ -194,6 +557,12 @@ pub struct ActionRingEntry {
     label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     custom_icon_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    adjust: Option<RingAdjustSpec>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    keep_open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    accent: Option<RingSlotAccent>,
 }
 
 impl ActionRingEntry {
@@ -205,6 +574,23 @@ impl ActionRingEntry {
             icon: None,
             label: None,
             custom_icon_path: None,
+            adjust: None,
+            keep_open: false,
+            accent: None,
+        }
+    }
+
+    /// Create a slot with an action and an analog 2-way adjustment spec.
+    #[must_use]
+    pub const fn with_adjust(action: RingAction, adjust: RingAdjustSpec) -> Self {
+        Self {
+            action,
+            icon: None,
+            label: None,
+            custom_icon_path: None,
+            adjust: Some(adjust),
+            keep_open: false,
+            accent: None,
         }
     }
 
@@ -228,7 +614,8 @@ impl ActionRingEntry {
         self.label.as_deref()
     }
 
-    /// Optional filesystem path to a custom SVG or PNG icon for this slot.
+    /// Optional filesystem path (or portable filename under `custom_icons/`)
+    /// to a custom SVG, PNG, or WebP icon for this slot.
     #[must_use]
     pub fn custom_icon_path(&self) -> Option<&str> {
         self.custom_icon_path.as_deref()
@@ -237,6 +624,48 @@ impl ActionRingEntry {
     /// Set or clear a custom icon file path on this entry.
     pub fn set_custom_icon_path(&mut self, path: Option<String>) {
         self.custom_icon_path = path;
+    }
+
+    /// Optional 2-way analog adjustment attached to this slot.
+    #[must_use]
+    pub const fn adjust(&self) -> Option<&RingAdjustSpec> {
+        self.adjust.as_ref()
+    }
+
+    /// Set or clear the 2-way analog adjustment on this slot.
+    pub fn set_adjust(&mut self, adjust: Option<RingAdjustSpec>) {
+        self.adjust = adjust;
+    }
+
+    /// Whether clicking this slot keeps the Actions Ring open and refreshes live status.
+    #[must_use]
+    pub const fn keep_open(&self) -> bool {
+        self.keep_open
+    }
+
+    /// Set whether clicking this slot keeps the Actions Ring open.
+    pub fn set_keep_open(&mut self, keep_open: bool) {
+        self.keep_open = keep_open;
+    }
+
+    /// Optional subtle semantic Fluent 2 border accent for this slot.
+    #[must_use]
+    pub const fn accent(&self) -> Option<RingSlotAccent> {
+        self.accent
+    }
+
+    /// Set or clear the semantic Fluent 2 border accent on this slot.
+    pub fn set_accent(&mut self, accent: Option<RingSlotAccent>) {
+        self.accent = accent;
+    }
+
+    /// Reset custom label, icon overrides, and accent while keeping the slot's
+    /// executable action, 2-way adjuster, and `keep_open` behavior intact.
+    pub fn reset_presentation(&mut self) {
+        self.icon = None;
+        self.label = None;
+        self.custom_icon_path = None;
+        self.accent = None;
     }
 
     /// Consume the entry into its executable action and presentation
@@ -269,6 +698,14 @@ pub struct ActionRingLayout {
 }
 
 impl ActionRingLayout {
+    /// Construct an empty 8-slot layout with zero populated bubbles.
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            slots: BTreeMap::new(),
+        }
+    }
+
     /// Replace or clear a slot while preserving its custom icon when replaced.
     pub fn set_action(&mut self, slot: ActionRingSlot, action: Option<RingAction>) {
         match (self.slots.entry(slot), action) {
@@ -280,6 +717,34 @@ impl ActionRingLayout {
                 entry.remove();
             }
             (Entry::Vacant(_), None) => {}
+        }
+    }
+
+    /// Replace or clear a full [`ActionRingEntry`] (used by slot copy/paste).
+    pub fn set_entry(&mut self, slot: ActionRingSlot, entry: Option<ActionRingEntry>) {
+        match entry {
+            Some(entry) => {
+                self.slots.insert(slot, entry);
+            }
+            None => {
+                self.slots.remove(&slot);
+            }
+        }
+    }
+
+    /// Swap two slot positions cleanly, including moving a populated slot into
+    /// an empty slot.
+    pub fn swap_slots(&mut self, a: ActionRingSlot, b: ActionRingSlot) {
+        if a == b {
+            return;
+        }
+        let first = self.slots.remove(&a);
+        let second = self.slots.remove(&b);
+        if let Some(entry) = first {
+            self.slots.insert(b, entry);
+        }
+        if let Some(entry) = second {
+            self.slots.insert(a, entry);
         }
     }
 
@@ -301,6 +766,34 @@ impl ActionRingLayout {
     pub fn set_custom_icon_path(&mut self, slot: ActionRingSlot, path: Option<String>) {
         if let Some(entry) = self.slots.get_mut(&slot) {
             entry.set_custom_icon_path(path);
+        }
+    }
+
+    /// Set or clear a 2-way analog adjustment for a populated slot.
+    pub fn set_adjust(&mut self, slot: ActionRingSlot, adjust: Option<RingAdjustSpec>) {
+        if let Some(entry) = self.slots.get_mut(&slot) {
+            entry.set_adjust(adjust);
+        }
+    }
+
+    /// Set whether clicking `slot` keeps the ring open.
+    pub fn set_keep_open(&mut self, slot: ActionRingSlot, keep_open: bool) {
+        if let Some(entry) = self.slots.get_mut(&slot) {
+            entry.set_keep_open(keep_open);
+        }
+    }
+
+    /// Set or clear the subtle Fluent 2 accent border on `slot`.
+    pub fn set_accent(&mut self, slot: ActionRingSlot, accent: Option<RingSlotAccent>) {
+        if let Some(entry) = self.slots.get_mut(&slot) {
+            entry.set_accent(accent);
+        }
+    }
+
+    /// Reset custom label, icon overrides, and accent on `slot`.
+    pub fn reset_slot_presentation(&mut self, slot: ActionRingSlot) {
+        if let Some(entry) = self.slots.get_mut(&slot) {
+            entry.reset_presentation();
         }
     }
 }
@@ -359,19 +852,53 @@ impl ActionRingSize {
     pub const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
 }
 
-/// Per-device Actions Ring settings and application-specific layouts.
+/// Shared or per-device Actions Ring settings, behavior options, and
+/// application-specific layouts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionRingConfig {
-    /// Whether `ShowActionsRing` opens this device's ring.
+    /// Whether `ShowActionsRing` opens this ring.
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Whether ring hover and activation transitions play device haptics.
+    /// Whether ring hover, adjustment, and activation transitions play device haptics.
     #[serde(default = "default_true")]
     pub haptics: bool,
     /// How large the ring is drawn.
     #[serde(default)]
     pub size: ActionRingSize,
+    /// Optional global keyboard shortcut opening the shared Actions Ring at the cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcut: Option<KeyCombo>,
+    /// Trigger press/release interaction policy.
+    #[serde(default, skip_serializing_if = "is_default_activation_mode")]
+    pub activation_mode: ActionRingActivationMode,
+    /// Hold duration in milliseconds (`150..=1500`) before trigger release activates the hovered slot.
+    #[serde(
+        default = "default_hold_threshold_ms",
+        skip_serializing_if = "is_default_hold_threshold_ms"
+    )]
+    pub hold_threshold_ms: u16,
+    /// Folder hover-dwell duration in milliseconds (`120..=800`) while the trigger is held (`0` disables auto-open).
+    #[serde(
+        default = "default_folder_dwell_ms",
+        skip_serializing_if = "is_default_folder_dwell_ms"
+    )]
+    pub folder_dwell_ms: u16,
+    /// Ring surface opacity percentage (`40..=100`, default `92`).
+    #[serde(
+        default = "default_opacity_percent",
+        skip_serializing_if = "is_default_opacity_percent"
+    )]
+    pub opacity_percent: u8,
+    /// Auto-close timeout in seconds (`3..=60`, default `15`, `0` disables auto-close).
+    #[serde(
+        default = "default_timeout_seconds",
+        skip_serializing_if = "is_default_timeout_seconds"
+    )]
+    pub timeout_seconds: u8,
+    /// Whether subtle `1..8` quick-pick number badges are drawn on ring bubbles.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub show_number_badges: bool,
     /// Layout used when the foreground application has no override.
     #[serde(default)]
     pub default: ActionRingLayout,
@@ -389,6 +916,13 @@ impl Default for ActionRingConfig {
             enabled: true,
             haptics: true,
             size: ActionRingSize::default(),
+            shortcut: None,
+            activation_mode: ActionRingActivationMode::default(),
+            hold_threshold_ms: DEFAULT_HOLD_THRESHOLD_MS,
+            folder_dwell_ms: DEFAULT_FOLDER_DWELL_MS,
+            opacity_percent: DEFAULT_RING_OPACITY_PERCENT,
+            timeout_seconds: DEFAULT_RING_TIMEOUT_SECONDS,
+            show_number_badges: false,
             default: ActionRingLayout::default(),
             per_app: BTreeMap::new(),
             sub_rings: BTreeMap::new(),
@@ -402,6 +936,48 @@ impl ActionRingConfig {
     #[must_use]
     pub fn is_default(&self) -> bool {
         self == &Self::default()
+    }
+
+    /// Clamped hold-to-choose threshold duration (`150..=1500 ms`).
+    #[must_use]
+    pub fn effective_hold_threshold(&self) -> Duration {
+        Duration::from_millis(u64::from(
+            self.hold_threshold_ms
+                .clamp(MIN_HOLD_THRESHOLD_MS, MAX_HOLD_THRESHOLD_MS),
+        ))
+    }
+
+    /// Clamped folder hover-dwell duration (`120..=800 ms`), or `None` when disabled (`0`).
+    #[must_use]
+    pub fn effective_folder_dwell(&self) -> Option<Duration> {
+        if self.folder_dwell_ms == 0 {
+            None
+        } else {
+            Some(Duration::from_millis(u64::from(
+                self.folder_dwell_ms
+                    .clamp(MIN_FOLDER_DWELL_MS, MAX_FOLDER_DWELL_MS),
+            )))
+        }
+    }
+
+    /// Clamped ring surface opacity percentage (`40..=100`).
+    #[must_use]
+    pub fn effective_opacity_percent(&self) -> u8 {
+        self.opacity_percent
+            .clamp(MIN_RING_OPACITY_PERCENT, MAX_RING_OPACITY_PERCENT)
+    }
+
+    /// Clamped auto-close display timeout (`3..=60 s`), or `None` when disabled (`0`).
+    #[must_use]
+    pub fn effective_timeout(&self) -> Option<Duration> {
+        if self.timeout_seconds == 0 {
+            None
+        } else {
+            Some(Duration::from_secs(u64::from(
+                self.timeout_seconds
+                    .clamp(MIN_RING_TIMEOUT_SECONDS, MAX_RING_TIMEOUT_SECONDS),
+            )))
+        }
     }
 
     /// Resolve the complete layout for the foreground application.
@@ -442,10 +1018,312 @@ impl ActionRingConfig {
     pub fn sub_ring_layout(&self, id: &str) -> Option<&ActionRingLayout> {
         self.sub_rings.get(id)
     }
+
+    /// Outgoing [`Action::OpenSubRing`] targets referenced by `layout`.
+    fn outgoing_sub_rings(layout: &ActionRingLayout) -> Vec<&str> {
+        layout
+            .slots
+            .values()
+            .filter_map(|entry| match entry.action() {
+                Action::OpenSubRing(sub_id) => Some(sub_id.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Compute the maximum outgoing nested folder height below `sub_id`, or
+    /// `None` if `sub_id`'s outgoing subgraph already contains a cycle.
+    ///
+    /// A leaf sub-ring with zero [`Action::OpenSubRing`] slots has height `0`.
+    #[must_use]
+    pub fn sub_ring_subtree_height(&self, sub_id: &str) -> Option<usize> {
+        fn dfs<'a>(
+            rings: &'a BTreeMap<String, ActionRingLayout>,
+            node: &'a str,
+            visiting: &mut BTreeSet<&'a str>,
+        ) -> Option<usize> {
+            let Some(layout) = rings.get(node) else {
+                return Some(0);
+            };
+            if !visiting.insert(node) {
+                return None;
+            }
+            let mut max_child = 0usize;
+            for child in ActionRingConfig::outgoing_sub_rings(layout) {
+                if rings.contains_key(child) {
+                    let child_h = dfs(rings, child, visiting)?;
+                    max_child = max_child.max(1 + child_h);
+                }
+            }
+            visiting.remove(node);
+            Some(max_child)
+        }
+        let mut visiting = BTreeSet::new();
+        dfs(&self.sub_rings, sub_id, &mut visiting)
+    }
+
+    /// Whether `start` can reach `goal` through existing sub-ring links.
+    fn sub_ring_reaches(&self, start: &str, goal: &str) -> bool {
+        fn visit<'a>(
+            rings: &'a BTreeMap<String, ActionRingLayout>,
+            node: &'a str,
+            goal: &str,
+            seen: &mut BTreeSet<&'a str>,
+        ) -> bool {
+            if node == goal {
+                return true;
+            }
+            if !seen.insert(node) {
+                return false;
+            }
+            let Some(layout) = rings.get(node) else {
+                return false;
+            };
+            ActionRingConfig::outgoing_sub_rings(layout)
+                .into_iter()
+                .any(|next| visit(rings, next, goal, seen))
+        }
+        let mut seen = BTreeSet::new();
+        visit(&self.sub_rings, start, goal, &mut seen)
+    }
+
+    /// Maximum folder depth (`1..=MAX_SUB_RING_DEPTH`) at which `sub_id` is
+    /// currently reachable from any root layout (`default` or `per_app`), or
+    /// `1` if `sub_id` is not yet linked from a root ring.
+    #[must_use]
+    pub fn max_incoming_depth(&self, sub_id: &str) -> usize {
+        fn longest_from<'a>(
+            rings: &'a BTreeMap<String, ActionRingLayout>,
+            current: &'a str,
+            target: &str,
+            depth: usize,
+            path: &mut BTreeSet<&'a str>,
+        ) -> Option<usize> {
+            if current == target {
+                return Some(depth);
+            }
+            if depth >= MAX_SUB_RING_DEPTH || !path.insert(current) {
+                return None;
+            }
+            let mut best = None;
+            if let Some(layout) = rings.get(current) {
+                for next in ActionRingConfig::outgoing_sub_rings(layout) {
+                    if let Some(found) = longest_from(rings, next, target, depth + 1, path) {
+                        best = Some(best.map_or(found, |prev: usize| prev.max(found)));
+                    }
+                }
+            }
+            path.remove(current);
+            best
+        }
+
+        let mut best: Option<usize> = None;
+        for root in std::iter::once(&self.default).chain(self.per_app.values()) {
+            for first in Self::outgoing_sub_rings(root) {
+                let mut path = BTreeSet::new();
+                if let Some(found) = longest_from(&self.sub_rings, first, sub_id, 1, &mut path) {
+                    best = Some(best.map_or(found, |prev| prev.max(found)));
+                }
+            }
+        }
+        if let Some(depth) = best {
+            return depth;
+        }
+
+        // Unlinked from root so far: check any incoming sub-ring chain (`X -> sub_id`).
+        let mut chain_best = 1usize;
+        for start in self.sub_rings.keys() {
+            if start != sub_id {
+                let mut path = BTreeSet::new();
+                if let Some(found) =
+                    longest_from(&self.sub_rings, start.as_str(), sub_id, 1, &mut path)
+                {
+                    chain_best = chain_best.max(found);
+                }
+            }
+        }
+        chain_best
+    }
+
+    /// Whether linking `Action::OpenSubRing(target_sub_ring)` inside
+    /// `from_sub_ring` (`None` = root/per-app ring, `Some(parent)` = inside
+    /// `parent` sub-ring) preserves an acyclic graph of depth `<= 3`.
+    #[must_use]
+    pub fn can_link_sub_ring(&self, from_sub_ring: Option<&str>, target_sub_ring: &str) -> bool {
+        let target = target_sub_ring.trim();
+        if target.is_empty() || !self.sub_rings.contains_key(target) {
+            return false;
+        }
+        let Some(target_height) = self.sub_ring_subtree_height(target) else {
+            return false;
+        };
+        match from_sub_ring {
+            None => target_height < MAX_SUB_RING_DEPTH,
+            Some(parent) => {
+                if parent == target || self.sub_ring_reaches(target, parent) {
+                    return false;
+                }
+                let parent_depth = self.max_incoming_depth(parent);
+                parent_depth + 1 + target_height <= MAX_SUB_RING_DEPTH
+            }
+        }
+    }
+
+    /// Collect all sub-ring identifiers transitively reachable from `layout`
+    /// (up to [`MAX_SUB_RING_DEPTH`]), used when exporting single-app profile bundles.
+    #[must_use]
+    pub fn reachable_sub_rings_from(&self, layout: &ActionRingLayout) -> BTreeSet<String> {
+        let mut collected = BTreeSet::new();
+        let mut frontier: Vec<(&str, usize)> = Self::outgoing_sub_rings(layout)
+            .into_iter()
+            .map(|id| (id, 1))
+            .collect();
+        while let Some((sub_id, depth)) = frontier.pop() {
+            if depth > MAX_SUB_RING_DEPTH || !self.sub_rings.contains_key(sub_id) {
+                continue;
+            }
+            if collected.insert(sub_id.to_owned())
+                && depth < MAX_SUB_RING_DEPTH
+                && let Some(sub_layout) = self.sub_rings.get(sub_id)
+            {
+                for next in Self::outgoing_sub_rings(sub_layout) {
+                    frontier.push((next, depth + 1));
+                }
+            }
+        }
+        collected
+    }
+
+    /// Prune any hand-edited cyclic or over-deep (`> 3`) [`Action::OpenSubRing`]
+    /// edges so neither the editor nor runtime navigation can ever loop.
+    pub fn sanitize_sub_ring_graph(&mut self) {
+        // First drop self-references and cycles inside `sub_rings`.
+        let sub_ids: Vec<String> = self.sub_rings.keys().cloned().collect();
+        for sub_id in &sub_ids {
+            let mut visited = BTreeSet::from([sub_id.clone()]);
+            let bad_slots: Vec<ActionRingSlot> = self
+                .sub_rings
+                .get(sub_id)
+                .map(|layout| {
+                    layout
+                        .slots
+                        .iter()
+                        .filter_map(|(&slot, entry)| match entry.action() {
+                            Action::OpenSubRing(target) => {
+                                if target == sub_id || self.sub_ring_reaches(target, sub_id) {
+                                    Some(slot)
+                                } else {
+                                    let _ = visited.insert(target.clone());
+                                    None
+                                }
+                            }
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(layout) = self.sub_rings.get_mut(sub_id) {
+                for slot in bad_slots {
+                    layout.slots.remove(&slot);
+                }
+            }
+        }
+
+        // Next enforce `MAX_SUB_RING_DEPTH` (`<= 3`) across all root -> sub-ring paths.
+        for sub_id in &sub_ids {
+            let parent_depth = self.max_incoming_depth(sub_id);
+            let over_deep_slots: Vec<ActionRingSlot> = self
+                .sub_rings
+                .get(sub_id)
+                .map(|layout| {
+                    layout
+                        .slots
+                        .iter()
+                        .filter_map(|(&slot, entry)| match entry.action() {
+                            Action::OpenSubRing(target) => {
+                                let child_h = self.sub_ring_subtree_height(target).unwrap_or(0);
+                                (parent_depth + 1 + child_h > MAX_SUB_RING_DEPTH).then_some(slot)
+                            }
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(layout) = self.sub_rings.get_mut(sub_id) {
+                for slot in over_deep_slots {
+                    layout.slots.remove(&slot);
+                }
+            }
+        }
+    }
 }
 
 const fn default_true() -> bool {
     true
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if requires a reference predicate"
+)]
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if requires a reference predicate"
+)]
+fn is_default_activation_mode(mode: &ActionRingActivationMode) -> bool {
+    *mode == ActionRingActivationMode::default()
+}
+
+const fn default_hold_threshold_ms() -> u16 {
+    DEFAULT_HOLD_THRESHOLD_MS
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if requires a reference predicate"
+)]
+const fn is_default_hold_threshold_ms(ms: &u16) -> bool {
+    *ms == DEFAULT_HOLD_THRESHOLD_MS
+}
+
+const fn default_folder_dwell_ms() -> u16 {
+    DEFAULT_FOLDER_DWELL_MS
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if requires a reference predicate"
+)]
+const fn is_default_folder_dwell_ms(ms: &u16) -> bool {
+    *ms == DEFAULT_FOLDER_DWELL_MS
+}
+
+const fn default_opacity_percent() -> u8 {
+    DEFAULT_RING_OPACITY_PERCENT
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if requires a reference predicate"
+)]
+const fn is_default_opacity_percent(pct: &u8) -> bool {
+    *pct == DEFAULT_RING_OPACITY_PERCENT
+}
+
+const fn default_timeout_seconds() -> u8 {
+    DEFAULT_RING_TIMEOUT_SECONDS
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if requires a reference predicate"
+)]
+const fn is_default_timeout_seconds(secs: &u8) -> bool {
+    *secs == DEFAULT_RING_TIMEOUT_SECONDS
 }
 
 #[cfg(test)]
@@ -751,6 +1629,100 @@ Bottom = { action = { CustomShortcut = "Cmd+Shift+P" } }
         assert_eq!(
             decoded.default.slots[&ActionRingSlot::Top].custom_icon_path(),
             Some("C:/icons/media.svg")
+        );
+    }
+
+    #[test]
+    fn two_way_adjusters_accents_keep_open_and_slot_swapping_roundtrip() {
+        let mut layout = ActionRingLayout::default();
+        layout.set_action(
+            ActionRingSlot::Right,
+            Some(RingAction::new(Action::MuteVolume).expect("valid mute")),
+        );
+        layout.set_adjust(
+            ActionRingSlot::Right,
+            Some(RingAdjustSpec::SystemVolume),
+        );
+        layout.set_keep_open(ActionRingSlot::Right, true);
+        layout.set_accent(ActionRingSlot::Right, Some(RingSlotAccent::Teal));
+
+        let custom_pair = RingAdjustSpec::CustomPair {
+            decrement: Box::new(RingAction::new(Action::Undo).expect("undo")),
+            increment: Box::new(RingAction::new(Action::Redo).expect("redo")),
+        };
+        layout.set_adjust(ActionRingSlot::Left, Some(custom_pair.clone()));
+
+        let encoded = toml::to_string(&layout).expect("serialize layout");
+        let decoded: ActionRingLayout = toml::from_str(&encoded).expect("deserialize layout");
+        assert_eq!(decoded, layout);
+        assert_eq!(
+            decoded.slots[&ActionRingSlot::Right].adjust(),
+            Some(&RingAdjustSpec::SystemVolume)
+        );
+        assert!(decoded.slots[&ActionRingSlot::Right].keep_open());
+        assert_eq!(
+            decoded.slots[&ActionRingSlot::Right].accent(),
+            Some(RingSlotAccent::Teal)
+        );
+        assert_eq!(
+            decoded.slots[&ActionRingSlot::Left].adjust(),
+            Some(&custom_pair)
+        );
+
+        let mut swapped = decoded.clone();
+        swapped.set_action(ActionRingSlot::Bottom, None);
+        swapped.swap_slots(ActionRingSlot::Right, ActionRingSlot::Bottom);
+        assert!(!swapped.slots.contains_key(&ActionRingSlot::Right));
+        assert_eq!(
+            swapped.slots[&ActionRingSlot::Bottom].adjust(),
+            Some(&RingAdjustSpec::SystemVolume)
+        );
+    }
+
+    #[test]
+    fn three_level_sub_ring_graph_allows_depth_three_and_blocks_cycles_and_depth_four() {
+        let mut config = ActionRingConfig::default();
+        for id in ["level1", "level2", "level3", "level4"] {
+            let mut sub = ActionRingLayout::empty();
+            sub.set_action(
+                ActionRingSlot::Right,
+                Some(RingAction::new(Action::Copy).expect("copy")),
+            );
+            config.sub_rings.insert(id.to_owned(), sub);
+        }
+
+        // Root -> level1 (depth 1) -> level2 (depth 2) -> level3 (depth 3) is allowed.
+        assert!(config.can_link_sub_ring(None, "level1"));
+        config.default.set_action(
+            ActionRingSlot::Top,
+            Some(RingAction::new(Action::OpenSubRing("level1".into())).expect("l1")),
+        );
+        assert!(config.can_link_sub_ring(Some("level1"), "level2"));
+        config
+            .sub_rings
+            .get_mut("level1")
+            .expect("l1")
+            .set_action(
+                ActionRingSlot::Top,
+                Some(RingAction::new(Action::OpenSubRing("level2".into())).expect("l2")),
+            );
+        assert!(config.can_link_sub_ring(Some("level2"), "level3"));
+        config
+            .sub_rings
+            .get_mut("level2")
+            .expect("l2")
+            .set_action(
+                ActionRingSlot::Top,
+                Some(RingAction::new(Action::OpenSubRing("level3".into())).expect("l3")),
+            );
+
+        // Cycles (`level3 -> level1`, `level2 -> level2`) and depth 4 (`level3 -> level4`) are blocked.
+        assert!(!config.can_link_sub_ring(Some("level3"), "level1"));
+        assert!(!config.can_link_sub_ring(Some("level2"), "level2"));
+        assert!(!config.can_link_sub_ring(Some("level3"), "level4"));
+        assert_eq!(
+            config.reachable_sub_rings_from(&config.default),
+            BTreeSet::from(["level1".into(), "level2".into(), "level3".into()])
         );
     }
 }

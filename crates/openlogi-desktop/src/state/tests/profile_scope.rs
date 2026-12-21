@@ -300,6 +300,7 @@ fn profile_commands_keep_the_named_target_after_selection_changes() {
         .position(|record| record.config_key != KNOWN_MOUSE_KEY)
         .unwrap();
     let _ = state.select_device(known);
+    let _ = state.commit_use_custom_action_ring(true);
     let _ = state.set_editing_app(Some("Safari".into()));
     let _ = state.commit_binding(ButtonId::Back, Action::Undo);
     let _ = state.set_editing_action_ring_app(Some("Safari".into()));
@@ -309,6 +310,7 @@ fn profile_commands_keep_the_named_target_after_selection_changes() {
     );
 
     let _ = state.select_device(other);
+    let _ = state.commit_use_custom_action_ring(true);
     let _ = state.set_editing_app(Some("Chrome".into()));
     let _ = state.commit_binding(ButtonId::Back, Action::Paste);
     let _ = state.set_editing_action_ring_app(Some("Chrome".into()));
@@ -334,6 +336,56 @@ fn profile_commands_keep_the_named_target_after_selection_changes() {
     assert!(state.current_action_ring().per_app.is_empty());
     assert_eq!(state.editing_app(), None);
     assert_eq!(state.editing_action_ring_app(), None);
+}
+
+#[test]
+fn shared_action_ring_edits_apply_across_devices_until_device_override_is_enabled() {
+    let resolver = AssetResolver::new();
+    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        inventories: &[
+            direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
+            second_mouse_inventory(),
+        ],
+        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+    });
+    let known = state
+        .devices()
+        .iter()
+        .position(|record| record.config_key == KNOWN_MOUSE_KEY)
+        .unwrap();
+    let other = state
+        .devices()
+        .iter()
+        .position(|record| record.config_key != KNOWN_MOUSE_KEY)
+        .unwrap();
+
+    let _ = state.select_device(known);
+    assert!(state.editing_shared_action_ring_scope());
+    let _ = state.commit_action_ring_slot(
+        ActionRingSlot::Top,
+        Some(RingAction::new(Action::Screenshot).unwrap()),
+    );
+
+    let _ = state.select_device(other);
+    assert!(state.editing_shared_action_ring_scope());
+    assert_eq!(
+        state.current_action_ring_layout().slots[&ActionRingSlot::Top].action(),
+        &Action::Screenshot
+    );
+
+    let _ = state.commit_use_custom_action_ring(true);
+    assert!(!state.editing_shared_action_ring_scope());
+    let _ = state.commit_action_ring_slot(
+        ActionRingSlot::Top,
+        Some(RingAction::new(Action::MuteVolume).unwrap()),
+    );
+
+    let _ = state.select_device(known);
+    assert_eq!(
+        state.current_action_ring_layout().slots[&ActionRingSlot::Top].action(),
+        &Action::Screenshot
+    );
 }
 
 /// A second, unmistakably different mouse, so a test can change the active device.

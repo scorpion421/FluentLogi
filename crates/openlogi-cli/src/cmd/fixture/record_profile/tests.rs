@@ -483,6 +483,51 @@ impl Agent for TestAgent {
         unreachable!("profile capture must not drive the Actions Ring")
     }
 
+    async fn action_ring_activate_with_options(
+        self,
+        _: TarpcContext,
+        _session_id: u64,
+        _slot: ActionRingSlot,
+        _force_keep_open: bool,
+    ) -> Result<(), ActionRingCommandError> {
+        unreachable!("profile capture must not drive the Actions Ring")
+    }
+
+    async fn action_ring_adjust(
+        self,
+        _: TarpcContext,
+        _session_id: u64,
+        _slot: ActionRingSlot,
+        _steps: i32,
+    ) -> Result<(), ActionRingCommandError> {
+        unreachable!("profile capture must not drive the Actions Ring")
+    }
+
+    async fn action_ring_dwell_sub_ring(
+        self,
+        _: TarpcContext,
+        _session_id: u64,
+        _slot: ActionRingSlot,
+    ) -> Result<bool, ActionRingCommandError> {
+        unreachable!("profile capture must not drive the Actions Ring")
+    }
+
+    async fn action_ring_open(
+        self,
+        _: TarpcContext,
+        _device_key: Option<String>,
+    ) -> Result<bool, String> {
+        unreachable!("profile capture must not drive the Actions Ring")
+    }
+
+    async fn action_ring_dismiss(self, _: TarpcContext) -> bool {
+        unreachable!("profile capture must not drive the Actions Ring")
+    }
+
+    async fn action_ring_hotkey_conflict(self, _: TarpcContext) -> Option<String> {
+        unreachable!("profile capture must not drive the Actions Ring")
+    }
+
     async fn reload_saved_config(
         self,
         _: TarpcContext,

@@ -29,7 +29,81 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use openlogi_core::config::{HudDisplayTarget, HudOverlaySettings};
 
+#[cfg(not(test))]
+use super::point_outside_ring_footprint;
 use super::{NoticePlacement, RingPlacement, TrayPlacement};
+
+/// Rising-edge outside-click detector for an open Actions Ring window on Windows.
+///
+/// Snapshots any mouse buttons already physically held when the ring opens so
+/// holding or releasing the trigger button never false-fires a click-away, while
+/// a fresh mouse-down outside the circular ring footprint dismisses the ring
+/// without consuming the user's click.
+#[cfg(not(test))]
+pub(crate) struct RingClickAwayDetector {
+    was_down: [bool; 3],
+}
+
+#[cfg(not(test))]
+impl RingClickAwayDetector {
+    #[expect(
+        unsafe_code,
+        reason = "read-only GetAsyncKeyState queries initialize the button state and clear stale transition latches"
+    )]
+    pub(crate) fn new() -> Self {
+        let vks = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON];
+        let mut was_down = [false; 3];
+        for (slot, vk) in was_down.iter_mut().zip(vks) {
+            // SAFETY: querying GetAsyncKeyState for standard mouse virtual keys is side-effect-free.
+            let raw = unsafe { GetAsyncKeyState(i32::from(vk)) }.cast_unsigned();
+            *slot = (raw & 0x8000) != 0;
+        }
+        Self { was_down }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "read-only Win32 key-state, cursor, DPI, and window-rect queries"
+    )]
+    pub(crate) fn is_outside_click(&mut self, window: &Window, footprint_logical: f32) -> bool {
+        let vks = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON];
+        let mut fresh_press = false;
+        for (slot, vk) in self.was_down.iter_mut().zip(vks) {
+            // SAFETY: read-only mouse button state query.
+            let raw = unsafe { GetAsyncKeyState(i32::from(vk)) }.cast_unsigned();
+            let down_now = (raw & 0x8000) != 0;
+            let latched = (raw & 0x0001) != 0;
+            if !*slot && (down_now || latched) {
+                fresh_press = true;
+            }
+            *slot = down_now;
+        }
+        if !fresh_press {
+            return false;
+        }
+        let Ok(hwnd) = win32_hwnd(window) else {
+            return false;
+        };
+        let mut cursor = POINT::default();
+        let mut rect = RECT::default();
+        // SAFETY: `cursor` is writable for the duration of the call.
+        let got_cursor = unsafe { GetCursorPos(&raw mut cursor) } != 0;
+        // SAFETY: `hwnd` belongs to the borrowed GPUI window and `rect` is writable.
+        let got_rect = unsafe { GetWindowRect(hwnd, &raw mut rect) } != 0;
+        if !got_cursor || !got_rect {
+            return false;
+        }
+        // SAFETY: `hwnd` belongs to the borrowed GPUI window.
+        let raw_dpi = unsafe { GetDpiForWindow(hwnd) };
+        let dpi = if raw_dpi != 0 { raw_dpi } else { 96 };
+        point_outside_ring_footprint(
+            (cursor.x, cursor.y),
+            (rect.left, rect.top, rect.right, rect.bottom),
+            footprint_logical,
+            dpi,
+        )
+    }
+}
 
 impl RingPlacement {
     pub(crate) fn capture(_cx: &mut App, edge: Pixels) -> Result<Self> {

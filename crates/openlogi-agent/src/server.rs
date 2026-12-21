@@ -19,7 +19,7 @@ use openlogi_agent_core::event_monitor::SharedEventMonitor;
 use openlogi_agent_core::observable::ObservableState;
 use openlogi_agent_core::orchestrator::{self, Orchestrator, SharedHandles};
 use openlogi_agent_core::runtime::ActionDispatcher;
-use openlogi_core::binding::ActionRingSlot;
+use openlogi_core::binding::{ActionRingSlot, RingAdjustSpec};
 use openlogi_core::config::{ConfigFile, ConfigRevision, FlowPeerName, Lighting};
 use openlogi_core::device::DeviceInventory;
 use openlogi_hid::{
@@ -64,6 +64,8 @@ pub struct AgentServer {
     pub dispatcher: ActionDispatcher,
     pub ring_haptics: RingHapticPlayer,
     pub backlight_overlay: BacklightOverlayManager,
+    /// Rate-limits rapid 2-way analog scrubbing haptics to at most ~28 Hz (`35 ms`).
+    pub last_adjust_haptic: Arc<std::sync::Mutex<Option<Instant>>>,
     /// Forwards each connection's [`ClientKind`] declaration to the
     /// dormancy gate.
     pub demand: tokio::sync::mpsc::UnboundedSender<ClientKind>,
@@ -99,6 +101,7 @@ impl AgentServer {
                 dispatcher,
                 ring_haptics,
                 backlight_overlay,
+                last_adjust_haptic: Arc::new(std::sync::Mutex::new(None)),
                 demand,
             },
             declarations,
@@ -129,7 +132,14 @@ impl AgentServer {
                 #[cfg(target_os = "windows")]
                 crate::tray_windows::set_config(Arc::new(config.clone()));
                 #[cfg(target_os = "windows")]
-                crate::hotkey_windows::set_hotkey(config.app_settings.smooth_scroll_hotkey.clone());
+                {
+                    crate::hotkey_windows::set_hotkey(
+                        config.app_settings.smooth_scroll_hotkey.clone(),
+                    );
+                    crate::hotkey_windows::set_actions_ring_hotkey(
+                        config.action_ring.shortcut.clone(),
+                    );
+                }
                 match saved {
                     None => self.orchestrator.lock().await.reload_config(config),
                     Some(saved) => self
@@ -218,6 +228,98 @@ impl AgentServer {
             orch.announce_panic_safe_mode(false);
             info!("exited emergency panic safe mode");
         }
+    }
+
+    /// Open the Actions Ring directly without a held physical trigger (used by
+    /// Desktop `"Test ring now"`, System Tray, and `fluentlogi ring open`).
+    pub(crate) async fn open_action_ring_direct(&self, device_key: Option<String>) -> bool {
+        let (speaker_volume, mic_muted) = sample_audio_status().await;
+        let Some(session) = self
+            .orchestrator
+            .lock()
+            .await
+            .action_ring_session_with_audio(
+                device_key.as_deref(),
+                false,
+                speaker_volume,
+                mic_muted,
+            )
+        else {
+            return false;
+        };
+        let haptic_route = session.haptic_route.clone();
+        let invocation = self.action_ring.begin(session);
+        self.ring_haptics
+            .begin_session(invocation.session_id, haptic_route);
+        true
+    }
+
+    /// Refresh live system and hardware readouts on an open Actions Ring session.
+    pub(crate) async fn refresh_open_ring_status(&self, session_id: u64) {
+        let Some(device_key) = self.action_ring.session_device_key(session_id) else {
+            return;
+        };
+        let (speaker_volume, mic_muted) = sample_audio_status().await;
+        let live = self.orchestrator.lock().await.live_ring_status(
+            device_key.as_deref(),
+            speaker_volume,
+            mic_muted,
+        );
+        self.action_ring.refresh_live_status(session_id, live);
+    }
+
+    async fn step_ring_mouse_dpi(&self, device_key: Option<&str>, steps: i32) {
+        let Some((_key, route)) = self
+            .orchestrator
+            .lock()
+            .await
+            .resolve_mouse_dpi_target(device_key)
+        else {
+            return;
+        };
+        let Ok(info) = self.shared.read_dpi(&route).await else {
+            return;
+        };
+        let delta = steps.saturating_mul(50);
+        let raw_target = i32::from(info.current.into_inner())
+            .saturating_add(delta)
+            .clamp(100, i32::from(u16::MAX));
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped to 100..=u16::MAX"
+        )]
+        let desired = Dpi::new(raw_target as u16);
+        let next_dpi = info.capabilities.nearest(desired);
+        if next_dpi != info.current && self.shared.set_dpi(&route, next_dpi).await.is_ok() {
+            self.orchestrator
+                .lock()
+                .await
+                .announce_dpi_changed(&route, next_dpi.into_inner());
+        }
+    }
+}
+
+/// Sample master speaker volume and global microphone mute state off the async executor.
+pub(crate) async fn sample_audio_status() -> (Option<(u8, bool)>, Option<bool>) {
+    #[cfg(target_os = "windows")]
+    {
+        tokio::task::spawn_blocking(|| {
+            let speaker = crate::mic_windows::read_master_speaker_volume()
+                .ok()
+                .flatten();
+            let mic = crate::mic_windows::read_mic_mute().ok().flatten();
+            if let Some(muted) = mic {
+                crate::tray_windows::set_cached_mic_mute(Some(muted));
+            }
+            (speaker, mic)
+        })
+        .await
+        .unwrap_or((None, None))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        (None, None)
     }
 }
 
@@ -633,7 +735,13 @@ impl Agent for AgentServer {
         slot: ActionRingSlot,
     ) -> Result<(), ActionRingCommandError> {
         if let Some(activation) = self.action_ring.activate(session_id, slot)? {
-            run_ring_activation(&self.dispatcher, &self.ring_haptics, session_id, activation);
+            run_ring_activation(
+                &self,
+                &self.dispatcher,
+                &self.ring_haptics,
+                session_id,
+                activation,
+            );
         }
         Ok(())
     }
@@ -922,25 +1030,157 @@ impl Agent for AgentServer {
         self.orchestrator.lock().await.rearm_route(&route);
         Ok(summary)
     }
+
+    async fn action_ring_activate_with_options(
+        self,
+        _: Context,
+        session_id: u64,
+        slot: ActionRingSlot,
+        force_keep_open: bool,
+    ) -> Result<(), ActionRingCommandError> {
+        if let Some(activation) =
+            self.action_ring
+                .activate_with_options(session_id, slot, force_keep_open)?
+        {
+            run_ring_activation(
+                &self,
+                &self.dispatcher,
+                &self.ring_haptics,
+                session_id,
+                activation,
+            );
+        }
+        Ok(())
+    }
+
+    async fn action_ring_adjust(
+        self,
+        _: Context,
+        session_id: u64,
+        slot: ActionRingSlot,
+        steps: i32,
+    ) -> Result<(), ActionRingCommandError> {
+        let Some(outcome) = self.action_ring.adjust(session_id, slot, steps)? else {
+            return Ok(());
+        };
+        let allow_haptic = {
+            let mut guard = self
+                .last_adjust_haptic
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let now = Instant::now();
+            if guard.is_none_or(|prev| now.saturating_duration_since(prev) >= Duration::from_millis(35))
+            {
+                *guard = Some(now);
+                true
+            } else {
+                false
+            }
+        };
+        if allow_haptic {
+            self.ring_haptics.play(
+                outcome.haptic_route,
+                HapticWaveform::SubtleCollision,
+                "adjust",
+            );
+        }
+        match &outcome.spec {
+            RingAdjustSpec::MouseDpi => {
+                self.step_ring_mouse_dpi(outcome.device_key.as_deref(), outcome.steps)
+                    .await;
+            }
+            spec => {
+                if let Some(step_action) = spec.step_action(outcome.steps > 0) {
+                    let count = outcome.steps.unsigned_abs().min(12);
+                    for _ in 0..count {
+                        self.dispatcher
+                            .dispatch(&step_action, outcome.device_key.as_deref());
+                    }
+                }
+            }
+        }
+        let server = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            server.refresh_open_ring_status(session_id).await;
+        });
+        Ok(())
+    }
+
+    async fn action_ring_dwell_sub_ring(
+        self,
+        _: Context,
+        session_id: u64,
+        slot: ActionRingSlot,
+    ) -> Result<bool, ActionRingCommandError> {
+        if let Some(hover) = self.action_ring.dwell_sub_ring(session_id, slot)? {
+            self.ring_haptics.play(
+                hover.haptic_route,
+                HapticWaveform::SubtleCollision,
+                "dwell_sub_ring",
+            );
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    async fn action_ring_open(
+        self,
+        _: Context,
+        device_key: Option<String>,
+    ) -> Result<bool, String> {
+        Ok(self.open_action_ring_direct(device_key).await)
+    }
+
+    async fn action_ring_dismiss(self, _: Context) -> bool {
+        if let Some(dismissed) = self.action_ring.dismiss_active() {
+            self.ring_haptics.end_session(dismissed);
+            true
+        } else {
+            false
+        }
+    }
+
+    async fn action_ring_hotkey_conflict(self, _: Context) -> Option<String> {
+        #[cfg(target_os = "windows")]
+        {
+            crate::hotkey_windows::actions_ring_hotkey_conflict()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            None
+        }
+    }
 }
 
-/// Run the action a ring session closed on, whether a click on the overlay
-/// or the release of a held trigger chose it, and confirm it with a buzz.
+/// Run the action a ring slot selected (closing the haptic session unless the
+/// slot was pinned open via `keep_open` or `Shift+Click`, in which case live
+/// status readouts refresh in-place).
 pub(crate) fn run_ring_activation(
+    server: &AgentServer,
     dispatcher: &ActionDispatcher,
     haptics: &RingHapticPlayer,
     session_id: u64,
     activation: ActionRingActivation,
 ) {
-    dispatcher.dispatch(&activation.action, Some(&activation.device_key));
+    dispatcher.dispatch(&activation.action, activation.device_key.as_deref());
     haptics.play(
         activation.haptic_route,
         HapticWaveform::DampStateChange,
         "activation",
     );
-    // After the confirmation buzz, so it plays before the engine is handed
-    // back.
-    haptics.end_session(session_id);
+    if activation.kept_open {
+        let server = server.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            server.refresh_open_ring_status(session_id).await;
+        });
+    } else {
+        // After the confirmation buzz, so it plays before the engine is handed
+        // back.
+        haptics.end_session(session_id);
+    }
 }
 
 /// Coalescing Actions Ring haptic player: at most one waveform is in flight,

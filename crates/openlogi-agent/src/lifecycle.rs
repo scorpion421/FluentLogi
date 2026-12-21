@@ -910,18 +910,15 @@ impl Running {
             self.ring_haptics.end_session(dismissed);
             return;
         }
+        let (speaker_volume, mic_muted) = server::sample_audio_status().await;
         if let Some(session) = self
             .orchestrator
             .lock()
             .await
-            .action_ring_session(device_key)
+            .action_ring_session_with_audio(device_key, true, speaker_volume, mic_muted)
         {
             let haptic_route = session.haptic_route.clone();
             let invocation = self.inputs.ring.begin(session);
-            // Re-arm the firmware haptic engine before the first buzz: power
-            // transitions can clear it, after which plays are accepted
-            // without feedback. This still precedes every hover, because the
-            // overlay can only hover once it has observed the invocation.
             self.ring_haptics
                 .begin_session(invocation.session_id, haptic_route);
         }
@@ -939,6 +936,7 @@ impl Running {
                 session_id,
                 activation,
             } => server::run_ring_activation(
+                &self.server,
                 &self.inputs.dispatcher,
                 &self.ring_haptics,
                 session_id,

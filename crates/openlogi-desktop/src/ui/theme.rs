@@ -152,6 +152,13 @@ pub enum ContentWidth {
     /// A single compact settings card (560 px at 100%).
     Small,
     /// A wider single panel (680 px at 100%).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "semantic Fluent 2 width tier retained for medium single-column pages"
+        )
+    )]
     Medium,
     /// A two-column settings layout (920 px at 100%).
     Large,

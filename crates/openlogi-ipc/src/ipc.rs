@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use openlogi_core::app::ForegroundApp;
-use openlogi_core::binding::{ActionRingIcon, ActionRingSize, ActionRingSlot};
+use openlogi_core::binding::{ActionRingIcon, ActionRingSize, ActionRingSlot, RingSlotAccent};
 use openlogi_core::config::{ConfigRevision, FlowPeerName, FlowPublicKey, Lighting};
 use openlogi_core::device::{
     BatteryInfo, ChangedOnLight, DeviceInventory, DeviceKind, LightState, LockKey, StandaloneDevice,
@@ -239,7 +239,14 @@ pub use succession::Identity;
 ///      flow_enabled_on_peer, kvm_active}`, `FlowStatus::{active_transfer,
 ///      local_displays}`, and `Agent::{flow_switch_to_peer, flow_wake_peer,
 ///      flow_auto_detect_channels, flow_cancel_transfer}` appended.
-pub const PROTOCOL_VERSION: u32 = 58;
+/// v59: Actions Ring 2.0 extensions: `ActionRingPresentation::{adjust_label,
+///      status_value, toggled_on, keep_open, accent}`,
+///      `ActionRingInvocation::{breadcrumb, opacity_percent, timeout_seconds,
+///      show_number_badges, folder_dwell_ms}`, and `Agent::{
+///      action_ring_activate_with_options, action_ring_adjust,
+///      action_ring_dwell_sub_ring, action_ring_open, action_ring_dismiss,
+///      action_ring_hotkey_conflict}` appended.
+pub const PROTOCOL_VERSION: u32 = 59;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -950,11 +957,24 @@ pub struct ActionRingPresentation {
     pub literal: bool,
     /// Fully resolved icon; the overlay does not need the executable action.
     pub icon: ActionRingIcon,
-    /// Optional custom SVG or PNG icon file path selected by the user.
+    /// Optional custom SVG, PNG, or WebP icon file path (or portable filename
+    /// under `custom_icons/`) selected by the user.
     pub custom_icon_path: Option<String>,
     /// True when activating this slot opens a nested sub-ring rather than
     /// closing the ring session.
     pub is_sub_ring: bool,
+    /// Localization key or label of a 2-way analog adjuster attached to this
+    /// slot (`Some(...)` enables wheel, drag, and arrow-key adjustment).
+    pub adjust_label: Option<String>,
+    /// Live runtime status value displayed in the hover speech bubble (for
+    /// example `"68%"`, `"Muted"`, `"1600 DPI"`, `"Smooth"`).
+    pub status_value: Option<String>,
+    /// Optional boolean active-state highlight (`Some(true)` draws an active ring).
+    pub toggled_on: Option<bool>,
+    /// True when clicking this slot keeps the ring open and refreshes live status.
+    pub keep_open: bool,
+    /// Optional subtle semantic Fluent 2 border accent.
+    pub accent: Option<RingSlotAccent>,
 }
 
 /// One request for the overlay helper to display an Actions Ring.
@@ -972,6 +992,16 @@ pub struct ActionRingInvocation {
     /// Active nested sub-ring title when displaying a sub-ring, or `None` on
     /// the root ring.
     pub sub_ring_title: Option<String>,
+    /// Multi-level nested folder trail (`["Media", "Audio"]`, up to 3 levels).
+    pub breadcrumb: Vec<String>,
+    /// Ring surface opacity percentage (`40..=100`).
+    pub opacity_percent: u8,
+    /// Auto-close timeout in seconds (`0` disables automatic timeout dismissal).
+    pub timeout_seconds: u8,
+    /// Whether subtle `1..8` quick-pick number badges are drawn on slots.
+    pub show_number_badges: bool,
+    /// Folder hover-dwell duration in milliseconds (`0` disables auto-open).
+    pub folder_dwell_ms: u16,
 }
 
 /// The ring the overlay should be showing, stamped with its generation.
@@ -1689,4 +1719,34 @@ pub trait Agent {
     async fn flow_auto_detect_channels() -> Result<u32, String>;
     /// Abort any currently running incoming bulk clipboard or file transfer.
     async fn flow_cancel_transfer();
+    /// Execute `slot` on `session_id`, keeping the session open and refreshing
+    /// live status when `force_keep_open` or the slot's own `keep_open` flag is set.
+    async fn action_ring_activate_with_options(
+        session_id: u64,
+        slot: ActionRingSlot,
+        force_keep_open: bool,
+    ) -> Result<(), ActionRingCommandError>;
+    /// Apply `steps` (negative = decrement, positive = increment) on a 2-way
+    /// adjustable slot of `session_id` without closing the ring.
+    async fn action_ring_adjust(
+        session_id: u64,
+        slot: ActionRingSlot,
+        steps: i32,
+    ) -> Result<(), ActionRingCommandError>;
+    /// Auto-enter `slot`'s nested sub-ring after hovering for `folder_dwell_ms`
+    /// while the physical trigger remains held. Returns `Ok(true)` when the
+    /// session switched into the sub-ring.
+    async fn action_ring_dwell_sub_ring(
+        session_id: u64,
+        slot: ActionRingSlot,
+    ) -> Result<bool, ActionRingCommandError>;
+    /// Open (or toggle closed if already showing) the Actions Ring at the
+    /// cursor, using `device_key`'s override when specified or the shared ring.
+    async fn action_ring_open(device_key: Option<String>) -> Result<bool, String>;
+    /// Dismiss any currently showing Actions Ring session unconditionally
+    /// across all folder depths, returning `true` when an active session closed.
+    async fn action_ring_dismiss() -> bool;
+    /// Report any OS registration conflict for the configured global Actions
+    /// Ring keyboard shortcut (`None` when unset or active without conflict).
+    async fn action_ring_hotkey_conflict() -> Option<String>;
 }

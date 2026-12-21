@@ -249,7 +249,7 @@ impl AppState {
             .to_owned();
         let ring = self
             .config
-            .action_ring(key)
+            .effective_action_ring(Some(key))
             .profile_for(&self.config.apps, app)
             .unwrap_or(app)
             .to_owned();
@@ -964,12 +964,21 @@ impl AppState {
     /// Delete both per-app configuration sections in one save/reload. A failed
     /// save restores both sections and leaves both editor selections intact.
     pub fn remove_all_app_profiles(&mut self, key: &DeviceKey, app: &str) -> StateEvents {
+        let targets_shared_ring = key.as_str() == super::action_ring::SHARED_ACTION_RING_SCOPE
+            || !self.config.uses_custom_action_ring(key.as_str());
         let changed = self.config.edit(|config| {
-            let Some(device) = config.devices.get_mut(key.as_str()) else {
-                return false;
+            let buttons = config
+                .devices
+                .get_mut(key.as_str())
+                .is_some_and(|device| device.per_app_bindings.remove(app).is_some());
+            let ring = if targets_shared_ring {
+                config.action_ring.per_app.remove(app).is_some()
+            } else {
+                config
+                    .devices
+                    .get_mut(key.as_str())
+                    .is_some_and(|device| device.action_ring.per_app.remove(app).is_some())
             };
-            let buttons = device.per_app_bindings.remove(app).is_some();
-            let ring = device.action_ring.per_app.remove(app).is_some();
             buttons || ring
         });
         if changed && !self.persist_and_reload("all application profiles") {

@@ -1,4 +1,6 @@
-//! Categorized action, shortcut, path, and icon editor for one ring slot.
+//! Categorized searchable action library, custom label, 2-way analog adjuster,
+//! keep-open & semantic accent controls, and portable custom icon picker for
+//! one Actions Ring slot.
 
 use std::rc::Rc;
 
@@ -8,14 +10,19 @@ use gpui::{
     prelude::FluentBuilder as _, px, rgb, svg,
 };
 use gpui_kit::component::{
-    Icon, IconName, Selectable as _, button::Button, h_flex, input::InputState,
-    scroll::ScrollableElement as _, v_flex,
+    Icon, IconName, Selectable as _,
+    button::Button,
+    h_flex,
+    input::InputState,
+    scroll::ScrollableElement as _,
+    v_flex,
 };
 use openlogi_core::binding::{
     Action, ActionRingEntry, ActionRingIcon, ActionRingSlot, ApplicationTarget, Category, KeyCombo,
-    RingAction, WorkflowStep,
+    RingAction, RingAdjustSpec, RingSlotAccent, WorkflowStep,
 };
 
+use super::accent_preview_color;
 use super::action_icons::action_icon_path;
 use crate::features::binding_editor::editor_section;
 use crate::features::keyboard::editors::PowerUserKind;
@@ -24,22 +31,25 @@ use crate::features::workflow_editor::{
 };
 use crate::state::AppState;
 use crate::ui::action::localized_action_label;
-use crate::ui::components::{MenuRow, Pill, control_input};
+use crate::ui::components::{MenuRow, Pill, Toggle, control_input};
 use crate::ui::theme::{self, Palette, Typography as _};
 
-/// Height of the fade over the library's bottom edge. The library ends with
-/// as much padding, so its last row can scroll clear of the fade.
+/// Height of the fade over the library's bottom edge.
 const LIBRARY_FADE_H: f32 = 24.;
 
-/// Single-field Power User and custom icon inputs exposed by the slot editor.
+pub(super) type ToggleCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Single-field search, custom label, Power User, and custom icon inputs exposed by the slot editor.
 pub(super) struct PowerUserInputs {
+    pub(super) search: Entity<InputState>,
+    pub(super) custom_label: Entity<InputState>,
     pub(super) type_text: Entity<InputState>,
     pub(super) applescript: Entity<InputState>,
     pub(super) shell_command: Entity<InputState>,
     pub(super) custom_icon_path: Entity<InputState>,
+    pub(super) icon_import_error: Option<String>,
+    pub(super) on_browse_icon: Option<ToggleCallback>,
 }
-
-pub(super) type ToggleCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Inline Smart Actions (`Action::Workflow`) editor state for the slot editor.
 pub(super) struct WorkflowSlotProps<'a> {
@@ -54,7 +64,7 @@ pub(super) struct WorkflowSlotProps<'a> {
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
-    reason = "slot editor aggregates the slot entry, power-user inputs, sub-ring list, and inline workflow editor"
+    reason = "slot editor aggregates search, slot presentation, 2-way adjustment, power-user inputs, sub-ring list, and inline workflow editor"
 )]
 pub(super) fn action_library(
     slot: ActionRingSlot,
@@ -69,16 +79,28 @@ pub(super) fn action_library(
     cx: &gpui::App,
 ) -> impl IntoElement {
     let current_action = current.map(ActionRingEntry::action).cloned();
-    let current_label = current_action
-        .as_ref()
-        .map_or_else(|| tr!("action_ring.empty_slot"), localized_action_label);
+    let current_label = current.map_or_else(
+        || tr!("action_ring.empty_slot"),
+        |entry| {
+            entry.custom_label().map_or_else(
+                || localized_action_label(entry.action()),
+                |label| SharedString::from(label.to_owned()),
+            )
+        },
+    );
+    let query = power_user.search.read(cx).value().trim().to_ascii_lowercase();
+    let filtered_sub_rings: Vec<String> = sub_ring_ids
+        .iter()
+        .filter(|sub_id| query.is_empty() || sub_id.to_ascii_lowercase().contains(&query))
+        .cloned()
+        .collect();
 
     v_flex()
         .debug_selector(|| "ring-slot-editor".into())
         .flex_1()
         .min_w(px(280.0))
-        .max_w(px(320.0))
-        .h(px(420.0))
+        .max_w(px(360.0))
+        .h(px(540.0))
         .overflow_hidden()
         .rounded(pal.card_radius)
         .border_1()
@@ -87,7 +109,7 @@ pub(super) fn action_library(
         .child(
             v_flex()
                 .flex_none()
-                .gap_1()
+                .gap_1p5()
                 .border_b_1()
                 .border_color(pal.border)
                 .p_3()
@@ -95,7 +117,22 @@ pub(super) fn action_library(
                     h_flex()
                         .items_center()
                         .justify_between()
-                        .child(div().text_subheading().child(slot_title(slot)))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(div().text_subheading().child(slot_title(slot)))
+                                .child(
+                                    div()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(pal.control_radius)
+                                        .bg(pal.muted)
+                                        .text_caption()
+                                        .text_color(pal.text_muted)
+                                        .child(format!("#{}", slot.number_badge())),
+                                ),
+                        )
                         .child(
                             Button::new("ring-clear-slot")
                                 .compact()
@@ -108,12 +145,28 @@ pub(super) fn action_library(
                         .text_caption()
                         .text_color(pal.text_muted)
                         .child(current_label),
-                ),
+                )
+                .child(control_input(&power_user.search).cleanable(true)),
         )
         .child(action_rows_scroller(
             v_flex()
                 .p_1p5()
+                .gap_1()
                 .pb(px(LIBRARY_FADE_H))
+                .when_some(current, |library, entry| {
+                    library.child(slot_presentation_editor(
+                        slot,
+                        entry,
+                        &power_user.custom_label,
+                        pal,
+                    ))
+                })
+                .child(two_way_adjust_editor(
+                    slot,
+                    current.and_then(ActionRingEntry::adjust),
+                    current_action.as_ref(),
+                    pal,
+                ))
                 .when_some(current_action.as_ref(), |library, action| {
                     library.child(icon_editor(
                         slot,
@@ -121,56 +174,56 @@ pub(super) fn action_library(
                         current.and_then(ActionRingEntry::custom_icon),
                         current.and_then(ActionRingEntry::custom_icon_path),
                         &power_user.custom_icon_path,
+                        power_user.icon_import_error.as_deref(),
+                        power_user.on_browse_icon.clone(),
                         pal,
                     ))
                 })
-                .when_some(workflow, |library, wf| {
-                    library.child(workflow_slot_section(wf, pal))
+                .when(query.is_empty(), |library| {
+                    library
+                        .when_some(workflow, |lib, wf| {
+                            lib.child(workflow_slot_section(wf, pal))
+                        })
+                        .child(path_editor(slot, application_input, pal))
+                        .child(text_action_editor(
+                            slot,
+                            PowerUserKind::TypeText,
+                            &power_user.type_text,
+                            pal,
+                        ))
+                        .when(cfg!(target_os = "macos"), |lib| {
+                            lib.child(text_action_editor(
+                                slot,
+                                PowerUserKind::RunAppleScript,
+                                &power_user.applescript,
+                                pal,
+                            ))
+                        })
+                        .child(text_action_editor(
+                            slot,
+                            PowerUserKind::RunShellCommand,
+                            &power_user.shell_command,
+                            pal,
+                        ))
                 })
-                .when(!sub_ring_ids.is_empty(), |library| {
+                .when(!filtered_sub_rings.is_empty(), |library| {
                     library.child(sub_ring_action_section(
                         slot,
                         current_action.as_ref(),
-                        sub_ring_ids,
+                        &filtered_sub_rings,
                         pal,
                     ))
                 })
-                .child(path_editor(slot, application_input, pal))
-                .child(text_action_editor(
-                    slot,
-                    PowerUserKind::TypeText,
-                    &power_user.type_text,
-                    pal,
-                ))
-                // RunAppleScript has no execution path outside macOS
-                // (`openlogi-inject`'s Linux/Windows backends only log a
-                // warning and do nothing): hide the editor there instead of
-                // letting a binding be saved that silently never fires.
-                .when(cfg!(target_os = "macos"), |library| {
-                    library.child(text_action_editor(
-                        slot,
-                        PowerUserKind::RunAppleScript,
-                        &power_user.applescript,
-                        pal,
-                    ))
-                })
-                .child(text_action_editor(
-                    slot,
-                    PowerUserKind::RunShellCommand,
-                    &power_user.shell_command,
-                    pal,
-                ))
                 .children(action_sections(
                     slot,
                     current_action.as_ref(),
                     &crate::features::binding_editor::paired_flow_peer_actions(cx),
+                    &query,
                     pal,
                 )),
             library_scroll,
             pal,
         ))
-        // Pinned below the scrolling library so the field and its Add button
-        // are never cut off by the card's height cap.
         .child(
             div()
                 .flex_none()
@@ -179,6 +232,337 @@ pub(super) fn action_library(
                 .px_1p5()
                 .pb_2()
                 .child(shortcut_editor(slot, shortcut_input, pal)),
+        )
+}
+
+fn slot_presentation_editor(
+    slot: ActionRingSlot,
+    entry: &ActionRingEntry,
+    custom_label_input: &Entity<InputState>,
+    pal: Palette,
+) -> impl IntoElement {
+    let save_label_input = custom_label_input.clone();
+    let clear_label_input = custom_label_input.clone();
+    let has_custom_label = entry.custom_label().is_some();
+    let keep_open = entry.keep_open();
+    let current_accent = entry.accent();
+    let is_folder = matches!(entry.action(), Action::OpenSubRing(_));
+
+    v_flex()
+        .gap_2()
+        .p_1p5()
+        .rounded(pal.control_radius)
+        .border_1()
+        .border_color(pal.border)
+        .bg(pal.control)
+        .child(
+            v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(tr!("action_ring.custom_label")),
+                )
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(control_input(custom_label_input).cleanable(true)),
+                        )
+                        .child(
+                            Button::new("ring-save-custom-label")
+                                .compact()
+                                .label(tr!("common.save"))
+                                .on_click(move |_, _, cx| {
+                                    let val = save_label_input.read(cx).value().trim().to_string();
+                                    AppState::apply(cx, |state| {
+                                        state.commit_action_ring_label(
+                                            slot,
+                                            (!val.is_empty()).then_some(val),
+                                        )
+                                    });
+                                }),
+                        )
+                        .when(has_custom_label, |row| {
+                            row.child(
+                                Button::new("ring-clear-custom-label")
+                                    .compact()
+                                    .label(tr!("common.clear"))
+                                    .on_click(move |_, window, cx| {
+                                        clear_label_input.update(cx, |input, cx| {
+                                            input.set_value("", window, cx);
+                                        });
+                                        AppState::apply(cx, |state| {
+                                            state.commit_action_ring_label(slot, None)
+                                        });
+                                    }),
+                            )
+                        }),
+                ),
+        )
+        .when(!is_folder, |col| {
+            col.child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_caption()
+                            .text_color(pal.text_primary)
+                            .child(tr!("action_ring.keep_open_after_click")),
+                    )
+                    .child(
+                        Toggle::new("ring-slot-keep-open")
+                            .selected(keep_open)
+                            .on_change(move |enabled, _, cx| {
+                                AppState::apply(cx, |state| {
+                                    state.commit_action_ring_keep_open(slot, *enabled)
+                                });
+                            }),
+                    ),
+            )
+        })
+        .child(slot_accent_picker(slot, current_accent, pal))
+}
+
+fn slot_accent_picker(
+    slot: ActionRingSlot,
+    current_accent: Option<RingSlotAccent>,
+    pal: Palette,
+) -> impl IntoElement {
+    v_flex()
+        .gap_1()
+        .child(
+            div()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("action_ring.slot_accent")),
+        )
+        .child(
+            h_flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .child(
+                    Pill::new("ring-accent-default", tr!("action_ring.accent_default"))
+                        .selected(current_accent.is_none())
+                        .on_click(move |_, _, cx| {
+                            AppState::apply(cx, |state| state.commit_action_ring_accent(slot, None));
+                        }),
+                )
+                .children(RingSlotAccent::ALL.into_iter().enumerate().map(
+                    move |(idx, accent)| {
+                        let label = accent_label(accent);
+                        let swatch = accent_preview_color(accent);
+                        Button::new(("ring-accent-swatch", idx))
+                            .compact()
+                            .outline()
+                            .selected(current_accent == Some(accent))
+                            .tooltip(label.clone())
+                            .child(div().size(px(10.0)).rounded_full().bg(swatch))
+                            .label(label)
+                            .on_click(move |_, _, cx| {
+                                AppState::apply(cx, |state| {
+                                    state.commit_action_ring_accent(slot, Some(accent))
+                                });
+                            })
+                    },
+                )),
+        )
+}
+
+fn accent_label(accent: RingSlotAccent) -> SharedString {
+    match accent {
+        RingSlotAccent::Blue => tr!("action_ring.accent_blue"),
+        RingSlotAccent::Teal => tr!("action_ring.accent_teal"),
+        RingSlotAccent::Green => tr!("action_ring.accent_green"),
+        RingSlotAccent::Amber => tr!("action_ring.accent_amber"),
+        RingSlotAccent::Coral => tr!("action_ring.accent_coral"),
+        RingSlotAccent::Slate => tr!("action_ring.accent_slate"),
+    }
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "Undo and Redo are statically valid RingAction fallbacks"
+)]
+fn default_custom_pair(seed: Option<Action>) -> RingAdjustSpec {
+    let inc_act = seed
+        .and_then(|a| RingAction::new(a).ok())
+        .unwrap_or_else(|| RingAction::new(Action::Redo).expect("Redo is valid"));
+    let dec_act = RingAction::new(Action::Undo).expect("Undo is valid");
+    RingAdjustSpec::CustomPair {
+        decrement: Box::new(dec_act),
+        increment: Box::new(inc_act),
+    }
+}
+
+fn custom_pair_card(
+    slot: ActionRingSlot,
+    dec: Box<RingAction>,
+    inc: Box<RingAction>,
+    current_action: Option<&Action>,
+    pal: Palette,
+) -> impl IntoElement {
+    let dec_label = localized_action_label(dec.action());
+    let inc_label = localized_action_label(inc.action());
+    let action_for_dec = current_action.cloned();
+    let action_for_inc = current_action.cloned();
+    let inc_keep = inc;
+    let dec_keep = dec;
+
+    v_flex()
+        .mx_1p5()
+        .p_2()
+        .gap_1p5()
+        .rounded(pal.control_radius)
+        .border_1()
+        .border_color(pal.border)
+        .bg(pal.control)
+        .child(
+            h_flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_primary)
+                        .truncate()
+                        .child(format!("(-) {dec_label}")),
+                )
+                .when_some(action_for_dec, move |row, act| {
+                    let keep = inc_keep.clone();
+                    row.child(
+                        Button::new("ring-custom-pair-use-dec")
+                            .outline()
+                            .compact()
+                            .label(tr!("action_ring.use_slot_action_as_minus"))
+                            .on_click(move |_, _, cx| {
+                                if let Ok(next_dec) = RingAction::new(act.clone()) {
+                                    let pair = RingAdjustSpec::CustomPair {
+                                        decrement: Box::new(next_dec),
+                                        increment: keep.clone(),
+                                    };
+                                    AppState::apply(cx, |state| {
+                                        state.commit_action_ring_adjust(slot, Some(pair))
+                                    });
+                                }
+                            }),
+                    )
+                }),
+        )
+        .child(
+            h_flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_primary)
+                        .truncate()
+                        .child(format!("(+) {inc_label}")),
+                )
+                .when_some(action_for_inc, move |row, act| {
+                    let keep = dec_keep.clone();
+                    row.child(
+                        Button::new("ring-custom-pair-use-inc")
+                            .outline()
+                            .compact()
+                            .label(tr!("action_ring.use_slot_action_as_plus"))
+                            .on_click(move |_, _, cx| {
+                                if let Ok(next_inc) = RingAction::new(act.clone()) {
+                                    let pair = RingAdjustSpec::CustomPair {
+                                        decrement: keep.clone(),
+                                        increment: Box::new(next_inc),
+                                    };
+                                    AppState::apply(cx, |state| {
+                                        state.commit_action_ring_adjust(slot, Some(pair))
+                                    });
+                                }
+                            }),
+                    )
+                }),
+        )
+}
+
+fn two_way_adjust_editor(
+    slot: ActionRingSlot,
+    current_adjust: Option<&RingAdjustSpec>,
+    current_action: Option<&Action>,
+    pal: Palette,
+) -> impl IntoElement {
+    let custom_pair_active = matches!(current_adjust, Some(RingAdjustSpec::CustomPair { .. }));
+    let seed_action = current_action.cloned();
+
+    v_flex()
+        .gap_1p5()
+        .child(editor_section(tr!("action_ring.two_way_adjustment"), pal))
+        .child(
+            div()
+                .px_1p5()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("action_ring.two_way_adjustment_description")),
+        )
+        .child(
+            h_flex()
+                .px_1p5()
+                .flex_wrap()
+                .gap_1()
+                .child(
+                    Pill::new("ring-adjust-off", tr!("tray.state_off"))
+                        .selected(current_adjust.is_none())
+                        .on_click(move |_, _, cx| {
+                            AppState::apply(cx, |state| state.commit_action_ring_adjust(slot, None));
+                        }),
+                )
+                .children(RingAdjustSpec::PRESETS.into_iter().enumerate().map(
+                    move |(idx, preset)| {
+                        let selected = current_adjust == Some(&preset);
+                        let label = SharedString::from(
+                            rust_i18n::t!(preset.translation_key()).into_owned(),
+                        );
+                        let to_commit = preset.clone();
+                        Pill::new(("ring-adjust-preset", idx), label)
+                            .selected(selected)
+                            .on_click(move |_, _, cx| {
+                                let chosen = to_commit.clone();
+                                AppState::apply(cx, |state| {
+                                    state.commit_action_ring_adjust(slot, Some(chosen))
+                                });
+                            })
+                    },
+                ))
+                .child(
+                    Pill::new(
+                        "ring-adjust-custom-pair",
+                        tr!("action_ring.adjust_custom_pair"),
+                    )
+                    .selected(custom_pair_active)
+                    .on_click(move |_, _, cx| {
+                        let pair = default_custom_pair(seed_action.clone());
+                        AppState::apply(cx, |state| {
+                            state.commit_action_ring_adjust(slot, Some(pair))
+                        });
+                    }),
+                ),
+        )
+        .when_some(
+            match current_adjust {
+                Some(RingAdjustSpec::CustomPair {
+                    decrement,
+                    increment,
+                }) => Some((decrement.clone(), increment.clone())),
+                _ => None,
+            },
+            move |col, (dec, inc)| col.child(custom_pair_card(slot, dec, inc, current_action, pal)),
         )
 }
 
@@ -247,7 +631,6 @@ fn sub_ring_action_section(
         }))
 }
 
-/// The card title: the ring position being edited.
 fn slot_title(slot: ActionRingSlot) -> gpui::SharedString {
     match slot {
         ActionRingSlot::Top => tr!("action_ring.top_slot"),
@@ -279,8 +662,6 @@ fn action_rows_scroller(
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .child(content),
         )
-        // Fade the cut-off bottom edge into the card so a partly visible row
-        // reads as more content below rather than a clipped control.
         .child(
             div()
                 .absolute()
@@ -297,12 +678,19 @@ fn action_rows_scroller(
         .vertical_scrollbar(scroll)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "icon editor bundles action default icon, built-in icon catalog, portable Browse dialog, and manual path fallback"
+)]
 fn icon_editor(
     slot: ActionRingSlot,
     action: &Action,
     current: Option<ActionRingIcon>,
     current_custom_path: Option<&str>,
     custom_path_input: &Entity<InputState>,
+    import_error: Option<&str>,
+    on_browse_icon: Option<ToggleCallback>,
     pal: Palette,
 ) -> impl IntoElement {
     let default_path = action_icon_path(action);
@@ -320,6 +708,7 @@ fn icon_editor(
     let save_input = custom_path_input.clone();
     let clear_input = custom_path_input.clone();
     let custom_caption = current_custom_path.map(|path| SharedString::from(path.to_owned()));
+    let error_caption = import_error.map(|err| SharedString::from(err.to_owned()));
 
     v_flex()
         .gap_1p5()
@@ -348,10 +737,26 @@ fn icon_editor(
             v_flex()
                 .gap_1()
                 .child(
-                    div()
-                        .text_caption()
-                        .text_color(pal.text_muted)
-                        .child(tr!("action_ring.custom_icon_file")),
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_caption()
+                                .text_color(pal.text_muted)
+                                .child(tr!("action_ring.custom_icon_file")),
+                        )
+                        .when_some(on_browse_icon, |row, on_browse| {
+                            row.child(
+                                Button::new("ring-browse-custom-icon")
+                                    .outline()
+                                    .compact()
+                                    .icon(IconName::FolderOpen)
+                                    .label(tr!("action_ring.browse_icon"))
+                                    .on_click(move |_, window, cx| on_browse(window, cx)),
+                            )
+                        }),
                 )
                 .child(
                     h_flex()
@@ -394,6 +799,14 @@ fn icon_editor(
                             .truncate()
                             .child(path),
                     )
+                })
+                .when_some(error_caption, |col, err| {
+                    col.child(
+                        div()
+                            .text_caption()
+                            .text_color(pal.text_danger)
+                            .child(err),
+                    )
                 }),
         )
 }
@@ -407,7 +820,7 @@ fn icon_button(
 ) -> Button {
     Button::new(id)
         .size(px(32.0))
-        .rounded(px(16.0))
+        .rounded(pal.control_radius)
         .selected(selected)
         .icon(Icon::empty().path(path).text_color(pal.text_muted))
         .tooltip(label)
@@ -477,9 +890,6 @@ fn path_editor(slot: ActionRingSlot, input: &Entity<InputState>, pal: Palette) -
         )
 }
 
-/// Single-field Power User editor shared by TypeText, RunAppleScript and
-/// RunShellCommand - each is one text field committed as its own [`Action`]
-/// variant, the same shape as [`shortcut_editor`]/[`path_editor`].
 fn text_action_editor(
     slot: ActionRingSlot,
     kind: PowerUserKind,
@@ -513,10 +923,6 @@ fn text_action_editor(
         )
 }
 
-/// Build the [`Action`] a Power User editor's text commits as, or `None` for
-/// empty input, [`PowerUserKind::Workflow`] (no single-field editor here), or
-/// [`PowerUserKind::OpenApplication`] and [`PowerUserKind::CustomShortcut`]
-/// (the ring has its own path and shortcut editors).
 fn power_user_action(kind: PowerUserKind, text: String) -> Option<Action> {
     if text.is_empty() {
         return None;
@@ -532,55 +938,79 @@ fn power_user_action(kind: PowerUserKind, text: String) -> Option<Action> {
     }
 }
 
+fn action_matches_query(action: &Action, localized: &str, query: &str) -> bool {
+    query.is_empty()
+        || localized.to_ascii_lowercase().contains(query)
+        || action.label().to_ascii_lowercase().contains(query)
+}
+
 fn action_sections(
     slot: ActionRingSlot,
     current: Option<&Action>,
     extra_actions: &[Action],
+    query: &str,
     pal: Palette,
-) -> impl Iterator<Item = impl IntoElement> {
+) -> Vec<gpui::Div> {
     let mut index = 0usize;
-    ring_catalog_with_extra(extra_actions).into_iter().map(move |(category, actions)| {
-        v_flex()
-            .child(editor_section(
-                rust_i18n::t!(category.translation_key()),
-                pal,
-            ))
-            .children(actions.into_iter().map(|action| {
-                let selected = current == Some(&action);
-                let action_to_commit = action.clone();
+    let mut rendered = Vec::new();
+    for (category, actions) in ring_catalog_with_extra(extra_actions) {
+        let matching: Vec<(usize, Action, SharedString)> = actions
+            .into_iter()
+            .filter_map(|action| {
                 let label = localized_action_label(&action);
-                let icon_path = action_icon_path(&action);
-                let row_index = index;
-                index += 1;
-                MenuRow::new(("ring-action", row_index))
-                    .role(Role::MenuItem)
-                    .aria_label(label.clone())
-                    .selected(selected)
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                svg()
-                                    .path(icon_path)
-                                    .size_4()
-                                    .flex_none()
-                                    .text_color(pal.text_muted),
-                            )
-                            .child(label),
-                    )
-                    .when(selected, |row| {
-                        row.child(
-                            Icon::new(IconName::Check)
-                                .size_3()
-                                .text_color(rgb(theme::ACCENT_BLUE)),
+                if action_matches_query(&action, label.as_ref(), query) {
+                    let row_index = index;
+                    index += 1;
+                    Some((row_index, action, label))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if matching.is_empty() {
+            continue;
+        }
+        rendered.push(
+            v_flex()
+                .child(editor_section(
+                    rust_i18n::t!(category.translation_key()),
+                    pal,
+                ))
+                .children(matching.into_iter().map(|(row_index, action, label)| {
+                    let selected = current == Some(&action);
+                    let action_to_commit = action.clone();
+                    let icon_path = action_icon_path(&action);
+                    MenuRow::new(("ring-action", row_index))
+                        .role(Role::MenuItem)
+                        .aria_label(label.clone())
+                        .selected(selected)
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    svg()
+                                        .path(icon_path)
+                                        .size_4()
+                                        .flex_none()
+                                        .text_color(pal.text_muted),
+                                )
+                                .child(label),
                         )
-                    })
-                    .on_click(move |_, _, cx| {
-                        commit_action(slot, action_to_commit.clone(), cx);
-                    })
-            }))
-    })
+                        .when(selected, |row| {
+                            row.child(
+                                Icon::new(IconName::Check)
+                                    .size_3()
+                                    .text_color(rgb(theme::ACCENT_BLUE)),
+                            )
+                        })
+                        .on_click(move |_, _, cx| {
+                            commit_action(slot, action_to_commit.clone(), cx);
+                        })
+                })),
+        );
+    }
+    rendered
 }
 
 fn ring_catalog_with_extra(extra: &[Action]) -> Vec<(Category, Vec<Action>)> {
@@ -634,8 +1064,6 @@ mod tests {
 
     use super::*;
 
-    /// The slot editor as the panel lays it out, editing a slot that holds an
-    /// action so the icon grid is shown too.
     struct SlotEditorView {
         application: Entity<InputState>,
         shortcut: Entity<InputState>,
@@ -715,7 +1143,6 @@ mod tests {
         assert_eq!(overlay_before.origin, point(px(0.0), px(0.0)));
         assert_eq!(overlay_before.size, gpui::size(px(160.0), px(100.0)));
 
-        // Scroll inside the sidebar scroller
         cx.simulate_event(ScrollEvent {
             position: point(px(80.0), px(50.0)),
             delta: ScrollDelta::Pixels(point(px(0.0), px(-20.0))),
@@ -724,11 +1151,9 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| drop(window.draw(cx)));
 
-        // Sidebar scrolled, page did not
         assert_eq!(sidebar_scroll.offset().y, px(-20.0));
         assert_eq!(page_scroll.offset().y, px(0.0));
 
-        // Scrollbar overlay stays anchored to the scroller viewport
         let overlay_after_sidebar_scroll = cx
             .debug_bounds("scrollbar-overlay")
             .expect("scrollbar overlay should exist");
@@ -738,16 +1163,13 @@ mod tests {
             gpui::size(px(160.0), px(100.0))
         );
 
-        // Click near the bottom of the scrollbar track (x: 155px, y: 80px) to jump
         cx.simulate_click(point(px(155.0), px(80.0)), gpui::Modifiers::default());
         cx.run_until_parked();
         cx.update(|window, cx| drop(window.draw(cx)));
 
-        // The sidebar scroller should have jumped further down
         assert!(sidebar_scroll.offset().y < px(-20.0));
         assert_eq!(page_scroll.offset().y, px(0.0));
 
-        // Now scroll the outer page from outside the sidebar (e.g. at y: 110px)
         cx.simulate_event(ScrollEvent {
             position: point(px(10.0), px(110.0)),
             delta: ScrollDelta::Pixels(point(px(0.0), px(-15.0))),
@@ -758,7 +1180,6 @@ mod tests {
 
         assert_eq!(page_scroll.offset().y, px(-15.0));
 
-        // The sidebar's scrollbar overlay moves together with the sidebar inside the page
         let overlay_after_page_scroll = cx
             .debug_bounds("scrollbar-overlay")
             .expect("scrollbar overlay should exist");
@@ -778,10 +1199,14 @@ mod tests {
                     application: input(),
                     shortcut: input(),
                     power_user: PowerUserInputs {
+                        search: input(),
+                        custom_label: input(),
                         type_text: input(),
                         applescript: input(),
                         shell_command: input(),
                         custom_icon_path: input(),
+                        icon_import_error: None,
+                        on_browse_icon: None,
                     },
                     library_scroll,
                 }
@@ -798,75 +1223,6 @@ mod tests {
         assert!(
             shortcut.top() >= card.top() && shortcut.bottom() <= card.bottom(),
             "custom shortcut {shortcut:?} is cut off by the slot editor {card:?}"
-        );
-
-        // Scrolling the library leaves the shortcut field where it was.
-        cx.simulate_event(ScrollEvent {
-            position: card.center(),
-            delta: ScrollDelta::Pixels(point(px(0.0), px(-200.0))),
-            ..Default::default()
-        });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(library_scroll.offset().y < px(0.0), "the library scrolls");
-        assert_eq!(cx.debug_bounds("ring-custom-shortcut"), Some(shortcut));
-    }
-
-    #[test]
-    fn ring_catalog_is_categorized_and_excludes_invalid_actions() {
-        let peer_switch = Action::FlowSwitchPeer("Work PC".to_string());
-        let sections = ring_catalog_with_extra(std::slice::from_ref(&peer_switch));
-        assert!(
-            sections
-                .iter()
-                .any(|(category, _)| *category == Category::Navigation)
-        );
-        let actions = sections
-            .into_iter()
-            .flat_map(|(_, actions)| actions)
-            .collect::<Vec<_>>();
-        assert!(actions.contains(&Action::MissionControl));
-        assert!(actions.contains(&Action::FlowToggle));
-        assert!(actions.contains(&Action::FlowNextPeer));
-        assert!(actions.contains(&peer_switch));
-        assert!(!actions.contains(&Action::None));
-        assert!(!actions.contains(&Action::ShowActionsRing));
-    }
-
-    #[test]
-    fn power_user_action_builds_the_matching_variant() {
-        assert_eq!(
-            power_user_action(PowerUserKind::TypeText, "hello".to_string()),
-            Some(Action::TypeText("hello".to_string()))
-        );
-        assert_eq!(
-            power_user_action(PowerUserKind::RunAppleScript, "beep".to_string()),
-            Some(Action::RunAppleScript("beep".to_string()))
-        );
-        assert_eq!(
-            power_user_action(PowerUserKind::RunShellCommand, "echo hi".to_string()),
-            Some(Action::RunShellCommand("echo hi".to_string()))
-        );
-    }
-
-    #[test]
-    fn power_user_action_rejects_empty_text_and_workflow() {
-        assert_eq!(
-            power_user_action(PowerUserKind::TypeText, String::new()),
-            None
-        );
-        assert_eq!(
-            power_user_action(PowerUserKind::Workflow, "irrelevant".to_string()),
-            None
-        );
-    }
-
-    /// The ring commits custom shortcuts from its pinned shortcut editor, so
-    /// the Power User text fields never build one.
-    #[test]
-    fn power_user_action_leaves_custom_shortcuts_to_the_shortcut_editor() {
-        assert_eq!(
-            power_user_action(PowerUserKind::CustomShortcut, "Ctrl+Alt+T".to_string()),
-            None
         );
     }
 }

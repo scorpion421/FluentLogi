@@ -30,11 +30,10 @@ pub(super) fn navigation_rail(
 ) -> impl IntoElement + use<> {
     let pal = theme::palette(cx);
     let devices_active = matches!(route, Route::Home);
+    let actions_ring_active = matches!(route, Route::ActionsRing);
     let receivers_active = matches!(
         route,
-        Route::Settings {
-            page: SettingsPage::Receivers,
-        }
+        Route::Settings { page: SettingsPage::Receivers }
     );
     let settings_active = matches!(
         route,
@@ -85,6 +84,15 @@ pub(super) fn navigation_rail(
                 })
                 .child(div().my_1().mx_2().h(px(1.)).bg(pal.border))
                 .child(nav_item(
+                    "nav-actions-ring",
+                    Icon::empty().path("action-icons/sparkles.svg"),
+                    tr!("action_ring.actions_ring"),
+                    actions_ring_active,
+                    None,
+                    pal,
+                    cx.listener(|this, _, _, cx| this.open_actions_ring(cx)),
+                ))
+                .child(nav_item(
                     "nav-flow",
                     Icon::empty().path("action-icons/arrow-left-right.svg"),
                     tr!("flow.title"),
@@ -104,26 +112,32 @@ pub(super) fn navigation_rail(
                         this.open_settings(SettingsPage::Receivers, cx);
                     }),
                 ))
-                .child(
-                    v_flex()
-                        .mt_auto()
-                        .w_full()
-                        .pt_1()
-                        .gap_1()
-                        .child(div().mx_2().mb_1().h(px(1.)).bg(pal.border))
-                        .child(nav_item(
-                            "nav-settings",
-                            Icon::new(IconName::Settings),
-                            tr!("app.settings"),
-                            settings_active,
-                            None,
-                            pal,
-                            cx.listener(|this, _, _, cx| {
-                                this.open_settings(SettingsPage::General, cx);
-                            }),
-                        )),
-                ),
+                .child(rail_settings_footer(settings_active, pal, cx)),
         )
+}
+
+fn rail_settings_footer(
+    settings_active: bool,
+    pal: Palette,
+    cx: &mut Context<AppView>,
+) -> impl IntoElement + use<> {
+    v_flex()
+        .mt_auto()
+        .w_full()
+        .pt_1()
+        .gap_1()
+        .child(div().mx_2().mb_1().h(px(1.)).bg(pal.border))
+        .child(nav_item(
+            "nav-settings",
+            Icon::new(IconName::Settings),
+            tr!("app.settings"),
+            settings_active,
+            None,
+            pal,
+            cx.listener(|this, _, _, cx| {
+                this.open_settings(SettingsPage::General, cx);
+            }),
+        ))
 }
 
 fn rail_brand_header(pal: Palette) -> impl IntoElement {

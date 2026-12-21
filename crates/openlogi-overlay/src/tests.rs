@@ -130,12 +130,22 @@ fn test_invocation() -> openlogi_ipc::ActionRingInvocation {
                 icon: openlogi_core::binding::ActionRingIcon::Copy,
                 custom_icon_path: None,
                 is_sub_ring: false,
+                adjust_label: None,
+                status_value: None,
+                toggled_on: None,
+                keep_open: false,
+                accent: None,
             },
         )]
         .into(),
         language: None,
         size: openlogi_core::binding::ActionRingSize::Medium,
         sub_ring_title: None,
+        breadcrumb: Vec::new(),
+        opacity_percent: 92,
+        timeout_seconds: 15,
+        show_number_badges: false,
+        folder_dwell_ms: 240,
     }
 }
 

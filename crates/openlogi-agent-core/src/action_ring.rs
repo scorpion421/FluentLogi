@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use openlogi_core::action_ring::DISPLAY_LIFETIME;
 use openlogi_core::binding::{
-    Action, ActionRingIcon, ActionRingLayout, ActionRingSize, ActionRingSlot,
+    Action, ActionRingActivationMode, ActionRingEntry, ActionRingIcon, ActionRingLayout,
+    ActionRingSize, ActionRingSlot, DEFAULT_FOLDER_DWELL_MS, DEFAULT_RING_OPACITY_PERCENT,
+    DEFAULT_RING_TIMEOUT_SECONDS, MAX_SUB_RING_DEPTH, MIN_RING_TIMEOUT_SECONDS, RingAdjustSpec,
 };
 use openlogi_hid::DeviceRoute;
 use openlogi_ipc::{
@@ -32,26 +34,43 @@ use tokio::time::Instant;
 /// round-trip back.
 const SESSION_GRACE: Duration = Duration::from_secs(3);
 
-/// How long a session lives after [`ActionRingManager::begin`] opens it.
-///
-/// No session outlives this: hover, activation, and cancel all find an older
-/// one expired. Work that must not outlast a session, but may never hear it
-/// close (the overlay can exit without cancelling), ends this long after the
-/// session opened.
+/// Safety ceiling for sessions configured with `timeout_seconds == 0` (no
+/// auto-close), refreshed on every interaction so active rings stay open
+/// indefinitely while an orphaned session from a crashed overlay still expires.
+const UNBOUNDED_SESSION_CEILING: Duration = Duration::from_secs(600);
+
+/// Default lifetime of a standard 15 s ring session after [`ActionRingManager::begin`] opens it.
 pub const SESSION_LIFETIME: Duration = DISPLAY_LIFETIME.saturating_add(SESSION_GRACE);
 
-/// How long the trigger must stay down after the ring opens for its release
-/// to choose.
-///
-/// A shorter press is a click: the ring stays open for the pointer to pick a
-/// slot, so a hand still moving the mouse as it clicks cannot run an action
-/// it only passed over.
+/// Default hold threshold for [`ActionRingActivationMode::ClickAndHold`].
 pub const HOLD_TO_CHOOSE: Duration = Duration::from_millis(250);
+
+/// Snapshot of live system and hardware readouts rendered inside Actions Ring bubbles.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveRingStatusSnapshot {
+    /// Master speaker volume percentage (`0..=100`) and mute state (`true` = muted).
+    pub speaker_volume: Option<(u8, bool)>,
+    /// Global microphone mute state (`true` = muted).
+    pub mic_muted: Option<bool>,
+    /// Whether global smooth scrolling is active (`Selective`).
+    pub smooth_scroll_on: bool,
+    /// Active mouse DPI value when known.
+    pub active_dpi: Option<u16>,
+    /// SmartShift wheel mode (`Some(true)` = Free spin, `Some(false)` = Ratchet).
+    pub smartshift_free_spin: Option<bool>,
+    /// Active keyboard backlight `(current_level, max_level)` when known.
+    pub backlight_level: Option<(u8, u8)>,
+    /// Whether Logitech Flow is enabled in config.
+    pub flow_enabled: bool,
+    /// Number of currently connected Flow peers.
+    pub flow_connected_peers: usize,
+}
 
 /// Immutable input used to open one ring session.
 pub struct ActionRingSessionSpec {
-    /// Config key of the device whose control opened the ring.
-    pub device_key: String,
+    /// Config key of the device whose control opened the ring, or `None` when
+    /// opened via global shortcut, System Tray, Desktop preview, or CLI.
+    pub device_key: Option<String>,
     /// HID++ route used for feedback when both config and capabilities allow it.
     pub haptic_route: Option<DeviceRoute>,
     /// Exact root layout the agent will execute for this session.
@@ -62,19 +81,50 @@ pub struct ActionRingSessionSpec {
     pub language: Option<String>,
     /// How large the overlay draws the ring.
     pub size: ActionRingSize,
+    /// Trigger press/release gesture behavior.
+    pub activation_mode: ActionRingActivationMode,
+    /// Hold duration distinguishing click-open from hold-release in `ClickAndHold`.
+    pub hold_threshold: Duration,
+    /// Hover dwell duration in milliseconds for auto-opening sub-rings while the trigger is held (`0` = Off).
+    pub folder_dwell_ms: u16,
+    /// Panel background opacity percentage (`40..=100`).
+    pub opacity_percent: u8,
+    /// Auto-close idle timeout in seconds (`0` = Off, `3..=60`).
+    pub timeout_seconds: u8,
+    /// Show `1..8` numeric shortcut badges on ring bubbles.
+    pub show_number_badges: bool,
+    /// Whether a physical button or hotkey press is currently held down for this session.
+    pub trigger_held: bool,
+    /// Live system/hardware readouts for status-aware bubbles.
+    pub live_status: LiveRingStatusSnapshot,
 }
 
 /// A validated slot activation returned to the action dispatcher.
 pub struct ActionRingActivation {
-    /// Config key of the device whose control opened the ring.
-    pub device_key: String,
-    /// Action snapshotted when the ring opened.
+    /// Config key of the device whose control opened the ring, when any.
+    pub device_key: Option<String>,
+    /// Action snapshotted from the active layout.
     pub action: Action,
     /// Route of the triggering device when activation feedback is available.
     pub haptic_route: Option<DeviceRoute>,
+    /// Whether the ring stayed open (`keep_open` or `Shift+Click`) rather than closing.
+    pub kept_open: bool,
 }
 
-/// A validated hover transition that may play feedback.
+/// Validated 2-way analog adjustment step on an open ring slot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionRingAdjustOutcome {
+    /// Config key of the device associated with the session, when any.
+    pub device_key: Option<String>,
+    /// Route for subtle haptic detent feedback, when available.
+    pub haptic_route: Option<DeviceRoute>,
+    /// Two-way analog specification attached to the adjusted slot.
+    pub spec: RingAdjustSpec,
+    /// Signed step count clamped to `-12..=12`.
+    pub steps: i32,
+}
+
+/// A validated hover or dwell transition that may play feedback.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ActionRingHover {
     /// Route of the triggering device when hover feedback is available.
@@ -102,37 +152,137 @@ pub enum ActionRingRelease {
 
 struct Session {
     invocation: ActionRingInvocation,
-    device_key: String,
+    device_key: Option<String>,
     haptic_route: Option<DeviceRoute>,
     root_layout: ActionRingLayout,
     sub_rings: BTreeMap<String, ActionRingLayout>,
-    in_sub_ring: bool,
-    actions: BTreeMap<ActionRingSlot, Action>,
+    nav_stack: Vec<String>,
+    entries: BTreeMap<ActionRingSlot, ActionRingEntry>,
     hovered: Option<ActionRingSlot>,
+    activation_mode: ActionRingActivationMode,
+    hold_threshold: Duration,
     /// The trigger that opened this ring has not been released yet.
     trigger_held: bool,
-    opened_at: Instant,
+    /// Timestamp when the ring originally opened (used exclusively for hold-threshold detection).
+    press_started_at: Instant,
+    /// Timestamp of the latest user interaction (used for idle session expiration).
+    last_active_at: Instant,
+    live_status: LiveRingStatusSnapshot,
+}
+
+fn format_speaker_status(pct: u8, muted: bool, action: &Action) -> (Option<String>, Option<bool>) {
+    let text = if muted {
+        "Muted".to_owned()
+    } else {
+        format!("{pct}%")
+    };
+    let toggled = if matches!(action, Action::MuteVolume) {
+        Some(muted)
+    } else {
+        Some(!muted && pct > 0)
+    };
+    (Some(text), toggled)
+}
+
+fn format_backlight_status(lvl: u8, max: u8) -> (Option<String>, Option<bool>) {
+    let text = if lvl == 0 {
+        "Off".to_owned()
+    } else {
+        format!("Lv {lvl}/{max}")
+    };
+    (Some(text), Some(lvl > 0))
+}
+
+fn slot_live_status(
+    entry: &ActionRingEntry,
+    live: &LiveRingStatusSnapshot,
+) -> (Option<String>, Option<bool>) {
+    if matches!(entry.adjust(), Some(RingAdjustSpec::SystemVolume))
+        && let Some((pct, muted)) = live.speaker_volume
+    {
+        return format_speaker_status(pct, muted, entry.action());
+    }
+    if matches!(entry.adjust(), Some(RingAdjustSpec::MouseDpi))
+        && let Some(dpi) = live.active_dpi
+    {
+        return (Some(format!("{dpi} DPI")), None);
+    }
+    if matches!(entry.adjust(), Some(RingAdjustSpec::KeyboardBacklight))
+        && let Some((lvl, max)) = live.backlight_level
+    {
+        return format_backlight_status(lvl, max);
+    }
+
+    match entry.action() {
+        Action::MuteVolume | Action::VolumeUp | Action::VolumeDown => live
+            .speaker_volume
+            .map_or((None, None), |(pct, muted)| {
+                format_speaker_status(pct, muted, entry.action())
+            }),
+        Action::ToggleMicMute | Action::MuteMic | Action::UnmuteMic => live.mic_muted.map_or(
+            (None, None),
+            |muted| (Some(if muted { "Muted" } else { "Live" }.to_owned()), Some(muted)),
+        ),
+        Action::ToggleSmoothScroll => (
+            Some(if live.smooth_scroll_on { "On" } else { "Off" }.to_owned()),
+            Some(live.smooth_scroll_on),
+        ),
+        Action::CycleDpiPresets | Action::NextDpiPreset | Action::PreviousDpiPreset => {
+            (live.active_dpi.map(|dpi| format!("{dpi} DPI")), None)
+        }
+        Action::ToggleSmartShift => live.smartshift_free_spin.map_or((None, None), |free_spin| {
+            (
+                Some(if free_spin { "Free spin" } else { "Ratchet" }.to_owned()),
+                Some(free_spin),
+            )
+        }),
+        Action::BacklightLevelUp | Action::BacklightLevelDown | Action::CycleBacklightEffect => {
+            live.backlight_level
+                .map_or((None, None), |(lvl, max)| format_backlight_status(lvl, max))
+        }
+        Action::FlowToggle | Action::FlowNextPeer | Action::FlowSwitchPeer(_) => {
+            if live.flow_enabled {
+                let text = if live.flow_connected_peers > 0 {
+                    format!("Ready ({})", live.flow_connected_peers)
+                } else {
+                    "On".to_owned()
+                };
+                (Some(text), Some(true))
+            } else {
+                (Some("Off".to_owned()), Some(false))
+            }
+        }
+        _ => (None, None),
+    }
 }
 
 fn build_ring_slots(
     layout: &ActionRingLayout,
     sub_rings: &BTreeMap<String, ActionRingLayout>,
+    nav_stack: &[String],
+    live_status: &LiveRingStatusSnapshot,
 ) -> (
     BTreeMap<ActionRingSlot, ActionRingPresentation>,
-    BTreeMap<ActionRingSlot, Action>,
+    BTreeMap<ActionRingSlot, ActionRingEntry>,
 ) {
-    let mut actions = BTreeMap::new();
+    let mut entries = BTreeMap::new();
     let mut slots = BTreeMap::new();
     for (&slot, entry) in &layout.slots {
         let custom_icon_path = entry.custom_icon_path().map(str::to_owned);
+        let adjust_label = entry.adjust().map(RingAdjustSpec::english_label);
+        let (status_value, toggled_on) = slot_live_status(entry, live_status);
+        let keep_open = entry.keep_open();
+        let accent = entry.accent();
         let (action, custom_icon, custom_label) = entry.clone().into_parts();
         let literal = custom_label.is_some();
         let is_sub_ring = matches!(
             &action,
             Action::OpenSubRing(sub_id)
-                if sub_rings
-                    .get(sub_id)
-                    .is_some_and(|sub_layout| !sub_layout.slots.is_empty())
+                if nav_stack.len() < MAX_SUB_RING_DEPTH
+                    && !nav_stack.iter().any(|visited| visited == sub_id)
+                    && sub_rings
+                        .get(sub_id)
+                        .is_some_and(|sub_layout| !sub_layout.slots.is_empty())
         );
         slots.insert(
             slot,
@@ -142,51 +292,104 @@ fn build_ring_slots(
                 icon: custom_icon.unwrap_or_else(|| ActionRingIcon::for_action(&action)),
                 custom_icon_path,
                 is_sub_ring,
+                adjust_label,
+                status_value,
+                toggled_on,
+                keep_open,
+                accent,
             },
         );
-        actions.insert(slot, action);
+        entries.insert(slot, entry.clone());
     }
-    (slots, actions)
+    (slots, entries)
 }
 
 impl Session {
+    fn session_lifetime(&self) -> Duration {
+        if self.invocation.timeout_seconds == 0 {
+            UNBOUNDED_SESSION_CEILING
+        } else {
+            Duration::from_secs(u64::from(
+                self.invocation
+                    .timeout_seconds
+                    .max(MIN_RING_TIMEOUT_SECONDS),
+            ))
+            .saturating_add(SESSION_GRACE)
+        }
+    }
+
     /// Close this session on `slot`, or `None` when the slot is empty.
-    fn activate(mut self, slot: ActionRingSlot) -> Option<ActionRingActivation> {
-        let action = self.actions.remove(&slot)?;
+    fn into_activation(self, slot: ActionRingSlot) -> Option<ActionRingActivation> {
+        let entry = self.entries.get(&slot)?;
         Some(ActionRingActivation {
             device_key: self.device_key,
-            action,
+            action: entry.action().clone(),
             haptic_route: self.haptic_route,
+            kept_open: false,
         })
     }
 
-    /// Switch the active ring presentation in-place to the named sub-ring.
-    fn switch_to_sub_ring(&mut self, sub_id: &str) -> bool {
+    fn kept_open_activation(&mut self, slot: ActionRingSlot) -> Option<ActionRingActivation> {
+        let entry = self.entries.get(&slot)?;
+        self.last_active_at = Instant::now();
+        Some(ActionRingActivation {
+            device_key: self.device_key.clone(),
+            action: entry.action().clone(),
+            haptic_route: self.haptic_route.clone(),
+            kept_open: true,
+        })
+    }
+
+    fn active_layout(&self) -> &ActionRingLayout {
+        self.nav_stack
+            .last()
+            .and_then(|sub_id| self.sub_rings.get(sub_id))
+            .unwrap_or(&self.root_layout)
+    }
+
+    fn rebuild_slots(&mut self, preserve_hover: bool) {
+        let layout = self.active_layout().clone();
+        let (slots, entries) =
+            build_ring_slots(&layout, &self.sub_rings, &self.nav_stack, &self.live_status);
+        self.invocation.slots = slots;
+        self.invocation.sub_ring_title = self.nav_stack.last().cloned();
+        self.invocation.breadcrumb.clone_from(&self.nav_stack);
+        self.entries = entries;
+        if !preserve_hover
+            || self
+                .hovered
+                .is_some_and(|slot| !self.entries.contains_key(&slot))
+        {
+            self.hovered = None;
+        }
+        self.last_active_at = Instant::now();
+    }
+
+    /// Push `sub_id` onto the 3-level sub-ring navigation stack in-place.
+    fn push_sub_ring(&mut self, sub_id: &str) -> bool {
+        if self.nav_stack.len() >= MAX_SUB_RING_DEPTH
+            || self.nav_stack.iter().any(|visited| visited == sub_id)
+        {
+            return false;
+        }
         let Some(layout) = self.sub_rings.get(sub_id) else {
             return false;
         };
         if layout.slots.is_empty() {
             return false;
         }
-        let (slots, actions) = build_ring_slots(layout, &self.sub_rings);
-        self.invocation.slots = slots;
-        self.invocation.sub_ring_title = Some(sub_id.to_owned());
-        self.actions = actions;
-        self.hovered = None;
-        self.in_sub_ring = true;
-        self.opened_at = Instant::now();
+        self.nav_stack.push(sub_id.to_owned());
+        self.rebuild_slots(false);
         true
     }
 
-    /// Pop back from a sub-ring to the session's root layout.
-    fn return_to_root(&mut self) {
-        let (slots, actions) = build_ring_slots(&self.root_layout, &self.sub_rings);
-        self.invocation.slots = slots;
-        self.invocation.sub_ring_title = None;
-        self.actions = actions;
-        self.hovered = None;
-        self.in_sub_ring = false;
-        self.opened_at = Instant::now();
+    /// Pop one level back toward the root ring layout.
+    fn pop_sub_ring(&mut self) -> bool {
+        if self.nav_stack.pop().is_none() {
+            return false;
+        }
+        self.rebuild_slots(false);
+        true
     }
 }
 
@@ -200,14 +403,14 @@ impl State {
         if self
             .active
             .as_ref()
-            .is_some_and(|session| session.opened_at.elapsed() > SESSION_LIFETIME)
+            .is_some_and(|session| session.last_active_at.elapsed() > session.session_lifetime())
         {
             self.active = None;
         }
     }
 
     fn showing(&self) -> bool {
-        matches!(&self.active, Some(session) if !session.actions.is_empty())
+        matches!(&self.active, Some(session) if !session.entries.is_empty())
     }
 
     fn active_session(&mut self, session_id: u64) -> Result<&mut Session, ActionRingCommandError> {
@@ -248,14 +451,21 @@ impl ActionRingManager {
     /// Open or replace the current session and wake the overlay long-poll.
     pub fn begin(&self, spec: ActionRingSessionSpec) -> ActionRingInvocation {
         let session_id = self.next_session.fetch_add(1, Ordering::Relaxed);
-        let (slots, actions) = build_ring_slots(&spec.layout, &spec.sub_rings);
+        let (slots, entries) =
+            build_ring_slots(&spec.layout, &spec.sub_rings, &[], &spec.live_status);
         let invocation = ActionRingInvocation {
             session_id,
             slots,
             language: spec.language,
             size: spec.size,
             sub_ring_title: None,
+            breadcrumb: Vec::new(),
+            opacity_percent: spec.opacity_percent,
+            timeout_seconds: spec.timeout_seconds,
+            show_number_badges: spec.show_number_badges,
+            folder_dwell_ms: spec.folder_dwell_ms,
         };
+        let now = Instant::now();
         let mut state = self.state();
         state.active = Some(Session {
             invocation: invocation.clone(),
@@ -263,25 +473,21 @@ impl ActionRingManager {
             haptic_route: spec.haptic_route,
             root_layout: spec.layout,
             sub_rings: spec.sub_rings,
-            in_sub_ring: false,
-            actions,
+            nav_stack: Vec::new(),
+            entries,
             hovered: None,
-            trigger_held: true,
-            opened_at: Instant::now(),
+            activation_mode: spec.activation_mode,
+            hold_threshold: spec.hold_threshold,
+            trigger_held: spec.trigger_held,
+            press_started_at: now,
+            last_active_at: now,
+            live_status: spec.live_status,
         });
         self.publish(&state);
         invocation
     }
 
-    /// Dismiss the showing session, if any, and return its session id -
-    /// which is what lets a second press of the ring trigger toggle the ring
-    /// closed, and tells the caller which session that press ended.
-    ///
-    /// Dismissing simply removes the session. The old wire format could only
-    /// carry invocations, so a dismissal had to be encoded as an *empty*
-    /// invocation for the overlay to acknowledge; observing state needs no such
-    /// placeholder, and a trigger press racing the close now finds no session
-    /// and opens a fresh ring.
+    /// Dismiss the showing session, if any, and return its session id.
     pub fn dismiss_active(&self) -> Option<u64> {
         let mut state = self.state();
         self.expire_and_publish(&mut state);
@@ -297,16 +503,36 @@ impl ActionRingManager {
         dismissed
     }
 
-    /// Whether a ring is showing that a trigger press would dismiss - the
-    /// same test [`Self::dismiss_active`] makes, without dismissing.
+    /// Whether a ring is showing that a trigger press would dismiss.
     pub fn is_showing(&self) -> bool {
         let mut state = self.state();
         self.expire_and_publish(&mut state);
         state.showing()
     }
 
+    /// Active session's associated device key, when `session_id` is currently open.
+    pub fn session_device_key(&self, session_id: u64) -> Option<Option<String>> {
+        let mut state = self.state();
+        self.expire_and_publish(&mut state);
+        state
+            .active_session(session_id)
+            .ok()
+            .map(|session| session.device_key.clone())
+    }
+
+    /// Refresh live system/hardware status readouts on `session_id` in-place
+    /// without moving or closing the open ring window.
+    pub fn refresh_live_status(&self, session_id: u64, live_status: LiveRingStatusSnapshot) {
+        let mut state = self.state();
+        self.expire_and_publish(&mut state);
+        if let Ok(session) = state.active_session(session_id) {
+            session.live_status = live_status;
+            session.rebuild_slots(true);
+            self.publish(&state);
+        }
+    }
+
     /// Subscribe to the latest ring state. Every close path republishes the state.
-    /// Rapid updates may replace intermediate states before a subscriber reads them.
     pub fn subscribe(&self) -> watch::Receiver<RingObservation> {
         self.published.subscribe()
     }
@@ -317,14 +543,11 @@ impl ActionRingManager {
         let changed = rx.wait_for(|observed| observed.generation != since);
         match tokio::time::timeout(OBSERVE_HOLD, changed).await {
             Ok(Ok(observed)) => observed.clone(),
-            // Hold elapsed, or the manager is gone: answer with what we have.
             Ok(Err(_)) | Err(_) => self.published.borrow().clone(),
         }
     }
 
-    /// Republish what the overlay should be showing. Called after every change
-    /// to [`Self::state`], and a republish that says the same thing wakes
-    /// nobody.
+    /// Republish what the overlay should be showing.
     fn publish(&self, state: &State) {
         let invocation = state
             .active
@@ -350,9 +573,10 @@ impl ActionRingManager {
         let mut state = self.state();
         self.expire_and_publish(&mut state);
         let session = state.active_session(session_id)?;
-        if !session.actions.contains_key(&slot) {
+        if !session.entries.contains_key(&slot) {
             return Err(ActionRingCommandError::SlotEmpty);
         }
+        session.last_active_at = Instant::now();
         if session.hovered == Some(slot) {
             return Ok(None);
         }
@@ -367,57 +591,125 @@ impl ActionRingManager {
     pub fn unhover(&self, session_id: u64) -> Result<(), ActionRingCommandError> {
         let mut state = self.state();
         self.expire_and_publish(&mut state);
-        state.active_session(session_id)?.hovered = None;
+        let session = state.active_session(session_id)?;
+        session.hovered = None;
+        session.last_active_at = Instant::now();
         Ok(())
     }
 
-    /// Activate `slot` on `session_id`.
-    ///
-    /// Returns `Ok(Some(activation))` and closes the ring for ordinary actions.
-    /// When `slot` is bound to [`Action::OpenSubRing`], switches the active
-    /// session in-place to that sub-ring layout without closing the ring and
-    /// returns `Ok(None)`.
+    /// Auto-open a hovered sub-ring folder after its dwell timer elapses while
+    /// the opening trigger button is still held down.
+    pub fn dwell_sub_ring(
+        &self,
+        session_id: u64,
+        slot: ActionRingSlot,
+    ) -> Result<Option<ActionRingHover>, ActionRingCommandError> {
+        let mut state = self.state();
+        self.expire_and_publish(&mut state);
+        let (sub_id, haptic_route) = {
+            let session = state.active_session(session_id)?;
+            if !session.trigger_held || session.hovered != Some(slot) {
+                return Ok(None);
+            }
+            let Some(entry) = session.entries.get(&slot) else {
+                return Err(ActionRingCommandError::SlotEmpty);
+            };
+            let Action::OpenSubRing(sub_id) = entry.action() else {
+                return Ok(None);
+            };
+            (sub_id.clone(), session.haptic_route.clone())
+        };
+        let switched = state.active_session(session_id)?.push_sub_ring(&sub_id);
+        if !switched {
+            return Ok(None);
+        }
+        self.publish(&state);
+        Ok(Some(ActionRingHover { haptic_route }))
+    }
+
+    /// Step a 2-way analog adjustment attached to `slot` while keeping the ring open.
+    pub fn adjust(
+        &self,
+        session_id: u64,
+        slot: ActionRingSlot,
+        steps: i32,
+    ) -> Result<Option<ActionRingAdjustOutcome>, ActionRingCommandError> {
+        let mut state = self.state();
+        self.expire_and_publish(&mut state);
+        let session = state.active_session(session_id)?;
+        let Some(entry) = session.entries.get(&slot) else {
+            return Err(ActionRingCommandError::SlotEmpty);
+        };
+        session.last_active_at = Instant::now();
+        if steps == 0 {
+            return Ok(None);
+        }
+        let Some(spec) = entry.adjust().cloned() else {
+            return Ok(None);
+        };
+        Ok(Some(ActionRingAdjustOutcome {
+            device_key: session.device_key.clone(),
+            haptic_route: session.haptic_route.clone(),
+            spec,
+            steps: steps.clamp(-12, 12),
+        }))
+    }
+
+    /// Activate `slot` on `session_id` without forcing `keep_open`.
     pub fn activate(
         &self,
         session_id: u64,
         slot: ActionRingSlot,
     ) -> Result<Option<ActionRingActivation>, ActionRingCommandError> {
+        self.activate_with_options(session_id, slot, false)
+    }
+
+    /// Activate `slot` on `session_id`, keeping the session alive when
+    /// `force_keep_open` (`Shift+Click` / `Shift+Enter`) or `entry.keep_open()` is set.
+    pub fn activate_with_options(
+        &self,
+        session_id: u64,
+        slot: ActionRingSlot,
+        force_keep_open: bool,
+    ) -> Result<Option<ActionRingActivation>, ActionRingCommandError> {
         let mut state = self.state();
         self.expire_and_publish(&mut state);
-        let sub_ring_id = {
+        let (sub_ring_id, stay_open) = {
             let session = state.active_session(session_id)?;
-            match session.actions.get(&slot) {
-                Some(Action::OpenSubRing(sub_id)) => Some(sub_id.clone()),
-                Some(_) => None,
-                None => return Err(ActionRingCommandError::SlotEmpty),
+            let Some(entry) = session.entries.get(&slot) else {
+                return Err(ActionRingCommandError::SlotEmpty);
+            };
+            match entry.action() {
+                Action::OpenSubRing(sub_id) => (Some(sub_id.clone()), false),
+                _ => (None, force_keep_open || entry.keep_open()),
             }
         };
         if let Some(sub_id) = sub_ring_id {
-            let switched = state
-                .active_session(session_id)?
-                .switch_to_sub_ring(&sub_id);
+            let switched = state.active_session(session_id)?.push_sub_ring(&sub_id);
             if !switched {
                 return Err(ActionRingCommandError::SlotEmpty);
             }
             self.publish(&state);
             return Ok(None);
         }
+        if stay_open {
+            let activation = state
+                .active_session(session_id)?
+                .kept_open_activation(slot)
+                .ok_or(ActionRingCommandError::SlotEmpty)?;
+            return Ok(Some(activation));
+        }
         let Some(session) = state.active.take() else {
             return Err(ActionRingCommandError::SessionNotFound);
         };
         self.publish(&state);
         session
-            .activate(slot)
+            .into_activation(slot)
             .map(Some)
             .ok_or(ActionRingCommandError::SlotEmpty)
     }
 
     /// The trigger that opened the showing ring was released.
-    ///
-    /// Released within [`HOLD_TO_CHOOSE`] it was a click, and the ring stays
-    /// open. Held longer, the release chooses: the highlighted slot runs, and
-    /// with none highlighted the ring closes. Only the first release after a
-    /// ring opens counts.
     pub fn release(&self) -> ActionRingRelease {
         let mut state = self.state();
         self.expire_and_publish(&mut state);
@@ -425,13 +717,21 @@ impl ActionRingManager {
             return ActionRingRelease::Kept;
         };
         session.trigger_held = false;
-        if session.opened_at.elapsed() < HOLD_TO_CHOOSE {
-            return ActionRingRelease::Kept;
+        match session.activation_mode {
+            ActionRingActivationMode::ClickOnly => return ActionRingRelease::Kept,
+            ActionRingActivationMode::ClickAndHold => {
+                if session.press_started_at.elapsed() < session.hold_threshold {
+                    return ActionRingRelease::Kept;
+                }
+            }
+            ActionRingActivationMode::HoldOnly => {}
         }
+
         if let Some(slot) = session.hovered
-            && let Some(Action::OpenSubRing(sub_id)) = session.actions.get(&slot).cloned()
+            && let Some(entry) = session.entries.get(&slot)
+            && let Action::OpenSubRing(sub_id) = entry.action().clone()
         {
-            if session.switch_to_sub_ring(&sub_id) {
+            if session.push_sub_ring(&sub_id) {
                 self.publish(&state);
                 return ActionRingRelease::Kept;
             }
@@ -446,7 +746,7 @@ impl ActionRingManager {
         };
         self.publish(&state);
         let session_id = session.invocation.session_id;
-        match session.hovered.and_then(|slot| session.activate(slot)) {
+        match session.hovered.and_then(|slot| session.into_activation(slot)) {
             Some(activation) => ActionRingRelease::Activated {
                 session_id,
                 activation,
@@ -455,11 +755,11 @@ impl ActionRingManager {
         }
     }
 
-    /// Cancel `session_id` if it is still active.
+    /// Cancel one level of `session_id` if it is still active.
     ///
-    /// When the session is currently displaying a sub-ring, pops back to the
-    /// root layout in-place and returns `false` (session stays open). Otherwise
-    /// closes the session and returns `true`.
+    /// When inside a nested sub-ring, pops one level back toward the root ring
+    /// in-place and returns `false` (session stays open). At the root ring,
+    /// closes the session completely and returns `true`.
     pub fn cancel(&self, session_id: u64) -> bool {
         let mut state = self.state();
         self.expire_and_publish(&mut state);
@@ -468,8 +768,7 @@ impl ActionRingManager {
             .as_mut()
             .filter(|session| session.invocation.session_id == session_id)
         {
-            if session.in_sub_ring {
-                session.return_to_root();
+            if session.pop_sub_ring() {
                 false
             } else {
                 state.active = None;
@@ -483,7 +782,7 @@ impl ActionRingManager {
     }
 
     /// Cancel any active Actions Ring session unconditionally (used by
-    /// emergency panic reset).
+    /// emergency panic reset, outside-click dismissal, and `Shift+Right-Click`).
     pub fn cancel_any(&self) {
         let mut state = self.state();
         if state.active.take().is_some() {
@@ -493,7 +792,6 @@ impl ActionRingManager {
 
     fn expire_and_publish(&self, state: &mut State) {
         state.expire();
-        // Publish expiration before an interaction can return an error.
         self.publish(state);
     }
 
@@ -502,19 +800,38 @@ impl ActionRingManager {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use openlogi_core::binding::ActionRingConfig;
-
-    fn spec() -> ActionRingSessionSpec {
-        ActionRingSessionSpec {
-            device_key: "mouse-a".to_string(),
+/// Convenience helper returning default behavior parameters when building test specs.
+impl Default for ActionRingSessionSpec {
+    fn default() -> Self {
+        Self {
+            device_key: None,
             haptic_route: None,
-            layout: ActionRingConfig::default().default,
+            layout: ActionRingLayout::default(),
             sub_rings: BTreeMap::new(),
             language: None,
             size: ActionRingSize::default(),
+            activation_mode: ActionRingActivationMode::default(),
+            hold_threshold: HOLD_TO_CHOOSE,
+            folder_dwell_ms: DEFAULT_FOLDER_DWELL_MS,
+            opacity_percent: DEFAULT_RING_OPACITY_PERCENT,
+            timeout_seconds: DEFAULT_RING_TIMEOUT_SECONDS,
+            show_number_badges: false,
+            trigger_held: true,
+            live_status: LiveRingStatusSnapshot::default(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openlogi_core::binding::{ActionRingConfig, RingAction, RingSlotAccent};
+
+    fn spec() -> ActionRingSessionSpec {
+        ActionRingSessionSpec {
+            device_key: Some("mouse-a".to_string()),
+            layout: ActionRingConfig::default().default,
+            ..ActionRingSessionSpec::default()
         }
     }
 
@@ -522,8 +839,6 @@ mod tests {
     async fn an_overlay_that_has_seen_nothing_gets_the_showing_ring() {
         let manager = ActionRingManager::default();
         let expected = manager.begin(spec());
-        // Generation 0 is "seen nothing", so this answers at once - which is
-        // also how an overlay restarted mid-ring picks up the live one.
         let observed = manager.observe(0).await;
         assert_eq!(observed.invocation, Some(expected));
     }
@@ -531,12 +846,21 @@ mod tests {
     #[test]
     fn invocation_contains_presentation_but_not_execution_payloads() {
         let manager = ActionRingManager::default();
-        let mut spec = spec();
-        spec.layout
+        let mut session_spec = spec();
+        session_spec
+            .layout
             .set_icon(ActionRingSlot::Top, Some(ActionRingIcon::Keyboard));
-        spec.language = Some("fr".to_string());
-        spec.size = ActionRingSize::Large;
-        let invocation = manager.begin(spec);
+        session_spec
+            .layout
+            .set_adjust(ActionRingSlot::Top, Some(RingAdjustSpec::SystemVolume));
+        session_spec.layout.set_keep_open(ActionRingSlot::Top, true);
+        session_spec
+            .layout
+            .set_accent(ActionRingSlot::Top, Some(RingSlotAccent::Teal));
+        session_spec.live_status.speaker_volume = Some((68, false));
+        session_spec.language = Some("fr".to_string());
+        session_spec.size = ActionRingSize::Large;
+        let invocation = manager.begin(session_spec);
         assert_eq!(
             invocation.slots[&ActionRingSlot::Top],
             ActionRingPresentation {
@@ -545,6 +869,11 @@ mod tests {
                 icon: ActionRingIcon::Keyboard,
                 custom_icon_path: None,
                 is_sub_ring: false,
+                adjust_label: Some("Volume".to_string()),
+                status_value: Some("68%".to_string()),
+                toggled_on: Some(true),
+                keep_open: true,
+                accent: Some(RingSlotAccent::Teal),
             }
         );
         assert_eq!(invocation.language.as_deref(), Some("fr"));
@@ -555,24 +884,19 @@ mod tests {
     async fn second_trigger_press_dismisses_and_third_reopens() {
         let manager = ActionRingManager::default();
 
-        // Nothing showing yet: the first press must open, not dismiss.
         assert_eq!(manager.dismiss_active(), None);
         let opened = manager.begin(spec());
         let showing = manager.observe(0).await;
         assert_eq!(showing.invocation, Some(opened.clone()));
 
-        // Second press: dismissed, and the overlay observes "no ring" rather
-        // than a placeholder invocation it has to acknowledge.
         assert_eq!(manager.dismiss_active(), Some(opened.session_id));
         let dismissed = manager.observe(showing.generation).await;
         assert_eq!(dismissed.invocation, None);
 
-        // Nothing is showing, so a third press opens again.
         assert_eq!(manager.dismiss_active(), None);
         let reopened = manager.begin(spec());
         assert!(!reopened.slots.is_empty());
 
-        // A stale Cancel for the dismissed session must not kill the new one.
         manager.cancel(opened.session_id);
         assert_eq!(manager.dismiss_active(), Some(reopened.session_id));
     }
@@ -580,26 +904,48 @@ mod tests {
     #[test]
     fn custom_slot_labels_override_the_action_label() {
         let manager = ActionRingManager::default();
-        let mut spec = spec();
-        spec.layout
+        let mut session_spec = spec();
+        session_spec
+            .layout
             .set_label(ActionRingSlot::Top, Some("Copy Invoice".to_string()));
-        let invocation = manager.begin(spec);
+        let invocation = manager.begin(session_spec);
         assert_eq!(invocation.slots[&ActionRingSlot::Top].label, "Copy Invoice");
-        // Custom labels are literal so the overlay renders them verbatim even
-        // when they collide with a localization key.
         assert!(invocation.slots[&ActionRingSlot::Top].literal);
     }
 
     #[test]
-    fn activation_consumes_the_session() {
+    fn activation_consumes_the_session_unless_keep_open_is_set() {
         let manager = ActionRingManager::default();
-        let invocation = manager.begin(spec());
-        let activation = manager
+        let mut session_spec = spec();
+        session_spec
+            .layout
+            .set_keep_open(ActionRingSlot::Right, true);
+        let invocation = manager.begin(session_spec);
+
+        // `keep_open` slot runs and keeps the session open!
+        let pinned = manager
+            .activate(invocation.session_id, ActionRingSlot::Right)
+            .expect("live session")
+            .expect("pinned slot returns activation");
+        assert!(pinned.kept_open);
+        assert!(manager.is_showing());
+
+        // `force_keep_open` (`Shift+Click`) also keeps an ordinary slot open!
+        let forced = manager
+            .activate_with_options(invocation.session_id, ActionRingSlot::Top, true)
+            .expect("live session")
+            .expect("forced keep-open returns activation");
+        assert!(forced.kept_open);
+        assert!(manager.is_showing());
+
+        // Normal click on an ordinary slot closes the session.
+        let closing = manager
             .activate(invocation.session_id, ActionRingSlot::Top)
-            .expect("a live session must activate its top slot")
-            .expect("ordinary slot closes and returns an activation");
-        assert_eq!(activation.device_key, "mouse-a");
-        assert_eq!(activation.action, Action::Cut);
+            .expect("live session")
+            .expect("ordinary slot closes and returns activation");
+        assert!(!closing.kept_open);
+        assert_eq!(closing.device_key.as_deref(), Some("mouse-a"));
+        assert_eq!(closing.action, Action::Cut);
         assert!(matches!(
             manager.activate(invocation.session_id, ActionRingSlot::Top),
             Err(ActionRingCommandError::SessionNotFound)
@@ -621,8 +967,6 @@ mod tests {
         );
     }
 
-    /// A click on the trigger, even one that ends with the pointer over a
-    /// slot, leaves the ring open; a later release does not reach it either.
     #[tokio::test(start_paused = true)]
     async fn a_click_on_the_trigger_leaves_the_ring_open() {
         let manager = ActionRingManager::default();
@@ -642,6 +986,32 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn click_only_and_hold_only_modes_honor_configured_behavior() {
+        let manager = ActionRingManager::default();
+
+        // ClickOnly never activates on button release even after a long hold.
+        let mut click_only = spec();
+        click_only.activation_mode = ActionRingActivationMode::ClickOnly;
+        let inv = manager.begin(click_only);
+        manager.hover(inv.session_id, ActionRingSlot::Top).unwrap();
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(matches!(manager.release(), ActionRingRelease::Kept));
+        assert!(manager.is_showing());
+        manager.dismiss_active();
+
+        // HoldOnly activates immediately on release even after 10 ms.
+        let mut hold_only = spec();
+        hold_only.activation_mode = ActionRingActivationMode::HoldOnly;
+        let inv = manager.begin(hold_only);
+        manager.hover(inv.session_id, ActionRingSlot::Top).unwrap();
+        tokio::time::advance(Duration::from_millis(10)).await;
+        assert!(matches!(
+            manager.release(),
+            ActionRingRelease::Activated { activation, .. } if activation.action == Action::Cut
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn releasing_a_held_trigger_runs_the_highlighted_slot() {
         let manager = ActionRingManager::default();
         let mut ring = manager.subscribe();
@@ -650,10 +1020,11 @@ mod tests {
         manager
             .hover(invocation.session_id, ActionRingSlot::Top)
             .expect("the open session must take a hover");
+        tokio::time::advance(HOLD_TO_CHOOSE).await;
+        // Hovering right before release must NOT reset `press_started_at`!
         manager
             .hover(invocation.session_id, ActionRingSlot::Right)
             .expect("the open session must take a hover");
-        tokio::time::advance(HOLD_TO_CHOOSE).await;
 
         let ActionRingRelease::Activated {
             session_id,
@@ -667,7 +1038,6 @@ mod tests {
         assert_eq!(ring.borrow_and_update().invocation, None);
     }
 
-    /// Back over the centre after passing a slot, a held release cancels.
     #[tokio::test(start_paused = true)]
     async fn releasing_a_held_trigger_over_no_slot_cancels() {
         let manager = ActionRingManager::default();
@@ -745,10 +1115,6 @@ mod tests {
             .expect("the replacement session must still be activatable");
     }
 
-    /// The two clocks start at different moments - the session when `begin`
-    /// stamps it, the window once the long poll has delivered and the overlay
-    /// is up - so equal durations expire the session while the ring is still
-    /// on screen, and the click that lands there is silently dropped.
     #[test]
     fn a_session_outlives_the_window_it_serves() {
         assert!(
@@ -790,93 +1156,128 @@ mod tests {
     }
 
     #[test]
-    fn sub_ring_switches_in_place_and_cancel_pops_back_to_root() {
-        use openlogi_core::binding::RingAction;
-
+    fn three_level_sub_ring_stack_pushes_dwells_and_pops_one_level_at_a_time() {
         let manager = ActionRingManager::default();
         let mut ring = manager.subscribe();
         let mut session_spec = spec();
         session_spec.layout.set_action(
             ActionRingSlot::Top,
-            Some(RingAction::new(Action::OpenSubRing("Media".to_string())).expect("valid")),
+            Some(RingAction::new(Action::OpenSubRing("Editing".to_string())).expect("valid")),
         );
-        let mut media_layout = ActionRingLayout::default();
-        media_layout.set_action(
+
+        let mut editing = ActionRingLayout::empty();
+        editing.set_action(
             ActionRingSlot::Right,
-            Some(RingAction::new(Action::VolumeUp).expect("valid")),
+            Some(RingAction::new(Action::OpenSubRing("Audio".to_string())).expect("valid")),
         );
+        let mut audio = ActionRingLayout::empty();
+        audio.set_action(
+            ActionRingSlot::Bottom,
+            Some(RingAction::new(Action::OpenSubRing("Calls".to_string())).expect("valid")),
+        );
+        let mut calls = ActionRingLayout::empty();
+        calls.set_action(
+            ActionRingSlot::Left,
+            Some(RingAction::new(Action::ToggleMicMute).expect("valid")),
+        );
+
         session_spec
             .sub_rings
-            .insert("Media".to_string(), media_layout);
+            .insert("Editing".to_string(), editing);
+        session_spec.sub_rings.insert("Audio".to_string(), audio);
+        session_spec.sub_rings.insert("Calls".to_string(), calls);
 
         let opened = manager.begin(session_spec);
-        assert!(opened.slots[&ActionRingSlot::Top].is_sub_ring);
-        assert_eq!(opened.sub_ring_title, None);
         ring.borrow_and_update();
 
-        // Activating the sub-ring slot switches the presentation in-place without closing.
-        let result = manager
-            .activate(opened.session_id, ActionRingSlot::Top)
-            .expect("sub-ring activation must succeed");
+        // Dwell auto-opens level 1 ("Editing") while trigger is held and slot is hovered!
+        manager
+            .hover(opened.session_id, ActionRingSlot::Top)
+            .unwrap();
         assert!(
-            result.is_none(),
-            "opening a sub-ring must not close the ring"
+            manager
+                .dwell_sub_ring(opened.session_id, ActionRingSlot::Top)
+                .unwrap()
+                .is_some()
         );
-        let sub_inv = ring
-            .borrow_and_update()
-            .invocation
-            .clone()
-            .expect("ring must stay open");
-        assert_eq!(sub_inv.session_id, opened.session_id);
-        assert_eq!(sub_inv.sub_ring_title.as_deref(), Some("Media"));
-        assert!(sub_inv.slots.contains_key(&ActionRingSlot::Right));
+        let lvl1 = ring.borrow_and_update().invocation.clone().unwrap();
+        assert_eq!(lvl1.breadcrumb, vec!["Editing".to_string()]);
 
-        // First cancel pops back to root layout without closing.
+        // Click opens level 2 ("Audio") and level 3 ("Calls").
+        assert!(
+            manager
+                .activate(opened.session_id, ActionRingSlot::Right)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            manager
+                .activate(opened.session_id, ActionRingSlot::Bottom)
+                .unwrap()
+                .is_none()
+        );
+        let lvl3 = ring.borrow_and_update().invocation.clone().unwrap();
+        assert_eq!(
+            lvl3.breadcrumb,
+            vec![
+                "Editing".to_string(),
+                "Audio".to_string(),
+                "Calls".to_string()
+            ]
+        );
+
+        // Cancel pops one level at a time: Calls -> Audio -> Editing -> Root -> Closed!
         assert!(!manager.cancel(opened.session_id));
-        let root_inv = ring
-            .borrow_and_update()
-            .invocation
-            .clone()
-            .expect("ring must still be open at root");
-        assert_eq!(root_inv.sub_ring_title, None);
-        assert!(root_inv.slots[&ActionRingSlot::Top].is_sub_ring);
-
-        // Second cancel closes the session completely.
+        assert_eq!(
+            ring.borrow_and_update().invocation.as_ref().unwrap().breadcrumb,
+            vec!["Editing".to_string(), "Audio".to_string()]
+        );
+        assert!(!manager.cancel(opened.session_id));
+        assert_eq!(
+            ring.borrow_and_update().invocation.as_ref().unwrap().breadcrumb,
+            vec!["Editing".to_string()]
+        );
+        assert!(!manager.cancel(opened.session_id));
+        assert!(
+            ring.borrow_and_update()
+                .invocation
+                .as_ref()
+                .unwrap()
+                .breadcrumb
+                .is_empty()
+        );
         assert!(manager.cancel(opened.session_id));
         assert_eq!(ring.borrow_and_update().invocation, None);
     }
 
     #[test]
-    fn sub_ring_slot_executes_its_action_and_closes() {
-        use openlogi_core::binding::RingAction;
-
+    fn adjust_and_live_status_refresh_keep_session_open() {
         let manager = ActionRingManager::default();
+        let mut ring = manager.subscribe();
         let mut session_spec = spec();
-        session_spec.layout.set_action(
-            ActionRingSlot::Top,
-            Some(RingAction::new(Action::OpenSubRing("Audio".to_string())).expect("valid")),
-        );
-        let mut audio_layout = ActionRingLayout::default();
-        audio_layout.set_action(
-            ActionRingSlot::Bottom,
-            Some(RingAction::new(Action::ToggleMicMute).expect("valid")),
-        );
         session_spec
-            .sub_rings
-            .insert("Audio".to_string(), audio_layout);
-
+            .layout
+            .set_adjust(ActionRingSlot::Top, Some(RingAdjustSpec::SystemVolume));
         let opened = manager.begin(session_spec);
-        assert!(
-            manager
-                .activate(opened.session_id, ActionRingSlot::Top)
-                .expect("open sub-ring")
-                .is_none()
+        ring.borrow_and_update();
+
+        let outcome = manager
+            .adjust(opened.session_id, ActionRingSlot::Top, 25)
+            .expect("valid slot")
+            .expect("adjustable");
+        assert_eq!(outcome.spec, RingAdjustSpec::SystemVolume);
+        assert_eq!(outcome.steps, 12, "clamped to +12");
+        assert!(manager.is_showing());
+
+        let next_live = LiveRingStatusSnapshot {
+            speaker_volume: Some((80, false)),
+            ..Default::default()
+        };
+        manager.refresh_live_status(opened.session_id, next_live);
+        let updated = ring.borrow_and_update().invocation.clone().unwrap();
+        assert_eq!(
+            updated.slots[&ActionRingSlot::Top].status_value.as_deref(),
+            Some("80%")
         );
-        let activation = manager
-            .activate(opened.session_id, ActionRingSlot::Bottom)
-            .expect("activate sub-ring leaf")
-            .expect("leaf action must close and return activation");
-        assert_eq!(activation.action, Action::ToggleMicMute);
-        assert!(!manager.is_showing());
     }
 }

@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{App, Context, Entity, Global};
 use openlogi_core::app::{AppAliases, ForegroundApp, profile_applies_to};
-use openlogi_core::binding::GamingLayout;
+use openlogi_core::binding::{ActionRingEntry, GamingLayout};
 use openlogi_core::config::Config;
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
 use openlogi_core::hid::{Dpi, SmartShiftStatus};
@@ -65,6 +65,7 @@ pub enum SmartShiftWriteStatus {
     Failed,
 }
 
+pub(crate) use action_ring::{SHARED_ACTION_RING_SCOPE, import_custom_icon_to_data_dir};
 use agent::AgentSession;
 use bindings::BindingState;
 use device_store::DeviceStore;
@@ -208,10 +209,18 @@ pub struct AppState {
     receivers: Vec<ReceiverSlots>,
     /// Binding-editor scope and projections derived from config.
     bindings: BindingState,
-    /// Per-device Actions Ring profile open in this window's editor.
+    /// Per-scope Actions Ring profile open in this window's editor.
     action_ring_editing_apps: BTreeMap<String, String>,
-    /// Per-device Actions Ring sub-ring open in this window's editor.
+    /// Per-scope Actions Ring sub-ring open in this window's editor.
     action_ring_editing_sub_rings: BTreeMap<String, String>,
+    /// True while viewing top-level `Route::ActionsRing` so the editor targets
+    /// the shared cross-device ring even if a selected device uses an override.
+    force_shared_action_ring_editor: bool,
+    /// Latest `RegisterHotKey` conflict reported by the background agent for
+    /// the global Actions Ring shortcut.
+    action_ring_hotkey_conflict: Option<String>,
+    /// Window-local slot clipboard for right-click `Copy slot` / `Paste slot`.
+    copied_action_ring_slot: Option<ActionRingEntry>,
     /// DPI/SmartShift reads and the active pointer editor value.
     pointer: PointerState,
     /// Dedicated generation-fenced Disable Keys read owner.
@@ -345,6 +354,9 @@ impl AppState {
             bindings,
             action_ring_editing_apps: BTreeMap::new(),
             action_ring_editing_sub_rings: BTreeMap::new(),
+            force_shared_action_ring_editor: false,
+            action_ring_hotkey_conflict: None,
+            copied_action_ring_slot: None,
             pointer: PointerState::default(),
             lights: LightSession::default(),
             duration_steps: DurationSteps::Short,

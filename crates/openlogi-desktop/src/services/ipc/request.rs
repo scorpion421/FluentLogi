@@ -1419,6 +1419,46 @@ impl Request for ResetPersistentRemaps {
     }
 }
 
+/// Open the live Actions Ring overlay at the current cursor position (`"Test ring now"`).
+pub struct OpenActionsRingPreview {
+    pub device_key: Option<String>,
+}
+
+impl Request for OpenActionsRingPreview {
+    type Answer = Result<bool, String>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .action_ring_open(context::current(), self.device_key.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        if let Ok(Err(error)) = outcome {
+            warn!(%error, "agent rejected OpenActionsRingPreview");
+        }
+    }
+}
+
+/// Query any `RegisterHotKey` conflict reported for the global Actions Ring shortcut.
+pub struct QueryActionRingHotkeyConflict;
+
+impl Request for QueryActionRingHotkeyConflict {
+    type Answer = Option<String>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .action_ring_hotkey_conflict(context::current())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        if let Ok(conflict) = outcome {
+            let _ = updates.send(GuiUpdate::ActionRingHotkeyConflict(conflict));
+        }
+    }
+}
+
 /// The message from the GPUI thread to the client thread: one variant per
 /// request type, so the state tests can see exactly what was sent. Every
 /// request converts into it with `From`, and running it dispatches to the
@@ -1508,6 +1548,8 @@ commands! {
     ResumeFromPanic,
     ReadPersistentRemaps,
     ResetPersistentRemaps,
+    OpenActionsRingPreview,
+    QueryActionRingHotkeyConflict,
     #[cfg(all(target_os = "macos", debug_assertions))]
     PollEventMonitor,
 }

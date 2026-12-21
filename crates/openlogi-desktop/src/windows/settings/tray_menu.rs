@@ -844,6 +844,7 @@ fn left_click_label(action: TrayLeftClickAction) -> SharedString {
         TrayLeftClickAction::ShowApp => tr!("tray.left_click_show_app"),
         TrayLeftClickAction::OpenTrayMenu => tr!("tray.left_click_open_menu"),
         TrayLeftClickAction::ToggleSmoothScrolling => tr!("tray.left_click_toggle_smooth"),
+        TrayLeftClickAction::ShowActionsRing => tr!("tray.left_click_show_actions_ring"),
         TrayLeftClickAction::OpenSettings => tr!("tray.left_click_open_settings"),
     }
 }
@@ -894,6 +895,7 @@ fn item_catalog_label(kind: &TrayMenuItemKind) -> SharedString {
         TrayMenuItemKind::Separator => tr!("tray.item_separator"),
         TrayMenuItemKind::Quit => tr!("tray.item_quit"),
         TrayMenuItemKind::MicMuteToggle => tr!("tray.mic_mute"),
+        TrayMenuItemKind::ShowActionsRing => tr!("tray.item_show_actions_ring"),
     }
 }
 

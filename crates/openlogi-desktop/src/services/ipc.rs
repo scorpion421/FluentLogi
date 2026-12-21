@@ -76,8 +76,8 @@ pub use request::PreviewTrayFlyout;
 pub use request::{
     CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, FactoryResetHardware,
     FlowAutoDetectChannels, FlowCancelTransfer, FlowSwitchToPeer, FlowWakePeer, LoadConfig,
-    PairDevice, PairFlowPeer, PreviewCustomToast, PreviewHudOverlay, ReadBacklight,
-    ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadFnLock, ReadForceSensing,
+    OpenActionsRingPreview, PairDevice, PairFlowPeer, PreviewCustomToast, PreviewHudOverlay,
+    QueryActionRingHotkeyConflict, ReadBacklight, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadFnLock, ReadForceSensing,
     ReadHardwareTelemetry, ReadOnboard, ReadPersistentRemaps, ReadPointerSpeed, ReadReportRate,
     ReadSidetone, ReadSmartShift, ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt,
     ResetHardwareRemaps, ResetHardwareTelemetry, ResetPersistentRemaps, ResumeFromPanic,
@@ -296,6 +296,8 @@ pub enum GuiUpdate {
         route: DeviceRoute,
         result: Result<PersistentRemapSummary, WriteError>,
     },
+    /// Latest `RegisterHotKey` conflict reported for the global Actions Ring shortcut.
+    ActionRingHotkeyConflict(Option<String>),
 }
 
 /// Why the GUI asked a receiver to drop a pairing, which decides what the

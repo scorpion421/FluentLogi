@@ -199,16 +199,25 @@ impl Config {
     /// Such a profile could never apply, so loading rejects it.
     #[cfg(feature = "fs")]
     pub(super) fn undefined_app_alias(&self) -> Option<(&str, &str)> {
-        self.devices.iter().find_map(|(device_key, device)| {
-            device
-                .per_app_bindings
-                .keys()
-                .chain(device.action_ring.per_app.keys())
-                .chain(device.per_app_dpi.keys())
-                .chain(device.per_app_smartshift.keys())
-                .find(|key| self.apps.is_undefined_reference(key))
-                .map(|key| (device_key.as_str(), key.as_str()))
-        })
+        self.devices
+            .iter()
+            .find_map(|(device_key, device)| {
+                device
+                    .per_app_bindings
+                    .keys()
+                    .chain(device.action_ring.per_app.keys())
+                    .chain(device.per_app_dpi.keys())
+                    .chain(device.per_app_smartshift.keys())
+                    .find(|key| self.apps.is_undefined_reference(key))
+                    .map(|key| (device_key.as_str(), key.as_str()))
+            })
+            .or_else(|| {
+                self.action_ring
+                    .per_app
+                    .keys()
+                    .find(|key| self.apps.is_undefined_reference(key))
+                    .map(|key| ("action_ring", key.as_str()))
+            })
     }
 }
 

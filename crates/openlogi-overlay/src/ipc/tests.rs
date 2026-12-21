@@ -39,7 +39,7 @@ fn an_agent_that_stays_away_past_the_deadline_ends_the_overlay() {
 async fn an_agent_that_keeps_coming_back_never_accumulates_its_way_to_an_exit() {
     let start = Instant::now();
     let mut link = ObservationLink::<RingObservation>::default();
-    // Each round the agent is gone for half the deadline, then answers —
+    // Each round the agent is gone for half the deadline, then answers -
     // which moves the clock out of the reconnecting phase. Five rounds is
     // two and a half deadlines in total, so a version that kept the clock
     // across transitions would have exited by the third.
@@ -63,6 +63,7 @@ fn activation_takes_priority_over_queued_hover_updates() {
     let activation = OverlayCommand::Activate {
         session_id: 1,
         slot: ActionRingSlot::Right,
+        force_keep_open: false,
     };
     assert!(matches!(
         coalesce_command(hover, activation),
@@ -77,7 +78,7 @@ fn activation_takes_priority_over_queued_hover_updates() {
     ));
 }
 
-/// Rings open back to back — dismiss one, open the next — and the view
+/// Rings open back to back - dismiss one, open the next - and the view
 /// only emits a hover when the hovered slot *changes*. Swallowing the new
 /// ring's first hover therefore loses it entirely for as long as the
 /// pointer stays put: no hover buzz, and the agent believing nothing is
@@ -102,6 +103,7 @@ async fn newer_activation_supersedes_a_stale_retry_immediately() {
     let replacement = OverlayCommand::Activate {
         session_id: 2,
         slot: ActionRingSlot::Right,
+        force_keep_open: false,
     };
     let (tx, mut rx) = mpsc::unbounded_channel();
     tx.send(replacement).unwrap();
@@ -123,6 +125,7 @@ async fn newer_activation_supersedes_a_stalled_terminal_request() {
     let replacement = OverlayCommand::Activate {
         session_id: 2,
         slot: ActionRingSlot::Right,
+        force_keep_open: false,
     };
     let stale_started = std::sync::Arc::new(tokio::sync::Notify::new());
     let replacement_sent = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -213,6 +216,17 @@ fn only_terminal_commands_are_retryable() {
     let activation = OverlayCommand::Activate {
         session_id: 1,
         slot: ActionRingSlot::Top,
+        force_keep_open: false,
+    };
+    let keep_open_activation = OverlayCommand::Activate {
+        session_id: 1,
+        slot: ActionRingSlot::Top,
+        force_keep_open: true,
+    };
+    let adjust = OverlayCommand::Adjust {
+        session_id: 1,
+        slot: ActionRingSlot::Top,
+        steps: 2,
     };
     let cancellation = OverlayCommand::Cancel { session_id: 1 };
     let tray_activate = OverlayCommand::TrayActivate {
@@ -221,10 +235,26 @@ fn only_terminal_commands_are_retryable() {
     };
     let tray_dismiss = OverlayCommand::TrayDismiss { session_id: 2 };
     assert!(!hover.is_terminal());
+    assert!(!keep_open_activation.is_terminal());
+    assert!(!adjust.is_terminal());
     assert!(activation.is_terminal());
     assert!(cancellation.is_terminal());
     assert!(tray_activate.is_terminal());
     assert!(tray_dismiss.is_terminal());
+
+    let adj_second = OverlayCommand::Adjust {
+        session_id: 1,
+        slot: ActionRingSlot::Top,
+        steps: 3,
+    };
+    assert_eq!(
+        coalesce_command(adjust, adj_second),
+        OverlayCommand::Adjust {
+            session_id: 1,
+            slot: ActionRingSlot::Top,
+            steps: 5,
+        }
+    );
 }
 
 #[test]

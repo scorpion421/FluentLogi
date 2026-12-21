@@ -24,6 +24,7 @@ mod lock_key;
 mod notice;
 mod platform;
 mod ring;
+mod ring_keys;
 mod session;
 mod smooth_scroll;
 mod status_toast;
@@ -38,8 +39,6 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use tracing::{debug, warn};
-
-use openlogi_core::action_ring::DISPLAY_LIFETIME;
 
 use crate::ipc::OverlayCommand;
 use crate::notice::NoticeShelf;
@@ -192,6 +191,13 @@ fn main() -> Result<()> {
                     continue;
                 }
                 cx.update(|cx| {
+                    // Sub-ring transitions, back-navigation, keep-open clicks,
+                    // and 2-way adjustment status readouts keep the same
+                    // `session_id` and update the open HWND in-place without
+                    // shifting the ring's screen anchor.
+                    if ring::update_existing_session(cx, &invocation) {
+                        return;
+                    }
                     close_all_ring_windows(cx);
                     let edge = gpui::px(Geometry::of(invocation.size).window);
                     #[cfg_attr(
@@ -238,13 +244,7 @@ fn main() -> Result<()> {
                         let _ = timeout_commands.send(OverlayCommand::Cancel { session_id });
                         return;
                     }
-                    cx.spawn(async move |cx| {
-                        cx.background_executor().timer(DISPLAY_LIFETIME).await;
-                        if cx.update(|cx| close_ring_windows(cx, session_id)) {
-                            let _ = timeout_commands.send(OverlayCommand::Cancel { session_id });
-                        }
-                    })
-                    .detach();
+                    ring::spawn_session_monitors(cx, primary, session_id, timeout_commands);
                 });
             }
         })

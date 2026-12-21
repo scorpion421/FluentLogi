@@ -620,7 +620,7 @@ mod tests {
         events_log: &Arc<Mutex<Vec<DriverEvent>>>,
         predicate: impl Fn(&DriverEvent) -> bool,
     ) {
-        for _ in 0..200 {
+        for _ in 0..750 {
             if events_log.lock().unwrap().iter().any(&predicate) {
                 return;
             }

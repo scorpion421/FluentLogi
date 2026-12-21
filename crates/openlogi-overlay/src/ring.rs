@@ -8,22 +8,26 @@
 
 use gpui::{
     App, AppContext as _, Bounds, BoxShadow, ClickEvent, Context, Div, Entity, Hsla,
-    InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, PathBuilder, Pixels, Point,
-    Render, SharedString, Size, StatefulInteractiveElement as _, Styled, StyledImage as _,
-    Subscription, Window, WindowAppearance, WindowBackgroundAppearance, WindowHandle, WindowId,
-    WindowKind, WindowOptions, canvas, div, img, linear_color_stop, linear_gradient, point,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, PathBuilder, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString,
+    Size, StatefulInteractiveElement as _, Styled, StyledImage as _, Subscription, Task, Window,
+    WindowAppearance, WindowBackgroundAppearance, WindowHandle, WindowId, WindowKind,
+    WindowOptions, canvas, div, img, linear_color_stop, linear_gradient, point,
     prelude::FluentBuilder as _, px, svg,
 };
-use openlogi_core::binding::{Action, ActionRingSize, ActionRingSlot};
+use openlogi_core::binding::{
+    Action, ActionRingSize, ActionRingSlot, MIN_RING_TIMEOUT_SECONDS, RingSlotAccent,
+};
 use openlogi_ipc::ActionRingInvocation;
 use openlogi_ui::action_icons::RING_CANCEL_ICON;
 use openlogi_ui::color::{self, neutral};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use crate::fluent;
 use crate::ipc::OverlayCommand;
+use crate::ring_keys::{RingDirection, RingKeyCommand, RingKeyHook};
 use crate::session::{self, ClickAwaySession, ShowingRing};
 
 /// The ring's dimensions at one [`ActionRingSize`], in points.
@@ -102,7 +106,7 @@ impl Geometry {
     /// on a nearly transparent pixel to the window below: at 1/255 alpha it
     /// reached the app under the ring, at 0.01 the ring held it (measured on
     /// macOS 27). A mid grey at that alpha shifts any desktop colour by under 1%.
-    fn footprint(self) -> f32 {
+    pub(crate) fn footprint(self) -> f32 {
         2.0 * (self.radius + self.selected_slot / 2.0 + LABEL_GAP)
     }
 }
@@ -138,6 +142,7 @@ pub(crate) const RING_APP_ID: &str = "openlogi-action-ring";
 /// (`openlogi_ui::color`); which greys the ring picks is local by nature.
 #[derive(Clone, Copy)]
 struct RingColors {
+    dark: bool,
     slot: Hsla,
     glyph: Hsla,
     cancel: Hsla,
@@ -151,6 +156,7 @@ struct RingColors {
 
 impl RingColors {
     const LIGHT: Self = Self {
+        dark: false,
         slot: neutral(0.94, 0.80),
         glyph: fluent::TEXT_PRIMARY_LIGHT,
         cancel: fluent::SURFACE_LIGHT,
@@ -163,6 +169,7 @@ impl RingColors {
     };
 
     const DARK: Self = Self {
+        dark: true,
         slot: neutral(44.0 / 255.0, 0.82),
         glyph: fluent::TEXT_PRIMARY_DARK,
         cancel: fluent::SURFACE_DARK,
@@ -174,12 +181,73 @@ impl RingColors {
         label_text: fluent::TEXT_PRIMARY_DARK,
     };
 
-    const fn for_appearance(appearance: WindowAppearance) -> Self {
-        match appearance {
+    fn for_appearance(appearance: WindowAppearance, opacity_percent: u8) -> Self {
+        let mut base = match appearance {
             WindowAppearance::Light | WindowAppearance::VibrantLight => Self::LIGHT,
             WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::DARK,
+        };
+        let clamped = opacity_percent.clamp(40, 100);
+        if clamped != 92 {
+            let scale = f32::from(clamped) / 92.0;
+            base.slot.a = (base.slot.a * scale).clamp(0.32, 1.0);
+            base.cancel.a = (base.cancel.a * scale).clamp(0.40, 1.0);
+            base.label_fill.a = (base.label_fill.a * scale).clamp(0.55, 1.0);
         }
+        base
     }
+}
+
+const fn slot_accent_border(accent: RingSlotAccent, dark: bool) -> Hsla {
+    let l = if dark { 0.66 } else { 0.44 };
+    match accent {
+        RingSlotAccent::Blue => Hsla {
+            h: 207.0 / 360.0,
+            s: 0.82,
+            l,
+            a: 0.90,
+        },
+        RingSlotAccent::Teal => Hsla {
+            h: 182.0 / 360.0,
+            s: 0.72,
+            l,
+            a: 0.90,
+        },
+        RingSlotAccent::Green => Hsla {
+            h: 142.0 / 360.0,
+            s: 0.62,
+            l,
+            a: 0.90,
+        },
+        RingSlotAccent::Amber => Hsla {
+            h: 38.0 / 360.0,
+            s: 0.85,
+            l,
+            a: 0.90,
+        },
+        RingSlotAccent::Coral => Hsla {
+            h: 10.0 / 360.0,
+            s: 0.78,
+            l,
+            a: 0.90,
+        },
+        RingSlotAccent::Slate => Hsla {
+            h: 215.0 / 360.0,
+            s: 0.16,
+            l,
+            a: 0.85,
+        },
+    }
+}
+
+const DRAG_SCRUB_START_PX: f32 = 10.0;
+const DRAG_SCRUB_STEP_PX: f32 = 18.0;
+
+#[derive(Clone, Copy, Debug)]
+struct DragAdjustState {
+    slot: ActionRingSlot,
+    start_x: f32,
+    emitted_steps: i32,
+    scrubbing: bool,
 }
 
 /// The accent deepened for a selected slot: the brand lightness sits too close
@@ -420,6 +488,13 @@ pub(crate) struct RingView {
     invocation: ActionRingInvocation,
     commands: mpsc::UnboundedSender<OverlayCommand>,
     hovered: Option<ActionRingSlot>,
+    last_pointer: Option<Point<Pixels>>,
+    last_interaction: Instant,
+    scroll_accum: f32,
+    drag_adjust: Option<DragAdjustState>,
+    just_scrubbed: bool,
+    keyboard_adjust_mode: bool,
+    dwell_task: Option<Task<()>>,
     placement: Placement,
     /// Shared by every window of this ring.
     pointer: Entity<RingPointer>,
@@ -427,6 +502,9 @@ pub(crate) struct RingView {
     _pointer_changes: Subscription,
     /// Publishes click-away identity for exactly this view's lifetime.
     _showing: ShowingRing,
+    /// Session-scoped non-activating keyboard navigation hook on Windows.
+    _key_hook: Option<RingKeyHook>,
+    _key_listener: Option<Task<()>>,
 }
 
 impl RingView {
@@ -449,18 +527,43 @@ impl RingView {
                 .center_in(window.window_handle().window_id())
                 .is_none()
             {
-                let _ = this.hover(None);
+                let _ = this.hover(None, cx);
             }
             cx.notify();
         });
+        let (key_hook, key_listener) = match RingKeyHook::install() {
+            Some((hook, mut rx)) => {
+                let task = cx.spawn_in(window, async move |this, cx| {
+                    while let Some(cmd) = rx.recv().await {
+                        let ok = this.update_in(cx, |view, window, cx| {
+                            view.handle_key_command(cmd, window, cx);
+                        });
+                        if ok.is_err() {
+                            break;
+                        }
+                    }
+                });
+                (Some(hook), Some(task))
+            }
+            None => (None, None),
+        };
         Self {
             invocation,
             commands,
             hovered: None,
+            last_pointer: None,
+            last_interaction: Instant::now(),
+            scroll_accum: 0.0,
+            drag_adjust: None,
+            just_scrubbed: false,
+            keyboard_adjust_mode: false,
+            dwell_task: None,
             placement,
             pointer,
             _pointer_changes: pointer_changes,
             _showing: showing,
+            _key_hook: key_hook,
+            _key_listener: key_listener,
         }
     }
 
@@ -469,10 +572,79 @@ impl RingView {
         self.invocation.session_id
     }
 
+    /// Configured ring size for this session.
+    pub(crate) const fn invocation_size(&self) -> ActionRingSize {
+        self.invocation.size
+    }
+
+    /// Auto-close timeout in seconds (`0` = disabled).
+    pub(crate) const fn timeout_seconds(&self) -> u8 {
+        self.invocation.timeout_seconds
+    }
+
+    /// Time elapsed since the user's most recent interaction or state transition.
+    pub(crate) fn idle_elapsed(&self) -> Duration {
+        self.last_interaction.elapsed()
+    }
+
+    fn touch(&mut self) {
+        self.last_interaction = Instant::now();
+    }
+
+    fn in_sub_ring(&self) -> bool {
+        !self.invocation.breadcrumb.is_empty() || self.invocation.sub_ring_title.is_some()
+    }
+
+    fn header_breadcrumb(&self) -> Option<String> {
+        if self.invocation.breadcrumb.is_empty() {
+            self.invocation.sub_ring_title.clone()
+        } else {
+            Some(self.invocation.breadcrumb.join(" / "))
+        }
+    }
+
+    /// Apply an updated [`ActionRingInvocation`] for the same `session_id`
+    /// directly inside the existing HWND without moving the window's screen origin.
+    pub(crate) fn apply_invocation(
+        &mut self,
+        invocation: ActionRingInvocation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let layout_changed = self.invocation.breadcrumb != invocation.breadcrumb
+            || self.invocation.sub_ring_title != invocation.sub_ring_title;
+        self.invocation = invocation;
+        self.touch();
+        self.drag_adjust = None;
+        self.just_scrubbed = false;
+        if layout_changed {
+            self.keyboard_adjust_mode = false;
+            self.scroll_accum = 0.0;
+            self.dwell_task = None;
+            let geometry = self.geometry();
+            let reaimed = self
+                .last_pointer
+                .and_then(|pos| {
+                    offset_from_centre(self.placement, geometry, self.pointer.read(cx), window, pos)
+                })
+                .and_then(|(x, y)| {
+                    aimed_slot(self.invocation.slots.keys().copied(), geometry, x, y)
+                });
+            // Force hover re-sync when switching sub-rings because the agent cleared `session.hovered`.
+            self.hovered = None;
+            let _ = self.hover(reaimed, cx);
+        } else if let Some(slot) = self.hovered
+            && !self.invocation.slots.contains_key(&slot)
+        {
+            let _ = self.hover(None, cx);
+        }
+        cx.notify();
+    }
+
     /// Report this ring cancelled. The window is closed by the caller, which
     /// is the only one holding the handle.
     pub(crate) fn cancel(&self) {
-        let _ = self.commands.send(OverlayCommand::Cancel {
+        let _ = self.commands.send(OverlayCommand::DismissAll {
             session_id: self.invocation.session_id,
         });
     }
@@ -480,30 +652,239 @@ impl RingView {
     /// Highlight `slot`, or none, and tell the agent when that changes: a
     /// held trigger's release chooses what the agent last heard. Answers
     /// whether it changed.
-    fn hover(&mut self, slot: Option<ActionRingSlot>) -> bool {
+    fn hover(&mut self, slot: Option<ActionRingSlot>, cx: &mut Context<Self>) -> bool {
         if self.hovered == slot {
             return false;
         }
         self.hovered = slot;
+        self.scroll_accum = 0.0;
+        self.keyboard_adjust_mode = false;
+        self.dwell_task = None;
+        self.touch();
+        let session_id = self.invocation.session_id;
         let _ = self.commands.send(OverlayCommand::Hover {
-            session_id: self.invocation.session_id,
+            session_id,
             slot,
         });
+        if let Some(target_slot) = slot
+            && self.invocation.folder_dwell_ms > 0
+            && self
+                .invocation
+                .slots
+                .get(&target_slot)
+                .is_some_and(|p| p.is_sub_ring)
+        {
+            let dwell = Duration::from_millis(u64::from(self.invocation.folder_dwell_ms));
+            let tx = self.commands.clone();
+            self.dwell_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(dwell).await;
+                let still_hovered = this
+                    .update(cx, |view, _| {
+                        view.session_id() == session_id && view.hovered == Some(target_slot)
+                    })
+                    .unwrap_or(false);
+                if still_hovered {
+                    let _ = tx.send(OverlayCommand::DwellSubRing {
+                        session_id,
+                        slot: target_slot,
+                    });
+                }
+            }));
+        }
         true
     }
 
+    fn slot_is_adjustable(&self, slot: ActionRingSlot) -> bool {
+        self.invocation
+            .slots
+            .get(&slot)
+            .is_some_and(|p| p.adjust_label.is_some())
+    }
+
+    fn emit_adjust(&mut self, slot: ActionRingSlot, steps: i32) {
+        if steps == 0 || !self.slot_is_adjustable(slot) {
+            return;
+        }
+        self.touch();
+        let _ = self.commands.send(OverlayCommand::Adjust {
+            session_id: self.invocation.session_id,
+            slot,
+            steps,
+        });
+    }
+
+    fn trigger_slot(
+        &mut self,
+        slot: ActionRingSlot,
+        force_keep_open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(presentation) = self.invocation.slots.get(&slot) else {
+            return;
+        };
+        let stays_open = force_keep_open || presentation.is_sub_ring || presentation.keep_open;
+        let session_id = self.invocation.session_id;
+        self.touch();
+        let _ = self.commands.send(OverlayCommand::Activate {
+            session_id,
+            slot,
+            force_keep_open,
+        });
+        if !stays_open {
+            session::dismiss_from_window(cx, window, session_id);
+        }
+    }
+
+    fn pop_or_close(&mut self, force_close_all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let session_id = self.invocation.session_id;
+        self.touch();
+        if force_close_all {
+            let _ = self.commands.send(OverlayCommand::DismissAll { session_id });
+            session::dismiss_from_window(cx, window, session_id);
+        } else if self.in_sub_ring() {
+            let _ = self.commands.send(OverlayCommand::Cancel { session_id });
+        } else {
+            let _ = self.commands.send(OverlayCommand::Cancel { session_id });
+            session::dismiss_from_window(cx, window, session_id);
+        }
+    }
+
+    /// Handle non-activating keyboard navigation and 2-way adjustment keys.
+    pub(crate) fn handle_key_command(
+        &mut self,
+        cmd: RingKeyCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.touch();
+        match cmd {
+            RingKeyCommand::Escape => {
+                if self.keyboard_adjust_mode {
+                    self.keyboard_adjust_mode = false;
+                    cx.notify();
+                } else {
+                    self.pop_or_close(false, window, cx);
+                }
+            }
+            RingKeyCommand::Back => {
+                if self.keyboard_adjust_mode {
+                    self.keyboard_adjust_mode = false;
+                    cx.notify();
+                } else if self.in_sub_ring() {
+                    let _ = self.commands.send(OverlayCommand::Cancel {
+                        session_id: self.invocation.session_id,
+                    });
+                }
+            }
+            RingKeyCommand::CycleNext | RingKeyCommand::CyclePrev => {
+                let forward = matches!(cmd, RingKeyCommand::CycleNext);
+                if let Some(next) = self.next_populated_slot(forward) {
+                    let _ = self.hover(Some(next), cx);
+                    cx.notify();
+                }
+            }
+            RingKeyCommand::Direction(dir) => {
+                if self.keyboard_adjust_mode
+                    && let Some(slot) = self.hovered
+                    && self.slot_is_adjustable(slot)
+                {
+                    let delta = match dir {
+                        RingDirection::Right | RingDirection::Up => 1,
+                        RingDirection::Left | RingDirection::Down => -1,
+                    };
+                    self.emit_adjust(slot, delta);
+                    cx.notify();
+                    return;
+                }
+                if let Some(found) = preferred_slots_for_direction(dir)
+                    .into_iter()
+                    .find(|slot| self.invocation.slots.contains_key(slot))
+                {
+                    let _ = self.hover(Some(found), cx);
+                    cx.notify();
+                }
+            }
+            RingKeyCommand::Step(delta) => {
+                if let Some(slot) = self.hovered
+                    && self.slot_is_adjustable(slot)
+                {
+                    self.keyboard_adjust_mode = true;
+                    self.emit_adjust(slot, delta);
+                    cx.notify();
+                }
+            }
+            RingKeyCommand::Confirm => {
+                let Some(slot) = self.hovered else {
+                    return;
+                };
+                if self.slot_is_adjustable(slot) && !self.keyboard_adjust_mode {
+                    self.keyboard_adjust_mode = true;
+                    cx.notify();
+                } else if self.keyboard_adjust_mode {
+                    self.keyboard_adjust_mode = false;
+                    cx.notify();
+                } else {
+                    self.trigger_slot(slot, false, window, cx);
+                }
+            }
+            RingKeyCommand::Digit(badge) => {
+                let Some(slot) = ActionRingSlot::from_number_badge(badge) else {
+                    return;
+                };
+                if !self.invocation.slots.contains_key(&slot) {
+                    return;
+                }
+                let _ = self.hover(Some(slot), cx);
+                if self.slot_is_adjustable(slot) {
+                    self.keyboard_adjust_mode = true;
+                    cx.notify();
+                } else {
+                    self.trigger_slot(slot, false, window, cx);
+                }
+            }
+        }
+    }
+
+    fn next_populated_slot(&self, forward: bool) -> Option<ActionRingSlot> {
+        if self.invocation.slots.is_empty() {
+            return None;
+        }
+        let mut cursor = match self.hovered {
+            Some(current) => current.step_clockwise(forward),
+            None => {
+                if forward {
+                    ActionRingSlot::Top
+                } else {
+                    ActionRingSlot::TopLeft
+                }
+            }
+        };
+        for _ in 0..ActionRingSlot::ALL.len() {
+            if self.invocation.slots.contains_key(&cursor) {
+                return Some(cursor);
+            }
+            cursor = cursor.step_clockwise(forward);
+        }
+        None
+    }
+
     /// The dimensions this ring is drawn at.
-    const fn geometry(&self) -> Geometry {
+    pub(crate) const fn geometry(&self) -> Geometry {
         Geometry::of(self.invocation.size)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "renders custom/SVG/raster icons, Fluent 2 accent rings, toggle states, 2-way badges, and number badges"
+    )]
     fn slot_element(&self, slot: ActionRingSlot, colors: RingColors) -> Option<gpui::AnyElement> {
         let presentation = self.invocation.slots.get(&slot)?;
         let custom_file = presentation
             .custom_icon_path
             .as_deref()
-            .filter(|path| Path::new(path).is_file())
-            .map(PathBuf::from);
+            .and_then(openlogi_core::paths::resolve_custom_icon_path)
+            .filter(|path| path.is_file());
         let icon_path = presentation.icon.asset_path();
         let selected = self.hovered == Some(slot);
         let geometry = self.geometry();
@@ -549,6 +930,18 @@ impl RingView {
         } else {
             fallback_svg()
         };
+        let is_adjustable = presentation.adjust_label.is_some();
+        let is_toggled_on = presentation.toggled_on == Some(true);
+        let idle_border = if is_toggled_on {
+            Some(color::accent_at_lightness(if colors.dark { 0.68 } else { 0.46 }))
+        } else {
+            presentation
+                .accent
+                .map(|accent| slot_accent_border(accent, colors.dark))
+        };
+        let show_number = self.invocation.show_number_badges;
+        let badge_num = slot.number_badge();
+
         Some(
             div()
                 .absolute()
@@ -559,12 +952,13 @@ impl RingView {
                 .items_center()
                 .justify_center()
                 .rounded_full()
-                .map(|slot| {
+                .map(|slot_div| {
                     if selected {
                         // The chosen slot glows in its own colour, fading out
                         // into the desktop; the others stay crisp.
                         let fill = color::accent_at_lightness(SELECTED_FILL_L);
-                        slot.border_2()
+                        slot_div
+                            .border_2()
                             .border_color(color::accent_at_lightness(SELECTED_BORDER_L))
                             .bg(fill)
                             .shadow(vec![BoxShadow {
@@ -574,8 +968,10 @@ impl RingView {
                                 spread_radius: px(geometry.halo / 4.0),
                                 inset: false,
                             }])
+                    } else if let Some(border) = idle_border {
+                        slot_div.bg(colors.slot).border_1().border_color(border)
                     } else {
-                        slot.bg(colors.slot)
+                        slot_div.bg(colors.slot)
                     }
                 })
                 .child(icon_el)
@@ -591,8 +987,74 @@ impl RingView {
                             .bg(color::accent_at_lightness(SELECTED_BORDER_L)),
                     )
                 })
+                .when(is_adjustable && !presentation.is_sub_ring, |slot_div| {
+                    slot_div.child(
+                        div()
+                            .debug_selector(move || {
+                                format!("ring-slot-adjust-badge-{}", slot.index())
+                            })
+                            .absolute()
+                            .bottom(px(3.0))
+                            .w(px(12.0))
+                            .h(px(3.0))
+                            .rounded_full()
+                            .bg(if selected {
+                                SELECTED_GLYPH.alpha(0.88)
+                            } else {
+                                color::accent_at_lightness(if colors.dark { 0.72 } else { 0.48 })
+                            }),
+                    )
+                })
+                .when(show_number, |slot_div| {
+                    slot_div.child(
+                        fluent::apply_overlay_font(div())
+                            .debug_selector(move || {
+                                format!("ring-slot-num-badge-{}", slot.index())
+                            })
+                            .absolute()
+                            .left(px(1.0))
+                            .top(px(1.0))
+                            .size(px(13.0))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(colors.label_fill)
+                            .border_1()
+                            .border_color(colors.label_border)
+                            .text_size(px(9.0))
+                            .font_weight(fluent::TITLE_WEIGHT)
+                            .text_color(colors.label_text)
+                            .child(SharedString::from(badge_num.to_string())),
+                    )
+                })
                 .into_any_element(),
         )
+    }
+}
+
+const fn preferred_slots_for_direction(dir: RingDirection) -> [ActionRingSlot; 3] {
+    match dir {
+        RingDirection::Up => [
+            ActionRingSlot::Top,
+            ActionRingSlot::TopRight,
+            ActionRingSlot::TopLeft,
+        ],
+        RingDirection::Right => [
+            ActionRingSlot::Right,
+            ActionRingSlot::TopRight,
+            ActionRingSlot::BottomRight,
+        ],
+        RingDirection::Down => [
+            ActionRingSlot::Bottom,
+            ActionRingSlot::BottomRight,
+            ActionRingSlot::BottomLeft,
+        ],
+        RingDirection::Left => [
+            ActionRingSlot::Left,
+            ActionRingSlot::TopLeft,
+            ActionRingSlot::BottomLeft,
+        ],
     }
 }
 
@@ -610,15 +1072,40 @@ impl RingView {
             let presentation = self.invocation.slots.get(&slot)?;
             // User-authored labels render verbatim: passing them through the
             // localization table would translate any label that happens to
-            // collide with a known key ("Copy" → "Copier" under fr).
-            let label = if presentation.literal {
+            // collide with a known key ("Copy" -> "Copier" under fr).
+            let base_label = if presentation.literal {
                 presentation.label.clone()
             } else if let Some(key) = Action::translation_key_for_label(&presentation.label) {
                 rust_i18n::t!(key).into_owned()
             } else {
                 presentation.label.clone()
             };
-            Some((slot, SharedString::from(label)))
+            let is_scrubbing = self
+                .drag_adjust
+                .is_some_and(|d| d.slot == slot && d.scrubbing)
+                || self.keyboard_adjust_mode;
+            let composed = match (&presentation.status_value, presentation.adjust_label.as_deref())
+            {
+                (Some(status), Some(_)) => format!("{base_label}  < {status} >"),
+                (Some(status), None) => format!("{base_label} ({status})"),
+                (None, Some(adj_key)) => {
+                    let adj_name = {
+                        let translated = rust_i18n::t!(adj_key);
+                        if translated == adj_key {
+                            adj_key.to_owned()
+                        } else {
+                            translated.into_owned()
+                        }
+                    };
+                    if is_scrubbing {
+                        format!("< {adj_name} >")
+                    } else {
+                        format!("{base_label}  < {adj_name} >")
+                    }
+                }
+                (None, None) => base_label,
+            };
+            Some((slot, SharedString::from(composed)))
         });
         let slots = ActionRingSlot::ALL
             .into_iter()
@@ -666,7 +1153,7 @@ impl RingView {
                             .text_color(colors.cancel_glyph),
                     ),
             )
-            .when_some(self.invocation.sub_ring_title.clone(), |ring, title| {
+            .when_some(self.header_breadcrumb(), |ring, title| {
                 // Place sub-ring title and back hint outside the outer ring
                 // footprint (or constrained above/below the ring perimeter) so
                 // they never overlap diagonal slots on Small or Medium sizes.
@@ -877,15 +1364,18 @@ fn label_tail(horizontal: Grow, points_up: bool, fill: Hsla) -> impl IntoElement
 }
 
 impl Render for RingView {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "wires pointer tracking, 2-way wheel and drag scrubbing, in-place sub-ring clicks, and right-click pop/dismiss"
+    )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let session_id = self.invocation.session_id;
-        let root_commands = self.commands.clone();
         let placement = self.placement;
         let center = self
             .pointer
             .read(cx)
             .center_in(window.window_handle().window_id());
-        let colors = RingColors::for_appearance(window.appearance());
+        let colors =
+            RingColors::for_appearance(window.appearance(), self.invocation.opacity_percent);
         let geometry = self.geometry();
         let panel =
             panel_origin(placement, geometry, center, window.viewport_size()).map(|origin| {
@@ -895,15 +1385,78 @@ impl Render for RingView {
                     .top(origin.y)
                     .child(self.panel(colors))
             });
-        let click_pointer = self.pointer.clone();
-        let filled: Vec<_> = self.invocation.slots.keys().copied().collect();
-        let cancel_commands = self.commands.clone();
 
         div()
             .id("ring-root")
             .relative()
             .size_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.touch();
+                    this.just_scrubbed = false;
+                    let geometry = this.geometry();
+                    let aimed = offset_from_centre(
+                        this.placement,
+                        geometry,
+                        this.pointer.read(cx),
+                        window,
+                        event.position,
+                    )
+                    .and_then(|(x, y)| {
+                        aimed_slot(this.invocation.slots.keys().copied(), geometry, x, y)
+                    });
+                    if let Some(slot) = aimed
+                        && this.slot_is_adjustable(slot)
+                    {
+                        this.drag_adjust = Some(DragAdjustState {
+                            slot,
+                            start_x: event.position.x.as_f32(),
+                            emitted_steps: 0,
+                            scrubbing: false,
+                        });
+                    } else {
+                        this.drag_adjust = None;
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
+                    if let Some(drag) = this.drag_adjust.take()
+                        && drag.scrubbing
+                    {
+                        this.just_scrubbed = true;
+                        cx.notify();
+                    }
+                }),
+            )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                this.last_pointer = Some(event.position);
+                if let Some(mut drag) = this.drag_adjust {
+                    let dx = event.position.x.as_f32() - drag.start_x;
+                    if !drag.scrubbing && dx.abs() >= DRAG_SCRUB_START_PX {
+                        drag.scrubbing = true;
+                    }
+                    if drag.scrubbing {
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            reason = "horizontal drag step count across a screen fits in i32"
+                        )]
+                        let target_steps = (dx / DRAG_SCRUB_STEP_PX).trunc() as i32;
+                        let delta = target_steps - drag.emitted_steps;
+                        drag.emitted_steps = target_steps;
+                        this.drag_adjust = Some(drag);
+                        let _ = this.hover(Some(drag.slot), cx);
+                        if delta != 0 {
+                            this.emit_adjust(drag.slot, delta);
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    this.drag_adjust = Some(drag);
+                }
+
                 let heard_in = window.window_handle().window_id();
                 if matches!(this.placement, Placement::AtPointer) {
                     this.pointer.update(cx, |pointer, cx| {
@@ -923,39 +1476,131 @@ impl Render for RingView {
                     return;
                 };
                 let aimed = aimed_slot(this.invocation.slots.keys().copied(), geometry, x, y);
-                if this.hover(aimed) {
+                if this.hover(aimed, cx) {
+                    cx.notify();
+                }
+            }))
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                let geometry = this.geometry();
+                let target = offset_from_centre(
+                    this.placement,
+                    geometry,
+                    this.pointer.read(cx),
+                    window,
+                    event.position,
+                )
+                .and_then(|(x, y)| {
+                    aimed_slot(this.invocation.slots.keys().copied(), geometry, x, y)
+                })
+                .or(this.hovered);
+                let Some(slot) = target else {
+                    return;
+                };
+                if !this.slot_is_adjustable(slot) {
+                    return;
+                }
+                let _ = this.hover(Some(slot), cx);
+                let steps = match event.delta {
+                    ScrollDelta::Lines(pt) => {
+                        let raw = if pt.y.abs() >= pt.x.abs() {
+                            pt.y
+                        } else {
+                            -pt.x
+                        };
+                        if raw.abs() >= 1.0 {
+                            this.scroll_accum = 0.0;
+                            #[expect(
+                                clippy::cast_possible_truncation,
+                                reason = "clamped wheel step count is in -4..=4"
+                            )]
+                            {
+                                (raw.signum() * (raw.abs() / 3.0).ceil().clamp(1.0, 4.0)) as i32
+                            }
+                        } else {
+                            this.scroll_accum += raw;
+                            #[expect(
+                                clippy::cast_possible_truncation,
+                                reason = "accumulated fractional wheel lines fit in i32"
+                            )]
+                            let whole = this.scroll_accum.trunc() as i32;
+                            if whole != 0 {
+                                #[expect(
+                                    clippy::cast_precision_loss,
+                                    reason = "small step counts fit exactly in f32"
+                                )]
+                                {
+                                    this.scroll_accum -= whole as f32;
+                                }
+                            }
+                            whole
+                        }
+                    }
+                    ScrollDelta::Pixels(pt) => {
+                        let raw_px = if pt.y.abs() >= pt.x.abs() {
+                            pt.y.as_f32()
+                        } else {
+                            -pt.x.as_f32()
+                        };
+                        this.scroll_accum += raw_px / 36.0;
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            reason = "accumulated wheel pixel steps fit in i32"
+                        )]
+                        let whole = this.scroll_accum.trunc() as i32;
+                        if whole != 0 {
+                            #[expect(
+                                clippy::cast_precision_loss,
+                                reason = "small step counts fit exactly in f32"
+                            )]
+                            {
+                                this.scroll_accum -= whole as f32;
+                            }
+                        }
+                        whole
+                    }
+                };
+                if steps != 0 {
+                    this.emit_adjust(slot, steps);
                     cx.notify();
                 }
             }))
             .children(panel)
-            // The view is not borrowed here, so the dismissal can reach every
-            // ring window; the click is aimed from where it landed.
-            .on_click(move |event: &ClickEvent, window, cx| {
+            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                if this.just_scrubbed {
+                    this.just_scrubbed = false;
+                    return;
+                }
+                if let Some(drag) = this.drag_adjust.take()
+                    && drag.scrubbing
+                {
+                    return;
+                }
+                let geometry = this.geometry();
                 let aimed = offset_from_centre(
-                    placement,
+                    this.placement,
                     geometry,
-                    click_pointer.read(cx),
+                    this.pointer.read(cx),
                     window,
                     event.position(),
                 )
-                .and_then(|(x, y)| aimed_slot(filled.iter().copied(), geometry, x, y));
-                let command = match aimed {
-                    Some(slot) => OverlayCommand::Activate { session_id, slot },
-                    None => OverlayCommand::Cancel { session_id },
-                };
-                let _ = root_commands.send(command);
-                session::dismiss_from_window(cx, window, session_id);
-            })
-            // A right click anywhere on the ring closes it without an action,
-            // whichever slot it is aimed at: the way out a hand on the mouse
-            // reaches without moving to the centre.
-            .on_aux_click(move |event: &ClickEvent, window, cx| {
+                .and_then(|(x, y)| {
+                    aimed_slot(this.invocation.slots.keys().copied(), geometry, x, y)
+                });
+                match aimed {
+                    Some(slot) => {
+                        this.trigger_slot(slot, event.modifiers().shift, window, cx);
+                    }
+                    None => {
+                        this.pop_or_close(false, window, cx);
+                    }
+                }
+            }))
+            .on_aux_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                 if !event.is_right_click() {
                     return;
                 }
-                let _ = cancel_commands.send(OverlayCommand::Cancel { session_id });
-                session::dismiss_from_window(cx, window, session_id);
-            })
+                this.pop_or_close(event.modifiers().shift, window, cx);
+            }))
     }
 }
 
@@ -996,6 +1641,109 @@ pub(crate) fn ring_window_options() -> WindowOptions {
 /// Localized OS window title for Actions Ring overlay windows.
 pub(crate) fn window_title() -> String {
     rust_i18n::t!("overlay.actions_ring_window_title").into_owned()
+}
+
+/// Update every already-open [`RingView`] window showing `invocation.session_id`
+/// in-place without reopening or moving the OS window. Returns `true` when at
+/// least one matching window was updated.
+pub(crate) fn update_existing_session(cx: &mut App, invocation: &ActionRingInvocation) -> bool {
+    let mut updated = false;
+    for handle in cx.windows() {
+        let Some(ring) = handle.downcast::<RingView>() else {
+            continue;
+        };
+        let matched = ring
+            .update(cx, |view, window, cx| {
+                if view.session_id() != invocation.session_id
+                    || view.invocation_size() != invocation.size
+                {
+                    return false;
+                }
+                view.apply_invocation(invocation.clone(), window, cx);
+                true
+            })
+            .unwrap_or(false);
+        updated |= matched;
+    }
+    updated
+}
+
+/// Spawn the dynamic auto-close idle timer and (on Windows) the non-consuming
+/// outside-click dismissal watcher for `primary`.
+pub(crate) fn spawn_session_monitors(
+    cx: &mut App,
+    primary: WindowHandle<RingView>,
+    session_id: u64,
+    commands: mpsc::UnboundedSender<OverlayCommand>,
+) {
+    let timeout_handle = primary;
+    let timeout_commands = commands;
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            let state = cx.update(|cx| {
+                timeout_handle
+                    .read_with(cx, |view, _| {
+                        if view.session_id() != session_id {
+                            return None;
+                        }
+                        Some((view.timeout_seconds(), view.idle_elapsed()))
+                    })
+                    .ok()
+                    .flatten()
+            });
+            let Some((timeout_secs, idle)) = state else {
+                break;
+            };
+            if timeout_secs > 0 {
+                let limit = Duration::from_secs(u64::from(
+                    timeout_secs.max(MIN_RING_TIMEOUT_SECONDS),
+                ));
+                if idle >= limit {
+                    if cx.update(|cx| session::close_ring_windows(cx, session_id)) {
+                        let _ = timeout_commands.send(OverlayCommand::DismissAll { session_id });
+                    }
+                    break;
+                }
+            }
+        }
+    })
+    .detach();
+
+    #[cfg(all(target_os = "windows", not(test)))]
+    {
+        let click_handle = primary;
+        cx.spawn(async move |cx| {
+            let mut detector = crate::platform::RingClickAwayDetector::new();
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let verdict = cx.update(|cx| {
+                    click_handle
+                        .update(cx, |view, window, _| {
+                            if view.session_id() != session_id {
+                                return None;
+                            }
+                            Some(detector.is_outside_click(window, view.geometry().footprint()))
+                        })
+                        .ok()
+                        .flatten()
+                });
+                match verdict {
+                    Some(true) => {
+                        cx.update(|cx| session::dismiss_click_away(cx, session_id));
+                        break;
+                    }
+                    Some(false) => {}
+                    None => break,
+                }
+            }
+        })
+        .detach();
+    }
 }
 
 /// Open the Actions Ring windows from the first alternative set that succeeds,
@@ -1227,12 +1975,22 @@ mod tests {
                     icon: ActionRingIcon::Copy,
                     custom_icon_path: None,
                     is_sub_ring: false,
+                    adjust_label: None,
+                    status_value: None,
+                    toggled_on: None,
+                    keep_open: false,
+                    accent: None,
                 },
             )]
             .into(),
             language: None,
             size,
             sub_ring_title: None,
+            breadcrumb: Vec::new(),
+            opacity_percent: 92,
+            timeout_seconds: 15,
+            show_number_badges: false,
+            folder_dwell_ms: 240,
         }
     }
 
@@ -1387,7 +2145,8 @@ mod tests {
                 last,
                 Some(OverlayCommand::Activate {
                     session_id: 7,
-                    slot: ActionRingSlot::Top
+                    slot: ActionRingSlot::Top,
+                    force_keep_open: false,
                 }),
                 "{size:?}"
             );
@@ -1549,5 +2308,109 @@ mod tests {
             sent.try_recv().ok(),
             Some(OverlayCommand::Cancel { session_id: 7 })
         );
+        assert!(
+            !cx.windows().is_empty(),
+            "clicking center inside a sub-ring must keep the HWND open for in-place root transition"
+        );
+    }
+
+    #[gpui::test]
+    fn in_place_session_update_keeps_existing_window_and_keyboard_and_drag_adjust_work(
+        cx: &mut TestAppContext,
+    ) {
+        let live = Arc::new(ClickAwaySession::new());
+        let (commands, mut sent) = mpsc::unbounded_channel();
+        let pointer = cx.new(|_| RingPointer::default());
+        let mut inv = invocation();
+        inv.show_number_badges = true;
+        inv.slots.insert(
+            ActionRingSlot::Right,
+            ActionRingPresentation {
+                label: "Mute".to_string(),
+                literal: true,
+                icon: ActionRingIcon::Volume,
+                custom_icon_path: None,
+                is_sub_ring: false,
+                adjust_label: Some("Volume".to_string()),
+                status_value: Some("68%".to_string()),
+                toggled_on: Some(true),
+                keep_open: true,
+                accent: Some(RingSlotAccent::Teal),
+            },
+        );
+        let ring = cx.add_window(move |window, cx| {
+            RingView::new(inv, commands, &live, Placement::Window, pointer, window, cx)
+        });
+        let initial_window_id = ring.window_id();
+
+        // Update the same session_id in-place to a 2-level breadcrumb sub-ring.
+        let mut sub_inv = invocation();
+        sub_inv.breadcrumb = vec!["Media".into(), "Audio".into()];
+        sub_inv.slots.insert(
+            ActionRingSlot::Right,
+            ActionRingPresentation {
+                label: "Volume".to_string(),
+                literal: true,
+                icon: ActionRingIcon::Volume,
+                custom_icon_path: None,
+                is_sub_ring: false,
+                adjust_label: Some("Volume".to_string()),
+                status_value: Some("70%".to_string()),
+                toggled_on: None,
+                keep_open: true,
+                accent: None,
+            },
+        );
+        let updated = cx.update(|cx| update_existing_session(cx, &sub_inv));
+        assert!(updated);
+        assert_eq!(ring.window_id(), initial_window_id);
+
+        // Drive keyboard navigation (`Tab` -> `Top`, `Tab` -> `Right`, `Confirm` enters adjust mode, `Right` steps +1).
+        let _ = cx.update(|cx| {
+            ring.update(cx, |view, window, cx| {
+                view.handle_key_command(RingKeyCommand::CycleNext, window, cx);
+                assert_eq!(view.hovered, Some(ActionRingSlot::Top));
+                view.handle_key_command(RingKeyCommand::CycleNext, window, cx);
+                assert_eq!(view.hovered, Some(ActionRingSlot::Right));
+                view.handle_key_command(RingKeyCommand::Confirm, window, cx);
+                assert!(view.keyboard_adjust_mode);
+                view.handle_key_command(
+                    RingKeyCommand::Direction(RingDirection::Right),
+                    window,
+                    cx,
+                );
+            })
+        });
+
+        // Drive horizontal drag scrubbing across the `Right` slot (`36 px` = `+2` steps) without triggering click-close.
+        let mut ring_cx = VisualTestContext::from_window(ring.into(), cx);
+        let centre = MEDIUM.window / 2.0;
+        let right_pos = point(px(centre + MEDIUM.radius), px(centre));
+        ring_cx.simulate_mouse_down(right_pos, MouseButton::Left, Modifiers::default());
+        ring_cx.simulate_mouse_move(
+            point(right_pos.x + px(36.0), right_pos.y),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        ring_cx.simulate_mouse_up(
+            point(right_pos.x + px(36.0), right_pos.y),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.run_until_parked();
+        assert!(!cx.windows().is_empty(), "scrubbing must keep the ring open");
+
+        let mut adjustments = Vec::new();
+        while let Ok(cmd) = sent.try_recv() {
+            if let OverlayCommand::Adjust { slot, steps, .. } = cmd {
+                adjustments.push((slot, steps));
+            }
+        }
+        assert!(
+            adjustments.contains(&(ActionRingSlot::Right, 1)),
+            "expected keyboard +1 step in {adjustments:?}"
+        );
+        let total_steps: i32 = adjustments.iter().map(|(_, s)| *s).sum();
+        assert_eq!(total_steps, 3, "expected +1 key and +2 drag steps: {adjustments:?}");
     }
 }

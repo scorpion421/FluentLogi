@@ -43,68 +43,135 @@ impl Config {
             .insert(button, binding);
     }
 
-    /// Actions Ring settings for `device_key`, falling back to defaults when
-    /// the device has no saved ring configuration.
+    /// Whether `device_key` uses a custom device-specific Actions Ring override
+    /// rather than the shared cross-device [`Self::action_ring`].
     #[must_use]
-    pub fn action_ring(&self, device_key: &str) -> ActionRingConfig {
+    pub fn uses_custom_action_ring(&self, device_key: &str) -> bool {
         self.devices
             .get(device_key)
-            .map_or_else(Default::default, |device| device.action_ring.clone())
+            .is_some_and(DeviceConfig::has_custom_action_ring)
     }
 
-    /// Enable or disable `device_key`'s Actions Ring.
+    /// Enable or disable a custom device-specific Actions Ring override for
+    /// `device_key`.
+    ///
+    /// Enabling seeds the device's override from the current shared ring (when
+    /// the device has no custom ring yet) without copying the global shortcut;
+    /// disabling returns the device to the shared ring and clears its dormant
+    /// override table.
+    pub fn set_use_custom_action_ring(&mut self, device_key: &str, use_custom: bool) {
+        let shared = self.action_ring.clone();
+        let device = self.devices.entry(device_key.to_string()).or_default();
+        if use_custom {
+            if device.action_ring.is_default() {
+                let mut seeded = shared;
+                seeded.shortcut = None;
+                device.action_ring = seeded;
+            }
+            device.use_custom_action_ring = true;
+        } else {
+            device.use_custom_action_ring = false;
+            device.action_ring = ActionRingConfig::default();
+        }
+    }
+
+    /// Copy the shared Actions Ring layouts and appearance into `device_key`'s
+    /// custom override and activate `use_custom_action_ring = true`.
+    pub fn copy_shared_ring_to_device(&mut self, device_key: &str) {
+        let mut seeded = self.action_ring.clone();
+        seeded.shortcut = None;
+        let device = self.devices.entry(device_key.to_string()).or_default();
+        device.action_ring = seeded;
+        device.use_custom_action_ring = true;
+    }
+
+    /// Promote `device_key`'s custom Actions Ring into the shared cross-device
+    /// [`Self::action_ring`] (preserving the existing global shortcut) and
+    /// switch `device_key` back to shared mode.
+    pub fn promote_device_ring_to_shared(&mut self, device_key: &str) {
+        let existing_shortcut = self.action_ring.shortcut.clone();
+        if let Some(device) = self.devices.get_mut(device_key)
+            && device.has_custom_action_ring()
+        {
+            let mut promoted = std::mem::take(&mut device.action_ring);
+            promoted.shortcut = existing_shortcut;
+            self.action_ring = promoted;
+            device.use_custom_action_ring = false;
+        }
+    }
+
+    /// Effective Actions Ring configuration for an optional triggering device:
+    /// returns `device_key`'s custom override when enabled, otherwise the
+    /// shared cross-device [`Self::action_ring`].
+    #[must_use]
+    pub fn effective_action_ring(&self, device_key: Option<&str>) -> ActionRingConfig {
+        if let Some(key) = device_key
+            && let Some(device) = self.devices.get(key)
+            && device.has_custom_action_ring()
+        {
+            return device.action_ring.clone();
+        }
+        self.action_ring.clone()
+    }
+
+    /// Mutable reference to the active Actions Ring targeted by `device_key`
+    /// (`device.action_ring` when `device_key` uses a custom override, else the
+    /// shared cross-device [`Self::action_ring`]).
+    pub fn target_action_ring_mut(&mut self, device_key: Option<&str>) -> &mut ActionRingConfig {
+        if let Some(key) = device_key
+            && self.uses_custom_action_ring(key)
+        {
+            return &mut self
+                .devices
+                .entry(key.to_string())
+                .or_default()
+                .action_ring;
+        }
+        &mut self.action_ring
+    }
+
+    /// Effective Actions Ring settings for `device_key`, resolving to the
+    /// shared cross-device ring unless `device_key` opts into a custom override.
+    #[must_use]
+    pub fn action_ring(&self, device_key: &str) -> ActionRingConfig {
+        self.effective_action_ring(Some(device_key))
+    }
+
+    /// Enable or disable the Actions Ring active for `device_key`.
     pub fn set_action_ring_enabled(&mut self, device_key: &str, enabled: bool) {
-        self.devices
-            .entry(device_key.to_string())
-            .or_default()
-            .action_ring
-            .enabled = enabled;
+        self.target_action_ring_mut(Some(device_key)).enabled = enabled;
     }
 
-    /// Enable or disable ring hover and activation haptics.
+    /// Enable or disable ring hover and activation haptics for `device_key`'s active ring.
     pub fn set_action_ring_haptics(&mut self, device_key: &str, enabled: bool) {
-        self.devices
-            .entry(device_key.to_string())
-            .or_default()
-            .action_ring
-            .haptics = enabled;
+        self.target_action_ring_mut(Some(device_key)).haptics = enabled;
     }
 
-    /// Set how large `device_key`'s Actions Ring is drawn.
+    /// Set how large `device_key`'s active Actions Ring is drawn.
     pub fn set_action_ring_size(&mut self, device_key: &str, size: ActionRingSize) {
-        self.devices
-            .entry(device_key.to_string())
-            .or_default()
-            .action_ring
-            .size = size;
+        self.target_action_ring_mut(Some(device_key)).size = size;
     }
 
-    /// Replace or clear one slot in the default Actions Ring layout.
+    /// Replace or clear one slot in `device_key`'s active default Actions Ring layout.
     pub fn set_action_ring_slot(
         &mut self,
         device_key: &str,
         slot: ActionRingSlot,
         action: Option<RingAction>,
     ) {
-        self.devices
-            .entry(device_key.to_string())
-            .or_default()
-            .action_ring
+        self.target_action_ring_mut(Some(device_key))
             .default
             .set_action(slot, action);
     }
 
-    /// Set or restore the action-derived icon for one default ring slot.
+    /// Set or restore the action-derived icon for one default ring slot on `device_key`'s active ring.
     pub fn set_action_ring_icon(
         &mut self,
         device_key: &str,
         slot: ActionRingSlot,
         icon: Option<ActionRingIcon>,
     ) {
-        self.devices
-            .entry(device_key.to_string())
-            .or_default()
-            .action_ring
+        self.target_action_ring_mut(Some(device_key))
             .default
             .set_icon(slot, icon);
     }

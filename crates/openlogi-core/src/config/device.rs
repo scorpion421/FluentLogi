@@ -270,7 +270,12 @@ pub struct DeviceConfig {
     /// action, never a per-direction gesture overlay.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_app_bindings: BTreeMap<String, BTreeMap<ButtonId, Action>>,
-    /// Host-rendered Actions Ring settings and complete per-application layouts.
+    /// Whether this physical device uses its own [`Self::action_ring`] override
+    /// instead of the shared cross-device [`Config::action_ring`](crate::config::Config::action_ring).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub use_custom_action_ring: bool,
+    /// Host-rendered Actions Ring settings and complete per-application layouts
+    /// when [`Self::use_custom_action_ring`] is enabled.
     #[serde(default, skip_serializing_if = "ActionRingConfig::is_default")]
     pub action_ring: ActionRingConfig,
     /// Ordered list of DPI presets cycled through by
@@ -548,6 +553,14 @@ impl DeviceConfig {
         }
     }
 
+    /// Whether this device actively overrides the shared cross-device Actions
+    /// Ring (either via explicit `use_custom_action_ring = true` or a populated
+    /// per-device `action_ring` table).
+    #[must_use]
+    pub fn has_custom_action_ring(&self) -> bool {
+        self.use_custom_action_ring || !self.action_ring.is_default()
+    }
+
     fn link_overrides(&self, route_key: &str) -> Option<&LinkOverrides> {
         self.links.get(route_key).map(|link| &link.overrides)
     }
@@ -586,6 +599,7 @@ impl Default for DeviceConfig {
             bindings: BTreeMap::new(),
             disabled_gestures: BTreeMap::new(),
             per_app_bindings: BTreeMap::new(),
+            use_custom_action_ring: false,
             action_ring: ActionRingConfig::default(),
             dpi_presets: Vec::new(),
             dpi: None,
@@ -749,6 +763,8 @@ struct RawDeviceConfig {
     #[serde(default, deserialize_with = "deserialize_button_maps_by_app")]
     per_app_bindings: BTreeMap<String, BTreeMap<ButtonId, Action>>,
     #[serde(default)]
+    use_custom_action_ring: bool,
+    #[serde(default)]
     action_ring: ActionRingConfig,
     #[serde(default, deserialize_with = "deserialize_dpi_presets")]
     dpi_presets: Vec<Dpi>,
@@ -864,6 +880,7 @@ impl From<RawDeviceConfig> for DeviceConfig {
             bindings,
             disabled_gestures: raw.disabled_gestures,
             per_app_bindings: raw.per_app_bindings,
+            use_custom_action_ring: raw.use_custom_action_ring,
             action_ring: raw.action_ring,
             dpi_presets: raw.dpi_presets,
             dpi: raw.dpi,

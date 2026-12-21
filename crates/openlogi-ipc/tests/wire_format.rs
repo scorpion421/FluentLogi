@@ -124,7 +124,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 58);
+    assert_eq!(PROTOCOL_VERSION, 59);
 }
 
 #[test]
@@ -680,13 +680,23 @@ fn action_ring_types() {
                     icon: ActionRingIcon::Keyboard,
                     custom_icon_path: None,
                     is_sub_ring: false,
+                    adjust_label: None,
+                    status_value: None,
+                    toggled_on: None,
+                    keep_open: false,
+                    accent: None,
                 },
             )]),
             language: Some("fr".to_string()),
             size: ActionRingSize::Large,
             sub_ring_title: None,
+            breadcrumb: Vec::new(),
+            opacity_percent: 92,
+            timeout_seconds: 15,
+            show_number_badges: false,
+            folder_dwell_ms: 240,
         },
-        "2a01000343757400070000010266720200",
+        "2a010003437574000700000000000000010266720200005c0f00f0",
     );
     assert_wire(
         &ActionRingPresentation {
@@ -695,8 +705,13 @@ fn action_ring_types() {
             icon: ActionRingIcon::Keyboard,
             custom_icon_path: None,
             is_sub_ring: false,
+            adjust_label: None,
+            status_value: None,
+            toggled_on: None,
+            keep_open: false,
+            accent: None,
         },
-        "0343757401070000",
+        "03437574010700000000000000",
     );
     assert_wire(&ActionRingSize::Small, "00");
     assert_wire(&ActionRingSize::Large, "02");

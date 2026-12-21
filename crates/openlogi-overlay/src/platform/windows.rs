@@ -15,6 +15,8 @@ use crate::ring::{Placement, ring_window_options};
 
 #[cfg(target_os = "windows")]
 mod native;
+#[cfg(all(target_os = "windows", not(test)))]
+pub(crate) use native::RingClickAwayDetector;
 
 /// One native cursor/monitor snapshot, kept through bootstrap-window creation.
 pub(crate) struct RingPlacement {
@@ -338,6 +340,29 @@ fn bootstrap_bounds(display: Bounds<DevicePixels>, dpi: u32) -> Bounds<Pixels> {
 )]
 fn scale_factor(dpi: u32) -> f32 {
     dpi as f32 / 96.0
+}
+
+/// Return `true` when physical screen `cursor` `(x, y)` lies outside the
+/// circular ring footprint of `footprint_logical` DIP centered on `rect`
+/// `(left, top, right, bottom)` at `dpi`.
+#[cfg_attr(
+    not(any(target_os = "windows", test)),
+    expect(dead_code, reason = "used by Windows click-away detection and cross-platform tests")
+)]
+#[must_use]
+pub(crate) fn point_outside_ring_footprint(
+    cursor: (i32, i32),
+    rect: (i32, i32, i32, i32),
+    footprint_logical: f32,
+    dpi: u32,
+) -> bool {
+    let center_x = f64::midpoint(f64::from(rect.0), f64::from(rect.2));
+    let center_y = f64::midpoint(f64::from(rect.1), f64::from(rect.3));
+    let effective_dpi = if dpi == 0 { 96 } else { dpi };
+    let radius_px = f64::from(footprint_logical) * 0.5 * (f64::from(effective_dpi) / 96.0);
+    let dx = f64::from(cursor.0) - center_x;
+    let dy = f64::from(cursor.1) - center_y;
+    dx.hypot(dy) > radius_px
 }
 
 #[cfg(test)]
@@ -686,5 +711,19 @@ mod tests {
         assert_eq!(above.opens_above, Some(true));
         assert_eq!(submenu_above.bottom(), DevicePixels(612));
         assert_eq!(submenu_above.origin.y, DevicePixels(452));
+    }
+
+    #[test]
+    fn ring_outside_footprint_detection_scales_accurately_across_mixed_dpi() {
+        // Medium ring footprint = 2 * (76 + 25 + 6) = 214 DIP (radius 107 DIP).
+        // On a 200% DPI monitor (192 DPI), physical window is 720x720 at (2000, 300..2720, 1020),
+        // center = (2360, 660), physical footprint radius = 214 px.
+        let rect = (2000, 300, 2720, 1020);
+        assert!(!point_outside_ring_footprint((2360, 660), rect, 214.0, 192));
+        assert!(!point_outside_ring_footprint((2560, 660), rect, 214.0, 192));
+        // Transparent corner inside 720x720 HWND (`(2020, 320)`, distance ~480 px > 214 px) IS outside the ring!
+        assert!(point_outside_ring_footprint((2020, 320), rect, 214.0, 192));
+        // Off-window desktop click IS outside the ring.
+        assert!(point_outside_ring_footprint((1200, 500), rect, 214.0, 192));
     }
 }

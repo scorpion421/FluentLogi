@@ -17,6 +17,7 @@ pub mod light;
 pub mod list;
 pub mod panic_reset;
 pub mod profile;
+pub mod ring;
 pub mod snapshot;
 
 #[derive(Debug, Subcommand)]
@@ -48,6 +49,8 @@ pub enum Command {
     Profile(profile::ProfileCmd),
     /// Inspect and control cross-machine Flow 2.0 peers, handoff, channels, and Wake-on-LAN.
     Flow(flow::FlowArgs),
+    /// Inspect, open, dismiss, and configure Actions Ring 2.0 layouts and global shortcuts.
+    Ring(ring::RingArgs),
     /// Emergency panic reset: undivert controls, unlock keys, and enter or exit safe mode.
     PanicReset(panic_reset::PanicResetArgs),
     /// Reset mutable hardware state on matched Logitech HID++ devices to factory defaults.
@@ -75,6 +78,7 @@ impl Command {
             Self::Light(cmd) => cmd.run().await?,
             Self::Profile(cmd) => cmd.run().await?,
             Self::Flow(args) => flow::run(args).await?,
+            Self::Ring(args) => ring::run(args).await?,
             Self::PanicReset(args) => panic_reset::run(args).await?,
             Self::HardwareReset(args) => hardware_reset::run(args).await?,
         }

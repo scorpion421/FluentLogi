@@ -287,4 +287,35 @@ impl Config {
             }
         }
     }
+
+    /// Promote pre-v13 per-device Actions Ring configurations into the shared
+    /// top-level [`Config::action_ring`] while preserving distinct multi-device
+    /// ring customizations via [`DeviceConfig::use_custom_action_ring`].
+    #[cfg(feature = "fs")]
+    pub(super) fn migrate_shared_action_ring(&mut self) {
+        if self.action_ring.is_default() {
+            let promoted_key = self
+                .devices
+                .iter()
+                .find(|(_, device)| !device.action_ring.is_default())
+                .map(|(key, _)| key.clone());
+            if let Some(first_key) = promoted_key
+                && let Some(first_device) = self.devices.get_mut(&first_key)
+            {
+                self.action_ring = std::mem::take(&mut first_device.action_ring);
+                first_device.use_custom_action_ring = false;
+            }
+        }
+        for device in self.devices.values_mut() {
+            if device.action_ring.is_default() {
+                continue;
+            }
+            if device.action_ring == self.action_ring {
+                device.action_ring = crate::binding::ActionRingConfig::default();
+                device.use_custom_action_ring = false;
+            } else {
+                device.use_custom_action_ring = true;
+            }
+        }
+    }
 }

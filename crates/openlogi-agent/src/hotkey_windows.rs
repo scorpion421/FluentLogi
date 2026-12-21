@@ -31,6 +31,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const HOTKEY_ID: i32 = 1;
+const ACTIONS_RING_HOTKEY_ID: i32 = 2;
 const WM_SYNC_HOTKEY: u32 = WM_APP + 1;
 const RESUME_TIMER_ID: usize = 1;
 const PANIC_TIMER_ID: usize = 2;
@@ -43,14 +44,24 @@ static HOTKEY_HWND: AtomicIsize = AtomicIsize::new(0);
 static RECORDING_SUSPENDED: AtomicBool = AtomicBool::new(false);
 static PANIC_CHORD_ARMED: AtomicBool = AtomicBool::new(false);
 static DESIRED_HOTKEY: OnceLock<Mutex<Option<KeyCombo>>> = OnceLock::new();
+static DESIRED_RING_HOTKEY: OnceLock<Mutex<Option<KeyCombo>>> = OnceLock::new();
+static RING_HOTKEY_CONFLICT: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static TRIGGER_TX: OnceLock<mpsc::UnboundedSender<ActionRequest>> = OnceLock::new();
 
-/// Start the global smooth-scrolling hotkey watcher thread with `initial`.
-pub(crate) fn spawn(triggers: mpsc::UnboundedSender<ActionRequest>, initial: Option<KeyCombo>) {
+/// Start the global smooth-scrolling and Actions Ring hotkey watcher thread.
+pub(crate) fn spawn(
+    triggers: mpsc::UnboundedSender<ActionRequest>,
+    initial: Option<KeyCombo>,
+    initial_ring: Option<KeyCombo>,
+) {
     let _ = TRIGGER_TX.set(triggers);
     let desired = DESIRED_HOTKEY.get_or_init(|| Mutex::new(None));
     if let Ok(mut guard) = desired.lock() {
         *guard = initial;
+    }
+    let desired_ring = DESIRED_RING_HOTKEY.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = desired_ring.lock() {
+        *guard = initial_ring;
     }
     let result = std::thread::Builder::new()
         .name("openlogi-global-hotkey".into())
@@ -68,6 +79,31 @@ pub(crate) fn set_hotkey(hotkey: Option<KeyCombo>) {
     }
     RECORDING_SUSPENDED.store(false, Ordering::Release);
     post_sync_hotkey();
+}
+
+/// Update (or clear) the registered global Actions Ring hotkey live.
+pub(crate) fn set_actions_ring_hotkey(hotkey: Option<KeyCombo>) {
+    let desired = DESIRED_RING_HOTKEY.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = desired.lock() {
+        *guard = hotkey;
+    }
+    RECORDING_SUSPENDED.store(false, Ordering::Release);
+    post_sync_hotkey();
+}
+
+/// Latest `RegisterHotKey` conflict reported for the global Actions Ring shortcut,
+/// or `None` when no shortcut is configured or registration succeeded.
+pub(crate) fn actions_ring_hotkey_conflict() -> Option<String> {
+    RING_HOTKEY_CONFLICT
+        .get()
+        .and_then(|mutex| mutex.lock().ok().and_then(|guard| guard.clone()))
+}
+
+fn set_ring_hotkey_conflict(conflict: Option<String>) {
+    let cell = RING_HOTKEY_CONFLICT.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = cell.lock() {
+        *guard = conflict;
+    }
 }
 
 /// Temporarily suspend or resume global smooth-scrolling hotkey interception
@@ -157,6 +193,7 @@ fn run_hotkey_loop() {
         let _ = KillTimer(hwnd, RESUME_TIMER_ID);
         let _ = KillTimer(hwnd, PANIC_TIMER_ID);
         let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
+        let _ = UnregisterHotKey(hwnd, ACTIONS_RING_HOTKEY_ID);
     }
     PANIC_CHORD_ARMED.store(false, Ordering::Release);
     HOTKEY_HWND.store(0, Ordering::Release);
@@ -204,6 +241,13 @@ unsafe extern "system" fn wnd_proc(
             if let Some(tx) = TRIGGER_TX.get() {
                 debug!("global smooth-scrolling hotkey pressed");
                 let _ = tx.send(ActionRequest::ToggleSmoothScroll);
+            }
+            0
+        }
+        WM_HOTKEY if wparam == ACTIONS_RING_HOTKEY_ID as usize => {
+            if let Some(tx) = TRIGGER_TX.get() {
+                debug!("global Actions Ring hotkey pressed");
+                let _ = tx.send(ActionRequest::ShowActionsRing { device_key: None });
             }
             0
         }
@@ -279,10 +323,11 @@ fn update_panic_chord_timer(hwnd: HWND) {
 }
 
 fn sync_registered_hotkey(hwnd: HWND) {
-    // SAFETY: Always clear any prior registration and failsafe resume timer
+    // SAFETY: Always clear any prior registrations and failsafe resume timer
     // on `hwnd`, which belongs to this thread.
     unsafe {
         let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
+        let _ = UnregisterHotKey(hwnd, ACTIONS_RING_HOTKEY_ID);
         let _ = KillTimer(hwnd, RESUME_TIMER_ID);
     }
     if RECORDING_SUSPENDED.load(Ordering::Acquire) {
@@ -292,32 +337,67 @@ fn sync_registered_hotkey(hwnd: HWND) {
         if timer == 0 {
             warn!("could not arm failsafe resume timer for suspended global hotkey");
         } else {
-            debug!("suspended global smooth-scrolling hotkey while recording shortcut");
+            debug!("suspended global hotkeys while recording shortcut");
         }
         return;
     }
+
     let combo = DESIRED_HOTKEY
         .get()
         .and_then(|mutex| mutex.lock().ok().and_then(|guard| guard.clone()));
-    let Some(combo) = combo else {
+    if let Some(combo) = combo {
+        if let Some((modifiers, vk)) = combo_to_win32_hotkey(&combo) {
+            // SAFETY: `hwnd` belongs to the calling thread and `(modifiers, vk)` are
+            // validated Win32 hotkey constants.
+            let ok = unsafe { RegisterHotKey(hwnd, HOTKEY_ID, modifiers, vk) };
+            if ok != 0 {
+                info!(hotkey = %combo.rendered_label(), vk, "registered global smooth-scrolling hotkey");
+            } else {
+                warn!(
+                    hotkey = %combo.rendered_label(),
+                    vk,
+                    "Windows refused RegisterHotKey for smooth scrolling (shortcut may already be claimed)"
+                );
+            }
+        } else {
+            warn!(hotkey = %combo.rendered_label(), "global smooth-scrolling hotkey cannot map to a Win32 virtual key");
+        }
+    } else {
         debug!("global smooth-scrolling hotkey cleared");
+    }
+
+    let ring_combo = DESIRED_RING_HOTKEY
+        .get()
+        .and_then(|mutex| mutex.lock().ok().and_then(|guard| guard.clone()));
+    let Some(ring_combo) = ring_combo else {
+        set_ring_hotkey_conflict(None);
+        debug!("global Actions Ring hotkey cleared");
         return;
     };
-    let Some((modifiers, vk)) = combo_to_win32_hotkey(&combo) else {
-        warn!(hotkey = %combo.rendered_label(), "global smooth-scrolling hotkey cannot map to a Win32 virtual key");
+    let Some((modifiers, vk)) = combo_to_win32_hotkey(&ring_combo) else {
+        let label = ring_combo.rendered_label();
+        warn!(hotkey = %label, "global Actions Ring hotkey cannot map to a Win32 virtual key");
+        set_ring_hotkey_conflict(Some(format!(
+            "{label} cannot be registered as a global Windows shortcut."
+        )));
         return;
     };
     // SAFETY: `hwnd` belongs to the calling thread and `(modifiers, vk)` are
     // validated Win32 hotkey constants.
-    let ok = unsafe { RegisterHotKey(hwnd, HOTKEY_ID, modifiers, vk) };
+    let ok = unsafe { RegisterHotKey(hwnd, ACTIONS_RING_HOTKEY_ID, modifiers, vk) };
     if ok != 0 {
-        info!(hotkey = %combo.rendered_label(), vk, "registered global smooth-scrolling hotkey");
+        set_ring_hotkey_conflict(None);
+        info!(hotkey = %ring_combo.rendered_label(), vk, "registered global Actions Ring hotkey");
     } else {
+        let label = ring_combo.rendered_label();
         warn!(
-            hotkey = %combo.rendered_label(),
+            hotkey = %label,
             vk,
-            "Windows refused RegisterHotKey (shortcut may already be claimed by another application)"
+            "Windows refused RegisterHotKey for Actions Ring (shortcut may already be claimed)"
         );
+        set_ring_hotkey_conflict(Some(format!(
+            "{label} is already claimed by Windows or another application."
+        )));
     }
 }
 
@@ -460,6 +540,11 @@ mod tests {
 
         let chord: KeyCombo = "Ctrl+Alt+S".parse().expect("valid chord");
         set_hotkey(Some(chord));
+        assert!(!RECORDING_SUSPENDED.load(Ordering::Acquire));
+
+        set_recording_suspended(true);
+        let ring_chord: KeyCombo = "Ctrl+Alt+Space".parse().expect("valid ring chord");
+        set_actions_ring_hotkey(Some(ring_chord));
         assert!(!RECORDING_SUSPENDED.load(Ordering::Acquire));
     }
 

@@ -387,6 +387,13 @@ fn parse_config(path: &Path, source: &str) -> Result<(Config, u32), ConfigError>
             key: key.to_string(),
         });
     }
+    if header.schema_version <= 12 {
+        config.migrate_shared_action_ring();
+    }
+    config.action_ring.sanitize_sub_ring_graph();
+    for device in config.devices.values_mut() {
+        device.action_ring.sanitize_sub_ring_graph();
+    }
     config.schema_version = SCHEMA_VERSION;
     Ok((config, header.schema_version))
 }

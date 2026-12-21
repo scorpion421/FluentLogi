@@ -17,6 +17,8 @@ pub enum TrayLeftClickAction {
     ShowApp,
     /// Open the Fluent 2 tray popup menu.
     OpenTrayMenu,
+    /// Open the Actions Ring overlay at the cursor position.
+    ShowActionsRing,
     /// Toggle smooth scrolling immediately between Selective and Off.
     ToggleSmoothScrolling,
     /// Open the Settings window.
@@ -25,9 +27,10 @@ pub enum TrayLeftClickAction {
 
 impl TrayLeftClickAction {
     /// All left-click actions in Settings presentation order.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::ShowApp,
         Self::OpenTrayMenu,
+        Self::ShowActionsRing,
         Self::ToggleSmoothScrolling,
         Self::OpenSettings,
     ];
@@ -92,6 +95,8 @@ pub enum TrayMenuItemKind {
     Quit,
     /// Toggle system microphone mute state.
     MicMuteToggle,
+    /// Open the Actions Ring overlay at the current pointer position.
+    ShowActionsRing,
 }
 
 impl TrayMenuItemKind {
@@ -99,6 +104,7 @@ impl TrayMenuItemKind {
     pub const CATALOG: &'static [Self] = &[
         Self::ConnectedDevices,
         Self::AllDevices,
+        Self::ShowActionsRing,
         Self::ToggleSmoothScrolling,
         Self::ToggleMomentumScrolling,
         Self::CycleDpi,
@@ -125,6 +131,7 @@ impl TrayMenuItemKind {
         match self {
             Self::ConnectedDevices => "Connected devices",
             Self::AllDevices => "All paired devices",
+            Self::ShowActionsRing => "Open Actions Ring",
             Self::ToggleSmoothScrolling => "Smooth scrolling",
             Self::ToggleMomentumScrolling => "Momentum scrolling",
             Self::CycleDpi => "Cycle DPI preset",

@@ -359,6 +359,7 @@ pub(crate) enum TrayAction {
     DeviceChange(RoutedDevice, Change),
     ToggleSmoothScroll,
     ToggleMomentumScroll,
+    ShowActionsRing,
     DispatchAction(Action),
     WakeFlowPeer(FlowPeerName),
     OpenFlowReceiveFolder,
@@ -889,6 +890,11 @@ fn append_navigation_or_custom_item(
             TrayFlyoutIcon::Dpi,
             TrayAction::DispatchAction(Action::CycleDpiPresets),
         )),
+        TrayMenuItemKind::ShowActionsRing => Some((
+            t!("tray.item_show_actions_ring").into_owned(),
+            TrayFlyoutIcon::TrayMenu,
+            TrayAction::ShowActionsRing,
+        )),
         TrayMenuItemKind::ToggleSmartShift => Some((
             t!("tray.item_toggle_smartshift").into_owned(),
             TrayFlyoutIcon::WheelMode,
@@ -1013,7 +1019,8 @@ fn append_custom_or_structural_item(
         | TrayMenuItemKind::CustomizeTrayMenu
         | TrayMenuItemKind::CheckForUpdates
         | TrayMenuItemKind::ReloadConfig
-        | TrayMenuItemKind::MicMuteToggle => {}
+        | TrayMenuItemKind::MicMuteToggle
+        | TrayMenuItemKind::ShowActionsRing => {}
     }
 }
 
@@ -1617,6 +1624,9 @@ unsafe fn handle_left_click(hwnd: HWND) {
         TrayLeftClickAction::ToggleSmoothScrolling => {
             execute_tray_action_headless(TrayAction::ToggleSmoothScroll);
         }
+        TrayLeftClickAction::ShowActionsRing => {
+            execute_tray_action_headless(TrayAction::ShowActionsRing);
+        }
         TrayLeftClickAction::OpenSettings => open_gui_command(&DeeplinkCommand::OpenSettings),
     }
 }
@@ -2050,6 +2060,16 @@ fn execute_tray_action_headless(action: TrayAction) {
             }
         }
         TrayAction::ToggleMomentumScroll => dispatch_momentum_toggle(),
+        TrayAction::ShowActionsRing => {
+            if let Some(backend) = BACKEND.get() {
+                let server = backend.server.clone();
+                backend.runtime.spawn(async move {
+                    let _ = server.open_action_ring_direct(None).await;
+                });
+            } else {
+                warn!("tray Show Actions Ring ignored - backend not armed yet");
+            }
+        }
         TrayAction::DispatchAction(act) => {
             if let Some(backend) = BACKEND.get() {
                 backend.dispatcher.dispatch(&act, None);
