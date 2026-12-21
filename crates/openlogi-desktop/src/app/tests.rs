@@ -282,10 +282,10 @@ fn the_pointer_tab_offers_the_smooth_wheel(cx: &mut gpui::TestAppContext) {
     );
 }
 
-/// Each detail tab opens at its top. One call site builds every tab's
-/// scrolling body, so with a shared scroll position the Actions Ring opened
-/// as far down as the Pointer tab had been scrolled, its title hidden under
-/// the profile bar.
+/// Each detail tab opens at its top. One call site builds every card-grid tab's
+/// scrolling body (`Pointer`, `Device`, `Camera`, `Lighting`), so each tab carries
+/// its own scroll key instead of inheriting another tab's scroll offset; likewise,
+/// the master-detail `ActionsRing` workspace opens unscrolled at its top.
 #[gpui::test]
 fn a_tab_opens_at_its_top_after_another_tab_scrolled(cx: &mut gpui::TestAppContext) {
     use gpui::{Bounds, Modifiers, Pixels, ScrollDelta, ScrollEvent, point, px, size};
@@ -302,16 +302,17 @@ fn a_tab_opens_at_its_top_after_another_tab_scrolled(cx: &mut gpui::TestAppConte
     // Short enough that both tabs scroll: a tab that fits clamps any offset
     // to zero and would hide a shared one.
     cx.simulate_resize(size(px(1280.), px(600.)));
-    let open_tab = |cx: &mut gpui::VisualTestContext, rail: &'static str| -> Bounds<Pixels> {
-        let item = cx.debug_bounds(rail).expect("the rail lists the tab");
-        cx.simulate_click(item.center(), Modifiers::none());
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.debug_bounds("detail-tab-body")
-            .expect("the tab has a scrolling body")
-    };
+    let open_tab_body =
+        |cx: &mut gpui::VisualTestContext, rail: &'static str| -> Bounds<Pixels> {
+            let item = cx.debug_bounds(rail).expect("the rail lists the tab");
+            cx.simulate_click(item.center(), Modifiers::none());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds("detail-tab-body")
+                .expect("the tab has a scrolling body")
+        };
 
-    let ring_top = open_tab(cx, "detail-navigation-ActionsRing").top();
-    let pointer = open_tab(cx, "detail-navigation-Pointer");
+    let device_top = open_tab_body(cx, "detail-navigation-Device").top();
+    let pointer = open_tab_body(cx, "detail-navigation-Pointer");
     cx.simulate_event(ScrollEvent {
         position: point(pointer.left() + px(8.), px(300.)),
         delta: ScrollDelta::Pixels(point(px(0.), px(-5000.))),
@@ -327,9 +328,22 @@ fn a_tab_opens_at_its_top_after_another_tab_scrolled(cx: &mut gpui::TestAppConte
     );
 
     assert_eq!(
-        open_tab(cx, "detail-navigation-ActionsRing").top(),
-        ring_top,
-        "the Actions Ring opens at its top"
+        open_tab_body(cx, "detail-navigation-Device").top(),
+        device_top,
+        "the Device tab opens at its top after Pointer scrolled"
+    );
+
+    let ring_nav = cx
+        .debug_bounds("detail-navigation-ActionsRing")
+        .expect("the rail lists Actions Ring");
+    cx.simulate_click(ring_nav.center(), Modifiers::none());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let ring_preview = cx
+        .debug_bounds("ring-radial-preview")
+        .expect("Actions Ring master-detail stage renders");
+    assert!(
+        ring_preview.top() > px(0.),
+        "Actions Ring workspace opens unscrolled at its top: {ring_preview:?}"
     );
 }
 

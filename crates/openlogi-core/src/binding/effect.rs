@@ -402,6 +402,7 @@ impl Action {
             | Action::BacklightLevelDown
             | Action::ToggleFnLock
             | Action::OpenSubRing(_)
+            | Action::OpenMainRing
             | Action::FlowToggle
             | Action::FlowNextPeer
             | Action::FlowSwitchPeer(_) => Effect::AgentSide,

@@ -68,11 +68,11 @@ pub(crate) fn gesture_direction_icon(direction: GestureDirection) -> Icon {
 pub(crate) fn action_icon_path(action: &Action) -> &'static str {
     match action {
         Action::None => "action-icons/ban.svg",
-        Action::LeftClick
-        | Action::RightClick
-        | Action::DoubleClick
-        | Action::TripleClick
-        | Action::ModifiedClick(_) => "action-icons/mouse-pointer-click.svg",
+        Action::LeftClick => "action-icons/mouse-left.svg",
+        Action::RightClick => "action-icons/mouse-right.svg",
+        Action::DoubleClick | Action::TripleClick | Action::ModifiedClick(_) => {
+            "action-icons/mouse-pointer-click.svg"
+        }
         Action::MiddleClick => "action-icons/mouse.svg",
         Action::MouseBack => "action-icons/circle-arrow-left.svg",
         Action::MouseForward => "action-icons/circle-arrow-right.svg",
@@ -97,9 +97,11 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         Action::NextTab | Action::NextKeypadPage => "action-icons/chevron-right.svg",
         Action::PrevTab | Action::PreviousKeypadPage => "action-icons/chevron-left.svg",
         Action::ReloadPage => "action-icons/rotate-cw.svg",
-        Action::MissionControl | Action::ShowActionsRing | Action::OpenSubRing(_) => {
-            "action-icons/layout-grid.svg"
+        Action::MissionControl => "action-icons/layout-grid.svg",
+        Action::ShowActionsRing | Action::OpenMainRing => {
+            openlogi_ui::action_icons::ACTIONS_RING_ICON
         }
+        Action::OpenSubRing(_) | Action::OpenFileExplorer => "action-icons/folder.svg",
         Action::AppExpose | Action::GShift => "action-icons/layers.svg",
         Action::PreviousDesktop | Action::SnapWindowLeft => "action-icons/square-arrow-left.svg",
         Action::NextDesktop | Action::SnapWindowRight => "action-icons/square-arrow-right.svg",
@@ -125,7 +127,6 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         Action::EmojiPicker => "action-icons/heart.svg",
         Action::NotificationCenter => "action-icons/bell.svg",
         Action::SwitchInputLanguage => "action-icons/globe.svg",
-        Action::OpenFileExplorer => "action-icons/folder.svg",
         Action::OpenWindowsSettings => "action-icons/settings.svg",
         Action::PlayPause => "action-icons/play.svg",
         Action::NextTrack => "action-icons/skip-forward.svg",
@@ -152,6 +153,65 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         | Action::TypeText(_)
         | Action::ToggleFnLock => "action-icons/keyboard.svg",
         Action::RunAppleScript(_) | Action::RunShellCommand(_) => "action-icons/terminal.svg",
+    }
+}
+
+/// Platform-appropriate example shortcut placeholder (`Ctrl+Shift+P` on Windows
+/// and Linux, `Cmd+Shift+P` on macOS) across all 24 localized catalogs.
+pub(crate) fn shortcut_placeholder() -> gpui::SharedString {
+    let raw = tr!("action_ring.shortcut_e_g_cmd_plus_shift_plus_p");
+    if cfg!(target_os = "macos") {
+        raw
+    } else {
+        raw.replace("Cmd+Shift+P", "Ctrl+Shift+P").into()
+    }
+}
+
+/// Optional keyboard shortcut hint strings for built-in catalog actions so users
+/// can search by chord (such as `"Ctrl+C"`, `"Win+E"`, `"Alt+F4"`, or `"F5"`).
+pub(crate) fn action_shortcut_search_hint(action: &Action) -> &'static str {
+    match action {
+        Action::Copy => "ctrl+c cmd+c strg+c",
+        Action::Paste => "ctrl+v cmd+v strg+v",
+        Action::Cut => "ctrl+x cmd+x strg+x",
+        Action::Undo => "ctrl+z cmd+z strg+z",
+        Action::Redo => "ctrl+y ctrl+shift+z cmd+shift+z strg+y",
+        Action::SelectAll => "ctrl+a cmd+a strg+a",
+        Action::Find => "ctrl+f cmd+f strg+f",
+        Action::Save => "ctrl+s cmd+s strg+s",
+        Action::ZoomIn => "ctrl++ ctrl+=",
+        Action::ZoomOut => "ctrl+-",
+        Action::ZoomReset => "ctrl+0",
+        Action::NewTab => "ctrl+t cmd+t strg+t",
+        Action::CloseTab => "ctrl+w cmd+w strg+w",
+        Action::ReopenTab => "ctrl+shift+t cmd+shift+t",
+        Action::NextTab => "ctrl+tab",
+        Action::PrevTab => "ctrl+shift+tab",
+        Action::ReloadPage => "ctrl+r f5",
+        Action::BrowserBack => "alt+left",
+        Action::BrowserForward => "alt+right",
+        Action::MissionControl => "win+tab",
+        Action::PreviousDesktop => "ctrl+win+left",
+        Action::NextDesktop => "ctrl+win+right",
+        Action::ShowDesktop => "win+d",
+        Action::CloseWindow => "alt+f4 cmd+q",
+        Action::MaximizeWindow => "win+up",
+        Action::MinimizeWindow => "win+down",
+        Action::SnapWindowLeft => "win+left",
+        Action::SnapWindowRight => "win+right",
+        Action::MoveWindowNextMonitor => "win+shift+right",
+        Action::SwitchApplications => "alt+tab ctrl+alt+tab",
+        Action::LockScreen => "win+l",
+        Action::Screenshot => "printscreen prtsc",
+        Action::CaptureRegion => "win+shift+s",
+        Action::EmojiPicker => "win+. win+;",
+        Action::VoiceTyping => "win+h",
+        Action::NotificationCenter => "win+n",
+        Action::WindowsSearch => "win+s",
+        Action::SwitchInputLanguage => "win+space alt+shift",
+        Action::OpenFileExplorer => "win+e",
+        Action::OpenWindowsSettings => "win+i",
+        _ => "",
     }
 }
 
@@ -215,6 +275,7 @@ pub(crate) fn action_rows_with(
                         .to_lowercase()
                         .contains(&query)
                     || action.label().to_lowercase().contains(&query)
+                    || action_shortcut_search_hint(action).contains(query.as_str())
             })
             .collect();
         if actions.is_empty() {
@@ -513,6 +574,7 @@ mod tests {
                 openlogi_core::binding::MouseButton::Left,
             )),
             Action::OpenSubRing("editing".to_string()),
+            Action::OpenMainRing,
             Action::FlowSwitchPeer("Work PC".to_string()),
         ];
         for action in Action::catalog().into_iter().chain(uncataloged) {

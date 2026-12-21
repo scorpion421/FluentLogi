@@ -49,8 +49,8 @@ pub const MIN_RING_TIMEOUT_SECONDS: u8 = 3;
 /// Maximum active auto-close timeout in seconds.
 pub const MAX_RING_TIMEOUT_SECONDS: u8 = 60;
 
-/// Maximum nested sub-ring folder depth reachable from the root ring.
-pub const MAX_SUB_RING_DEPTH: usize = 3;
+/// Maximum runtime navigation breadcrumb stack depth before cycle unwinding or eviction.
+pub const MAX_SUB_RING_DEPTH: usize = 8;
 
 /// One of the eight fixed positions in an Actions Ring, clockwise from the top.
 ///
@@ -1062,31 +1062,6 @@ impl ActionRingConfig {
         dfs(&self.sub_rings, sub_id, &mut visiting)
     }
 
-    /// Whether `start` can reach `goal` through existing sub-ring links.
-    fn sub_ring_reaches(&self, start: &str, goal: &str) -> bool {
-        fn visit<'a>(
-            rings: &'a BTreeMap<String, ActionRingLayout>,
-            node: &'a str,
-            goal: &str,
-            seen: &mut BTreeSet<&'a str>,
-        ) -> bool {
-            if node == goal {
-                return true;
-            }
-            if !seen.insert(node) {
-                return false;
-            }
-            let Some(layout) = rings.get(node) else {
-                return false;
-            };
-            ActionRingConfig::outgoing_sub_rings(layout)
-                .into_iter()
-                .any(|next| visit(rings, next, goal, seen))
-        }
-        let mut seen = BTreeSet::new();
-        visit(&self.sub_rings, start, goal, &mut seen)
-    }
-
     /// Maximum folder depth (`1..=MAX_SUB_RING_DEPTH`) at which `sub_id` is
     /// currently reachable from any root layout (`default` or `per_app`), or
     /// `1` if `sub_id` is not yet linked from a root ring.
@@ -1146,114 +1121,65 @@ impl ActionRingConfig {
     }
 
     /// Whether linking `Action::OpenSubRing(target_sub_ring)` inside
-    /// `from_sub_ring` (`None` = root/per-app ring, `Some(parent)` = inside
-    /// `parent` sub-ring) preserves an acyclic graph of depth `<= 3`.
+    /// `from_sub_ring` (`None` = root/per-app Main Ring, `Some(parent)` = inside
+    /// `parent` sub-ring) is valid.
+    ///
+    /// Any existing sub-ring may link freely to any other sub-ring (`Ring A <-> Ring B`);
+    /// only empty/missing targets and direct self-links (`parent == target`) are rejected.
     #[must_use]
     pub fn can_link_sub_ring(&self, from_sub_ring: Option<&str>, target_sub_ring: &str) -> bool {
         let target = target_sub_ring.trim();
         if target.is_empty() || !self.sub_rings.contains_key(target) {
             return false;
         }
-        let Some(target_height) = self.sub_ring_subtree_height(target) else {
-            return false;
-        };
-        match from_sub_ring {
-            None => target_height < MAX_SUB_RING_DEPTH,
-            Some(parent) => {
-                if parent == target || self.sub_ring_reaches(target, parent) {
-                    return false;
-                }
-                let parent_depth = self.max_incoming_depth(parent);
-                parent_depth + 1 + target_height <= MAX_SUB_RING_DEPTH
-            }
-        }
+        from_sub_ring != Some(target)
     }
 
     /// Collect all sub-ring identifiers transitively reachable from `layout`
-    /// (up to [`MAX_SUB_RING_DEPTH`]), used when exporting single-app profile bundles.
+    /// (cycle-safe across bidirectional sub-ring meshes), used when exporting
+    /// single-app profile bundles.
     #[must_use]
     pub fn reachable_sub_rings_from(&self, layout: &ActionRingLayout) -> BTreeSet<String> {
         let mut collected = BTreeSet::new();
-        let mut frontier: Vec<(&str, usize)> = Self::outgoing_sub_rings(layout)
-            .into_iter()
-            .map(|id| (id, 1))
-            .collect();
-        while let Some((sub_id, depth)) = frontier.pop() {
-            if depth > MAX_SUB_RING_DEPTH || !self.sub_rings.contains_key(sub_id) {
+        let mut frontier: Vec<&str> = Self::outgoing_sub_rings(layout);
+        while let Some(sub_id) = frontier.pop() {
+            if !self.sub_rings.contains_key(sub_id) {
                 continue;
             }
             if collected.insert(sub_id.to_owned())
-                && depth < MAX_SUB_RING_DEPTH
                 && let Some(sub_layout) = self.sub_rings.get(sub_id)
             {
                 for next in Self::outgoing_sub_rings(sub_layout) {
-                    frontier.push((next, depth + 1));
+                    if !collected.contains(next) {
+                        frontier.push(next);
+                    }
                 }
             }
         }
         collected
     }
 
-    /// Prune any hand-edited cyclic or over-deep (`> 3`) [`Action::OpenSubRing`]
-    /// edges so neither the editor nor runtime navigation can ever loop.
+    /// Prune dangling [`Action::OpenSubRing`] targets, direct self-links
+    /// (`sub_id -> sub_id`), and [`Action::OpenMainRing`] self-links on root or
+    /// per-app Main Ring layouts while preserving bidirectional sub-ring meshes.
     pub fn sanitize_sub_ring_graph(&mut self) {
-        // First drop self-references and cycles inside `sub_rings`.
-        let sub_ids: Vec<String> = self.sub_rings.keys().cloned().collect();
-        for sub_id in &sub_ids {
-            let mut visited = BTreeSet::from([sub_id.clone()]);
-            let bad_slots: Vec<ActionRingSlot> = self
-                .sub_rings
-                .get(sub_id)
-                .map(|layout| {
-                    layout
-                        .slots
-                        .iter()
-                        .filter_map(|(&slot, entry)| match entry.action() {
-                            Action::OpenSubRing(target) => {
-                                if target == sub_id || self.sub_ring_reaches(target, sub_id) {
-                                    Some(slot)
-                                } else {
-                                    let _ = visited.insert(target.clone());
-                                    None
-                                }
-                            }
-                            _ => None,
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            if let Some(layout) = self.sub_rings.get_mut(sub_id) {
-                for slot in bad_slots {
-                    layout.slots.remove(&slot);
-                }
-            }
+        let known: BTreeSet<String> = self.sub_rings.keys().cloned().collect();
+        let prune_root = |layout: &mut ActionRingLayout| {
+            layout.slots.retain(|_, entry| match entry.action() {
+                Action::OpenMainRing => false,
+                Action::OpenSubRing(target) => known.contains(target),
+                _ => true,
+            });
+        };
+        prune_root(&mut self.default);
+        for per_app in self.per_app.values_mut() {
+            prune_root(per_app);
         }
-
-        // Next enforce `MAX_SUB_RING_DEPTH` (`<= 3`) across all root -> sub-ring paths.
-        for sub_id in &sub_ids {
-            let parent_depth = self.max_incoming_depth(sub_id);
-            let over_deep_slots: Vec<ActionRingSlot> = self
-                .sub_rings
-                .get(sub_id)
-                .map(|layout| {
-                    layout
-                        .slots
-                        .iter()
-                        .filter_map(|(&slot, entry)| match entry.action() {
-                            Action::OpenSubRing(target) => {
-                                let child_h = self.sub_ring_subtree_height(target).unwrap_or(0);
-                                (parent_depth + 1 + child_h > MAX_SUB_RING_DEPTH).then_some(slot)
-                            }
-                            _ => None,
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            if let Some(layout) = self.sub_rings.get_mut(sub_id) {
-                for slot in over_deep_slots {
-                    layout.slots.remove(&slot);
-                }
-            }
+        for (sub_id, layout) in &mut self.sub_rings {
+            layout.slots.retain(|_, entry| match entry.action() {
+                Action::OpenSubRing(target) => target != sub_id && known.contains(target),
+                _ => true,
+            });
         }
     }
 }
@@ -1680,7 +1606,7 @@ Bottom = { action = { CustomShortcut = "Cmd+Shift+P" } }
     }
 
     #[test]
-    fn three_level_sub_ring_graph_allows_depth_three_and_blocks_cycles_and_depth_four() {
+    fn sub_ring_mesh_allows_bidirectional_interlinking_and_main_ring_return_while_blocking_self_links() {
         let mut config = ActionRingConfig::default();
         for id in ["level1", "level2", "level3", "level4"] {
             let mut sub = ActionRingLayout::empty();
@@ -1691,7 +1617,6 @@ Bottom = { action = { CustomShortcut = "Cmd+Shift+P" } }
             config.sub_rings.insert(id.to_owned(), sub);
         }
 
-        // Root -> level1 (depth 1) -> level2 (depth 2) -> level3 (depth 3) is allowed.
         assert!(config.can_link_sub_ring(None, "level1"));
         config.default.set_action(
             ActionRingSlot::Top,
@@ -1716,10 +1641,43 @@ Bottom = { action = { CustomShortcut = "Cmd+Shift+P" } }
                 Some(RingAction::new(Action::OpenSubRing("level3".into())).expect("l3")),
             );
 
-        // Cycles (`level3 -> level1`, `level2 -> level2`) and depth 4 (`level3 -> level4`) are blocked.
-        assert!(!config.can_link_sub_ring(Some("level3"), "level1"));
+        // Bidirectional interlinking (`level3 -> level1`, `level3 -> level4`, and `OpenMainRing`) is allowed!
+        assert!(config.can_link_sub_ring(Some("level3"), "level1"));
+        assert!(config.can_link_sub_ring(Some("level3"), "level4"));
+        config
+            .sub_rings
+            .get_mut("level3")
+            .expect("l3")
+            .set_action(
+                ActionRingSlot::Left,
+                Some(RingAction::new(Action::OpenSubRing("level1".into())).expect("back to l1")),
+            );
+        config
+            .sub_rings
+            .get_mut("level3")
+            .expect("l3")
+            .set_action(
+                ActionRingSlot::Bottom,
+                Some(RingAction::new(Action::OpenMainRing).expect("main ring")),
+            );
+
+        // Direct self-links (`level2 -> level2`), unknown sub-rings, and root `OpenMainRing` are pruned/blocked.
         assert!(!config.can_link_sub_ring(Some("level2"), "level2"));
-        assert!(!config.can_link_sub_ring(Some("level3"), "level4"));
+        assert!(!config.can_link_sub_ring(Some("level2"), "nonexistent"));
+        config.default.set_action(
+            ActionRingSlot::Bottom,
+            Some(RingAction::new(Action::OpenMainRing).expect("root main ring")),
+        );
+        config.sanitize_sub_ring_graph();
+        assert!(!config.default.slots.contains_key(&ActionRingSlot::Bottom));
+        assert_eq!(
+            config.sub_rings["level3"].slots[&ActionRingSlot::Left].action(),
+            &Action::OpenSubRing("level1".into())
+        );
+        assert_eq!(
+            config.sub_rings["level3"].slots[&ActionRingSlot::Bottom].action(),
+            &Action::OpenMainRing
+        );
         assert_eq!(
             config.reachable_sub_rings_from(&config.default),
             BTreeSet::from(["level1".into(), "level2".into(), "level3".into()])

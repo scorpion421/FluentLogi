@@ -122,6 +122,12 @@ pub enum ActionRingIcon {
     Channel2,
     /// Easy-Switch channel 3 glyph.
     Channel3,
+    /// Radial 8-slot Actions Ring glyph.
+    ActionsRing,
+    /// Left mouse button click glyph.
+    MouseLeft,
+    /// Right mouse button click glyph.
+    MouseRight,
 }
 
 impl ActionRingIcon {
@@ -189,11 +195,14 @@ impl ActionRingIcon {
             Self::Channel1 => "action-icons/square-1.svg",
             Self::Channel2 => "action-icons/square-2.svg",
             Self::Channel3 => "action-icons/square-3.svg",
+            Self::ActionsRing => "action-icons/actions-ring.svg",
+            Self::MouseLeft => "action-icons/mouse-left.svg",
+            Self::MouseRight => "action-icons/mouse-right.svg",
         }
     }
 
     /// Every icon offered by the Actions Ring editor.
-    pub const ALL: [Self; 57] = [
+    pub const ALL: [Self; 60] = [
         Self::Pointer,
         Self::Mouse,
         Self::Copy,
@@ -251,13 +260,16 @@ impl ActionRingIcon {
         Self::Channel1,
         Self::Channel2,
         Self::Channel3,
+        Self::ActionsRing,
+        Self::MouseLeft,
+        Self::MouseRight,
     ];
 
     /// Stable catalog key used as this icon's accessible label.
     #[must_use]
     pub fn translation_key(self) -> &'static str {
         match self {
-            Self::Pointer => "actions.left_click",
+            Self::Pointer => "actions.double_click",
             Self::Mouse => "actions.middle_click",
             Self::Copy => "common.copy",
             Self::Paste => "common.paste",
@@ -266,7 +278,7 @@ impl ActionRingIcon {
             Self::Save => "common.save",
             Self::Keyboard => "action_ring.custom_shortcut",
             Self::Applications => "action_ring.open_application_or_folder",
-            Self::Grid => "action_ring.actions_ring",
+            Self::Grid => "actions.mission_control",
             Self::Layers => "actions.app_expose",
             Self::Monitor => "actions.show_desktop",
             Self::Lock => "actions.lock_screen",
@@ -312,6 +324,9 @@ impl ActionRingIcon {
             Self::Channel1 => "actions.easy_switch_channel_1",
             Self::Channel2 => "actions.easy_switch_channel_2",
             Self::Channel3 => "actions.easy_switch_channel_3",
+            Self::ActionsRing => "action_ring.actions_ring",
+            Self::MouseLeft => "actions.left_click",
+            Self::MouseRight => "actions.right_click",
         }
     }
 }
@@ -338,7 +353,7 @@ macro_rules! derive_action_icon {
                     Action::RunAppleScript(_) | Action::RunShellCommand(_) => Self::Terminal,
                     Action::OpenApplication(_) => Self::Applications,
                     Action::ModifiedClick(_) => Self::Pointer,
-                    Action::OpenSubRing(_) => Self::Grid,
+                    Action::OpenSubRing(_) => Self::Folder,
                     Action::FlowSwitchPeer(_) => Self::NextDesktop,
                 }
             }

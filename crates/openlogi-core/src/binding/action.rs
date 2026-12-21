@@ -366,6 +366,8 @@ pub enum Action {
     FlowNextPeer,
     /// Switch devices and focus directly to the named Flow computer.
     FlowSwitchPeer(String),
+    /// Return from a nested Actions Ring sub-ring directly to the root Main Ring.
+    OpenMainRing,
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -431,8 +433,8 @@ macro_rules! for_each_unit_action {
     ($callback:ident) => {
         $callback! {
             // Mouse
-            LeftClick "Left Click" "actions.left_click" Mouse Pointer,
-            RightClick "Right Click" "actions.right_click" Mouse Pointer,
+            LeftClick "Left Click" "actions.left_click" Mouse MouseLeft,
+            RightClick "Right Click" "actions.right_click" Mouse MouseRight,
             MiddleClick "Middle Click" "actions.middle_click" Mouse Mouse,
             MouseBack "Back (Button 4)" "actions.back_button_4" Mouse MouseBack,
             MouseForward "Forward (Button 5)" "actions.forward_button_5" Mouse MouseForward,
@@ -496,7 +498,8 @@ macro_rules! for_each_unit_action {
             OpenCalculator "Open Calculator" "actions.open_calculator" System Applications,
             OpenFileExplorer "Open File Explorer" "actions.open_file_explorer" System Folder,
             OpenWindowsSettings "Open System Settings" "actions.open_system_settings" System Settings,
-            ShowActionsRing "Actions Ring" "action_ring.actions_ring" System Grid,
+            ShowActionsRing "Actions Ring" "action_ring.actions_ring" System ActionsRing,
+            OpenMainRing "Back to main ring" "action_ring.back_to_main_ring" System ActionsRing not_pickable,
             PreviousKeypadPage "Previous Keypad Page" "actions.previous_keypad_page" System PreviousTab,
             NextKeypadPage "Next Keypad Page" "actions.next_keypad_page" System NextTab,
             EasySwitchChannel1 "Easy-Switch Channel 1" "actions.easy_switch_channel_1" System Channel1,

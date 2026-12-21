@@ -85,7 +85,7 @@ pub(super) fn navigation_rail(
                 .child(div().my_1().mx_2().h(px(1.)).bg(pal.border))
                 .child(nav_item(
                     "nav-actions-ring",
-                    Icon::empty().path("action-icons/sparkles.svg"),
+                    Icon::empty().path(openlogi_ui::action_icons::ACTIONS_RING_ICON),
                     tr!("action_ring.actions_ring"),
                     actions_ring_active,
                     None,

@@ -5,6 +5,25 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.1] - 2026-12-21
+
+Unified the Actions Ring Studio with the docked Fluent 2 master-detail inspector used on mouse **Buttons** and keyboard **Keys**, enabled full bidirectional switching between the Main Ring and all sub-rings, added a dedicated sidebar glyph and unclipped dual-binding slot previews, wired live action/shortcut search and interactive shortcut recording, and fixed a crash when adjusting display brightness over an open ring with Smooth Scrolling enabled.
+
+### Added
+
+- **Bidirectional Main Ring and sub-ring interlinking**: Added a **Back to main ring** action alongside flexible mesh links between any two sub-rings, placed ring navigation targets prominently at the top of the action picker (with one-click **Open sub-ring in editor** / **Back to main ring** jumps), and added automatic breadcrumb cycle unwinding so nested rings never get stuck.
+- **Unified Fluent 2 docked slot inspector, live keybind search, and interactive shortcut recorder**: Replaced the constrained floating slot card with the same full-height docked right-hand inspector used across **Buttons** and **Keys**, featuring a collapsible **Current action** card, live **Search actions...** filtering (matching action names, categories, ring links, and keyboard chords such as `Ctrl+C`, `Win+E`, or `Alt+F4`), an interactive **Record** shortcut button with Windows-native `Ctrl+Shift+P` hints, and the unified **Type Text** / **Modified Click** / **Smart Actions** pill bar.
+- **Actions Ring navigation icon and unclipped dual-binding slot badges**: Added a matching radial eight-node **Actions Ring** SVG glyph to the left `NavigationView` rail, device tabs, and action menus, distinct left/right mouse click glyphs, and an unclipped bottom two-way wheel badge (`[icon -/+]`) so slots carrying both a mouse/click action and a wheel adjuster display both bindings clearly.
+
+### Fixed
+
+- **Display brightness wheel adjustment crash with Smooth Scrolling active**: Serialized and coalesced monitor `DDC/CI` (`dxva2.dll`) and `WMI` brightness adjustments on a dedicated background worker thread and automatically switched high-resolution wheel events to discrete `120`-delta steps whenever the Actions Ring overlay is open, preventing concurrent `dxva2.dll` handle races and process storms during rapid wheel turns.
+- **Cut-off preset pills, sub-ring input truncation, and non-reactive action search**: Eliminated vertical flex squishing and cut-off two-way wheel preset rows on populated Main Ring slots, widened the **New sub-ring name...** field with `Enter`-to-create support, and wired `InputEvent::Change` notifications so typing in **Search actions...** filters the catalog immediately.
+
+### Changed
+
+- **IPC protocol update**: Bumped the local agent-to-GUI IPC protocol to version `60` for `Action::OpenMainRing` and expanded `ActionRingIcon` variants (`ActionsRing`, `MouseLeft`, and `MouseRight`).
+
 ## [0.12.0] - 2026-12-21
 
 Delivered Actions Ring 2.0: a dedicated top-level Fluent 2 Actions Ring Studio in the main navigation rail, a global Windows keyboard shortcut and system tray launcher so the radial menu works on any mouse or keyboard, two-way analog wheel and drag scrubbing right on ring bubbles, three-level nested sub-ring folders with hover dwell, click-and-hold or click-only trigger policies, live hardware and system status badges, and full `fluentlogi ring` CLI automation.

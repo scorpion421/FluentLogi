@@ -454,6 +454,7 @@ fn persisted_action_variant_names_are_stable() {
             MouseButton::Left,
         )),
         Action::OpenSubRing("media".into()),
+        Action::OpenMainRing,
         Action::FlowSwitchPeer("Work PC".into()),
         Action::DpiShift,
         Action::GShift,
@@ -517,6 +518,7 @@ fn persisted_action_variant_names_are_stable() {
         "OpenApplication",
         "OpenCalculator",
         "OpenFileExplorer",
+        "OpenMainRing",
         "OpenSubRing",
         "OpenWindowsSettings",
         "Paste",
@@ -1124,9 +1126,19 @@ fn v060_actions_and_workflow_steps_roundtrip_and_classify() {
     let sub_ring = Action::OpenSubRing("editing".into());
     assert_eq!(sub_ring.label(), "Sub-Ring: editing");
     assert_eq!(sub_ring.category(), Category::System);
-    assert_eq!(ActionRingIcon::for_action(&sub_ring), ActionRingIcon::Grid);
+    assert_eq!(ActionRingIcon::for_action(&sub_ring), ActionRingIcon::Folder);
     assert_eq!(sub_ring.effect(), Effect::AgentSide);
     assert_eq!(roundtrip(&sub_ring), sub_ring);
+
+    let main_ring = Action::OpenMainRing;
+    assert_eq!(main_ring.label(), "Back to main ring");
+    assert_eq!(main_ring.category(), Category::System);
+    assert_eq!(
+        ActionRingIcon::for_action(&main_ring),
+        ActionRingIcon::ActionsRing
+    );
+    assert_eq!(main_ring.effect(), Effect::AgentSide);
+    assert_eq!(roundtrip(&main_ring), main_ring);
 
     let target = ApplicationTarget::new("C:/Windows/notepad.exe", "Notepad")
         .expect("valid application target");

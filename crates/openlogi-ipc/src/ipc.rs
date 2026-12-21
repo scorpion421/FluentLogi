@@ -246,7 +246,10 @@ pub use succession::Identity;
 ///      action_ring_activate_with_options, action_ring_adjust,
 ///      action_ring_dwell_sub_ring, action_ring_open, action_ring_dismiss,
 ///      action_ring_hotkey_conflict}` appended.
-pub const PROTOCOL_VERSION: u32 = 59;
+/// v60: `Action::OpenMainRing` and `ActionRingIcon::{ActionsRing, MouseLeft,
+///      MouseRight}` appended for bidirectional Main Ring <-> Sub-ring
+///      interlinking and distinct mouse/ring iconography.
+pub const PROTOCOL_VERSION: u32 = 60;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to

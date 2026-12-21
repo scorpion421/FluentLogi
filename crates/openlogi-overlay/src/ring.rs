@@ -1559,6 +1559,7 @@ impl Render for RingView {
                         whole
                     }
                 };
+                let steps = steps.clamp(-2, 2);
                 if steps != 0 {
                     this.emit_adjust(slot, steps);
                     cx.notify();

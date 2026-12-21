@@ -152,6 +152,10 @@ impl GestureOutputs {
         openlogi_inject::post_scroll(delta);
     }
 
+    pub(super) fn is_ring_showing(&self) -> bool {
+        self.scroll.is_ring_showing()
+    }
+
     fn post_scroll(&self, session: &HidppSessionId, delta: ScrollDelta) {
         if !self.scroll.try_hidpp_scroll(session, delta) {
             // HID++ diversion consumed the physical input already, so direct

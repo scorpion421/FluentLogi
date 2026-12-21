@@ -775,22 +775,30 @@ struct PhysicalMonitor {
     description: [u16; 128],
 }
 
-/// Adjust display brightness by `delta_percent` (for example `+10` or `-10`)
-/// asynchronously so monitor DDC/CI or WMI latency never stalls input hooks.
-fn adjust_display_brightness(delta_percent: i32) {
-    std::thread::spawn(move || {
-        if try_adjust_dxva2_brightness(delta_percent) {
-            return;
-        }
-        adjust_wmi_brightness_fallback(delta_percent);
-    });
+type Dxva2GetCountFn = unsafe extern "system" fn(*mut c_void, *mut u32) -> i32;
+type Dxva2GetMonitorsFn = unsafe extern "system" fn(*mut c_void, u32, *mut PhysicalMonitor) -> i32;
+type Dxva2GetBrightFn =
+    unsafe extern "system" fn(*mut c_void, *mut u32, *mut u32, *mut u32) -> i32;
+type Dxva2SetBrightFn = unsafe extern "system" fn(*mut c_void, u32) -> i32;
+type Dxva2DestroyFn = unsafe extern "system" fn(u32, *const PhysicalMonitor) -> i32;
+
+#[derive(Clone, Copy)]
+struct Dxva2Procs {
+    get_count: Dxva2GetCountFn,
+    get_monitors: Dxva2GetMonitorsFn,
+    get_bright: Dxva2GetBrightFn,
+    set_bright: Dxva2SetBrightFn,
+    destroy: Dxva2DestroyFn,
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "self-contained dynamic dxva2.dll physical monitor brightness adjustment"
-)]
-fn try_adjust_dxva2_brightness(delta_percent: i32) -> bool {
+static PENDING_BRIGHTNESS_DELTA: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(0);
+static BRIGHTNESS_WORKER: std::sync::OnceLock<std::sync::mpsc::SyncSender<()>> =
+    std::sync::OnceLock::new();
+static DXVA2_PROCS: std::sync::OnceLock<Option<Dxva2Procs>> = std::sync::OnceLock::new();
+
+fn load_dxva2_procs() -> Option<Dxva2Procs> {
+    type RawProc = unsafe extern "system" fn() -> isize;
     const DXVA2: &[u16] = &[
         b'd' as u16,
         b'x' as u16,
@@ -803,16 +811,9 @@ fn try_adjust_dxva2_brightness(delta_percent: i32) -> bool {
         b'l' as u16,
         0,
     ];
-    let mut cursor = POINT { x: 0, y: 0 };
-    // SAFETY: cursor points to valid writable stack memory.
-    let _ = unsafe { GetCursorPos(&raw mut cursor) };
-    // SAFETY: MonitorFromPoint accepts any screen POINT and falls back to primary monitor.
-    let hmonitor = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY) };
-    if hmonitor.is_null() {
-        return false;
-    }
-
-    // SAFETY: DXVA2 is a valid null-terminated UTF-16 DLL name loaded from System32.
+    // SAFETY: DXVA2 is a valid null-terminated UTF-16 DLL name loaded strictly from System32
+    // and intentionally kept resident for the process lifetime so concurrent FreeLibrary calls
+    // can never race in-flight DDC/CI monitor operations.
     let module = unsafe {
         LoadLibraryExW(
             DXVA2.as_ptr(),
@@ -821,7 +822,7 @@ fn try_adjust_dxva2_brightness(delta_percent: i32) -> bool {
         )
     };
     if module.is_null() {
-        return false;
+        return None;
     }
 
     // SAFETY: module is a live HMODULE and each symbol name is a null-terminated C string.
@@ -837,81 +838,125 @@ fn try_adjust_dxva2_brightness(delta_percent: i32) -> bool {
             GetProcAddress(module, c"DestroyPhysicalMonitors".as_ptr().cast()),
         )
     };
+    let (Some(get_count), Some(get_monitors), Some(get_bright), Some(set_bright), Some(destroy)) =
+        procs
+    else {
+        return None;
+    };
+    // SAFETY: function signatures match Win32 PhysicalMonitorEnumerationAPI.h and HighLevelMonitorConfigurationAPI.h.
+    Some(unsafe {
+        Dxva2Procs {
+            get_count: std::mem::transmute::<RawProc, Dxva2GetCountFn>(get_count),
+            get_monitors: std::mem::transmute::<RawProc, Dxva2GetMonitorsFn>(get_monitors),
+            get_bright: std::mem::transmute::<RawProc, Dxva2GetBrightFn>(get_bright),
+            set_bright: std::mem::transmute::<RawProc, Dxva2SetBrightFn>(set_bright),
+            destroy: std::mem::transmute::<RawProc, Dxva2DestroyFn>(destroy),
+        }
+    })
+}
 
-    let mut adjusted = false;
-    if let (
-        Some(get_count),
-        Some(get_monitors),
-        Some(get_bright),
-        Some(set_bright),
-        Some(destroy),
-    ) = procs
-    {
-        type GetCountFn = unsafe extern "system" fn(*mut c_void, *mut u32) -> i32;
-        type GetMonitorsFn =
-            unsafe extern "system" fn(*mut c_void, u32, *mut PhysicalMonitor) -> i32;
-        type GetBrightFn =
-            unsafe extern "system" fn(*mut c_void, *mut u32, *mut u32, *mut u32) -> i32;
-        type SetBrightFn = unsafe extern "system" fn(*mut c_void, u32) -> i32;
-        type DestroyFn = unsafe extern "system" fn(u32, *const PhysicalMonitor) -> i32;
+/// Coalesce `delta` into `pending`, clamping the accumulated percentage step to `-100..=100`.
+const fn coalesce_brightness_delta(pending: i32, delta: i32) -> i32 {
+    let sum = pending.saturating_add(delta);
+    if sum < -100 {
+        -100
+    } else if sum > 100 {
+        100
+    } else {
+        sum
+    }
+}
 
-        type RawProc = unsafe extern "system" fn() -> isize;
-        // SAFETY: function signatures match Win32 PhysicalMonitorEnumerationAPI.h and HighLevelMonitorConfigurationAPI.h.
-        let (get_count, get_monitors, get_bright, set_bright, destroy) = unsafe {
-            (
-                std::mem::transmute::<RawProc, GetCountFn>(get_count),
-                std::mem::transmute::<RawProc, GetMonitorsFn>(get_monitors),
-                std::mem::transmute::<RawProc, GetBrightFn>(get_bright),
-                std::mem::transmute::<RawProc, SetBrightFn>(set_bright),
-                std::mem::transmute::<RawProc, DestroyFn>(destroy),
-            )
-        };
+/// Adjust display brightness by `delta_percent` (for example `+10` or `-10`)
+/// via a single coalescing background worker so high-frequency wheel scrubbing
+/// never spawns concurrent `dxva2.dll` DDC/CI or WMI child-process storms.
+fn adjust_display_brightness(delta_percent: i32) {
+    use std::sync::atomic::Ordering;
 
-        let mut count: u32 = 0;
-        // SAFETY: hmonitor is valid and count is writable.
-        if unsafe { get_count(hmonitor, &raw mut count) } != 0 && count > 0 && count <= 16 {
-            let mut monitors = vec![
-                PhysicalMonitor {
-                    handle: std::ptr::null_mut(),
-                    description: [0; 128],
-                };
-                count as usize
-            ];
-            // SAFETY: monitors has capacity `count` matching get_count.
-            if unsafe { get_monitors(hmonitor, count, monitors.as_mut_ptr()) } != 0 {
-                for monitor in &monitors {
-                    let (mut min, mut cur, mut max) = (0_u32, 0_u32, 0_u32);
-                    // SAFETY: monitor.handle was populated by GetPhysicalMonitorsFromHMONITOR.
-                    if unsafe {
-                        get_bright(monitor.handle, &raw mut min, &raw mut cur, &raw mut max)
-                    } != 0
-                        && max > min
-                    {
-                        let span = i64::from(max - min);
-                        let delta = (span * i64::from(delta_percent)) / 100;
-                        let step = if delta == 0 {
-                            i64::from(delta_percent.signum())
-                        } else {
-                            delta
-                        };
-                        let target = (i64::from(cur) + step).clamp(i64::from(min), i64::from(max));
-                        if let Ok(target_u32) = u32::try_from(target) {
-                            // SAFETY: target_u32 is clamped to [min, max] reported by GetMonitorBrightness.
-                            if unsafe { set_bright(monitor.handle, target_u32) } != 0 {
-                                adjusted = true;
-                            }
+    if delta_percent == 0 {
+        return;
+    }
+    let _ = PENDING_BRIGHTNESS_DELTA.try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+        Some(coalesce_brightness_delta(cur, delta_percent))
+    });
+    let wake = BRIGHTNESS_WORKER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let _ = std::thread::Builder::new()
+            .name("openlogi-brightness".into())
+            .spawn(move || {
+                while rx.recv().is_ok() {
+                    loop {
+                        let delta = PENDING_BRIGHTNESS_DELTA.swap(0, Ordering::AcqRel);
+                        if delta == 0 {
+                            break;
+                        }
+                        if !try_adjust_dxva2_brightness(delta) {
+                            adjust_wmi_brightness_fallback(delta);
                         }
                     }
                 }
-                // SAFETY: releases all physical monitor handles returned by get_monitors.
-                let _ = unsafe { destroy(count, monitors.as_ptr()) };
-            }
-        }
+            });
+        tx
+    });
+    let _ = wake.try_send(());
+}
+
+fn try_adjust_dxva2_brightness(delta_percent: i32) -> bool {
+    let Some(api) = DXVA2_PROCS.get_or_init(load_dxva2_procs).as_ref() else {
+        return false;
+    };
+    let mut cursor = POINT { x: 0, y: 0 };
+    // SAFETY: cursor points to valid writable stack memory.
+    let _ = unsafe { GetCursorPos(&raw mut cursor) };
+    // SAFETY: MonitorFromPoint accepts any screen POINT and falls back to primary monitor.
+    let hmonitor = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY) };
+    if hmonitor.is_null() {
+        return false;
     }
 
-    // SAFETY: module was loaded via LoadLibraryExW above.
-    unsafe {
-        FreeLibrary(module);
+    let mut adjusted = false;
+    let mut count: u32 = 0;
+    // SAFETY: hmonitor is valid and count is writable.
+    if unsafe { (api.get_count)(hmonitor, &raw mut count) } != 0 && count > 0 && count <= 16 {
+        let mut monitors = vec![
+            PhysicalMonitor {
+                handle: std::ptr::null_mut(),
+                description: [0; 128],
+            };
+            count as usize
+        ];
+        // SAFETY: monitors has capacity `count` matching get_count.
+        if unsafe { (api.get_monitors)(hmonitor, count, monitors.as_mut_ptr()) } != 0 {
+            for monitor in &monitors {
+                if monitor.handle.is_null() {
+                    continue;
+                }
+                let (mut min, mut cur, mut max) = (0_u32, 0_u32, 0_u32);
+                // SAFETY: monitor.handle was populated by GetPhysicalMonitorsFromHMONITOR.
+                if unsafe {
+                    (api.get_bright)(monitor.handle, &raw mut min, &raw mut cur, &raw mut max)
+                } != 0
+                    && max > min
+                {
+                    let span = i64::from(max - min);
+                    let delta = (span * i64::from(delta_percent)) / 100;
+                    let step = if delta == 0 {
+                        i64::from(delta_percent.signum())
+                    } else {
+                        delta
+                    };
+                    let target = (i64::from(cur) + step).clamp(i64::from(min), i64::from(max));
+                    if let Ok(target_u32) = u32::try_from(target) {
+                        // SAFETY: target_u32 is clamped to [min, max] reported by GetMonitorBrightness.
+                        if unsafe { (api.set_bright)(monitor.handle, target_u32) } != 0 {
+                            adjusted = true;
+                        }
+                    }
+                }
+            }
+            // SAFETY: releases all physical monitor handles returned by get_monitors on this serialized worker.
+            let _ = unsafe { (api.destroy)(count, monitors.as_ptr()) };
+        }
     }
     adjusted
 }
@@ -2585,5 +2630,14 @@ mod tests {
             assert_eq!(mod_inputs[3].Anonymous.ki.wVk, VK_SHIFT);
             assert_ne!(mod_inputs[3].Anonymous.ki.dwFlags & KEYEVENTF_KEYUP, 0);
         }
+    }
+
+    #[test]
+    fn brightness_delta_coalescing_clamps_high_frequency_wheel_bursts() {
+        assert_eq!(super::coalesce_brightness_delta(0, 10), 10);
+        assert_eq!(super::coalesce_brightness_delta(30, 20), 50);
+        assert_eq!(super::coalesce_brightness_delta(90, 40), 100);
+        assert_eq!(super::coalesce_brightness_delta(-85, -40), -100);
+        assert_eq!(super::coalesce_brightness_delta(20, -20), 0);
     }
 }

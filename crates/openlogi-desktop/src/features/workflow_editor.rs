@@ -64,7 +64,7 @@ impl WorkflowStepKind {
 
     pub(crate) fn placeholder(self) -> SharedString {
         match self {
-            Self::PressKey => tr!("action_ring.shortcut_e_g_cmd_plus_shift_plus_p"),
+            Self::PressKey => crate::features::binding_editor::shortcut_placeholder(),
             Self::TypeText => tr!("actions.type_text_placeholder"),
             Self::ClickMouse => SharedString::new_static(""),
             Self::Delay => SharedString::new_static("100"),
@@ -332,6 +332,7 @@ pub(crate) type WorkflowMouseAction = Rc<dyn Fn(MouseButton, &mut Window, &mut A
 pub(crate) type WorkflowDelayAction = Rc<dyn Fn(u64, &mut Window, &mut App)>;
 
 /// Event callbacks wired by each host view (Keyboard, Mouse, Actions Ring).
+#[derive(Clone)]
 #[expect(
     clippy::struct_field_names,
     reason = "callback struct uses conventional on_* event handler names"

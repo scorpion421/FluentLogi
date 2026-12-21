@@ -288,7 +288,7 @@ fn detail_navigation(
 fn detail_tab_icon(tab: DetailTab) -> &'static str {
     match tab {
         DetailTab::Buttons => "action-icons/mouse-pointer-click.svg",
-        DetailTab::ActionsRing => "action-icons/layout-grid.svg",
+        DetailTab::ActionsRing => openlogi_ui::action_icons::ACTIONS_RING_ICON,
         DetailTab::Keys => "action-icons/keyboard.svg",
         DetailTab::Pointer => "action-icons/gauge.svg",
         DetailTab::Lighting | DetailTab::Light => "action-icons/palette.svg",
@@ -450,11 +450,7 @@ fn action_ring_tab(
             app_catalog,
             cx,
         ))
-        .child(tab_body(
-            DetailTab::ActionsRing,
-            ContentWidth::ExtraLarge,
-            panel.clone(),
-        ))
+        .child(panel.clone())
 }
 
 /// Pointer tab: the DPI panel, the SmartShift wheel controls, and the

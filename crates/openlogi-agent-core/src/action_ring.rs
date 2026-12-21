@@ -275,15 +275,16 @@ fn build_ring_slots(
         let accent = entry.accent();
         let (action, custom_icon, custom_label) = entry.clone().into_parts();
         let literal = custom_label.is_some();
-        let is_sub_ring = matches!(
-            &action,
-            Action::OpenSubRing(sub_id)
-                if nav_stack.len() < MAX_SUB_RING_DEPTH
-                    && !nav_stack.iter().any(|visited| visited == sub_id)
+        let is_sub_ring = match &action {
+            Action::OpenMainRing => !nav_stack.is_empty(),
+            Action::OpenSubRing(sub_id) => {
+                nav_stack.last().map(String::as_str) != Some(sub_id.as_str())
                     && sub_rings
                         .get(sub_id)
                         .is_some_and(|sub_layout| !sub_layout.slots.is_empty())
-        );
+            }
+            _ => false,
+        };
         slots.insert(
             slot,
             ActionRingPresentation {
@@ -365,11 +366,10 @@ impl Session {
         self.last_active_at = Instant::now();
     }
 
-    /// Push `sub_id` onto the 3-level sub-ring navigation stack in-place.
+    /// Navigate to `sub_id` in-place, unwinding any existing breadcrumb cycle
+    /// or capping stack depth at [`MAX_SUB_RING_DEPTH`].
     fn push_sub_ring(&mut self, sub_id: &str) -> bool {
-        if self.nav_stack.len() >= MAX_SUB_RING_DEPTH
-            || self.nav_stack.iter().any(|visited| visited == sub_id)
-        {
+        if self.nav_stack.last().map(String::as_str) == Some(sub_id) {
             return false;
         }
         let Some(layout) = self.sub_rings.get(sub_id) else {
@@ -378,7 +378,24 @@ impl Session {
         if layout.slots.is_empty() {
             return false;
         }
-        self.nav_stack.push(sub_id.to_owned());
+        if let Some(pos) = self.nav_stack.iter().position(|visited| visited == sub_id) {
+            self.nav_stack.truncate(pos + 1);
+        } else {
+            if self.nav_stack.len() >= MAX_SUB_RING_DEPTH {
+                self.nav_stack.remove(0);
+            }
+            self.nav_stack.push(sub_id.to_owned());
+        }
+        self.rebuild_slots(false);
+        true
+    }
+
+    /// Return directly from any nested sub-ring to the root Main Ring in-place.
+    fn return_to_main_ring(&mut self) -> bool {
+        if self.nav_stack.is_empty() || self.root_layout.slots.is_empty() {
+            return false;
+        }
+        self.nav_stack.clear();
         self.rebuild_slots(false);
         true
     }
@@ -396,6 +413,12 @@ impl Session {
 #[derive(Default)]
 struct State {
     active: Option<Session>,
+}
+
+#[derive(Clone)]
+enum RingNavTarget {
+    Main,
+    Sub(String),
 }
 
 impl State {
@@ -425,6 +448,7 @@ impl State {
 pub struct ActionRingManager {
     next_session: AtomicU64,
     state: Mutex<State>,
+    scroll_preferences: Mutex<Option<std::sync::Arc<crate::runtime::scroll::ScrollPreferences>>>,
     /// What the overlay observes. Derived from [`Self::state`] after every
     /// change, so "no ring" is simply the absence of one - there is no closed
     /// message to invent, and an overlay that restarts mid-ring reads the live
@@ -442,12 +466,27 @@ impl Default for ActionRingManager {
         Self {
             next_session: AtomicU64::new(1),
             state: Mutex::new(State::default()),
+            scroll_preferences: Mutex::new(None),
             published,
         }
     }
 }
 
 impl ActionRingManager {
+    /// Link the runtime's [`crate::runtime::scroll::ScrollPreferences`] so open
+    /// Actions Ring sessions automatically suppress VSync smooth scrolling in
+    /// favor of discrete 120-delta wheel steps.
+    pub fn attach_scroll_preferences(
+        &self,
+        preferences: std::sync::Arc<crate::runtime::scroll::ScrollPreferences>,
+    ) {
+        let showing = self.state().showing();
+        preferences.set_ring_showing(showing);
+        *self
+            .scroll_preferences
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(preferences);
+    }
     /// Open or replace the current session and wake the overlay long-poll.
     pub fn begin(&self, spec: ActionRingSessionSpec) -> ActionRingInvocation {
         let session_id = self.next_session.fetch_add(1, Ordering::Relaxed);
@@ -549,6 +588,15 @@ impl ActionRingManager {
 
     /// Republish what the overlay should be showing.
     fn publish(&self, state: &State) {
+        let showing = state.showing();
+        if let Some(prefs) = self
+            .scroll_preferences
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            prefs.set_ring_showing(showing);
+        }
         let invocation = state
             .active
             .as_ref()
@@ -606,7 +654,7 @@ impl ActionRingManager {
     ) -> Result<Option<ActionRingHover>, ActionRingCommandError> {
         let mut state = self.state();
         self.expire_and_publish(&mut state);
-        let (sub_id, haptic_route) = {
+        let (nav_target, haptic_route) = {
             let session = state.active_session(session_id)?;
             if !session.trigger_held || session.hovered != Some(slot) {
                 return Ok(None);
@@ -614,12 +662,17 @@ impl ActionRingManager {
             let Some(entry) = session.entries.get(&slot) else {
                 return Err(ActionRingCommandError::SlotEmpty);
             };
-            let Action::OpenSubRing(sub_id) = entry.action() else {
-                return Ok(None);
+            let target = match entry.action() {
+                Action::OpenMainRing => RingNavTarget::Main,
+                Action::OpenSubRing(sub_id) => RingNavTarget::Sub(sub_id.clone()),
+                _ => return Ok(None),
             };
-            (sub_id.clone(), session.haptic_route.clone())
+            (target, session.haptic_route.clone())
         };
-        let switched = state.active_session(session_id)?.push_sub_ring(&sub_id);
+        let switched = match nav_target {
+            RingNavTarget::Main => state.active_session(session_id)?.return_to_main_ring(),
+            RingNavTarget::Sub(sub_id) => state.active_session(session_id)?.push_sub_ring(&sub_id),
+        };
         if !switched {
             return Ok(None);
         }
@@ -674,18 +727,24 @@ impl ActionRingManager {
     ) -> Result<Option<ActionRingActivation>, ActionRingCommandError> {
         let mut state = self.state();
         self.expire_and_publish(&mut state);
-        let (sub_ring_id, stay_open) = {
+        let (nav_action, stay_open) = {
             let session = state.active_session(session_id)?;
             let Some(entry) = session.entries.get(&slot) else {
                 return Err(ActionRingCommandError::SlotEmpty);
             };
             match entry.action() {
-                Action::OpenSubRing(sub_id) => (Some(sub_id.clone()), false),
+                Action::OpenMainRing => (Some(RingNavTarget::Main), false),
+                Action::OpenSubRing(sub_id) => (Some(RingNavTarget::Sub(sub_id.clone())), false),
                 _ => (None, force_keep_open || entry.keep_open()),
             }
         };
-        if let Some(sub_id) = sub_ring_id {
-            let switched = state.active_session(session_id)?.push_sub_ring(&sub_id);
+        if let Some(nav) = nav_action {
+            let switched = match nav {
+                RingNavTarget::Main => state.active_session(session_id)?.return_to_main_ring(),
+                RingNavTarget::Sub(sub_id) => {
+                    state.active_session(session_id)?.push_sub_ring(&sub_id)
+                }
+            };
             if !switched {
                 return Err(ActionRingCommandError::SlotEmpty);
             }
@@ -729,17 +788,36 @@ impl ActionRingManager {
 
         if let Some(slot) = session.hovered
             && let Some(entry) = session.entries.get(&slot)
-            && let Action::OpenSubRing(sub_id) = entry.action().clone()
         {
-            if session.push_sub_ring(&sub_id) {
-                self.publish(&state);
-                return ActionRingRelease::Kept;
+            match entry.action().clone() {
+                Action::OpenMainRing => {
+                    if session.return_to_main_ring() {
+                        self.publish(&state);
+                        return ActionRingRelease::Kept;
+                    }
+                    let dismissed = state.active.take();
+                    self.publish(&state);
+                    return dismissed.map_or(ActionRingRelease::Kept, |s| {
+                        ActionRingRelease::Cancelled {
+                            session_id: s.invocation.session_id,
+                        }
+                    });
+                }
+                Action::OpenSubRing(sub_id) => {
+                    if session.push_sub_ring(&sub_id) {
+                        self.publish(&state);
+                        return ActionRingRelease::Kept;
+                    }
+                    let dismissed = state.active.take();
+                    self.publish(&state);
+                    return dismissed.map_or(ActionRingRelease::Kept, |s| {
+                        ActionRingRelease::Cancelled {
+                            session_id: s.invocation.session_id,
+                        }
+                    });
+                }
+                _ => {}
             }
-            let dismissed = state.active.take();
-            self.publish(&state);
-            return dismissed.map_or(ActionRingRelease::Kept, |s| ActionRingRelease::Cancelled {
-                session_id: s.invocation.session_id,
-            });
         }
         let Some(session) = state.active.take() else {
             return ActionRingRelease::Kept;
@@ -1279,5 +1357,95 @@ mod tests {
             updated.slots[&ActionRingSlot::Top].status_value.as_deref(),
             Some("80%")
         );
+    }
+
+    #[test]
+    fn bidirectional_sub_ring_and_main_ring_interlinking_unwinds_cycles_and_returns_home() {
+        let manager = ActionRingManager::default();
+        let mut ring = manager.subscribe();
+        let mut session_spec = spec();
+        session_spec.layout.set_action(
+            ActionRingSlot::Top,
+            Some(RingAction::new(Action::OpenSubRing("Media".to_string())).expect("valid")),
+        );
+
+        let mut media = ActionRingLayout::empty();
+        media.set_action(
+            ActionRingSlot::Right,
+            Some(RingAction::new(Action::OpenSubRing("Editing".to_string())).expect("valid")),
+        );
+        media.set_action(
+            ActionRingSlot::Bottom,
+            Some(RingAction::new(Action::OpenMainRing).expect("valid")),
+        );
+
+        let mut editing = ActionRingLayout::empty();
+        editing.set_action(
+            ActionRingSlot::Left,
+            Some(RingAction::new(Action::OpenSubRing("Media".to_string())).expect("valid")),
+        );
+        editing.set_action(
+            ActionRingSlot::Bottom,
+            Some(RingAction::new(Action::OpenMainRing).expect("valid")),
+        );
+
+        session_spec.sub_rings.insert("Media".to_string(), media);
+        session_spec
+            .sub_rings
+            .insert("Editing".to_string(), editing);
+
+        let opened = manager.begin(session_spec);
+        ring.borrow_and_update();
+
+        // Main -> Media -> Editing -> Media unwinds cleanly back to `["Media"]`!
+        assert!(
+            manager
+                .activate(opened.session_id, ActionRingSlot::Top)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            manager
+                .activate(opened.session_id, ActionRingSlot::Right)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            ring.borrow_and_update().invocation.as_ref().unwrap().breadcrumb,
+            vec!["Media".to_string(), "Editing".to_string()]
+        );
+        assert!(
+            manager
+                .activate(opened.session_id, ActionRingSlot::Left)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            ring.borrow_and_update().invocation.as_ref().unwrap().breadcrumb,
+            vec!["Media".to_string()]
+        );
+
+        // Media -> Editing -> OpenMainRing returns directly to root Main Ring!
+        assert!(
+            manager
+                .activate(opened.session_id, ActionRingSlot::Right)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            manager
+                .activate(opened.session_id, ActionRingSlot::Bottom)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            ring.borrow_and_update()
+                .invocation
+                .as_ref()
+                .unwrap()
+                .breadcrumb
+                .is_empty()
+        );
+        assert!(manager.is_showing());
     }
 }

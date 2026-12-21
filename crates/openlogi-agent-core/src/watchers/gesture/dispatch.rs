@@ -408,7 +408,12 @@ impl InputDispatcher {
         per_notch: NonZeroU8,
     ) {
         let natural = openlogi_inject::natural_scrolling();
-        match plan.smooth_wheel_verdict {
+        let verdict = if self.outputs.is_ring_showing() {
+            SmoothVerdict::Standard120
+        } else {
+            plan.smooth_wheel_verdict
+        };
+        match verdict {
             SmoothVerdict::SmoothHiDpi => {
                 self.outputs.post_main_wheel_scroll(
                     session,
@@ -520,7 +525,12 @@ impl InputDispatcher {
                     delta
                 };
                 debug!(key, ?button, action = %action.label(), ?delta, "thumb wheel -> scroll");
-                match plan.smooth_thumbwheel_verdict {
+                let verdict = if self.outputs.is_ring_showing() {
+                    SmoothVerdict::Standard120
+                } else {
+                    plan.smooth_thumbwheel_verdict
+                };
+                match verdict {
                     SmoothVerdict::SmoothHiDpi => {
                         self.outputs.post_thumbwheel_scroll(
                             session,
