@@ -33,15 +33,16 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_updater::{
     DriverEvent, DriverEvents, EngineConfig, Release, StaticManifestSource, UpdateDriver,
-    UpdateEngine,
+    UpdateEngine, UpdateSource,
 };
 use openlogi_core::paths::PORTABLE_MARKER_FILE;
+use openlogi_core::update_feed::UpdateChannel;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -134,6 +135,129 @@ pub fn standard_manifest_source(
     }
 }
 
+/// Shared atomic holder for the active [`UpdateChannel`] and a monotonic
+/// cache-busting counter so switching between `Stable` and `Beta` takes effect
+/// immediately at runtime without restarting FluentLogi.
+#[derive(Clone, Debug)]
+pub struct ChannelAtom {
+    channel: Arc<AtomicU8>,
+    cache_bust_seq: Arc<AtomicU64>,
+}
+
+impl ChannelAtom {
+    const STABLE: u8 = 0;
+    const BETA: u8 = 1;
+
+    /// Initialize an atomic channel tracker starting on `channel`.
+    #[must_use]
+    pub fn new(channel: UpdateChannel) -> Self {
+        Self {
+            channel: Arc::new(AtomicU8::new(Self::encode(channel))),
+            cache_bust_seq: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Read the currently active [`UpdateChannel`].
+    #[must_use]
+    pub fn get(&self) -> UpdateChannel {
+        match self.channel.load(Ordering::Acquire) {
+            Self::BETA => UpdateChannel::Beta,
+            _ => UpdateChannel::Stable,
+        }
+    }
+
+    /// Switch the active [`UpdateChannel`] in place for subsequent checks.
+    pub fn set(&self, channel: UpdateChannel) {
+        self.channel.store(Self::encode(channel), Ordering::Release);
+    }
+
+    /// Append a unique `cb=<epoch_ms>-<seq>` query parameter to `manifest_url`
+    /// so Fastly (`Cache-Control: max-age=300` on `raw.githubusercontent.com`)
+    /// and intermediate HTTP caches serve the freshest `latest.json`.
+    #[must_use]
+    pub fn cache_busted_url(&self, manifest_url: &str) -> String {
+        let seq = self.cache_bust_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let epoch_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis());
+        let separator = if manifest_url.contains('?') { '&' } else { '?' };
+        format!("{manifest_url}{separator}cb={epoch_ms}-{seq}")
+    }
+
+    const fn encode(channel: UpdateChannel) -> u8 {
+        match channel {
+            UpdateChannel::Stable => Self::STABLE,
+            UpdateChannel::Beta => Self::BETA,
+        }
+    }
+}
+
+/// Target package flavor selected from a channel's `latest.json`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManifestTarget {
+    /// Windows portable `.zip` installation (`-portable.zip`).
+    PortableZip { arch: &'static str },
+    /// Standard per-OS installed package (`.msi`, `.dmg`, `.tar.gz`).
+    Installed {
+        os: &'static str,
+        arch: &'static str,
+        format: &'static str,
+    },
+}
+
+/// Dynamic [`UpdateSource`] that resolves the active [`UpdateChannel`] from a
+/// shared [`ChannelAtom`] on every check and busts CDN manifest caching.
+pub struct ChannelManifestSource {
+    base_url: String,
+    atom: ChannelAtom,
+    target: ManifestTarget,
+}
+
+impl ChannelManifestSource {
+    /// Build a live channel-aware manifest source for Windows portable copies.
+    #[must_use]
+    pub fn portable_zip(base_url: impl Into<String>, atom: ChannelAtom, arch: &'static str) -> Self {
+        Self {
+            base_url: base_url.into(),
+            atom,
+            target: ManifestTarget::PortableZip { arch },
+        }
+    }
+
+    /// Build a live channel-aware manifest source for standard installed builds.
+    #[must_use]
+    pub fn installed(
+        base_url: impl Into<String>,
+        atom: ChannelAtom,
+        os: &'static str,
+        arch: &'static str,
+        format: &'static str,
+    ) -> Self {
+        Self {
+            base_url: base_url.into(),
+            atom,
+            target: ManifestTarget::Installed { os, arch, format },
+        }
+    }
+}
+
+impl UpdateSource for ChannelManifestSource {
+    fn fetch_latest(&self) -> gpui_updater::Result<Release> {
+        let channel = self.atom.get();
+        let manifest_url = self
+            .atom
+            .cache_busted_url(&channel.manifest_url(&self.base_url));
+        match self.target {
+            ManifestTarget::PortableZip { arch } => {
+                portable_manifest_source(manifest_url, arch).fetch_latest()
+            }
+            ManifestTarget::Installed { os, arch, format } => {
+                standard_manifest_source(manifest_url, os, arch, format).fetch_latest()
+            }
+        }
+    }
+}
+
 /// Whether `artifact_name_or_path` is an allowed Windows portable ZIP asset
 /// (must end in `.zip` and never `.msi` or `.exe`).
 #[must_use]
@@ -147,31 +271,34 @@ pub fn is_valid_portable_zip_asset(path: &Path) -> bool {
 /// GPUI [`UpdateDriver`] that checks, verifies, extracts, stages, and applies
 /// signed `-portable.zip` updates in place for Windows portable copies.
 pub struct PortableZipDriver {
-    engine: Arc<UpdateEngine<StaticManifestSource>>,
+    engine: Arc<UpdateEngine<Box<dyn UpdateSource>>>,
     portable_root: PathBuf,
     events: Option<DriverEvents>,
     available: Arc<Mutex<Option<Release>>>,
     staged: Arc<Mutex<Option<StagedPortableUpdate>>>,
     busy: Arc<AtomicBool>,
+    recheck_requested: Arc<AtomicBool>,
     relaunch_tx: UnboundedSender<StagedPortableUpdate>,
 }
 
 impl PortableZipDriver {
     /// Construct a new portable `.zip` driver targeting `portable_root`.
     #[must_use]
-    pub fn new(
-        source: StaticManifestSource,
+    pub fn new<S: UpdateSource>(
+        source: S,
         config: EngineConfig,
         portable_root: PathBuf,
         relaunch_tx: UnboundedSender<StagedPortableUpdate>,
     ) -> Self {
+        let boxed: Box<dyn UpdateSource> = Box::new(source);
         Self {
-            engine: Arc::new(UpdateEngine::new(source, config)),
+            engine: Arc::new(UpdateEngine::new(boxed, config)),
             portable_root,
             events: None,
             available: Arc::new(Mutex::new(None)),
             staged: Arc::new(Mutex::new(None)),
             busy: Arc::new(AtomicBool::new(false)),
+            recheck_requested: Arc::new(AtomicBool::new(false)),
             relaunch_tx,
         }
     }
@@ -209,43 +336,53 @@ impl UpdateDriver for PortableZipDriver {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
+            self.recheck_requested.store(true, Ordering::Release);
             return;
         }
 
+        self.recheck_requested.store(false, Ordering::Release);
         events.emit(DriverEvent::Checking);
         let engine = self.engine.clone();
         let available_slot = self.available.clone();
         let busy = self.busy.clone();
+        let recheck_requested = self.recheck_requested.clone();
         let worker_events = events.clone();
 
         if let Err(error) = std::thread::Builder::new()
             .name("fluentlogi-portable-check".to_owned())
             .spawn(move || {
-                let outcome = engine.check();
-                busy.store(false, Ordering::Release);
-                match outcome {
-                    Ok(Some(release)) => {
-                        if !is_valid_portable_zip_asset(Path::new(&release.asset.name)) {
-                            worker_events.emit(DriverEvent::Failed(format!(
-                                "refusing non-ZIP update asset '{}' in portable mode",
-                                release.asset.name
-                            )));
-                            return;
-                        }
-                        if let Ok(mut guard) = available_slot.lock() {
-                            *guard = Some(release.clone());
-                        }
-                        worker_events.emit(DriverEvent::Found(release));
+                loop {
+                    recheck_requested.store(false, Ordering::Release);
+                    let outcome = engine.check();
+                    if recheck_requested.swap(false, Ordering::AcqRel) {
+                        continue;
                     }
-                    Ok(None) => {
-                        if let Ok(mut guard) = available_slot.lock() {
-                            *guard = None;
+                    busy.store(false, Ordering::Release);
+                    match outcome {
+                        Ok(Some(release)) => {
+                            if !is_valid_portable_zip_asset(Path::new(&release.asset.name)) {
+                                worker_events.emit(DriverEvent::Failed(format!(
+                                    "refusing non-ZIP update asset '{}' in portable mode",
+                                    release.asset.name
+                                )));
+                                return;
+                            }
+                            if let Ok(mut guard) = available_slot.lock() {
+                                *guard = Some(release.clone());
+                            }
+                            worker_events.emit(DriverEvent::Found(release));
                         }
-                        worker_events.emit(DriverEvent::UpToDate);
+                        Ok(None) => {
+                            if let Ok(mut guard) = available_slot.lock() {
+                                *guard = None;
+                            }
+                            worker_events.emit(DriverEvent::UpToDate);
+                        }
+                        Err(error) => {
+                            worker_events.emit(DriverEvent::Failed(error.to_string()));
+                        }
                     }
-                    Err(error) => {
-                        worker_events.emit(DriverEvent::Failed(error.to_string()));
-                    }
+                    break;
                 }
             })
         {
@@ -322,7 +459,7 @@ impl UpdateDriver for PortableZipDriver {
 }
 
 fn download_verify_and_stage_portable(
-    engine: &UpdateEngine<StaticManifestSource>,
+    engine: &UpdateEngine<Box<dyn UpdateSource>>,
     release: &Release,
     portable_root: &Path,
     events: &DriverEvents,

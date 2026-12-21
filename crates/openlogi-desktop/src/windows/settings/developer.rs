@@ -155,6 +155,7 @@ pub(super) fn developer_page(
 
     let mut page = SettingPage::new(tr!("developer.page_title"))
         .icon(IconName::Cpu)
+        .separator_before()
         .description(tr!("developer.page_description"))
         .resettable(false)
         .group(studio_group);

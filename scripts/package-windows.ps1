@@ -1,8 +1,10 @@
 [CmdletBinding()]
 param(
-    [string]$Version = "0.12.1",
+    [string]$Version = "0.12.2-beta.1",
     [ValidateSet("x64", "arm64")]
     [string]$Arch = "x64",
+    [ValidateSet("", "stable", "beta")]
+    [string]$Channel = "",
     [string]$MinisignKeyPath = (Join-Path $env:USERPROFILE ".gemini\config\credentials\fluentlogi-minisign.key"),
     [string]$ExpectedPublicKey = "RWST+LFbNn40SUOxBPbpEJjLgSLb6s3CKGf6t2B/noD59YGLISRUNhRl",
     [string]$UpdateFeedDir = ".release\update-feed",
@@ -89,13 +91,21 @@ if (-not $SkipMsi) {
         Remove-Item -LiteralPath $msiPath -Force
     }
 
+    $msiVersion = if ($Version -match '^(\d+)\.(\d+)\.(\d+)$') {
+        $Version
+    } elseif ($Version -match '^(\d+)\.(\d+)\.(\d+)-beta\.(\d+)$') {
+        "$($Matches[1]).$($Matches[2]).$($Matches[3]).$($Matches[4])"
+    } else {
+        throw "Unsupported Windows MSI version format '$Version' (expected X.Y.Z or X.Y.Z-beta.N)."
+    }
+
     $wxsPath = Join-Path $repoRoot "packaging\windows\FluentLogi.wxs"
-    Write-Host "Building Windows MSI installer: $msiPath"
+    Write-Host "Building Windows MSI installer: $msiPath (ProductVersion $msiVersion)"
     & $wixExe build $wxsPath `
         -ext WixToolset.UI.wixext `
         -ext WixToolset.Util.wixext `
         -arch $Arch `
-        -d "Version=$Version" `
+        -d "Version=$msiVersion" `
         -d "ExeFile=$(Join-Path $stageDir 'FluentLogi.exe')" `
         -d "AgentExeFile=$(Join-Path $stageDir 'fluentlogi-agent.exe')" `
         -d "OverlayExeFile=$(Join-Path $stageDir 'fluentlogi-overlay.exe')" `
@@ -129,6 +139,9 @@ if (-not $SkipSign -and -not [string]::IsNullOrWhiteSpace($MinisignKeyPath) -and
             "--repo", $GitHubRepo,
             "--output-dir", $feedOut
         )
+        if (-not [string]::IsNullOrWhiteSpace($Channel)) {
+            $xtaskArgs += @("--channel", $Channel)
+        }
         if (-not [string]::IsNullOrWhiteSpace($ExpectedPublicKey)) {
             $xtaskArgs += @("--expect-public-key", $ExpectedPublicKey)
         }

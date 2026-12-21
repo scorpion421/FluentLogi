@@ -37,9 +37,13 @@ pub(crate) struct Args {
     /// Optional base64 minisign public key to verify `--key-file` against.
     #[arg(long)]
     expect_public_key: Option<String>,
-    /// Release tag, for example `v0.4.1`.
+    /// Release tag, for example `v0.12.2-beta.1` or `v0.12.2`.
     #[arg(long, env = "GITHUB_REF_NAME")]
     tag: Option<String>,
+    /// Explicit release channel override (`stable` or `beta`). When omitted,
+    /// inferred from `--tag` (`-beta.N` -> `beta`, final `vX.Y.Z` -> `stable`).
+    #[arg(long, value_parser = parse_update_channel)]
+    channel: Option<UpdateChannel>,
     /// GitHub repository (`owner/name`) hosting release downloads.
     #[arg(long, default_value = DEFAULT_GITHUB_REPO)]
     repo: String,
@@ -103,6 +107,7 @@ pub(crate) fn run(args: &Args) -> Result<()> {
         key_file,
         args.expect_public_key.as_deref(),
         raw_tag,
+        args.channel,
         &args.repo,
         &args.output_dir,
     )?;
@@ -132,11 +137,22 @@ fn generate_key_file(path: &Path, force: bool) -> Result<String> {
     Ok(key.public_key_base64())
 }
 
+fn parse_update_channel(raw: &str) -> std::result::Result<UpdateChannel, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "stable" => Ok(UpdateChannel::Stable),
+        "beta" => Ok(UpdateChannel::Beta),
+        other => Err(format!(
+            "unsupported update channel {other:?}; expected `stable` or `beta`"
+        )),
+    }
+}
+
 fn build_windows_feed(
     dist: &Path,
     key_file: &Path,
     expected_public_key: Option<&str>,
     raw_tag: &str,
+    channel_override: Option<UpdateChannel>,
     repo: &str,
     output_dir: &Path,
 ) -> Result<Vec<PathBuf>> {
@@ -166,7 +182,8 @@ fn build_windows_feed(
         .context("could not format RFC3339 timestamp")?;
 
     let mut written = Vec::new();
-    match tag.channel() {
+    let target_channel = channel_override.unwrap_or_else(|| tag.channel());
+    match target_channel {
         UpdateChannel::Stable => {
             let stable_manifest = build_manifest(
                 &tag,
@@ -405,6 +422,7 @@ mod tests {
             &key_path,
             Some(&public_key),
             "v0.4.1",
+            None,
             "scorpion421/FluentLogi",
             &out,
         )
@@ -455,5 +473,71 @@ mod tests {
         let beta: WindowsManifest = serde_json::from_str(&beta_json).unwrap();
         assert_eq!(beta.channel, "beta");
         assert_eq!(beta.version, "0.4.1");
+    }
+
+    #[test]
+    fn build_windows_feed_beta_tag_and_channel_override_never_overwrite_stable() {
+        let temp = tempfile::tempdir().unwrap();
+        let key_path = temp.path().join("fluentlogi.key");
+        let public_key = generate_key_file(&key_path, false).unwrap();
+
+        let dist = temp.path().join("dist");
+        fs_err::create_dir_all(&dist).unwrap();
+        fs_err::write(
+            dist.join("FluentLogi-0.12.2-beta.1-windows-x64.msi"),
+            b"fake-beta-msi",
+        )
+        .unwrap();
+        fs_err::write(
+            dist.join("FluentLogi-0.12.2-beta.1-windows-x64-portable.zip"),
+            b"fake-beta-zip",
+        )
+        .unwrap();
+
+        let out = temp.path().join("feed");
+        let written = build_windows_feed(
+            &dist,
+            &key_path,
+            Some(&public_key),
+            "v0.12.2-beta.1",
+            None,
+            "scorpion421/FluentLogi",
+            &out,
+        )
+        .unwrap();
+
+        assert_eq!(written.len(), 1);
+        assert!(!out.join("channels/stable/latest.json").exists());
+        let beta_json = fs_err::read_to_string(out.join("channels/beta/latest.json")).unwrap();
+        let beta: WindowsManifest = serde_json::from_str(&beta_json).unwrap();
+        assert_eq!(beta.channel, "beta");
+        assert_eq!(beta.version, "0.12.2-beta.1");
+        assert_eq!(beta.tag, "v0.12.2-beta.1");
+        assert_eq!(beta.assets.len(), 2);
+
+        // An explicit `--channel beta` override on a plain `vX.Y.Z` tag also
+        // writes exclusively to `channels/beta/latest.json`.
+        fs_err::write(
+            dist.join("FluentLogi-0.12.9-windows-x64.msi"),
+            b"fake-override-msi",
+        )
+        .unwrap();
+        let override_written = build_windows_feed(
+            &dist,
+            &key_path,
+            Some(&public_key),
+            "v0.12.9",
+            Some(UpdateChannel::Beta),
+            "scorpion421/FluentLogi",
+            &out,
+        )
+        .unwrap();
+        assert_eq!(override_written.len(), 1);
+        assert!(!out.join("channels/stable/latest.json").exists());
+        let beta_override: WindowsManifest =
+            serde_json::from_str(&fs_err::read_to_string(out.join("channels/beta/latest.json")).unwrap())
+                .unwrap();
+        assert_eq!(beta_override.version, "0.12.9");
+        assert_eq!(beta_override.channel, "beta");
     }
 }

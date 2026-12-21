@@ -16,15 +16,15 @@ use gpui::{
     div, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, AxisExt as _, Disableable as _, Icon, Sizable, Size as ComponentSize,
-    StyledExt as _,
+    ActiveTheme as _, AxisExt as _, Collapsible, Disableable as _, Icon, Sizable,
+    Size as ComponentSize, StyledExt as _,
     group_box::{GroupBox, GroupBoxVariant, GroupBoxVariants as _},
     h_flex, h_resizable,
     input::{Input, InputEvent, InputState},
     label::Label,
     resizable_panel,
     scroll::ScrollableElement as _,
-    sidebar::{Sidebar, SidebarMenu, SidebarMenuItem},
+    sidebar::{Sidebar, SidebarItem, SidebarMenuItem},
     switch::Switch,
     v_flex,
 };
@@ -530,6 +530,7 @@ impl SettingGroup {
 pub struct SettingPage {
     icon: Option<Icon>,
     default_open: bool,
+    separator_before: bool,
     title: SharedString,
     description: Option<SharedString>,
     groups: Vec<SettingGroup>,
@@ -541,10 +542,17 @@ impl SettingPage {
         Self {
             icon: None,
             default_open: false,
+            separator_before: false,
             title: title.into(),
             description: None,
             groups: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub const fn separator_before(mut self) -> Self {
+        self.separator_before = true;
+        self
     }
 
     #[must_use]
@@ -826,6 +834,72 @@ impl Settings {
             .style()
             .clone();
 
+        let pal = theme::palette(cx);
+        let mut rows = Vec::new();
+        let mut separator_count = 0usize;
+
+        for page_ix in filter.visible_pages() {
+            let page = &self.pages[page_ix];
+            if page.separator_before && !rows.is_empty() {
+                rows.push(SettingsSidebarRow::Separator(separator_count));
+                separator_count += 1;
+            }
+            let groups = &filter.groups[page_ix];
+            let is_page_active = selected_index.page_ix == page_ix
+                && (selected_index.group_ix.is_none() || groups.len() == 1);
+            let page_item = SidebarMenuItem::new(page.title.clone())
+                .label_style(ellipsis_label.clone())
+                .click_to_open(true)
+                .when_some(page.icon.clone(), SidebarMenuItem::icon)
+                .default_open(page.default_open)
+                .active(is_page_active)
+                .on_click({
+                    let state = state.clone();
+                    move |_, _, cx| {
+                        state.update(cx, |state, cx| {
+                            state.selected_index = SelectIndex {
+                                page_ix,
+                                group_ix: None,
+                            };
+                            state.deferred_scroll_group_ix = None;
+                            state.deferred_scroll_switched_page = false;
+                            state.scroll_handle.set_offset(gpui::point(px(0.), px(0.)));
+                            cx.notify();
+                        });
+                    }
+                })
+                .when(groups.len() > 1, |this| {
+                    let group_label_style = ellipsis_label.clone();
+                    this.children(
+                        groups
+                            .iter()
+                            .copied()
+                            .filter(|&ix| page.groups[ix].title.is_some())
+                            .map(|group_ix| {
+                                let is_active = selected_index.page_ix == page_ix
+                                    && selected_index.group_ix == Some(group_ix);
+                                let title =
+                                    page.groups[group_ix].title.clone().unwrap_or_default();
+                                Self::render_sidebar_group_item(
+                                    page_ix,
+                                    group_ix,
+                                    title,
+                                    is_active,
+                                    group_label_style.clone(),
+                                    state,
+                                )
+                            }),
+                    )
+                });
+            #[cfg(test)]
+            let page_item = page_item.suffix(move |_, _| {
+                div()
+                    .size(px(1.))
+                    .debug_selector(move || format!("settings-nav-page-{page_ix}"))
+            });
+            rows.push(SettingsSidebarRow::Item(Box::new(page_item)));
+        }
+
         Sidebar::new("settings-sidebar")
             .w(relative(1.))
             .border_0()
@@ -837,65 +911,67 @@ impl Settings {
                     .debug_selector(|| "settings-search-box".into())
                     .child(Input::new(&search_input).prefix(gpui_kit::component::IconName::Search)),
             )
-            .child(
-                SidebarMenu::new().children(filter.visible_pages().map(|page_ix| {
-                    let page = &self.pages[page_ix];
-                    let groups = &filter.groups[page_ix];
-                    let is_page_active = selected_index.page_ix == page_ix
-                        && (selected_index.group_ix.is_none() || groups.len() == 1);
-                    let page_item = SidebarMenuItem::new(page.title.clone())
-                        .label_style(ellipsis_label.clone())
-                        .click_to_open(true)
-                        .when_some(page.icon.clone(), SidebarMenuItem::icon)
-                        .default_open(page.default_open)
-                        .active(is_page_active)
-                        .on_click({
-                            let state = state.clone();
-                            move |_, _, cx| {
-                                state.update(cx, |state, cx| {
-                                    state.selected_index = SelectIndex {
-                                        page_ix,
-                                        group_ix: None,
-                                    };
-                                    state.deferred_scroll_group_ix = None;
-                                    state.deferred_scroll_switched_page = false;
-                                    state.scroll_handle.set_offset(gpui::point(px(0.), px(0.)));
-                                    cx.notify();
-                                });
-                            }
-                        })
-                        .when(groups.len() > 1, |this| {
-                            let group_label_style = ellipsis_label.clone();
-                            this.children(
-                                groups
-                                    .iter()
-                                    .copied()
-                                    .filter(|&ix| page.groups[ix].title.is_some())
-                                    .map(|group_ix| {
-                                        let is_active = selected_index.page_ix == page_ix
-                                            && selected_index.group_ix == Some(group_ix);
-                                        let title =
-                                            page.groups[group_ix].title.clone().unwrap_or_default();
-                                        Self::render_sidebar_group_item(
-                                            page_ix,
-                                            group_ix,
-                                            title,
-                                            is_active,
-                                            group_label_style.clone(),
-                                            state,
-                                        )
-                                    }),
-                            )
-                        });
-                    #[cfg(test)]
-                    let page_item = page_item.suffix(move |_, _| {
-                        div()
-                            .size(px(1.))
-                            .debug_selector(move || format!("settings-nav-page-{page_ix}"))
-                    });
-                    page_item
-                })),
-            )
+            .child(SettingsSidebarMenu {
+                collapsed: false,
+                divider_color: pal.border,
+                rows,
+            })
+    }
+}
+
+#[derive(Clone)]
+enum SettingsSidebarRow {
+    Item(Box<SidebarMenuItem>),
+    Separator(usize),
+}
+
+#[derive(Clone)]
+struct SettingsSidebarMenu {
+    collapsed: bool,
+    divider_color: gpui::Hsla,
+    rows: Vec<SettingsSidebarRow>,
+}
+
+impl Collapsible for SettingsSidebarMenu {
+    fn is_collapsed(&self) -> bool {
+        self.collapsed
+    }
+
+    fn collapsed(mut self, collapsed: bool) -> Self {
+        self.collapsed = collapsed;
+        self
+    }
+}
+
+impl SidebarItem for SettingsSidebarMenu {
+    fn render(
+        self,
+        id: impl Into<ElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
+        let id = id.into();
+        let divider_color = self.divider_color;
+        v_flex().w_full().gap_2().children(
+            self.rows
+                .into_iter()
+                .enumerate()
+                .map(|(ix, row)| match row {
+                    SettingsSidebarRow::Item(item) => {
+                        let row_id = SharedString::from(format!("{id}-{ix}"));
+                        item.collapsed(self.collapsed)
+                            .render(row_id, window, cx)
+                            .into_any_element()
+                    }
+                    SettingsSidebarRow::Separator(sep_ix) => div()
+                        .w_full()
+                        .my_1()
+                        .px_2()
+                        .debug_selector(move || format!("settings-nav-separator-{sep_ix}"))
+                        .child(div().w_full().h(px(1.)).bg(divider_color))
+                        .into_any_element(),
+                }),
+        )
     }
 }
 

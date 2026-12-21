@@ -85,7 +85,6 @@ pub enum SettingsPage {
     Popups,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     TrayMenu,
-    Updates,
     /// Where Linux shows input-device access, which the agent needs to run.
     #[cfg(target_os = "linux")]
     Permissions,
@@ -99,22 +98,22 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    /// Sidebar index - must track the `.page(...)` order in `render`.
+    /// Sidebar index - must track the `.page(...)` order in `build_settings_shell`.
     fn index(self) -> usize {
         let tray_offset = usize::from(cfg!(any(target_os = "macos", target_os = "windows")));
         let permissions_offset = usize::from(cfg!(any(target_os = "macos", target_os = "linux")));
+        let diagnostics_offset = usize::from(cfg!(target_os = "macos"));
         match self {
             Self::General => 0,
             Self::Popups => 1,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             Self::TrayMenu => 2,
-            Self::Updates => 2 + tray_offset,
             #[cfg(target_os = "linux")]
-            Self::Permissions => 3 + tray_offset,
-            // Appearance and Assets sit between Updates/Permissions and Receivers.
-            Self::Receivers => 5 + tray_offset + permissions_offset,
-            Self::Developer => 6 + tray_offset + permissions_offset,
-            Self::About => 7 + tray_offset + permissions_offset,
+            Self::Permissions => 2 + tray_offset,
+            // Appearance and Assets sit between TrayMenu/Permissions and Receivers.
+            Self::Receivers => 4 + tray_offset + permissions_offset,
+            Self::Developer => 5 + tray_offset + permissions_offset + diagnostics_offset,
+            Self::About => 6 + tray_offset + permissions_offset + diagnostics_offset,
         }
     }
 }
@@ -1152,7 +1151,6 @@ impl SettingsView {
             self.tray_tooltip_editor.clone(),
             self.tray_menu_editor.clone(),
         ));
-        let settings = settings.page(updates::updates_page(self.updater.clone()));
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let settings = settings.page(permissions::permissions_page(view.clone(), has_camera));
         let settings = settings
@@ -1167,17 +1165,17 @@ impl SettingsView {
                 self.asset_source_select.clone(),
                 self.asset_cache_desc.clone(),
             ))
-            .page(receivers::receivers_page(&receivers))
+            .page(receivers::receivers_page(&receivers));
+        #[cfg(target_os = "macos")]
+        let settings = settings.page(diagnostics::diagnostics_page());
+        settings
             .page(developer::developer_page(
                 &view,
                 &self.developer_entries,
                 self.developer_banner.clone(),
                 cx,
             ))
-            .page(about::about_page(view, self.copied));
-        #[cfg(target_os = "macos")]
-        let settings = settings.page(diagnostics::diagnostics_page());
-        settings
+            .page(about::about_page(view, self.updater.clone(), self.copied))
     }
 }
 
@@ -1537,17 +1535,17 @@ mod tests {
         let (appearance_nav_sel, theme_nav_sel, lang_sel, theme_sel) = if cfg!(target_os = "macos")
         {
             (
-                "settings-nav-page-5",
-                "settings-nav-group-5-1",
-                "settings-group-5-0",
-                "settings-group-5-1",
-            )
-        } else {
-            (
                 "settings-nav-page-4",
                 "settings-nav-group-4-1",
                 "settings-group-4-0",
                 "settings-group-4-1",
+            )
+        } else {
+            (
+                "settings-nav-page-3",
+                "settings-nav-group-3-1",
+                "settings-group-3-0",
+                "settings-group-3-1",
             )
         };
         let appearance_nav = visual
@@ -1738,6 +1736,103 @@ mod tests {
                     .developer_mode
             );
         });
+        rust_i18n::set_locale("en");
+    }
+
+    #[gpui::test]
+    fn settings_sidebar_places_developer_and_about_at_end_with_separators_and_unified_updates(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{AppContext as _, px, size};
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::theme::register_builtin_themes(cx);
+            let (commands, _) = tokio::sync::mpsc::unbounded_channel();
+            let state = cx.new(|_| {
+                AppState::new(Sources::in_memory(
+                    Config::ephemeral(),
+                    &AssetResolver::new(),
+                    commands,
+                ))
+            });
+            AppState::set_global(state, cx);
+        });
+
+        let handle = cx.open_window(size(px(960.), px(720.)), |window, cx| {
+            let settings = cx.new(|cx| SettingsView::new(SettingsPage::About, window, cx));
+            gpui_kit::component::Root::new(settings, window, cx)
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+
+        let dev_ix = SettingsPage::Developer.index();
+        let about_ix = SettingsPage::About.index();
+        assert_eq!(about_ix, dev_ix + 1);
+
+        let (last_regular_sel, dev_sel, about_sel, about_sub_sel, past_end_sel) =
+            if cfg!(target_os = "macos") {
+                (
+                    "settings-nav-page-7",
+                    "settings-nav-page-8",
+                    "settings-nav-page-9",
+                    "settings-nav-group-9-0",
+                    "settings-nav-page-10",
+                )
+            } else {
+                (
+                    "settings-nav-page-5",
+                    "settings-nav-page-6",
+                    "settings-nav-page-7",
+                    "settings-nav-group-7-0",
+                    "settings-nav-page-8",
+                )
+            };
+
+        let last_regular_bounds = visual
+            .debug_bounds(last_regular_sel)
+            .expect("last standard sidebar item before Developer must render");
+        let sep_before_dev = visual
+            .debug_bounds("settings-nav-separator-0")
+            .expect("separator before Developer must render");
+        let dev_bounds = visual
+            .debug_bounds(dev_sel)
+            .expect("Developer sidebar item must render");
+        let sep_before_about = visual
+            .debug_bounds("settings-nav-separator-1")
+            .expect("separator before About must render");
+        let about_bounds = visual
+            .debug_bounds(about_sel)
+            .expect("About sidebar item must render");
+
+        assert!(
+            last_regular_bounds.bottom() <= sep_before_dev.top()
+                && sep_before_dev.bottom() <= dev_bounds.top()
+                && dev_bounds.bottom() <= sep_before_about.top()
+                && sep_before_about.bottom() <= about_bounds.top(),
+            "sidebar order must end with [other entries] -> separator -> Developer -> separator -> About"
+        );
+        assert!(
+            visual.debug_bounds("settings-nav-separator-2").is_none(),
+            "no extra third separator may render"
+        );
+        assert!(
+            visual.debug_bounds(about_sub_sel).is_none(),
+            "About must not render any sidebar sub-entries"
+        );
+        assert!(
+            visual.debug_bounds(past_end_sel).is_none(),
+            "About must always be the final sidebar entry"
+        );
+
+        // Unified About page must expose both About actions and Updates controls.
+        assert!(visual.debug_bounds("update-hero-action").is_some());
+        assert!(visual.debug_bounds("update-hero-message").is_some());
+        assert!(visual.debug_bounds("update-channel-stable").is_some());
+        assert!(visual.debug_bounds("update-channel-beta").is_some());
+        assert!(visual.debug_bounds("about-copy-diagnostics").is_some());
         rust_i18n::set_locale("en");
     }
 }

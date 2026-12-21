@@ -5,6 +5,19 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.2-beta.1] - 2026-12-21
+
+Enabled instant runtime switching between the **Stable** and **Beta** update channels with automatic CDN cache-busting, consolidated all update controls directly into a unified **About** page without nested sidebar sub-entries, reorganized the **Settings** sidebar with clear visual dividers before **Developer** and **About**, and adopted explicit `-beta.N` SemVer pre-release tagging with channel-isolated feed publishing.
+
+### Added
+
+- **Live Stable and Beta update channel switching with CDN cache-busting**: Selecting **Stable** or **Beta** now switches the active update manifest source immediately at runtime and starts a fresh cache-busted check (`?cb=<timestamp>-<seq>`) against GitHub's update feed without requiring an application restart or waiting out `raw.githubusercontent.com`'s 5-minute edge cache.
+- **Channel-isolated Windows update feed packaging**: Added an explicit `--channel` option to `xtask release windows-feed`, automatic four-part numeric Windows Installer `ProductVersion` mapping for `-beta.N` releases in `scripts/package-windows.ps1`, and parent-tree preservation in `scripts/publish-update-feed.ps1` so publishing a Beta update never overwrites the Stable channel manifest.
+
+### Changed
+
+- **Unified About & Updates page and separated Settings sidebar footer**: Merged all update status, channel selection, auto-update toggles, and installation-source details directly into **Settings -> About** without nested sidebar sub-items, and reordered the **Settings** sidebar so **Developer** and **About** always sit at the bottom separated by clean horizontal Fluent 2 dividers.
+
 ## [0.12.1] - 2026-12-21
 
 Unified the Actions Ring Studio with the docked Fluent 2 master-detail inspector used on mouse **Buttons** and keyboard **Keys**, enabled full bidirectional switching between the Main Ring and all sub-rings, added a dedicated sidebar glyph and unclipped dual-binding slot previews, wired live action/shortcut search and interactive shortcut recording, and fixed a crash when adjusting display brightness over an open ring with Smooth Scrolling enabled.

@@ -1,10 +1,10 @@
-//! Updates settings page.
+//! Update status, preferences, and installation-source components surfaced on
+//! the unified About settings page.
 
 use super::{
     App, AppState, Button, ButtonGroup, Disableable, Entity, IconName, InteractiveElement as _,
-    ParentElement, RELEASES_URL, Selectable, SettingField, SettingGroup, SettingItem, SettingPage,
-    Sizable, StatefulInteractiveElement as _, Styled, Tag, UpdateStatus, Updater, div, h_flex, img,
-    px, v_flex,
+    ParentElement, RELEASES_URL, Selectable, SettingField, SettingGroup, SettingItem, Sizable,
+    StatefulInteractiveElement as _, Styled, Tag, UpdateStatus, Updater, div, h_flex, v_flex,
 };
 use crate::platform::installation::{HomebrewCask, Installation, InstallationSource, LinuxPackage};
 use crate::ui::theme::FocusRingStyle as _;
@@ -15,16 +15,11 @@ use gpui_kit::base::Link;
 use gpui_kit::component::ActiveTheme as _;
 use openlogi_core::update_feed::UpdateChannel;
 
-/// The Updates page: a hero card with the running build, its update status, and
-/// the contextual check / install / restart action; the opt-in auto-check and
-/// auto-install switches and the update channel; installation ownership and
-/// where updates come from.
-pub(super) fn updates_page(updater: Entity<Updater>) -> SettingPage {
-    let hero = SettingGroup::new().item(SettingItem::render(move |_, _, cx| {
-        update_hero(&updater, cx)
-    }));
-
-    let toggles = SettingGroup::new()
+/// Update preferences group (opt-in check on launch, background auto-install,
+/// and live `Stable` / `Beta` channel switcher). Untitled so About carries no
+/// sidebar sub-entries.
+pub(super) fn update_preferences_group() -> SettingGroup {
+    SettingGroup::new()
         .item(
             SettingItem::new(
                 tr!("app.check_for_updates_setting"),
@@ -56,9 +51,13 @@ pub(super) fn updates_page(updater: Entity<Updater>) -> SettingPage {
                 SettingField::render(|_, _, cx| channel_segment(cx)),
             )
             .description(tr!("updates.update_channel_description")),
-        );
+        )
+}
 
-    let source = SettingGroup::new()
+/// Installation ownership, update-feed release notes link, and network privacy
+/// footer. Untitled so About carries no sidebar sub-entries.
+pub(super) fn update_source_group() -> SettingGroup {
+    SettingGroup::new()
         .item(SettingItem::new(
             tr!("updates.installation_source"),
             SettingField::render(|_, _, cx| installation_value(cx)),
@@ -79,25 +78,10 @@ pub(super) fn updates_page(updater: Entity<Updater>) -> SettingPage {
                     .debug_selector(|| "update-connection-policy".into())
                     .child(tr!("updates.update_connection_policy")),
             )
-        });
-    SettingPage::new(tr!("updates.updates"))
-        .icon(IconName::ArrowDown)
-        .resettable(false)
-        .description(tr!("updates.update_network_privacy_description"))
-        .group(hero)
-        .group(toggles)
-        .group(source)
+        })
 }
 
-/// The Updates hero row: logo, name + version, a status pill, the live status
-/// message (or channel), and the one contextual action button.
-fn update_hero(updater: &Entity<Updater>, cx: &mut App) -> gpui::Div {
-    let status = updater.read(cx).status().clone();
-    let channel = crate::platform::updater::channel_in_use(cx);
-    render_update_hero(&status, channel, updater, cx)
-}
-
-fn update_hero_action(status: &UpdateStatus, updater: &Entity<Updater>) -> Button {
+pub(super) fn update_hero_action(status: &UpdateStatus, updater: &Entity<Updater>) -> Button {
     let u = updater.clone();
     match status {
         UpdateStatus::Available(_) => Button::new("update-install")
@@ -121,29 +105,25 @@ fn update_hero_action(status: &UpdateStatus, updater: &Entity<Updater>) -> Butto
     }
 }
 
-fn render_update_hero(
-    status: &UpdateStatus,
-    channel: UpdateChannel,
-    updater: &Entity<Updater>,
-    cx: &mut App,
-) -> gpui::Div {
-    let pal = crate::ui::theme::palette(cx);
-
-    // A short status tag for the settled states (semantic colours from the theme);
-    // transient states carry their detail in the message line instead.
-    let pill = match status {
+pub(super) fn update_status_pill(status: &UpdateStatus) -> Option<Tag> {
+    match status {
         UpdateStatus::UpToDate => Some(Tag::success().child(tr!("updates.up_to_date"))),
         UpdateStatus::Available(_) => Some(Tag::info().child(tr!("updates.update_available"))),
         UpdateStatus::Staged(_) => Some(Tag::success().child(tr!("updates.update_ready"))),
         UpdateStatus::Errored(_) => Some(Tag::danger().child(tr!("updates.update_failed"))),
         _ => None,
-    };
+    }
+}
 
-    let message = match status {
-        UpdateStatus::Idle | UpdateStatus::UpToDate => None,
-        UpdateStatus::Checking => Some(tr!("updates.checking_for_updates")),
-        UpdateStatus::Available(v) => Some(tr!("updates.update_version_available", version => v)),
-        UpdateStatus::Downloading { downloaded, total } => Some(match total {
+pub(super) fn update_status_message(
+    status: &UpdateStatus,
+    channel: UpdateChannel,
+) -> gpui::SharedString {
+    match status {
+        UpdateStatus::Idle | UpdateStatus::UpToDate => channel_label(channel),
+        UpdateStatus::Checking => tr!("updates.checking_for_updates"),
+        UpdateStatus::Available(v) => tr!("updates.update_version_available", version => v),
+        UpdateStatus::Downloading { downloaded, total } => match total {
             Some(t) if *t > 0 => {
                 tr!("updates.update_downloading_percent", percent => (*downloaded * 100 / *t).to_string())
             }
@@ -152,67 +132,72 @@ fn render_update_hero(
             _ => {
                 tr!("updates.update_downloading_size", size => (*downloaded / 1_048_576).to_string())
             }
-        }),
-        UpdateStatus::Installing => Some(tr!("updates.installing")),
-        UpdateStatus::Staged(v) => Some(tr!("updates.update_version_ready", version => v)),
-        UpdateStatus::Errored(e) => Some(tr!("updates.update_failed_message", error => e.clone())),
-    };
+        },
+        UpdateStatus::Installing => tr!("updates.installing"),
+        UpdateStatus::Staged(v) => tr!("updates.update_version_ready", version => v),
+        UpdateStatus::Errored(e) => tr!("updates.update_failed_message", error => e.clone()),
+    }
+}
 
-    let busy = matches!(
+pub(super) const fn update_is_busy(status: &UpdateStatus) -> bool {
+    matches!(
         status,
         UpdateStatus::Checking | UpdateStatus::Downloading { .. } | UpdateStatus::Installing
-    );
+    )
+}
+
+/// Render the live identity + update status header block inside the unified
+/// About hero card (shared with the 125%-scale error-wrapping visual test).
+pub(super) fn render_update_status_header(
+    status: &UpdateStatus,
+    channel: UpdateChannel,
+    updater: &Entity<Updater>,
+    cx: &App,
+) -> gpui::Div {
+    let pal = crate::ui::theme::palette(cx);
+    let pill = update_status_pill(status);
+    let message = update_status_message(status, channel);
+    let busy = update_is_busy(status);
     let action = update_hero_action(status, updater);
 
     h_flex()
         .w_full()
-        .items_center()
+        .items_start()
         .justify_between()
         .gap_4()
         .child(
             // The left block yields and wraps multi-line status/error text inside
             // `flex_1().min_w_0()` while the trailing action button never shrinks,
             // so long update errors stay readable even above 100% UI scale.
-            h_flex()
-                .items_center()
-                .gap_3()
+            v_flex()
                 .flex_1()
                 .min_w_0()
+                .gap_1()
                 .child(
-                    img(crate::app_assets::LOGO)
-                        .w(px(52.))
-                        .h(px(52.))
-                        .flex_shrink_0(),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_subheading()
-                                        .child(concat!("FluentLogi ", env!("CARGO_PKG_VERSION"))),
-                                )
-                                .children(pill.map(|tag| {
-                                    tag.small().text_caption().rounded(pal.control_radius)
-                                })),
-                        )
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().text_heading().child("FluentLogi"))
                         .child(
                             div()
-                                .w_full()
-                                .debug_selector(|| "update-hero-message".into())
-                                .text_caption()
+                                .text_body()
                                 .text_color(pal.text_muted)
-                                .whitespace_normal()
-                                .child(message.unwrap_or_else(|| channel_label(channel))),
+                                .child(env!("CARGO_PKG_VERSION")),
+                        )
+                        .children(
+                            pill.map(|tag| tag.small().text_caption().rounded(pal.control_radius)),
                         ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .debug_selector(|| "update-hero-message".into())
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .whitespace_normal()
+                        .child(message),
                 ),
         )
         .child(
@@ -254,14 +239,18 @@ fn channel_segment(cx: &App) -> ButtonGroup {
                 .selected_segment(current == channel, cx)
                 .debug_selector(move || id.into())
                 .on_click(move |_, _, cx| {
-                    AppState::apply(cx, |state| state.commit_update_channel(channel));
+                    crate::platform::updater::set_update_channel(channel, true, cx);
                 })
         }))
 }
 
 /// Read the published snapshot only; rendering must never probe the filesystem.
 fn installation_value(cx: &App) -> gpui::Stateful<gpui::Div> {
-    let label = installation_label(*cx.global::<Installation>());
+    let installation = cx
+        .try_global::<Installation>()
+        .copied()
+        .unwrap_or(Installation::Detecting);
+    let label = installation_label(installation);
     div()
         .id("installation-source")
         .min_w_0()
@@ -325,7 +314,7 @@ mod tests {
     use gpui::{
         AppContext as _, Context, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
         ParentElement as _, Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext,
-        VisualTestContext, Window, div, point,
+        VisualTestContext, Window, div, point, px,
     };
     use openlogi_core::config::{Config, UiScale};
 
@@ -398,7 +387,7 @@ mod tests {
         });
         let mut view = None;
         let handle = cx.open_window(gpui::size(px(920.), px(640.)), |window, cx| {
-            let settings = cx.new(|cx| SettingsView::new(SettingsPage::Updates, window, cx));
+            let settings = cx.new(|cx| SettingsView::new(SettingsPage::About, window, cx));
             view = Some(settings.clone());
             gpui_kit::component::Root::new(settings, window, cx)
         });
@@ -547,7 +536,7 @@ mod tests {
         for _ in 0..2 {
             visual.simulate_event(ScrollEvent {
                 position: point(px(700.), px(500.)),
-                delta: ScrollDelta::Pixels(point(px(0.), px(-1000.))),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-2000.))),
                 ..Default::default()
             });
             visual.update(|window, cx| window.draw(cx).clear(cx));
@@ -631,19 +620,28 @@ mod tests {
                     .with_group_variant(GroupBoxVariant::Fill)
                     .sidebar_width(px(250.))
                     .page(
-                        SettingPage::new("Updates").group(SettingGroup::new().item(
-                            SettingItem::render(move |_, _, cx| {
-                                render_update_hero(
-                                    &UpdateStatus::Errored(
-                                        "verification policy not satisfied: policy requires a signature, but no trusted release public key is configured"
-                                            .into(),
-                                    ),
-                                    UpdateChannel::Stable,
-                                    &updater,
-                                    cx,
-                                )
-                            }),
-                        )),
+                        crate::windows::settings::kit::SettingPage::new("About").group(
+                            SettingGroup::new().item(SettingItem::render(move |_, _, cx| {
+                                h_flex()
+                                    .w_full()
+                                    .items_start()
+                                    .gap_3()
+                                    .child(div().w(px(96.)).h(px(96.)).flex_shrink_0())
+                                    .child(
+                                        v_flex().flex_1().min_w_0().child(
+                                            render_update_status_header(
+                                                &UpdateStatus::Errored(
+                                                    "verification policy not satisfied: policy requires a signature, but no trusted release public key is configured"
+                                                        .into(),
+                                                ),
+                                                UpdateChannel::Stable,
+                                                &updater,
+                                                cx,
+                                            ),
+                                        ),
+                                    )
+                            })),
+                        ),
                     )
             }
         }

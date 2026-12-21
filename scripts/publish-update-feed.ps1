@@ -42,6 +42,19 @@ Push-Location $repoRoot
 try {
     $env:GIT_INDEX_FILE = $tempIndex
 
+    $parentRef = "refs/heads/$Branch"
+    $parentCommit = (& git rev-parse --verify --quiet $parentRef 2>$null)
+    $hasParent = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($parentCommit))
+    if ($hasParent) {
+        $parentCommit = $parentCommit.Trim()
+        # Pre-seed the temporary index from the existing update-feed tree so
+        # publishing a beta-only feed always preserves channels/stable/latest.json.
+        & git read-tree $parentRef
+        if ($LASTEXITCODE -ne 0) {
+            throw "git read-tree $parentRef failed"
+        }
+    }
+
     $entries = [System.Collections.Generic.List[pscustomobject]]::new()
     $entries.Add([pscustomobject]@{
         RepoPath = "README.md"
@@ -76,13 +89,8 @@ try {
     }
     $tree = $tree.Trim()
 
-    $parentRef = "refs/heads/$Branch"
-    $parentCommit = (& git rev-parse --verify --quiet $parentRef 2>$null)
-    $hasParent = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($parentCommit))
-
     $needsCommit = $true
     if ($hasParent) {
-        $parentCommit = $parentCommit.Trim()
         $existingTree = (& git rev-parse --verify --quiet "${parentRef}^{tree}" 2>$null)
         if ($LASTEXITCODE -eq 0 -and $existingTree -and $existingTree.Trim() -eq $tree) {
             $needsCommit = $false

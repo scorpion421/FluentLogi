@@ -1,7 +1,7 @@
 # FluentLogi
 
-![Version](https://img.shields.io/badge/version-0.12.1-0078D4?style=flat)
-![Tests](https://img.shields.io/badge/tests-5%2C030%20passing-107C10?style=flat)
+![Version](https://img.shields.io/badge/version-0.12.2--beta.1-0078D4?style=flat)
+![Tests](https://img.shields.io/badge/tests-5%2C033%20passing-107C10?style=flat)
 ![Stack](https://img.shields.io/badge/stack-Rust%201.99%20%2B%20GPUI%20%2B%20Fluent%202-B7410E?style=flat)
 ![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-5C2D91?style=flat)
 
@@ -52,7 +52,7 @@ FluentLogi builds on the Rust HID++ and GPUI foundation of [AprilNEA/OpenLogi](h
 | Hardware unlock and safety guards | Restricts programmable keys to curated metadata slots, excludes primary mouse clicks, limits `G-Shift` to gaming mice, and provides no emergency panic chord. | Unlocks all live `0x1b04` extended keyboard keys, per-device primary mouse clicks with atomic Left/Right swap, cross-device `MX-Shift`, `Tap & long press` dual bindings, and `0x1c00`/`0x8060` onboard register controls - protected by a protocol write firewall, `Last-Left-Click-Standing` guard, 15-second auto-revert countdown, `Left Shift + Right Shift + Esc` panic reset, and CLI hardware factory recovery. |
 | Cross-machine Flow 2.0 | 1D left/right peer strip with basic plain-text/image clipboard sync and manual Easy-Switch slot setup. | Fluent 2 Flow Studio 2.0 with 2D multi-monitor topology sync (`LayoutSync`), corner/drag/fullscreen edge guards and elevated UIPI cursor fallback, one-click `0x1815` Easy-Switch channel auto-detection, unified Switch Together on mice and keyboards, Bluetooth transition keystroke buffer and encrypted QUIC software KVM, `CF_HTML` and deferred disk-streamed multi-gigabyte file clipboard with cross-border drag and drop, Wake-on-LAN, bindable Flow actions, interactive tray submenu, and `fluentlogi flow` CLI automation. |
 | Actions Ring 2.0 | Per-device eight-slot ring triggered only from a diverted Logitech mouse button, single-click actions only, and single-level sub-rings. | Top-level Fluent 2 **Actions Ring** workspace in the main navigation rail backed by a cross-device shared ring (plus optional per-device overrides), global Windows keyboard shortcut and system tray launcher, two-way wheel/drag/`-+` analog scrubbing across 12 system/hardware controls and custom action pairs, `keep_open` multi-step toggles, live audio/DPI/SmartShift/scroll/Flow status badges, three-level acyclic sub-ring folders with hover dwell and in-place center transitions, `1-8` keyboard quick-pick badges, portable custom icon imports (`data/custom_icons/`), and `fluentlogi ring` CLI automation. |
-| Windows packaging and updates | Source-oriented and macOS Sparkle update pipeline. | Per-user Windows `.msi` installer and portable `.zip` packages with Ed25519 minisign-verified in-app updates (staged `msiexec` upgrades for `.msi` installs and self-contained in-place `.zip` updates preserving `config.toml`, `data\`, and `state\` for portable copies). |
+| Windows packaging and updates | Source-oriented and macOS Sparkle update pipeline. | Per-user Windows `.msi` installer and portable `.zip` packages with Ed25519 minisign-verified in-app updates on **Settings -> About** (instant live **Stable** / **Beta** channel switching with CDN cache-busting, staged `msiexec` upgrades for `.msi` installs, and self-contained in-place `.zip` updates preserving `config.toml`, `data\`, and `state\` for portable copies). |
 
 ## Installation and quickstart
 
@@ -63,8 +63,8 @@ FluentLogi builds on the Rust HID++ and GPUI foundation of [AprilNEA/OpenLogi](h
 
 Release packages are staged under `dist/` with matching checksums in `dist/SHA256SUMS.txt`:
 
-- **Windows installer (`.msi`)**: Run `dist/FluentLogi-0.12.1-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). Settings and data live in `%APPDATA%\FluentLogi`, editable translation catalogs live in `locales\`, license and attribution notices (`LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`) are installed beside the binaries, and `bin\fluentlogi.exe` is added to your user `PATH`.
-- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-0.12.1-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker keeps `config.toml`, `locales\`, `data\`, and `state\` completely self-contained inside the executable directory, updates in place from the signed `-portable.zip` feed without invoking `msiexec`, and provides the CLI at `bin/fluentlogi.exe`.
+- **Windows installer (`.msi`)**: Run `dist/FluentLogi-0.12.2-beta.1-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). Settings and data live in `%APPDATA%\FluentLogi`, editable translation catalogs live in `locales\`, license and attribution notices (`LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`) are installed beside the binaries, and `bin\fluentlogi.exe` is added to your user `PATH`.
+- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-0.12.2-beta.1-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker keeps `config.toml`, `locales\`, `data\`, and `state\` completely self-contained inside the executable directory, updates in place from the signed `-portable.zip` feed without invoking `msiexec`, and provides the CLI at `bin/fluentlogi.exe`.
 
 ### Building from source
 
@@ -84,7 +84,7 @@ cargo test --workspace
 cargo build --release -p openlogi -p openlogi-desktop -p openlogi-agent -p openlogi-overlay
 
 # Package signed portable ZIP, MSI installer, .minisig signatures, and SHA256SUMS.txt into dist/
-pwsh -File scripts/package-windows.ps1 -Version 0.12.1
+pwsh -File scripts/package-windows.ps1 -Version 0.12.2-beta.1
 ```
 
 ## Usage and commands
@@ -221,7 +221,7 @@ Logitech Mouse (HID++ 0x2121 HiResWheel diverted reports)
 
 ```text
 FluentLogi/
-|-- Cargo.toml                  Workspace manifest and unified SemVer 0.12.1
+|-- Cargo.toml                  Workspace manifest and unified SemVer 0.12.2-beta.1
 |-- crates/
 |   |-- openlogi/               `fluentlogi.exe` CLI binary entrypoint
 |   |-- openlogi-cli/           CLI subcommands, diagnostics, `ring`, `flow`, and `api scroll-policy`

@@ -455,9 +455,10 @@ pub struct AppSettings {
     /// user opt in on first launch.
     #[serde(default)]
     pub update_prompt_seen: bool,
-    /// The update channel picked in Settings → Updates, or `None` to follow
-    /// the running version's channel (see [`UpdateChannel::followed`]). The
-    /// updater reads it once per launch, so a change applies after a restart.
+    /// The update channel picked in Settings -> About, or `None` to follow
+    /// the running version's channel (see [`UpdateChannel::followed`]). On
+    /// Windows and Linux, switching channels applies immediately at runtime;
+    /// on macOS Sparkle bundles, a change applies on the next launch.
     /// Omitted from the file until a user picks a channel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_channel: Option<UpdateChannel>,

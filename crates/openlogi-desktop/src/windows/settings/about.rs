@@ -1,9 +1,12 @@
-//! About settings page.
+//! Unified About & Updates settings page.
 
+use super::updates::{
+    render_update_status_header, update_preferences_group, update_source_group,
+};
 use super::{
     ActiveTheme, App, Button, ButtonVariants, ClipboardItem, Entity, HELP_URL, Icon, IconName,
     InteractiveElement as _, ParentElement, RELEASES_URL, REPO_URL, SettingGroup, SettingItem,
-    SettingPage, SettingsView, SharedString, Styled, div, h_flex, img, px, v_flex,
+    SettingPage, SettingsView, SharedString, Styled, Updater, div, h_flex, img, px, v_flex,
 };
 use crate::app::menu::open_config_folder;
 use crate::ui::theme::{FocusRingStyle as _, PressableStyle as _, Typography as _};
@@ -11,13 +14,31 @@ use gpui_kit::base::Link;
 
 const UPSTREAM_OPENLOGI_URL: &str = "https://github.com/AprilNEA/OpenLogi";
 
-/// The About page: a hero card with the build identity and outbound links, the
-/// on-disk config location, and a trademark disclaimer.
-pub(super) fn about_page(view: Entity<SettingsView>, copied: bool) -> SettingPage {
-    let hero = SettingGroup::new().item(SettingItem::render(move |_, _, cx| {
-        about_hero(&view, copied, cx)
-    }));
-    let config = SettingGroup::new().item(SettingItem::render(move |_, _, cx| about_config(cx)));
+/// The unified About page: build identity with live update status and check /
+/// install / restart action, update preferences and live Stable / Beta channel
+/// switcher, installation and update sources, the on-disk `config.toml`
+/// location, and attribution notices. All groups remain untitled so About sits
+/// as a single clean entry at the bottom of the Settings sidebar without any
+/// sub-entries.
+pub(super) fn about_page(
+    view: Entity<SettingsView>,
+    updater: Entity<Updater>,
+    copied: bool,
+) -> SettingPage {
+    let hero = SettingGroup::new().item(
+        SettingItem::render(move |_, _, cx| about_hero(&view, &updater, copied, cx)).keywords([
+            "update",
+            "updates",
+            "version",
+            "changelog",
+            "diagnostics",
+            "github",
+            "license",
+        ]),
+    );
+    let config = SettingGroup::new().item(
+        SettingItem::render(move |_, _, cx| about_config(cx)).keywords(["config", "config.toml"]),
+    );
     let footer = SettingGroup::new().item(SettingItem::render(move |_, _, cx| {
         let pal = crate::ui::theme::palette(cx);
         let link_color = cx.theme().link;
@@ -56,17 +77,28 @@ pub(super) fn about_page(view: Entity<SettingsView>, copied: bool) -> SettingPag
     }));
     SettingPage::new(tr!("about.about"))
         .icon(IconName::Info)
+        .separator_before()
         .resettable(false)
         .description(tr!("about.about_tagline"))
         .group(hero)
+        .group(update_preferences_group())
+        .group(update_source_group())
         .group(config)
         .group(footer)
 }
 
-/// The About hero row: logo, wordmark, the clickable build line, and the link /
-/// diagnostics buttons.
-fn about_hero(view: &Entity<SettingsView>, copied: bool, cx: &mut App) -> gpui::Div {
+/// The unified About hero row: logo, wordmark + version + live update pill,
+/// active channel / update progress message, contextual Check / Install /
+/// Restart button, license caption, and outbound links + diagnostics copy.
+fn about_hero(
+    view: &Entity<SettingsView>,
+    updater: &Entity<Updater>,
+    copied: bool,
+    cx: &mut App,
+) -> gpui::Div {
     let pal = crate::ui::theme::palette(cx);
+    let status = updater.read(cx).status().clone();
+    let channel = crate::platform::updater::channel_in_use(cx);
     let diag_label = if copied {
         tr!("common.copied")
     } else {
@@ -90,18 +122,7 @@ fn about_hero(view: &Entity<SettingsView>, copied: bool, cx: &mut App) -> gpui::
                 .min_w_0()
                 .flex_1()
                 .gap_2()
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().text_heading().child("FluentLogi"))
-                        .child(
-                            div()
-                                .text_body()
-                                .text_color(pal.text_muted)
-                                .child(env!("CARGO_PKG_VERSION")),
-                        ),
-                )
+                .child(render_update_status_header(&status, channel, updater, cx))
                 .child(
                     div()
                         .text_caption()
@@ -167,6 +188,7 @@ fn copy_diagnostics_action(
                 .min_w(gpui::rems(8.5))
                 .icon(IconName::Copy)
                 .label(label)
+                .debug_selector(|| "about-copy-diagnostics".into())
                 .on_click(move |_, _, cx| {
                     let report = crate::services::diagnostics::collect(cx).to_markdown();
                     cx.write_to_clipboard(ClipboardItem::new_string(report));
@@ -232,6 +254,7 @@ fn about_config(cx: &App) -> gpui::Div {
                 Button::new("about-reveal-config")
                     .outline()
                     .label(tr!("about.show_in_file_manager"))
+                    .debug_selector(|| "about-reveal-config".into())
                     .on_click(|_, _, cx| open_config_folder(cx)),
             ),
         )

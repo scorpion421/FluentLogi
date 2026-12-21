@@ -75,8 +75,9 @@ impl AppState {
         self.persist_config("update-check setting");
         StateEvent::SettingsChanged.into()
     }
-    /// Pick the update channel and persist it. The updater reads it at the
-    /// next launch, so there is no immediate side effect here. An
+    /// Pick the update channel and persist it. Callers driving the interactive
+    /// Settings UI go through [`crate::platform::updater::set_update_channel`]
+    /// so the live manifest source switches and re-checks immediately. An
     /// already-picked channel writes nothing and is still reported.
     pub fn commit_update_channel(&mut self, channel: UpdateChannel) -> StateEvents {
         if self.config.app_settings.update_channel == Some(channel) {
