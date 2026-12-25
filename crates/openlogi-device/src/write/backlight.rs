@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use hidpp::{
     channel::HidppChannel,
-    device::Device,
+    device::{Device, DeviceError},
     feature::{
         CreatableFeature,
         backlight::{
@@ -10,7 +10,10 @@ use hidpp::{
             BacklightFeature, BacklightInfo, BacklightMode as FirmwareMode, BacklightOptions,
             BacklightStatus as FirmwareStatus, SetBacklightConfig,
         },
+        backlight1::{Backlight1Config, Backlight1Feature},
+        backlight3::{Backlight3Config, Backlight3Feature, Backlight3Info},
     },
+    register::illumination::{Hidpp10Illumination, read_illumination, write_illumination},
 };
 use tracing::debug;
 
@@ -23,7 +26,8 @@ use crate::backlight::{
 use crate::channel::route::DeviceRoute;
 
 use super::{
-    HidppOperation, WriteError, classify_hidpp_error, open_feature_with_version, with_route,
+    HidppOperation, WriteError, classify_hidpp_error, classify_hidpp10_error, open_feature,
+    open_feature_with_version, with_route,
 };
 
 /// The first `0x1982` version on which software picks the level.
@@ -404,12 +408,36 @@ async fn get_backlight_on_channel(
     channel: &Arc<HidppChannel>,
     index: u8,
 ) -> Result<BacklightState, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
-    let (feature, version) = open_feature_with_version::<BacklightFeature>(&mut device).await?;
-    let (config, info) = read_raw(&feature).await?;
-    Ok(state_from(&config, &info, version))
+    match Device::new(Arc::clone(channel), index).await {
+        Ok(mut device) => get_hidpp20_backlight(&mut device).await,
+        Err(DeviceError::UnsupportedProtocolVersion) => {
+            get_hidpp10_backlight(channel, index).await
+        }
+        Err(_) => Err(WriteError::DeviceUnreachable { index }),
+    }
+}
+
+async fn get_hidpp20_backlight(device: &mut Device) -> Result<BacklightState, WriteError> {
+    match open_feature_with_version::<BacklightFeature>(device).await {
+        Ok((feature, version)) => {
+            let (config, info) = read_raw(&feature).await?;
+            Ok(state_from(&config, &info, version))
+        }
+        Err(WriteError::FeatureUnsupported { .. }) => {
+            if let Ok(feature) = open_feature::<Backlight3Feature>(device).await {
+                let (cfg, info) = read_backlight3(&feature).await?;
+                return Ok(state_from_backlight3(&cfg, info));
+            }
+            if let Ok(feature) = open_feature::<Backlight1Feature>(device).await {
+                let cfg = read_backlight1(&feature).await?;
+                return Ok(state_from_backlight1(cfg));
+            }
+            Err(WriteError::FeatureUnsupported {
+                feature_hex: BacklightFeature::ID,
+            })
+        }
+        Err(other) => Err(other),
+    }
 }
 
 /// Apply one [`BacklightChange`] to the keyboard on `route`, and return the
@@ -466,11 +494,46 @@ async fn update_backlight_on_channel(
     index: u8,
     change: BacklightChange,
 ) -> Result<BacklightState, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
-    let (feature, version) = open_feature_with_version::<BacklightFeature>(&mut device).await?;
-    let (config, info) = read_raw(&feature).await?;
+    match Device::new(Arc::clone(channel), index).await {
+        Ok(mut device) => update_hidpp20_backlight(&mut device, index, change).await,
+        Err(DeviceError::UnsupportedProtocolVersion) => {
+            update_hidpp10_backlight(channel, index, change).await
+        }
+        Err(_) => Err(WriteError::DeviceUnreachable { index }),
+    }
+}
+
+async fn update_hidpp20_backlight(
+    device: &mut Device,
+    index: u8,
+    change: BacklightChange,
+) -> Result<BacklightState, WriteError> {
+    match open_feature_with_version::<BacklightFeature>(device).await {
+        Ok((feature, version)) => {
+            update_1982_backlight(&feature, version, index, change).await
+        }
+        Err(WriteError::FeatureUnsupported { .. }) => {
+            if let Ok(feature) = open_feature::<Backlight3Feature>(device).await {
+                return update_1983_backlight(&feature, change).await;
+            }
+            if let Ok(feature) = open_feature::<Backlight1Feature>(device).await {
+                return update_1981_backlight(&feature, change).await;
+            }
+            Err(WriteError::FeatureUnsupported {
+                feature_hex: BacklightFeature::ID,
+            })
+        }
+        Err(other) => Err(other),
+    }
+}
+
+async fn update_1982_backlight(
+    feature: &BacklightFeature,
+    version: u8,
+    index: u8,
+    change: BacklightChange,
+) -> Result<BacklightState, WriteError> {
+    let (config, info) = read_raw(feature).await?;
     let before = state_from(&config, &info, version);
     if !before.accepts(change) {
         return Err(WriteError::BacklightChangeUnsupported { change });
@@ -504,11 +567,296 @@ async fn update_backlight_on_channel(
         }
     }
     debug!(index, %change, "wrote backlight config");
-    let (config, info) = read_raw(&feature).await?;
+    let (config, info) = read_raw(feature).await?;
     if !carries(&config, &info, change, held) {
         return Err(WriteError::BacklightNotApplied { change });
     }
     Ok(state_from(&config, &info, version))
+}
+
+async fn read_backlight3(
+    feature: &Backlight3Feature,
+) -> Result<(Backlight3Config, Backlight3Info), WriteError> {
+    let cfg = feature.get_backlight_config().await.map_err(|e| {
+        classify_hidpp_error(e, HidppOperation::ReadBacklight, Backlight3Feature::ID)
+    })?;
+    let info = feature.get_backlight_info().await.map_err(|e| {
+        classify_hidpp_error(e, HidppOperation::ReadBacklight, Backlight3Feature::ID)
+    })?;
+    Ok((cfg, info))
+}
+
+fn state_from_backlight3(cfg: &Backlight3Config, info: Backlight3Info) -> BacklightState {
+    let mode = match cfg.mode {
+        1 => BacklightMode::Automatic,
+        2 => BacklightMode::TemporaryManual,
+        3 => BacklightMode::PermanentManual,
+        _ => BacklightMode::None,
+    };
+    let status = if cfg.enabled {
+        match info.status {
+            0 => BacklightStatus::DisabledBySoftware,
+            1 => BacklightStatus::DisabledByCriticalBattery,
+            3 => BacklightStatus::AlsSaturated,
+            4 => BacklightStatus::TemporaryManual,
+            5 => BacklightStatus::PermanentManual,
+            _ => BacklightStatus::AlsAutomatic,
+        }
+    } else {
+        BacklightStatus::DisabledBySoftware
+    };
+    let nb_levels = info.nb_levels.max(1);
+    let current_level = if mode == BacklightMode::PermanentManual && cfg.current_level < nb_levels {
+        cfg.current_level
+    } else {
+        info.current_level
+    };
+    let mut controls = BacklightControls::AUTOMATIC | BacklightControls::DURATION;
+    if nb_levels > 1 {
+        controls |= BacklightControls::LEVEL;
+    }
+    BacklightState {
+        enabled: cfg.enabled,
+        mode,
+        status,
+        current_level,
+        nb_levels,
+        power_save: false,
+        controls,
+        duration: BacklightDuration::try_from(cfg.duration_hands_out).ok(),
+        powered_duration: None,
+        effect: BacklightEffect::Static,
+        supported_effects: BacklightEffects::STATIC,
+        wow: false,
+        hands_in_duration: None,
+        oob_duration: None,
+        oob_hands_in_duration: None,
+        oob_powered_duration: None,
+    }
+}
+
+async fn update_1983_backlight(
+    feature: &Backlight3Feature,
+    change: BacklightChange,
+) -> Result<BacklightState, WriteError> {
+    let (mut cfg, info) = read_backlight3(feature).await?;
+    let nb_levels = info.nb_levels.max(1);
+    match change {
+        BacklightChange::Enabled(enabled) => cfg.enabled = enabled,
+        BacklightChange::Automatic(true) => cfg.mode = 1,
+        BacklightChange::Automatic(false) => {
+            cfg.mode = 3;
+            if nb_levels > 1 && info.current_level < nb_levels {
+                cfg.current_level = info.current_level;
+            }
+        }
+        BacklightChange::Level(level) => {
+            if nb_levels <= 1 {
+                return Err(WriteError::FeatureUnsupported {
+                    feature_hex: Backlight3Feature::ID,
+                });
+            }
+            if level >= nb_levels {
+                return Err(WriteError::BacklightChangeUnsupported { change });
+            }
+            cfg.mode = 3;
+            cfg.current_level = level;
+        }
+        BacklightChange::Duration(duration) => {
+            cfg.duration_hands_out = duration.seconds();
+        }
+        _ => {
+            return Err(WriteError::FeatureUnsupported {
+                feature_hex: Backlight3Feature::ID,
+            });
+        }
+    }
+    feature.set_backlight_config(&cfg).await.map_err(|e| {
+        classify_hidpp_error(e, HidppOperation::WriteBacklight, Backlight3Feature::ID)
+    })?;
+    let (after_cfg, after_info) = read_backlight3(feature).await?;
+    let applied = match change {
+        BacklightChange::Enabled(en) => after_cfg.enabled == en,
+        BacklightChange::Automatic(true) => matches!(after_cfg.mode, 1 | 2),
+        BacklightChange::Automatic(false) => after_cfg.mode == 3,
+        BacklightChange::Level(level) => after_cfg.mode == 3 && after_cfg.current_level == level,
+        BacklightChange::Duration(d) => after_cfg.duration_hands_out == d.seconds(),
+        _ => false,
+    };
+    if !applied {
+        return Err(WriteError::BacklightNotApplied { change });
+    }
+    Ok(state_from_backlight3(&after_cfg, after_info))
+}
+
+async fn read_backlight1(feature: &Backlight1Feature) -> Result<Backlight1Config, WriteError> {
+    feature.get_backlight_config().await.map_err(|e| {
+        classify_hidpp_error(e, HidppOperation::ReadBacklight, Backlight1Feature::ID)
+    })
+}
+
+fn state_from_backlight1(cfg: Backlight1Config) -> BacklightState {
+    let nb_levels = cfg.nb_levels.max(cfg.level.saturating_add(1)).max(1);
+    let mut controls = BacklightControls::DURATION;
+    if nb_levels > 1 {
+        controls |= BacklightControls::LEVEL;
+    }
+    BacklightState {
+        enabled: cfg.enabled,
+        mode: BacklightMode::PermanentManual,
+        status: if cfg.enabled {
+            BacklightStatus::PermanentManual
+        } else {
+            BacklightStatus::DisabledBySoftware
+        },
+        current_level: cfg.level,
+        nb_levels,
+        power_save: false,
+        controls,
+        duration: BacklightDuration::try_from(u16::from(cfg.timeout_raw)).ok(),
+        powered_duration: None,
+        effect: BacklightEffect::Static,
+        supported_effects: BacklightEffects::STATIC,
+        wow: false,
+        hands_in_duration: None,
+        oob_duration: None,
+        oob_hands_in_duration: None,
+        oob_powered_duration: None,
+    }
+}
+
+async fn update_1981_backlight(
+    feature: &Backlight1Feature,
+    change: BacklightChange,
+) -> Result<BacklightState, WriteError> {
+    let mut cfg = read_backlight1(feature).await?;
+    let nb_levels = cfg.nb_levels.max(cfg.level.saturating_add(1)).max(1);
+    let mut next_enabled = cfg.enabled;
+    let mut next_level = cfg.level;
+    match change {
+        BacklightChange::Enabled(enabled) => next_enabled = enabled,
+        BacklightChange::Level(level) => {
+            if nb_levels <= 1 {
+                return Err(WriteError::FeatureUnsupported {
+                    feature_hex: Backlight1Feature::ID,
+                });
+            }
+            if level >= nb_levels {
+                return Err(WriteError::BacklightChangeUnsupported { change });
+            }
+            next_level = level;
+        }
+        BacklightChange::Duration(duration) => {
+            let Ok(raw_timeout) = u8::try_from(duration.seconds()) else {
+                return Err(WriteError::BacklightChangeUnsupported { change });
+            };
+            cfg.timeout_raw = raw_timeout;
+        }
+        _ => {
+            return Err(WriteError::FeatureUnsupported {
+                feature_hex: Backlight1Feature::ID,
+            });
+        }
+    }
+    feature
+        .set_backlight_config(next_enabled, next_level, cfg)
+        .await
+        .map_err(|e| {
+            classify_hidpp_error(e, HidppOperation::WriteBacklight, Backlight1Feature::ID)
+        })?;
+    let after = read_backlight1(feature).await?;
+    let applied = match change {
+        BacklightChange::Enabled(en) => after.enabled == en,
+        BacklightChange::Level(level) => after.level == level,
+        BacklightChange::Duration(d) => u16::from(after.timeout_raw) == d.seconds(),
+        _ => false,
+    };
+    if !applied {
+        return Err(WriteError::BacklightNotApplied { change });
+    }
+    Ok(state_from_backlight1(after))
+}
+
+fn state_from_hidpp10_illumination(illum: Hidpp10Illumination) -> BacklightState {
+    let max_level = (illum.raw[1] >> 4).max(4).max(illum.level);
+    let nb_levels = max_level.saturating_add(1);
+    BacklightState {
+        enabled: illum.enabled,
+        mode: BacklightMode::PermanentManual,
+        status: if illum.enabled {
+            BacklightStatus::PermanentManual
+        } else {
+            BacklightStatus::DisabledBySoftware
+        },
+        current_level: illum.level,
+        nb_levels,
+        power_save: false,
+        controls: BacklightControls::LEVEL,
+        duration: None,
+        powered_duration: None,
+        effect: BacklightEffect::Static,
+        supported_effects: BacklightEffects::STATIC,
+        wow: false,
+        hands_in_duration: None,
+        oob_duration: None,
+        oob_hands_in_duration: None,
+        oob_powered_duration: None,
+    }
+}
+
+async fn get_hidpp10_backlight(
+    channel: &Arc<HidppChannel>,
+    index: u8,
+) -> Result<BacklightState, WriteError> {
+    let illum = read_illumination(channel, index).await.map_err(|e| {
+        classify_hidpp10_error(e, HidppOperation::ReadBacklight, BacklightFeature::ID, index)
+    })?;
+    Ok(state_from_hidpp10_illumination(illum))
+}
+
+async fn update_hidpp10_backlight(
+    channel: &Arc<HidppChannel>,
+    index: u8,
+    change: BacklightChange,
+) -> Result<BacklightState, WriteError> {
+    let mut illum = read_illumination(channel, index).await.map_err(|e| {
+        classify_hidpp10_error(e, HidppOperation::ReadBacklight, BacklightFeature::ID, index)
+    })?;
+    let before = state_from_hidpp10_illumination(illum);
+    match change {
+        BacklightChange::Enabled(enabled) => illum.enabled = enabled,
+        BacklightChange::Level(level) => {
+            if level >= before.nb_levels {
+                return Err(WriteError::BacklightChangeUnsupported { change });
+            }
+            illum.level = level;
+        }
+        _ => {
+            return Err(WriteError::FeatureUnsupported {
+                feature_hex: BacklightFeature::ID,
+            });
+        }
+    }
+    write_illumination(channel, index, illum).await.map_err(|e| {
+        classify_hidpp10_error(
+            e,
+            HidppOperation::WriteBacklight,
+            BacklightFeature::ID,
+            index,
+        )
+    })?;
+    let after = read_illumination(channel, index).await.map_err(|e| {
+        classify_hidpp10_error(e, HidppOperation::ReadBacklight, BacklightFeature::ID, index)
+    })?;
+    let applied = match change {
+        BacklightChange::Enabled(en) => after.enabled == en,
+        BacklightChange::Level(level) => after.level == level,
+        _ => false,
+    };
+    if !applied {
+        return Err(WriteError::BacklightNotApplied { change });
+    }
+    Ok(state_from_hidpp10_illumination(after))
 }
 
 #[cfg(test)]
@@ -1375,6 +1723,160 @@ mod tests {
         assert!(!state_off.wow);
         assert!(state_off.power_save);
         assert_eq!(writes_off, vec![written(1, AUTOMATIC | saving_bit, 4)]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_1983_backlight3_for_mode_level_and_duration() -> Result<(), WriteError> {
+        const BL3_INDEX: u8 = 0x09;
+        let wire = Arc::new(Mutex::new([
+            0x81_u8, 0x04, 0x3b, 0x01, 0x05, 0x00, 0x3c, 0x00, 0x78, 0x01, 0x2c, 0xaa, 0, 0, 0, 0,
+        ]));
+        let wire_c = Arc::clone(&wire);
+        let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder(move |req| {
+            if req.len() < 7 || !matches!(req[0], 0x10 | 0x11) {
+                return None;
+            }
+            let mut payload = [0u8; 16];
+            let long = match (req[2], req[3] >> 4) {
+                (0x00, 0x01) => {
+                    payload[0] = 4;
+                    false
+                }
+                (0x00, 0x00) => {
+                    if u16::from_be_bytes([req[4], req[5]]) == Backlight3Feature::ID {
+                        payload[0] = BL3_INDEX;
+                    }
+                    false
+                }
+                (BL3_INDEX, 0x00) => {
+                    payload = *wire_c.lock().expect("bl3");
+                    true
+                }
+                (BL3_INDEX, 0x01) => {
+                    wire_c.lock().expect("bl3").copy_from_slice(&req[4..20]);
+                    true
+                }
+                (BL3_INDEX, 0x02) => {
+                    let cur = *wire_c.lock().expect("bl3");
+                    payload[..3].copy_from_slice(&[8, cur[4], 5]);
+                    false
+                }
+                _ => return None,
+            };
+            let mut resp = vec![0u8; if long { 20 } else { 7 }];
+            resp[0] = if long { 0x11 } else { 0x10 };
+            resp[1..4].copy_from_slice(&req[1..4]);
+            let len = resp.len() - 4;
+            resp[4..].copy_from_slice(&payload[..len]);
+            Some(resp)
+        });
+        let channel = scripted_channel(raw).await;
+
+        let initial = get_backlight_on_channel(&channel, 0xff).await?;
+        assert!(initial.enabled);
+        assert_eq!(initial.mode, BacklightMode::Automatic);
+        assert_eq!(initial.duration, Some(duration(60)));
+
+        let leveled =
+            update_backlight_on_channel(&channel, 0xff, BacklightChange::Level(3)).await?;
+        assert_eq!(leveled.mode, BacklightMode::PermanentManual);
+        assert_eq!(leveled.current_level, 3);
+
+        let timed = update_backlight_on_channel(
+            &channel,
+            0xff,
+            BacklightChange::Duration(duration(120)),
+        )
+        .await?;
+        assert_eq!(timed.duration, Some(duration(120)));
+        assert_eq!(wire.lock().expect("bl3")[11], 0xaa);
+
+        assert!(matches!(
+            update_backlight_on_channel(&channel, 0xff, BacklightChange::Wow(true)).await,
+            Err(WriteError::FeatureUnsupported {
+                feature_hex: 0x1983
+            })
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_1981_backlight1_and_hidpp10_register_17() -> Result<(), WriteError> {
+        use crate::channel::scripted::register_error;
+
+        const BL1_INDEX: u8 = 0x07;
+        let bl1 = Arc::new(Mutex::new([0x81_u8, 0x42, 0x1e]));
+        let bl1_c = Arc::clone(&bl1);
+        let (raw1, _handle1) = ScriptedRawHidChannel::with_dynamic_responder(move |req| {
+            if req.len() < 7 || req[0] != 0x10 {
+                return None;
+            }
+            let mut payload = [0u8; 3];
+            match (req[2], req[3] >> 4) {
+                (0x00, 0x01) => payload[0] = 4,
+                (0x00, 0x00) => {
+                    if u16::from_be_bytes([req[4], req[5]]) == Backlight1Feature::ID {
+                        payload[0] = BL1_INDEX;
+                    }
+                }
+                (BL1_INDEX, 0x00) => payload = *bl1_c.lock().expect("bl1"),
+                (BL1_INDEX, 0x01) => {
+                    bl1_c.lock().expect("bl1").copy_from_slice(&req[4..7]);
+                    payload.copy_from_slice(&req[4..7]);
+                }
+                _ => return None,
+            }
+            Some(vec![
+                0x10, req[1], req[2], req[3], payload[0], payload[1], payload[2],
+            ])
+        });
+        let chan1 = scripted_channel(raw1).await;
+        let s1 = get_backlight_on_channel(&chan1, 0x01).await?;
+        assert!(s1.enabled);
+        assert_eq!(s1.current_level, 2);
+        assert_eq!(s1.duration, Some(duration(30)));
+
+        let s1_off =
+            update_backlight_on_channel(&chan1, 0x01, BacklightChange::Enabled(false)).await?;
+        assert!(!s1_off.enabled);
+        let s1_dur = update_backlight_on_channel(
+            &chan1,
+            0x01,
+            BacklightChange::Duration(duration(45)),
+        )
+        .await?;
+        assert_eq!(s1_dur.duration, Some(duration(45)));
+
+        let reg17 = Arc::new(Mutex::new([0x07_u8, 0x42, 0x1e]));
+        let reg17_c = Arc::clone(&reg17);
+        let (raw10, _handle10) = ScriptedRawHidChannel::with_dynamic_responder(move |req| {
+            if req.len() < 7 || req[0] != 0x10 {
+                return None;
+            }
+            match (req[2], req[3]) {
+                (0x00, _) => Some(register_error(req, 0x01)),
+                (0x81, 0x17) => {
+                    let cur = *reg17_c.lock().expect("reg17");
+                    Some(vec![0x10, req[1], 0x81, 0x17, cur[0], cur[1], cur[2]])
+                }
+                (0x80, 0x17) => {
+                    reg17_c.lock().expect("reg17").copy_from_slice(&req[4..7]);
+                    Some(vec![0x10, req[1], 0x80, 0x17, 0, 0, 0])
+                }
+                _ => None,
+            }
+        });
+        let chan10 = scripted_channel(raw10).await;
+        let k800 = get_backlight_on_channel(&chan10, 0x02).await?;
+        assert!(k800.enabled);
+        assert_eq!(k800.current_level, 2);
+        assert_eq!(k800.nb_levels, 5);
+
+        let k800_lvl =
+            update_backlight_on_channel(&chan10, 0x02, BacklightChange::Level(4)).await?;
+        assert_eq!(k800_lvl.current_level, 4);
+        assert_eq!(*reg17.lock().expect("reg17"), [0x07, 0x44, 0x1e]);
         Ok(())
     }
 }

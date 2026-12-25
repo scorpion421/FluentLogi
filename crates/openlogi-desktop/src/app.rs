@@ -200,6 +200,7 @@ impl DetailTab {
             || caps.pointer_scaling
             || caps.scroll_inversion
             || caps.hires_wheel
+            || caps.button_swap
             || has_software_scroll
         {
             tabs.push(Self::Pointer);
@@ -531,7 +532,8 @@ impl AppView {
             | StateEvent::FnLockChanged(key)
             | StateEvent::BacklightChanged(key)
             | StateEvent::EasySwitchChanged(key)
-            | StateEvent::HardwareTelemetryChanged(key) => {
+            | StateEvent::HardwareTelemetryChanged(key)
+            | StateEvent::SolarStatusChanged(key) => {
                 on_device && self.active_tab == DetailTab::Device && is_current(key)
             }
             StateEvent::LightingChanged(key) => {

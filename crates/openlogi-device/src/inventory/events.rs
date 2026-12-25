@@ -402,6 +402,8 @@ pub(super) struct EventFeatureIndices {
     pub(super) backlight: Option<u8>,
     pub(super) lock_key_state: Option<u8>,
     pub(super) hires_wheel: Option<u8>,
+    #[serde(default)]
+    pub(super) reprog_controls: Option<u8>,
 }
 
 impl EventFeatureIndices {
@@ -424,8 +426,13 @@ impl EventFeatureIndices {
                 0x4521 => indices.disable_keys = Some(index),
                 0x8061 => indices.extended_report_rate = Some(index),
                 0x1982 => indices.backlight = Some(index),
+                0x1983 if indices.backlight.is_none() => indices.backlight = Some(index),
                 0x4220 => indices.lock_key_state = Some(index),
                 0x2121 => indices.hires_wheel = Some(index),
+                0x1b04 => indices.reprog_controls = Some(index),
+                0x1b03 | 0x1b02 if indices.reprog_controls.is_none() => {
+                    indices.reprog_controls = Some(index);
+                }
                 _ => {}
             }
         }
@@ -908,6 +915,7 @@ mod tests {
                 backlight: None,
                 lock_key_state: None,
                 hires_wheel: None,
+                reprog_controls: None,
             }
         );
     }
@@ -954,6 +962,7 @@ mod tests {
                 backlight: None,
                 lock_key_state: None,
                 hires_wheel: None,
+                reprog_controls: None,
             },
         });
         state.receiver_snapshot_depth.store(1, Ordering::Release);
@@ -996,6 +1005,7 @@ mod tests {
                 backlight: None,
                 lock_key_state: None,
                 hires_wheel: None,
+                reprog_controls: None,
             },
         });
 
@@ -1067,6 +1077,7 @@ mod tests {
                 backlight: None,
                 lock_key_state: None,
                 hires_wheel: None,
+                reprog_controls: None,
             },
         });
         let event = |function_id: u8, software_id: u8, bytes: [u8; 3]| {

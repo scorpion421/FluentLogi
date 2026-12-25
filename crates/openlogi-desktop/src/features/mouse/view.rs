@@ -143,6 +143,7 @@ struct MouseWorkspaceData<'a> {
     studio_allowed: bool,
     wheel_hold: &'a BTreeSet<ButtonId>,
     editing_app: Option<String>,
+    editing_gshift: bool,
     overridden: Option<&'a BTreeMap<ButtonId, Action>>,
     has_custom_bindings: bool,
     /// Actions the picker offers beyond the catalog.
@@ -209,6 +210,7 @@ impl<'a> MouseWorkspaceData<'a> {
                 } else {
                     state.editing_app().map(|app| profile_name(state, app))
                 },
+                editing_gshift: state.binding_layer() == BindingLayer::GShift,
                 overridden: state.editing_app_overrides(),
                 has_custom_bindings: state.has_custom_bindings_in_current_scope(false),
                 extra_actions: held_actions(state.binding_layer() == BindingLayer::Normal),
@@ -242,6 +244,7 @@ impl<'a> MouseWorkspaceData<'a> {
             studio_allowed: false,
             wheel_hold: &NO_WHEEL_HOLD,
             editing_app: None,
+            editing_gshift: false,
             overridden: None,
             has_custom_bindings: false,
             extra_actions: &[],
@@ -1521,6 +1524,7 @@ impl Render for MouseModelView {
             studio_allowed,
             wheel_hold,
             editing_app,
+            editing_gshift,
             overridden,
             has_custom_bindings,
             extra_actions,
@@ -1546,6 +1550,7 @@ impl Render for MouseModelView {
             .copied()
             .filter(|button| {
                 editing_app.is_none()
+                    || editing_gshift
                     || !overridden.is_some_and(|overrides| overrides.contains_key(button))
             })
             .collect();
@@ -1677,6 +1682,7 @@ impl Render for MouseModelView {
                     show_primary_clicks,
                     wheel_hold,
                     editing_app: editing_app.as_deref(),
+                    editing_gshift,
                     overridden,
                     has_custom_bindings,
                     press_force: PressForce::of(force_sensing.as_ref(), self.press_force()),

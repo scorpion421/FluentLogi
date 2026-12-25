@@ -142,7 +142,7 @@ fn press_transition_truth_table() {
 }
 
 // The mid-swipe gate itself is unit-tested on `SwipeAccumulator` in
-// `openlogi-core`; these cover only what a hold adds on top — tagging a
+// `openlogi-core`; these cover only what a hold adds on top - tagging a
 // commit with the exact press and held button, and matching the release.
 
 #[test]
@@ -847,11 +847,11 @@ fn held_gshift_replaces_a_gesture_button_with_its_shifted_binding() {
     maps.shift_bindings
         .insert(ButtonId::Back, Binding::Single(Action::Copy));
 
-    let (binding, is_gesture) = maps.press_binding(ButtonId::Back);
+    let (binding, is_gesture, _) = maps.press_binding(ButtonId::Back);
     assert!(is_gesture && binding.is_none());
 
     maps.shift_held.insert("g502".into());
-    let (binding, is_gesture) = maps.press_binding(ButtonId::Back);
+    let (binding, is_gesture, _) = maps.press_binding(ButtonId::Back);
     assert!(!is_gesture);
     assert_eq!(binding, Some(Binding::Single(Action::Copy)));
 
@@ -1144,7 +1144,7 @@ fn an_unattributed_press_of_a_button_the_selected_device_diverted_stays_native()
 }
 
 /// Without a diversion on the selected device the unattributed press may be
-/// its own, so the binding still applies — through a release that arrives
+/// its own, so the binding still applies - through a release that arrives
 /// after a session diverted the control mid-press.
 #[cfg(not(target_os = "macos"))]
 #[test]
@@ -1333,5 +1333,153 @@ fn a_re_press_ends_a_lost_hold_before_its_motion_commits_a_phantom_swipe() {
         "no swipe fired"
     );
     assert_eq!(back(false), EventDisposition::Suppress);
+    assert!(owner.shutdown());
+}
+
+#[test]
+fn swap_left_right_swaps_primary_clicks_and_releases_cleanly_on_mid_click_disable() {
+    use super::super::button::ButtonRuntimeEvent;
+
+    let (dispatcher, mut owner, events) = test_dispatcher();
+    let hooks = Arc::new(RwLock::new(HookMaps::default()));
+    let mouse = m650_bluetooth();
+
+    // When swap_left_right is false, LeftClick and RightClick pass straight through.
+    assert_eq!(
+        handle_button(
+            ButtonId::LeftClick,
+            true,
+            Some(&mouse),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None,
+        ),
+        EventDisposition::PassThrough
+    );
+    assert_eq!(
+        handle_button(
+            ButtonId::LeftClick,
+            false,
+            Some(&mouse),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None,
+        ),
+        EventDisposition::PassThrough
+    );
+
+    // Enable host-side swap_left_right: LeftClick dispatches RightClick, RightClick dispatches LeftClick.
+    hooks.write().expect("maps").swap_left_right = true;
+    assert_eq!(
+        handle_button(
+            ButtonId::LeftClick,
+            true,
+            Some(&mouse),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None,
+        ),
+        EventDisposition::Suppress
+    );
+    let ButtonRuntimeEvent::Started(left_press) =
+        events.recv_timeout(Duration::from_secs(1)).expect("left down")
+    else {
+        panic!("expected Started");
+    };
+    assert_eq!(left_press.start_action(), Some(&Action::RightClick));
+
+    // Even if swap_left_right is cleared while LeftClick is held (e.g. panic safe mode),
+    // the physical release still pairs with and ends the suppressed press.
+    hooks.write().expect("maps").swap_left_right = false;
+    assert_eq!(
+        handle_button(
+            ButtonId::LeftClick,
+            false,
+            Some(&mouse),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None,
+        ),
+        EventDisposition::Suppress
+    );
+    assert!(matches!(
+        events.recv_timeout(Duration::from_secs(1)).expect("left up"),
+        ButtonRuntimeEvent::Ended { .. }
+    ));
+    assert!(owner.shutdown());
+}
+
+#[test]
+fn hook_shift_gestures_resolve_swipe_and_click_even_if_shift_releases_mid_hold() {
+    use super::super::button::ButtonRuntimeEvent;
+    use openlogi_core::binding::GESTURE_HOLD_FOR_SWIPE;
+
+    let (dispatcher, mut owner, events) = test_dispatcher();
+    let hooks = Arc::new(RwLock::new(HookMaps {
+        bindings: BTreeMap::from([(ButtonId::Back, Action::MouseBack.into())]),
+        selected_device: Some("mouse".into()),
+        shift_held: BTreeSet::from(["mouse".into()]),
+        shift_gestures: BTreeMap::from([(
+            ButtonId::Back,
+            BTreeMap::from([
+                (GestureDirection::Click, Action::Copy),
+                (GestureDirection::Right, Action::PreviousDesktop),
+            ]),
+        )]),
+        ..HookMaps::default()
+    }));
+    let mouse = m650_bluetooth();
+
+    // Press Back while MX-Shift is held -> admitted as a shifted gesture hold.
+    assert_eq!(
+        handle_button(
+            ButtonId::Back,
+            true,
+            Some(&mouse),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None,
+        ),
+        EventDisposition::Suppress
+    );
+    let ButtonRuntimeEvent::Started(hold) =
+        events.recv_timeout(Duration::from_secs(1)).expect("down")
+    else {
+        panic!("expected Started");
+    };
+    assert_eq!(hold.start_action(), None);
+
+    // Release shift before swipe motion commits: hold.started_shifted still uses shift_gestures.
+    hooks.write().expect("maps").shift_held.clear();
+    thread::sleep(GESTURE_HOLD_FOR_SWIPE);
+    assert_eq!(
+        handle_moved(GESTURE_SWIPE_THRESHOLD + 12, 0, &hooks, &dispatcher),
+        EventDisposition::PassThrough
+    );
+    assert!(matches!(
+        events.recv_timeout(Duration::from_secs(1)).expect("swipe"),
+        ButtonRuntimeEvent::Triggered {
+            action: Action::PreviousDesktop,
+            ..
+        }
+    ));
+    assert_eq!(
+        handle_button(
+            ButtonId::Back,
+            false,
+            Some(&mouse),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None,
+        ),
+        EventDisposition::Suppress
+    );
+    let _ = events.recv_timeout(Duration::from_secs(1));
     assert!(owner.shutdown());
 }

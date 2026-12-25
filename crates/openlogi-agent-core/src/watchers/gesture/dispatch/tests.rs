@@ -357,3 +357,166 @@ async fn standard_verdict_emits_discrete_whole_notches_bypassing_scroll_engine()
     scroll.shutdown();
     actions.shutdown();
 }
+
+#[test]
+fn shift_gestures_dispatch_4way_swipes_when_shifted_and_single_binding_when_unshifted() {
+    use std::collections::BTreeMap;
+    use std::sync::mpsc;
+
+    use crate::hardware::DeviceAccess;
+    use crate::receiver_access::ReceiverAccess;
+    use crate::runtime::button::{ButtonRuntimeEvent, ButtonRuntimeOwner};
+    use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
+    use crate::runtime::{ActionDispatcher, ActionExecutor};
+    use openlogi_core::binding::GestureDirection;
+    use openlogi_core::config::VerticalScrollSensitivity;
+    use openlogi_hid::CaptureChannelSlot;
+
+    let (events_tx, events_rx) = mpsc::channel();
+    let mut button_owner = ButtonRuntimeOwner::spawn(move |ev| {
+        let _ = events_tx.send(ev);
+    })
+    .unwrap();
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let (ring_tx, _ring_rx) = tokio::sync::mpsc::unbounded_channel();
+    let access = DeviceAccess {
+        channel: CaptureChannelSlot::default(),
+        registry: openlogi_hid::ChannelRegistry::default(),
+        receiver_access: ReceiverAccess::default(),
+        device_io,
+        transport_turns: crate::hardware::TransportTurns::default(),
+    };
+    let actions = ActionDispatcher {
+        executor: ActionExecutor {
+            dpi_cycle: std::sync::Arc::default(),
+            pointer_speeds: std::sync::Arc::default(),
+            access,
+            requests: ring_tx,
+        },
+        buttons: button_owner.input(),
+    };
+    let mut scroll = ScrollRuntime::spawn(std::sync::Arc::new(ScrollPreferences::new(
+        false,
+        VerticalScrollSensitivity::default(),
+    )))
+    .unwrap();
+    let mut dispatcher = InputDispatcher::new(GestureOutputs::new(
+        actions,
+        scroll.input(),
+        std::sync::Arc::default(),
+    ));
+
+    // Configure GestureButton with a single unshifted binding (Copy) and a 4-way
+    // DuoLink shift_gestures map on MX-Shift.
+    let mut cfg = openlogi_core::config::Config::default();
+    cfg.set_gesture_mode("mouse-a", ButtonId::GestureButton, false);
+    cfg.set_binding(
+        "mouse-a",
+        ButtonId::GestureButton,
+        Binding::Single(Action::Copy),
+    );
+    cfg.set_gshift_gesture_binding(
+        "mouse-a",
+        ButtonId::GestureButton,
+        BTreeMap::from([
+            (GestureDirection::Click, Action::Paste),
+            (GestureDirection::Left, Action::NextDesktop),
+            (GestureDirection::Right, Action::PreviousDesktop),
+        ]),
+    );
+    let plan = crate::capture_plan::plan_for_device(
+        &cfg,
+        crate::capture_plan::PlanDevice {
+            physical_key: openlogi_core::device_order::PhysicalDeviceKey::parse(
+                "receiver:cafe:slot:1",
+            )
+            .expect("physical key"),
+            config_key: "mouse-a",
+            route: openlogi_hid::DeviceRoute::Bolt {
+                receiver_uid: "cafe".into(),
+                slot: 1,
+            },
+            layout: None,
+        },
+        None,
+        0,
+        true,
+    )
+    .dispatch;
+
+    let session = HidppSessionId::with_epoch("mouse-a", 1);
+
+    // 1. Unshifted press: dispatches single binding (Copy) and ignores raw-XY Click on release.
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::ButtonDown(ButtonId::GestureButton),
+    );
+    assert!(!dispatcher.holds_gesture_press(&session, ButtonId::GestureButton));
+    let started = events_rx
+        .recv_timeout(std::time::Duration::from_secs(1))
+        .expect("unshifted button down");
+    let ButtonRuntimeEvent::Started(active) = started else {
+        panic!("expected Started event");
+    };
+    assert_eq!(active.start_action(), Some(&Action::Copy));
+
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::Gesture(ButtonId::GestureButton, GestureDirection::Click),
+    );
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::ButtonUp(ButtonId::GestureButton),
+    );
+    let ended = events_rx
+        .recv_timeout(std::time::Duration::from_secs(1))
+        .expect("unshifted button up");
+    assert!(matches!(ended, ButtonRuntimeEvent::Ended { .. }));
+
+    // 2. Shifted press: holds gesture even if shift releases before Gesture(Left) arrives.
+    dispatcher.shift_held.press(&session, ButtonId::G9);
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::ButtonDown(ButtonId::GestureButton),
+    );
+    assert!(dispatcher.holds_gesture_press(&session, ButtonId::GestureButton));
+    let started_shift = events_rx
+        .recv_timeout(std::time::Duration::from_secs(1))
+        .expect("shifted gesture down");
+    let ButtonRuntimeEvent::Started(active_shift) = started_shift else {
+        panic!("expected Started event");
+    };
+    assert_eq!(active_shift.start_action(), None);
+
+    // Release local shift before swipe completes: started_shifted keeps resolving shift_gestures.
+    dispatcher.shift_held.release(&session, ButtonId::G9);
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::Gesture(ButtonId::GestureButton, GestureDirection::Left),
+    );
+    let gestured = events_rx
+        .recv_timeout(std::time::Duration::from_secs(1))
+        .expect("shifted swipe action");
+    assert!(matches!(
+        gestured,
+        ButtonRuntimeEvent::Triggered {
+            action: Action::NextDesktop,
+            ..
+        }
+    ));
+
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::ButtonUp(ButtonId::GestureButton),
+    );
+    let _ = events_rx.recv_timeout(std::time::Duration::from_secs(1));
+
+    scroll.shutdown();
+    assert!(button_owner.shutdown());
+}

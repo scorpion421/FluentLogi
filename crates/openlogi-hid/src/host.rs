@@ -14,7 +14,7 @@ use std::sync::Arc;
 use openlogi_core::device::{DeviceInventory, LightState, StandaloneDevice};
 use openlogi_core::hid::{
     CrownState, CrownTactileMode, FnLockState, HardwareResetReport, LightCommand, OnboardState,
-    PairingError, TouchpadConfig, TouchpadState, WriteError,
+    PairingError, SolarDashboardStatus, TouchpadConfig, TouchpadState, WriteError,
 };
 
 use crate::probe_cache::FileProbeCacheStore;
@@ -408,4 +408,26 @@ pub async fn set_touchpad_config(
     config: &TouchpadConfig,
 ) -> Result<TouchpadState, WriteError> {
     device::set_touchpad_config(&*native_backend(), route, config).await
+}
+
+/// Read the live `0x4301` solar keyboard charge and ambient lux measurement on `route`.
+pub async fn get_solar_status(route: &DeviceRoute) -> Result<SolarDashboardStatus, WriteError> {
+    device::get_solar_status(&*native_backend(), route).await
+}
+
+/// Trigger an immediate `0x4301` solar ambient light check (and LED feedback) on `route`.
+pub async fn trigger_solar_light_check(
+    route: &DeviceRoute,
+) -> Result<SolarDashboardStatus, WriteError> {
+    device::trigger_solar_light_check(&*native_backend(), route).await
+}
+
+/// Read the hardware left/right primary mouse button swap state on `route`.
+pub async fn get_button_swap(route: &DeviceRoute) -> Result<bool, WriteError> {
+    device::get_button_swap(&*native_backend(), route).await
+}
+
+/// Set the hardware left/right primary mouse button swap state on `route`.
+pub async fn set_button_swap(route: &DeviceRoute, swapped: bool) -> Result<bool, WriteError> {
+    device::set_button_swap(&*native_backend(), route, swapped).await
 }

@@ -61,10 +61,10 @@ impl From<CidInfo> for ReprogControlEntry {
     }
 }
 
-/// Enumerate every HID++ feature the device on `route` reports — used by
+/// Enumerate every HID++ feature the device on `route` reports - used by
 /// `openlogi diag features` to confirm which DPI / SmartShift / etc.
 /// feature IDs a given peripheral actually exposes (e.g. whether a mouse
-/// speaks `0x2201 AdjustableDpi`, `0x2202 ExtendedAdjustableDpi`, or both —
+/// speaks `0x2201 AdjustableDpi`, `0x2202 ExtendedAdjustableDpi`, or both -
 /// `write::dpi` drives either).
 ///
 /// Index `0` is the root feature. Most devices list it in their FeatureSet
@@ -158,7 +158,7 @@ impl RawFeatureCall {
         })
     }
 
-    /// The function number, 0–15.
+    /// The function number, 0-15.
     #[must_use]
     pub fn function(&self) -> u8 {
         self.function.to_lo()
@@ -287,9 +287,7 @@ pub async fn dump_reprog_controls(
         let device = Device::new(Arc::clone(&channel), index)
             .await
             .map_err(|_| WriteError::DeviceUnreachable { index })?;
-        let info = device
-            .root()
-            .get_feature(reprog_controls::FEATURE_ID)
+        let (feature_id, feature_index) = reprog_controls::resolve_reprog_feature(&device)
             .await
             .map_err(|e| {
                 classify_hidpp_error(e, HidppOperation::DumpFeatures, reprog_controls::FEATURE_ID)
@@ -297,14 +295,19 @@ pub async fn dump_reprog_controls(
             .ok_or(WriteError::FeatureUnsupported {
                 feature_hex: reprog_controls::FEATURE_ID,
             })?;
-        let rc = ReprogControlsV4::new(Arc::clone(&channel), index, info.index);
+        let rc = ReprogControlsV4::with_feature_id(
+            Arc::clone(&channel),
+            index,
+            feature_index,
+            feature_id,
+        );
         let count = rc.get_count().await.map_err(|e| {
-            classify_hidpp_error(e, HidppOperation::DumpFeatures, reprog_controls::FEATURE_ID)
+            classify_hidpp_error(e, HidppOperation::DumpFeatures, feature_id)
         })?;
         let mut entries = Vec::with_capacity(usize::from(count));
         for i in 0..count {
             let control = rc.get_cid_info(i).await.map_err(|e| {
-                classify_hidpp_error(e, HidppOperation::DumpFeatures, reprog_controls::FEATURE_ID)
+                classify_hidpp_error(e, HidppOperation::DumpFeatures, feature_id)
             })?;
             entries.push(control.into());
         }
@@ -323,7 +326,7 @@ pub const RAW_BATTERY_FEATURES: [u16; 4] = [
     AdcMeasurementFeature::ID,
 ];
 
-/// Diagnostic read of the device's raw battery report — the unified `0x1004`
+/// Diagnostic read of the device's raw battery report - the unified `0x1004`
 /// fields, the legacy `0x1000` `discharge_level`/`next_level`/`status`, the
 /// `0x1001` measured voltage and charging flags, or the `0x1F20` ADC voltage
 /// and charging state. For
@@ -530,7 +533,7 @@ pub enum FirmwareEntity {
 /// than just the model.
 ///
 /// A single entity the *device* declined or answered unparseably does not fail
-/// the call — see [`FirmwareEntity::Unreadable`]. A channel failure does: the
+/// the call - see [`FirmwareEntity::Unreadable`]. A channel failure does: the
 /// route is gone, not the entity.
 pub async fn dump_firmware_entities(
     backend: &dyn HidBackend,
@@ -582,7 +585,7 @@ pub(crate) async fn dump_firmware_entities_on_channel(
                     ),
                 });
             }
-            // A channel failure says nothing about the entity — the route
+            // A channel failure says nothing about the entity - the route
             // disappeared. Carrying on would spend a timeout per remaining
             // entity and then print malformed-firmware rows for a disconnect.
             Err(e) => {

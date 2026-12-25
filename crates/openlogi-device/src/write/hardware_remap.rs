@@ -37,9 +37,7 @@ async fn reset_hardware_remaps_on_channel(
     let device = Device::new(Arc::clone(channel), index)
         .await
         .map_err(|_| WriteError::DeviceUnreachable { index })?;
-    let info = device
-        .root()
-        .get_feature(reprog_controls::FEATURE_ID)
+    let (feature_id, feature_index) = reprog_controls::resolve_reprog_feature(&device)
         .await
         .map_err(|e| {
             classify_hidpp_error(
@@ -51,7 +49,12 @@ async fn reset_hardware_remaps_on_channel(
         .ok_or(WriteError::FeatureUnsupported {
             feature_hex: reprog_controls::FEATURE_ID,
         })?;
-    let controls = ReprogControlsV4::new(Arc::clone(channel), index, info.index);
+    let controls = ReprogControlsV4::with_feature_id(
+        Arc::clone(channel),
+        index,
+        feature_index,
+        feature_id,
+    );
     let count = controls
         .get_count()
         .await

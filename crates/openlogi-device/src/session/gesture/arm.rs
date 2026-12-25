@@ -198,8 +198,13 @@ impl ArmedControls {
             onboard,
             ..
         } = self;
-        let reprog =
-            reprog.and_then(|controls| ReprogRestore::new(controls.feature_index(), reporting));
+        let reprog = reprog.and_then(|controls| {
+            ReprogRestore::with_feature_id(
+                controls.feature_id(),
+                controls.feature_index(),
+                reporting,
+            )
+        });
         PendingCaptureRestore::new(
             retired,
             reprog,
@@ -326,12 +331,15 @@ pub(super) async fn arm_controls_into(
     spec: &CaptureSpec,
     armed: &mut ArmedControls,
 ) -> Result<(), CaptureError> {
-    if let Some(info) = device
-        .root()
-        .get_feature(reprog_controls::FEATURE_ID)
-        .await?
+    if let Some((feature_id, feature_index)) =
+        reprog_controls::resolve_reprog_feature(device).await?
     {
-        let rc = ReprogControlsV4::new(Arc::clone(chan), slot, info.index);
+        let rc = ReprogControlsV4::with_feature_id(
+            Arc::clone(chan),
+            slot,
+            feature_index,
+            feature_id,
+        );
         let controls = enumerate_controls(&rc).await?;
         // Register an accessor before the first divert, so a failure on any
         // divert (including the first) can become a restore capability.

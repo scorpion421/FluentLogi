@@ -843,6 +843,40 @@ pub(crate) fn write_fn_lock_in_background(op: DeviceOp, ticket: WriteTicket, on:
     );
 }
 
+/// Spawn an OS thread that writes the hardware primary button swap state
+/// (`0x2005`, `0x2001`, or HID++ 1.0 register `0x01`) to `op`'s mouse via
+/// [`openlogi_hid::set_button_swap_on`], unless superseded by a newer write.
+pub(crate) fn write_button_swap_in_background(op: DeviceOp, ticket: WriteTicket, swapped: bool) {
+    let index = op.route.device_index();
+    let turn = op.access.transport_turns.turn_for(&op.route);
+    op.spawn_timed_write(
+        "button-swap write",
+        move |op| async move {
+            within_turn(
+                &ticket,
+                &turn,
+                || async {
+                    let shared = op.resolve()?;
+                    openlogi_hid::set_button_swap_on(&shared, swapped)
+                        .await
+                        .map(Some)
+                },
+                || async { Ok(None) },
+            )
+            .await
+        },
+        move |result| {
+            log_outcome(index, "button-swap write", result, |applied| {
+                if let Some(applied) = applied {
+                    debug!(index, swapped = applied, "button swap written");
+                } else {
+                    debug!(index, swapped, "button-swap write superseded by a newer one");
+                }
+            });
+        },
+    );
+}
+
 /// Spawn an OS thread that writes the press force of `op`'s force-sensing
 /// button via [`openlogi_hid::set_force_sensing_on`], unless a newer
 /// press-force write for the device was requested after `ticket`. Returns
@@ -908,6 +942,34 @@ pub(crate) fn write_pointer_speed_in_background(
     on_applied: impl FnOnce() + Send + 'static,
     on_failed: impl FnOnce() + Send + 'static,
 ) {
+    write_pointer_speed_with_wpid_in_background(
+        op,
+        ticket,
+        target,
+        None,
+        led,
+        before,
+        on_applied,
+        on_failed,
+    );
+}
+
+/// [`write_pointer_speed_in_background`] with optional HID++ 1.0 `wpid` so
+/// register `0x63` DPI tables are used on legacy Unifying/Nano mice.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper extending pointer-speed background write with optional HID++ 1.0 WPID"
+)]
+pub(crate) fn write_pointer_speed_with_wpid_in_background(
+    op: DeviceOp,
+    ticket: WriteTicket,
+    target: SpeedTarget,
+    hidpp10_wpid: Option<u16>,
+    led: Option<bool>,
+    before: Option<DpiBeforeShift>,
+    on_applied: impl FnOnce() + Send + 'static,
+    on_failed: impl FnOnce() + Send + 'static,
+) {
     let index = op.route.device_index();
     let turn = op.access.transport_turns.turn_for(&op.route);
     op.spawn_timed_write(
@@ -919,20 +981,11 @@ pub(crate) fn write_pointer_speed_in_background(
                 || async {
                     let started = tokio::time::Instant::now();
                     let shared = op.resolve()?;
-                    if let Some(before) = before
-                        && before.get().is_none()
+                    let landed =
+                        apply_pointer_speed_target(&shared, target, hidpp10_wpid, before).await?;
+                    if let Some(on) = led
+                        && hidpp10_wpid.is_none()
                     {
-                        before.set(openlogi_hid::get_dpi_info_on(&shared).await?.current);
-                    }
-                    let landed = match target {
-                        SpeedTarget::Scaled(speed) => openlogi_hid::set_pointer_speed_on(&shared, speed)
-                            .await
-                            .map(Landed::Speed)?,
-                        SpeedTarget::Dpi(dpi) => openlogi_hid::set_dpi_target_on(&shared, dpi)
-                            .await?
-                            .map_or(Landed::NoDefaultDpi, Landed::Dpi),
-                    };
-                    if let Some(on) = led {
                         show_precision_led(&shared, on, started).await;
                     }
                     Ok(Some(landed))
@@ -973,6 +1026,43 @@ pub(crate) fn write_pointer_speed_in_background(
 /// How long after its speed write started a DPI LED write may run: one
 /// second less than [`WRITE_TIMEOUT`], which bounds the speed write and the
 /// LED write together.
+async fn apply_pointer_speed_target(
+    shared: &SharedChannel,
+    target: SpeedTarget,
+    hidpp10_wpid: Option<u16>,
+    before: Option<DpiBeforeShift>,
+) -> Result<Landed, WriteError> {
+    if let Some(before) = before
+        && before.get().is_none()
+    {
+        let current = if let Some(wpid) = hidpp10_wpid {
+            openlogi_hid::get_hidpp10_dpi_info_on(shared, wpid)
+                .await?
+                .current
+        } else {
+            openlogi_hid::get_dpi_info_on(shared).await?.current
+        };
+        before.set(current);
+    }
+    match (target, hidpp10_wpid) {
+        (SpeedTarget::Scaled(speed), _) => openlogi_hid::set_pointer_speed_on(shared, speed)
+            .await
+            .map(Landed::Speed),
+        (SpeedTarget::Dpi(dpi_target), Some(wpid)) => {
+            let info = openlogi_hid::get_hidpp10_dpi_info_on(shared, wpid).await?;
+            let resolved = match dpi_target {
+                openlogi_hid::DpiTarget::Value(dpi) => dpi,
+                openlogi_hid::DpiTarget::Lowest => info.capabilities.min(),
+                openlogi_hid::DpiTarget::Default => info.current,
+            };
+            openlogi_hid::set_hidpp10_dpi_on(shared, wpid, resolved).await?;
+            Ok(Landed::Dpi(resolved))
+        }
+        (SpeedTarget::Dpi(dpi), None) => openlogi_hid::set_dpi_target_on(shared, dpi)
+            .await
+            .map(|opt| opt.map_or(Landed::NoDefaultDpi, Landed::Dpi)),
+    }
+}
 const PRECISION_LED_BUDGET: Duration = WRITE_TIMEOUT.saturating_sub(Duration::from_secs(1));
 
 /// Run `led`, a DPI LED write that follows a speed write started at
@@ -1256,6 +1346,8 @@ pub struct VolatileMouseSettings {
     pub wheel: Option<WheelModeChange>,
     /// Sensor DPI.
     pub dpi: Option<Dpi>,
+    /// Wireless product ID when `dpi` targets a HID++ 1.0 register `0x63` device.
+    pub hidpp10_wpid: Option<u16>,
     /// Report rate. Written only when the device lists it, and skipped when
     /// the device already reports at it.
     pub report_rate: Option<ReportRate>,
@@ -1267,7 +1359,10 @@ impl VolatileMouseSettings {
     /// Whether there is nothing to push.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        *self == Self::default()
+        self.wheel.is_none()
+            && self.dpi.is_none()
+            && self.report_rate.is_none()
+            && self.smartshift.is_none()
     }
 }
 
@@ -1309,6 +1404,7 @@ pub(crate) fn reapply_mouse_volatile_in_background(
     let VolatileMouseSettings {
         wheel,
         dpi,
+        hidpp10_wpid,
         report_rate,
         smartshift,
     } = settings;
@@ -1347,8 +1443,8 @@ pub(crate) fn reapply_mouse_volatile_in_background(
                 log_wheel_result(index, change, result);
             }
             if let Some(dpi) = dpi {
-                let result = timed_on_current_channel(&op, &turn, |shared| async move {
-                    openlogi_hid::set_dpi_on(&shared, dpi).await
+                let result = timed_on_current_channel(&op, &turn, move |shared| {
+                    write_mouse_dpi(shared, dpi, hidpp10_wpid)
                 })
                 .await;
                 log_outcome(index, "DPI write", result, |()| {
@@ -1399,6 +1495,18 @@ pub(crate) fn reapply_mouse_volatile_in_background(
             }
         });
     });
+}
+
+async fn write_mouse_dpi(
+    shared: SharedChannel,
+    dpi: Dpi,
+    hidpp10_wpid: Option<u16>,
+) -> Result<(), WriteError> {
+    if let Some(wpid) = hidpp10_wpid {
+        openlogi_hid::set_hidpp10_dpi_on(&shared, wpid, dpi).await
+    } else {
+        openlogi_hid::set_dpi_on(&shared, dpi).await
+    }
 }
 
 /// A change to a device's native HiResWheel mode. What a variant leaves out

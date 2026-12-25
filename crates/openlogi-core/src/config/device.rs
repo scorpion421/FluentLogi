@@ -468,6 +468,18 @@ pub struct DeviceConfig {
     /// Integrated or standalone `0x6501` / `0x6100` touchpad gesture settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub touchpad: Option<TouchpadConfig>,
+    /// Swap primary left and right mouse buttons (`0x2001`, `0x2005`, HID++ 1.0
+    /// register `0x01`, or host-side OS hook swap).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub swap_left_right: bool,
+    /// When `true` on a keyboard, holding its `Fn` key broadcasts cross-device
+    /// `MX-Shift` / `DuoLink` state to paired mice and trackballs.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fn_triggers_mx_shift: bool,
+    /// Four-way and five-way swipe/click gesture direction maps active while
+    /// `G-Shift` / `MX-Shift` (or `DuoLink` `Fn`) is held.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub gshift_gesture_bindings: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
 }
 
 impl DeviceConfig {
@@ -647,6 +659,9 @@ impl Default for DeviceConfig {
             confirmed_host_slots: BTreeSet::new(),
             crown: None,
             touchpad: None,
+            swap_left_right: false,
+            fn_triggers_mx_shift: false,
+            gshift_gesture_bindings: BTreeMap::new(),
         }
     }
 }
@@ -853,6 +868,12 @@ struct RawDeviceConfig {
     crown: Option<CrownConfig>,
     #[serde(default)]
     touchpad: Option<TouchpadConfig>,
+    #[serde(default)]
+    swap_left_right: bool,
+    #[serde(default)]
+    fn_triggers_mx_shift: bool,
+    #[serde(default, deserialize_with = "deserialize_button_map")]
+    gshift_gesture_bindings: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
 }
 
 impl From<RawDeviceConfig> for DeviceConfig {
@@ -934,6 +955,9 @@ impl From<RawDeviceConfig> for DeviceConfig {
             confirmed_host_slots: raw.confirmed_host_slots,
             crown: raw.crown,
             touchpad: raw.touchpad,
+            swap_left_right: raw.swap_left_right,
+            fn_triggers_mx_shift: raw.fn_triggers_mx_shift,
+            gshift_gesture_bindings: raw.gshift_gesture_bindings,
         }
     }
 }

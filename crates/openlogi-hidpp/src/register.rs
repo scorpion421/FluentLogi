@@ -9,3 +9,7 @@
 //! [`ErrorType::InvalidAddress`]: crate::protocol::v10::ErrorType::InvalidAddress
 
 pub mod battery;
+pub mod dpi;
+pub mod fn_swap;
+pub mod illumination;
+pub mod notifications;

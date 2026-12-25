@@ -10,7 +10,7 @@ use thiserror::Error;
 use super::button_map::{deserialize_button_map, deserialize_button_maps_by_app};
 use super::{Config, SmartShift};
 use crate::app::{AppAlias, AppAliasName, AppAliases};
-use crate::binding::{Action, ActionRingLayout, Binding, ButtonId};
+use crate::binding::{Action, ActionRingLayout, Binding, ButtonId, GestureDirection};
 use crate::hid::{CrownConfig, Dpi, TouchpadConfig};
 use crate::smart_actions::SmartAction;
 
@@ -60,6 +60,13 @@ pub struct DeviceProfileBundle {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub gshift_bindings: BTreeMap<ButtonId, Action>,
+    /// Global G-Shift / MX-Shift 4-way and 5-way gesture direction maps.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_button_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub gshift_gesture_bindings: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     /// Default Actions Ring layout when customized.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_ring: Option<ActionRingLayout>,
@@ -96,6 +103,7 @@ impl DeviceProfileBundle {
     pub fn is_empty(&self) -> bool {
         self.bindings.is_empty()
             && self.gshift_bindings.is_empty()
+            && self.gshift_gesture_bindings.is_empty()
             && self.default_ring.is_none()
             && self.sub_rings.is_empty()
             && self.per_app_bindings.is_empty()
@@ -264,6 +272,7 @@ impl Config {
                 DeviceProfileBundle {
                     bindings: BTreeMap::new(),
                     gshift_bindings: BTreeMap::new(),
+                    gshift_gesture_bindings: BTreeMap::new(),
                     default_ring: None,
                     sub_rings,
                     per_app_bindings,
@@ -279,6 +288,7 @@ impl Config {
                 DeviceProfileBundle {
                     bindings: device.bindings.clone(),
                     gshift_bindings: device.gshift_bindings.clone(),
+                    gshift_gesture_bindings: device.gshift_gesture_bindings.clone(),
                     default_ring,
                     sub_rings: device.action_ring.sub_rings.clone(),
                     per_app_bindings: device.per_app_bindings.clone(),
@@ -423,6 +433,17 @@ impl Config {
         for (button, action) in &slice.gshift_bindings {
             if overwrite || !device.gshift_bindings.contains_key(button) {
                 device.gshift_bindings.insert(*button, action.clone());
+                imported += 1;
+            }
+        }
+        for (button, gestures) in &slice.gshift_gesture_bindings {
+            if gestures.is_empty() {
+                continue;
+            }
+            if overwrite || !device.gshift_gesture_bindings.contains_key(button) {
+                device
+                    .gshift_gesture_bindings
+                    .insert(*button, gestures.clone());
                 imported += 1;
             }
         }

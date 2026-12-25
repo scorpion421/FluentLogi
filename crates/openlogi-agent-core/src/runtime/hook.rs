@@ -58,32 +58,42 @@ pub struct HookMaps {
     pub(crate) diverted_buttons: DivertedButtons,
     /// The selected device's G-Shift bindings.
     pub(crate) shift_bindings: BTreeMap<ButtonId, Binding>,
+    /// The selected device's 4-way movement and click gestures on the `DuoLink` / `MX-Shift` layer.
+    pub shift_gestures: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     /// Devices with a G-Shift button held, set by HID++ capture. Survives map
     /// rebuilds like `diverted_buttons`.
     pub(crate) shift_held: BTreeSet<String>,
+    /// Swap physical primary `LeftClick` and `RightClick` in the OS hook when
+    /// enabled for a pointing device that does not perform button swap in hardware.
+    pub swap_left_right: bool,
 }
 
 impl HookMaps {
-    /// The held G-Shift layer's binding for `id`, which replaces the
-    /// selected device's own binding and gestures for the press.
-    fn shift_binding(&self, id: ButtonId) -> Option<&Binding> {
-        let shifted = crate::runtime::global_shift().is_active()
+    /// Whether G-Shift / `MX-Shift` is currently active on the selected device
+    /// or cross-device via [`crate::runtime::global_shift`].
+    fn is_shifted(&self) -> bool {
+        crate::runtime::global_shift().is_active()
             || self
                 .selected_device
                 .as_ref()
-                .is_some_and(|device| self.shift_held.contains(device));
-        shifted.then(|| self.shift_bindings.get(&id)).flatten()
+                .is_some_and(|device| self.shift_held.contains(device))
     }
 
-    /// The binding for `id` and whether it is a gesture button, honouring a
-    /// held G-Shift layer.
-    fn press_binding(&self, id: ButtonId) -> (Option<Binding>, bool) {
-        if let Some(binding) = self.shift_binding(id) {
-            return (Some(binding.clone()), false);
+    /// The binding for `id`, whether it is a gesture button, and whether that
+    /// gesture hold started on the `MX-Shift` layer (`shift_gestures`).
+    fn press_binding(&self, id: ButtonId) -> (Option<Binding>, bool, bool) {
+        if self.is_shifted() {
+            if self.shift_gestures.contains_key(&id) {
+                return (None, true, true);
+            }
+            if let Some(binding) = self.shift_bindings.get(&id) {
+                return (Some(binding.clone()), false, false);
+            }
         }
         (
             self.bindings.get(&id).cloned(),
             self.gestures.contains_key(&id),
+            false,
         )
     }
 
@@ -91,7 +101,9 @@ impl HookMaps {
     /// that [`Self::press_binding`] reads.
     fn pointer_press(&self, id: ButtonId) -> Option<PointerPress> {
         let pointer = self.pointer.as_ref()?;
-        Some(if self.shift_binding(id).is_some() {
+        let on_shift_layer = self.is_shifted()
+            && (self.shift_gestures.contains_key(&id) || self.shift_bindings.contains_key(&id));
+        Some(if on_shift_layer {
             pointer.unscoped_press()
         } else {
             pointer.press(id)
@@ -165,25 +177,41 @@ struct GestureHold {
     started_at: Instant,
     press: PressToken,
     swipe: SwipeAccumulator,
+    started_shifted: bool,
 }
 
 impl GestureHold {
     /// Hold the press the accepted lifecycle `Down` returned.
+    #[cfg(test)]
     fn new(press: PressToken, now: Instant) -> Self {
+        Self::with_shift(press, now, false)
+    }
+
+    /// Hold the press the accepted lifecycle `Down` returned, recording whether
+    /// it began on the `DuoLink` / `MX-Shift` gesture layer.
+    fn with_shift(press: PressToken, now: Instant, started_shifted: bool) -> Self {
         let mut swipe = SwipeAccumulator::default();
         swipe.begin();
         Self {
             started_at: now,
             press,
             swipe,
+            started_shifted,
         }
     }
 
     /// End the hold, returning its exact token and whether it was a click. A
     /// hold that committed a swipe returns `false`.
-    fn end(mut self) -> (PressToken, bool) {
+    #[cfg(test)]
+    fn end(self) -> (PressToken, bool) {
+        let (press, was_click, _) = self.end_with_shift();
+        (press, was_click)
+    }
+
+    /// End the hold, returning `(press, was_click, started_shifted)`.
+    fn end_with_shift(mut self) -> (PressToken, bool, bool) {
         let was_click = self.swipe.end();
-        (self.press, was_click)
+        (self.press, was_click, self.started_shifted)
     }
 }
 
@@ -393,8 +421,8 @@ impl ButtonPresses {
     /// short, already fired, or not holding.
     #[cfg(test)]
     fn accumulate(&mut self, dx: i32, dy: i32) -> Option<(PressToken, ButtonId, GestureDirection)> {
-        self.accumulate_with(dx, dy, |_, _| None)
-            .map(|(press, button, dir, _)| (press, button, dir))
+        self.accumulate_with(dx, dy, |_, _, _| None)
+            .map(|(press, button, dir, _, _)| (press, button, dir))
     }
 
     /// Feed a pointer-move delta into the hold, supporting both one-shot swipes
@@ -403,8 +431,8 @@ impl ButtonPresses {
         &mut self,
         dx: i32,
         dy: i32,
-        step_for: impl Fn(ButtonId, GestureDirection) -> Option<i32>,
-    ) -> Option<(PressToken, ButtonId, GestureDirection, u32)> {
+        step_for: impl Fn(ButtonId, GestureDirection, bool) -> Option<i32>,
+    ) -> Option<(PressToken, ButtonId, GestureDirection, u32, bool)> {
         let (button, hold) =
             self.phases
                 .iter_mut()
@@ -412,10 +440,11 @@ impl ButtonPresses {
                     PressPhase::HeldAsGesture { hold } => Some((button, hold)),
                     _ => None,
                 })?;
+        let started_shifted = hold.started_shifted;
         let (dir, count) = hold
             .swipe
-            .accumulate_proportional(dx, dy, |dir| step_for(button, dir))?;
-        Some((hold.press.clone(), button, dir, count))
+            .accumulate_proportional(dx, dy, |dir| step_for(button, dir, started_shifted))?;
+        Some((hold.press.clone(), button, dir, count, started_shifted))
     }
 }
 
@@ -494,7 +523,8 @@ fn try_queue_action(
     }
 }
 
-/// Remap path for Middle/Back/Forward. Must stay lock-light and non-blocking.
+/// Remap path for Middle/Back/Forward (plus host-side L/R button swap when
+/// `HookMaps::swap_left_right` is active). Must stay lock-light and non-blocking.
 fn handle_button(
     id: ButtonId,
     pressed: bool,
@@ -504,8 +534,8 @@ fn handle_button(
     dispatcher: &ActionDispatcher,
     capture_safari_pid: impl FnOnce() -> Option<i32>,
 ) -> EventDisposition {
-    // Primary L/R always pass through (suppressing them would brick the mouse).
-    if !id.is_os_hook_button() {
+    let is_primary = matches!(id, ButtonId::LeftClick | ButtonId::RightClick);
+    if !id.is_os_hook_button() && !is_primary {
         return EventDisposition::PassThrough;
     }
     // An attributed press can lose its attribution mid-press (its holder became
@@ -544,18 +574,24 @@ fn handle_button(
         }
         return end_press(id, device, released, hooks, dispatcher);
     }
+    if is_primary {
+        return handle_primary_button_swap(id, device, hooks, dispatcher, capture_safari_pid);
+    }
     // `try_read` only: a blocking read on the tap thread freezes every pointer
     // event while a config rebuild holds the write lock. Fail open if unavailable.
-    let (binding, is_gesture, pointer, diverted) =
-        hooks.try_read().map_or((None, false, None, None), |maps| {
-            let (binding, is_gesture) = maps.press_binding(id);
-            (
-                binding,
-                is_gesture,
-                maps.pointer_press(id),
-                maps.diverted_press(id, device),
-            )
-        });
+    let (binding, is_gesture, started_shifted, pointer, diverted) =
+        hooks
+            .try_read()
+            .map_or((None, false, false, None, None), |maps| {
+                let (binding, is_gesture, started_shifted) = maps.press_binding(id);
+                (
+                    binding,
+                    is_gesture,
+                    started_shifted,
+                    maps.pointer_press(id),
+                    maps.diverted_press(id, device),
+                )
+            });
     let phase = match diverted {
         Some(diverted) => PressPhase::Diverted(diverted),
         None => start_press(
@@ -563,6 +599,7 @@ fn handle_button(
             device,
             binding,
             is_gesture,
+            started_shifted,
             ActionDispatchTarget::for_pointer(pointer, capture_safari_pid),
             dispatcher,
         ),
@@ -591,6 +628,43 @@ fn handle_button(
     disposition
 }
 
+/// Host-side primary left/right click swap when `HookMaps::swap_left_right` is enabled.
+fn handle_primary_button_swap(
+    id: ButtonId,
+    device: Option<&EventDevice>,
+    hooks: &SharedHookMaps,
+    dispatcher: &ActionDispatcher,
+    capture_safari_pid: impl FnOnce() -> Option<i32>,
+) -> EventDisposition {
+    let swap_pointer = hooks
+        .try_read()
+        .ok()
+        .filter(|maps| maps.swap_left_right)
+        .map(|maps| maps.pointer.as_ref().map(PointerSelection::unscoped_press));
+    let Some(pointer) = swap_pointer else {
+        return EventDisposition::PassThrough;
+    };
+    let swapped = if id == ButtonId::LeftClick {
+        Action::RightClick
+    } else {
+        Action::LeftClick
+    };
+    let phase = start_press(
+        id,
+        device,
+        Some(Binding::Single(swapped)),
+        false,
+        false,
+        ActionDispatchTarget::for_pointer(pointer, capture_safari_pid),
+        dispatcher,
+    );
+    let disposition = phase.disposition();
+    PRESSES.with_borrow_mut(|presses| {
+        let _ = presses.press_at(id, device, phase);
+    });
+    disposition
+}
+
 /// Offer a press the hook may remap to the runtime, returning the phase it
 /// enters.
 fn start_press(
@@ -598,6 +672,7 @@ fn start_press(
     device: Option<&EventDevice>,
     binding: Option<Binding>,
     is_gesture: bool,
+    started_shifted: bool,
     target: ActionDispatchTarget,
     dispatcher: &ActionDispatcher,
 ) -> PressPhase {
@@ -616,7 +691,7 @@ fn start_press(
                 return dispatcher
                     .try_hook_button_down(device, id, None, target)
                     .map_or(PressPhase::Passthrough, |press| PressPhase::HeldAsGesture {
-                        hold: GestureHold::new(press, now),
+                        hold: GestureHold::with_shift(press, now, started_shifted),
                     });
             }
         }
@@ -648,12 +723,16 @@ fn end_press(
     let disposition = phase.disposition();
     match phase {
         PressPhase::HeldAsGesture { hold } => {
-            let (press, was_click) = hold.end();
+            let (press, was_click, started_shifted) = hold.end_with_shift();
             if was_click {
-                let action = hooks
-                    .try_read()
-                    .ok()
-                    .map(|m| resolve_gesture_click(&m.gestures, id));
+                let action = hooks.try_read().ok().map(|m| {
+                    let gesture_map = if started_shifted {
+                        &m.shift_gestures
+                    } else {
+                        &m.gestures
+                    };
+                    resolve_gesture_click(gesture_map, id)
+                });
                 if let Some(action) = action {
                     dispatcher.try_dispatch_while_pressed(&press, &action);
                 }
@@ -697,18 +776,29 @@ fn handle_moved(
         let maps = hooks.try_read().ok();
         PRESSES.with_borrow_mut(|presses| {
             presses
-                .accumulate_with(delta_x, delta_y, |button, dir| {
+                .accumulate_with(delta_x, delta_y, |button, dir, started_shifted| {
                     maps.as_ref()
-                        .and_then(|m| m.gestures.get(&button))
+                        .and_then(|m| {
+                            if started_shifted {
+                                m.shift_gestures.get(&button)
+                            } else {
+                                m.gestures.get(&button)
+                            }
+                        })
                         .and_then(|dirs| dirs.get(&dir))
                         .and_then(Action::continuous_gesture_step)
                 })
-                .map(|(press, button, dir, count)| {
+                .map(|(press, button, dir, count, started_shifted)| {
                     let action = maps.as_ref().map(|m| {
-                        m.gestures
+                        let gesture_map = if started_shifted {
+                            &m.shift_gestures
+                        } else {
+                            &m.gestures
+                        };
+                        gesture_map
                             .get(&button)
                             .and_then(|dirs| dirs.get(&dir).cloned())
-                            .unwrap_or_else(|| resolve_gesture_click(&m.gestures, button))
+                            .unwrap_or_else(|| resolve_gesture_click(gesture_map, button))
                     });
                     (press, button, dir, count, action)
                 })

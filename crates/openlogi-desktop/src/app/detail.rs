@@ -18,6 +18,7 @@ use gpui_kit::component::{
 };
 use openlogi_core::config::{OnboardMemory, ScrollResolution};
 use openlogi_core::device::DeviceKind;
+use openlogi_core::hid::SolarLightTier;
 
 use super::widgets::{
     Connectivity, agent_live, back_button, bar_action, connection_summary, kind_label,
@@ -49,7 +50,7 @@ use crate::state::{
     AppState, BindingLayer, DeviceRecord, Load, SmoothWheelMomentumPrompt, StateEvents,
 };
 use crate::ui::battery::BatteryIndicator;
-use crate::ui::components::{PanelCard, Toggle, toggle_row};
+use crate::ui::components::{PanelCard, Pill, Toggle, toggle_row};
 use crate::ui::section::section_label;
 use crate::ui::theme::{
     self, ContentWidth, DETAIL_RAIL_W, Palette, PressableStyle as _, SCREEN_PAD,
@@ -291,7 +292,11 @@ fn detail_navigation(
                     if tab == DetailTab::Pointer {
                         AppState::refresh_onboard(cx);
                     } else if tab == DetailTab::Device {
-                        AppState::apply(cx, AppState::refresh_current_hardware_telemetry);
+                        AppState::apply(cx, |state| {
+                            state
+                                .refresh_current_hardware_telemetry()
+                                .and(state.refresh_current_solar_status())
+                        });
                     }
                     cx.notify();
                 }))
@@ -514,6 +519,7 @@ fn pointer_tab(
                 ))
                 .children(onboard_card(pal, cx).map(pointer_grid_card))
                 .children(hardware_remap_card(pal, cx).map(pointer_grid_card))
+                .children(primary_mouse_button_card(pal, cx).map(pointer_grid_card))
                 .child(div().w_full().child(scrolling_card(pal, cx)))
                 // Full width, so it always starts its own row at the bottom.
                 .child(
@@ -641,13 +647,68 @@ fn onboard_memory_control(
 fn pointer_grid_card(card: impl IntoElement) -> impl IntoElement {
     // At 100%, two cards plus one 16 px gap fit exactly inside the 720 px
     // window minimum after this tab's 20 px side insets, while still leaving a
-    // usable slider: 332·2 + 16 + 20·2 = 720. In rems, the whole relationship
+    // usable slider: 332*2 + 16 + 20*2 = 720. In rems, the whole relationship
     // scales together.
     div()
         .min_w(POINTER_CARD_MIN_W)
         .flex_1()
         .h_full()
         .child(card)
+}
+
+fn primary_mouse_button_card(pal: Palette, cx: &mut Context<AppView>) -> Option<impl IntoElement> {
+    let state = AppState::try_read(cx)?;
+    let record = state.current_record()?;
+    let caps = record.capabilities_or_presumed();
+    if !matches!(record.kind, DeviceKind::Mouse | DeviceKind::Trackball) && !caps.button_swap {
+        return None;
+    }
+    let swapped = state.current_swap_left_right();
+    let available = record.is_persistent() || (record.is_online() && caps.button_swap);
+    Some(
+        PanelCard::new(
+            tr!("pointer.primary_button_title"),
+            Icon::empty().path("action-icons/mouse-pointer-click.svg"),
+            v_flex()
+                .gap_3()
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(tr!("pointer.primary_button_description")),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            Pill::new(
+                                "primary-mouse-button-left",
+                                tr!("pointer.primary_button_left"),
+                            )
+                            .selected(!swapped)
+                            .disabled(!available)
+                            .on_click(|_, _, cx| {
+                                AppState::apply(cx, |state| state.commit_swap_left_right(false));
+                            }),
+                        )
+                        .child(
+                            Pill::new(
+                                "primary-mouse-button-right",
+                                tr!("pointer.primary_button_right"),
+                            )
+                            .selected(swapped)
+                            .disabled(!available)
+                            .on_click(|_, _, cx| {
+                                AppState::apply(cx, |state| state.commit_swap_left_right(true));
+                            }),
+                        ),
+                ),
+        )
+        .fill(),
+    )
 }
 
 /// What the scrolling card shows for the selected device - `Default` is the
@@ -1195,6 +1256,7 @@ fn device_tab(
             .child(device_details_card(pal, cx))
             .when(keyboard, |column| column.child(keyboard_card(pal, cx)))
             .children(show_backlight.then(|| backlight_panel.clone()))
+            .children(solar_dashboard_card(pal, cx))
             .children(telemetry::telemetry_card(
                 telemetry::TelemetryFacts::current(cx),
                 pal,
@@ -1226,26 +1288,28 @@ fn device_tab(
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "four independent facts the card renders, not a state machine"
+    reason = "independent facts the keyboard card renders, not a state machine"
 )]
 struct KeyboardFacts {
     fn_lock_supported: bool,
     fn_lock: bool,
     os_layout_supported: bool,
     keep_os_layout: bool,
+    fn_duolink_supported: bool,
+    fn_triggers_mx_shift: bool,
+    persistent: bool,
 }
 
-/// Keyboard card: the Fn-lock and keep-OS-layout toggles. Fn lock is written
-/// to `config.toml` and pushed to the keyboard by the agent; the state shown
-/// is the keyboard's own reading once it lands, so a change made on the
-/// keyboard (Fn+Esc) is visible too. Keep OS layout is an agent setting: the
-/// agent sets the host OS's layout and restores it after a layout shortcut.
+/// Keyboard card: the Fn-lock, keep-OS-layout, and Fn DuoLink MX-Shift toggles.
 fn keyboard_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
     let facts = AppState::try_read(cx).map_or_else(KeyboardFacts::default, |state| KeyboardFacts {
         fn_lock_supported: state.current_fn_lock_supported(),
         fn_lock: state.current_fn_lock_shown(),
         os_layout_supported: state.current_os_layout_supported(),
         keep_os_layout: state.current_keep_os_layout(),
+        fn_duolink_supported: state.current_fn_duolink_supported(),
+        fn_triggers_mx_shift: state.current_fn_triggers_mx_shift(),
+        persistent: state.current_device_is_persistent(),
     });
     let fn_lock_description = if facts.fn_lock_supported {
         tr!("device.fn_lock_description")
@@ -1286,8 +1350,130 @@ fn keyboard_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
     PanelCard::new(
         tr!("device.keys"),
         Icon::empty().path("action-icons/keyboard.svg"),
-        v_flex().gap_4().child(fn_lock_row).child(os_layout_row),
+        v_flex()
+            .gap_4()
+            .child(fn_lock_row)
+            .child(os_layout_row)
+            .when(facts.fn_duolink_supported, |col| {
+                col.child(toggle_row(
+                    "fn-duolink-row",
+                    pal,
+                    tr!("device.fn_duolink_title"),
+                    tr!("device.fn_duolink_description"),
+                    Toggle::new("fn-duolink-toggle")
+                        .selected(facts.fn_triggers_mx_shift)
+                        .disabled(!facts.persistent)
+                        .on_change(|on, _window, cx| {
+                            AppState::apply(cx, |state| state.commit_fn_triggers_mx_shift(*on));
+                        }),
+                ))
+            }),
     )
+}
+
+fn solar_status_readout(
+    status: openlogi_core::hid::SolarDashboardStatus,
+    pal: Palette,
+) -> gpui::AnyElement {
+    let tier_label = match status.tier {
+        SolarLightTier::LowLight => tr!("device.solar_tier_low"),
+        SolarLightTier::GoodIndoor => tr!("device.solar_tier_good"),
+        SolarLightTier::StrongCharging => tr!("device.solar_tier_strong"),
+    };
+    v_flex()
+        .w_full()
+        .gap_1p5()
+        .rounded(pal.control_radius)
+        .border_1()
+        .border_color(pal.border)
+        .bg(pal.control)
+        .px_3()
+        .py_2()
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_body()
+                        .text_color(pal.text_primary)
+                        .child(tr!("device.solar_ambient_lux", lux => status.ambient_lux)),
+                )
+                .child(div().text_caption().text_color(pal.text_muted).child(tier_label)),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(tr!("device.battery")),
+                )
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_primary)
+                        .child(format!("{}%", status.battery_percent)),
+                ),
+        )
+        .into_any_element()
+}
+
+fn solar_dashboard_card(pal: Palette, cx: &gpui::App) -> Option<impl IntoElement> {
+    let state = AppState::try_read(cx)?;
+    let record = state.current_record()?;
+    if !record.capabilities.is_some_and(|c| c.solar_dashboard) {
+        return None;
+    }
+    let online = record.is_online();
+    let checking = state.current_solar_check_in_flight();
+    let status_body = match state.current_solar_status_load() {
+        Load::Ready(status) => solar_status_readout(status, pal),
+        Load::Unknown | Load::Loading => div()
+            .text_caption()
+            .text_color(pal.text_muted)
+            .child(tr!("common.loading"))
+            .into_any_element(),
+        Load::Failed(err) => div()
+            .text_caption()
+            .text_color(pal.text_danger)
+            .child(err)
+            .into_any_element(),
+        Load::Unsupported(_) => return None,
+    };
+    Some(PanelCard::new(
+        tr!("device.solar_card_title"),
+        Icon::new(IconName::Sun),
+        v_flex()
+            .gap_3()
+            .child(
+                div()
+                    .text_caption()
+                    .text_color(pal.text_muted)
+                    .child(tr!("device.solar_card_description")),
+            )
+            .child(status_body)
+            .child(
+                crate::ui::components::control_button("solar-measure-now")
+                    .debug_selector(|| "solar-measure-now".into())
+                    .outline()
+                    .disabled(!online || checking)
+                    .label(if checking {
+                        tr!("device.solar_reading")
+                    } else {
+                        tr!("device.solar_measure_now")
+                    })
+                    .on_click(|_, _, cx| {
+                        AppState::apply(cx, AppState::trigger_current_solar_light_check);
+                    }),
+            ),
+    ))
 }
 
 fn device_details_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {

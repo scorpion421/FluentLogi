@@ -1,4 +1,4 @@
-//! HID++ keyboard Fn-lock reads and writes — fn inversion `0x40a3`
+//! HID++ keyboard Fn-lock reads and writes - fn inversion `0x40a3`
 //! (multi-host), with the single-host `0x40a2` and then the original `0x40a0`
 //! as fallbacks.
 //!
@@ -8,14 +8,14 @@
 //! printed media/shortcut function and Fn+F-key produces the F-key;
 //! **inversion off** means a bare F-key is the F-key and Fn+F-key the
 //! function. OpenLogi's `fn_lock` setting is the F-keys-first state, so
-//! `fn_lock = true` writes inversion *off* — see [`FnLockState`].
+//! `fn_lock = true` writes inversion *off* - see [`FnLockState`].
 //!
 //! Multi-host keyboards store the state per Easy-Switch slot. The `0x40a3`
 //! spec offers `0xFF` for "the current host". The MX Keys S firmware answers
 //! `0xFF` *reads* correctly but silently drops `0xFF` *writes* (Solaar issue
 //! 2280 has the traces; Solaar carries the same workaround), so a write looks
 //! up the slot in `0x1815 HostsInfo` and addresses it explicitly, and fails
-//! when that lookup fails on a keyboard that has the feature — a `0xFF` write
+//! when that lookup fails on a keyboard that has the feature - a `0xFF` write
 //! there is exactly the one the firmware ignores. A read addresses `0xFF`
 //! directly: it works on every known keyboard and never depends on `0x1815`,
 //! so a busy hosts-info cannot hide the state the keyboard holds.
@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use hidpp::{
     channel::HidppChannel,
-    device::Device,
+    device::{Device, DeviceError},
     feature::{
         CreatableFeature as _,
         fn_inversion::{
@@ -33,6 +33,7 @@ use hidpp::{
         },
         hosts_info::{HostIndex, HostsInfoFeature},
     },
+    register::fn_swap::{read_fn_swap, write_fn_swap},
 };
 use tracing::debug;
 
@@ -41,7 +42,10 @@ use crate::backend::HidBackend;
 use crate::channel::route::DeviceRoute;
 use openlogi_core::hid::FnLockState;
 
-use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route};
+use super::{
+    HidppOperation, WriteError, classify_hidpp_error, classify_hidpp10_error, open_feature,
+    with_route,
+};
 
 /// Whether a failure to open the fn-inversion feature `feature` should move
 /// on to the next, older one. Only that feature being missing qualifies;
@@ -88,7 +92,7 @@ enum FnInversion {
 impl FnInversion {
     /// Open whichever fn-inversion feature the device exposes: `0x40a3`, then
     /// `0x40a2`, then `0x40a0`, moving on only when the previous one is
-    /// missing. `addressing` decides how a multi-host keyboard is addressed —
+    /// missing. `addressing` decides how a multi-host keyboard is addressed -
     /// see [`HostAddressing`].
     async fn open(device: &mut Device, addressing: HostAddressing) -> Result<Self, WriteError> {
         match open_feature::<FnInversionMultiHostFeature>(device).await {
@@ -152,7 +156,7 @@ impl FnInversion {
         })
     }
 
-    /// Write the inversion state and return what the keyboard echoes back —
+    /// Write the inversion state and return what the keyboard echoes back -
     /// or, for `0x40a0`, whose reply carries no state, what it reads back.
     async fn set(&self, state: FnInversionState) -> Result<FnLockState, WriteError> {
         let (state, default_state) = match self {
@@ -246,17 +250,28 @@ async fn get_fn_lock_on_channel(
     channel: &Arc<HidppChannel>,
     index: u8,
 ) -> Result<FnLockState, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
-    FnInversion::open(&mut device, HostAddressing::Current)
-        .await?
-        .get()
-        .await
+    match Device::new(Arc::clone(channel), index).await {
+        Ok(mut device) => {
+            FnInversion::open(&mut device, HostAddressing::Current)
+                .await?
+                .get()
+                .await
+        }
+        Err(DeviceError::UnsupportedProtocolVersion) => {
+            let fn_inverted = read_fn_swap(channel, index).await.map_err(|e| {
+                classify_hidpp10_error(e, HidppOperation::ReadFnLock, FnInversionFeature::ID, index)
+            })?;
+            Ok(FnLockState {
+                fn_lock: !fn_inverted,
+                default_fn_lock: None,
+            })
+        }
+        Err(_) => Err(WriteError::DeviceUnreachable { index }),
+    }
 }
 
 /// Write the keyboard's Fn-lock state on `route`: `true` = the F-row sends
-/// F1–F12 without holding Fn. Returns the state the keyboard reports after
+/// F1-F12 without holding Fn. Returns the state the keyboard reports after
 /// the write; a keyboard that did not take it surfaces as
 /// [`WriteError::UnsupportedResponse`].
 pub async fn set_fn_lock(
@@ -277,32 +292,52 @@ pub(super) async fn set_fn_lock_on_channel(
     index: u8,
     on: bool,
 ) -> Result<FnLockState, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
-    let fn_inversion = FnInversion::open(
-        &mut device,
-        HostAddressing::ExplicitSlot {
-            operation: HidppOperation::WriteFnLock,
-        },
-    )
-    .await?;
-    let echoed = fn_inversion.set(inversion_for(on)).await?;
-    if echoed.fn_lock != on {
-        // The echo (on 0x40a0, the read-back) is the firmware's word on what
-        // it stored; a mismatch is the MX Keys S 0xFF bug, or a keyboard that
-        // only pretends to take the write. Surface it rather than log a
-        // success nothing observed.
-        return Err(WriteError::UnsupportedResponse {
-            operation: HidppOperation::WriteFnLock,
-            feature_hex: fn_inversion.feature_hex(),
-        });
+    match Device::new(Arc::clone(channel), index).await {
+        Ok(mut device) => {
+            let fn_inversion = FnInversion::open(
+                &mut device,
+                HostAddressing::ExplicitSlot {
+                    operation: HidppOperation::WriteFnLock,
+                },
+            )
+            .await?;
+            let echoed = fn_inversion.set(inversion_for(on)).await?;
+            if echoed.fn_lock != on {
+                return Err(WriteError::UnsupportedResponse {
+                    operation: HidppOperation::WriteFnLock,
+                    feature_hex: fn_inversion.feature_hex(),
+                });
+            }
+            debug!(index, on, "fn-lock written");
+            Ok(echoed)
+        }
+        Err(DeviceError::UnsupportedProtocolVersion) => {
+            let applied_inverted = write_fn_swap(channel, index, !on).await.map_err(|e| {
+                classify_hidpp10_error(
+                    e,
+                    HidppOperation::WriteFnLock,
+                    FnInversionFeature::ID,
+                    index,
+                )
+            })?;
+            let fn_lock = !applied_inverted;
+            if fn_lock != on {
+                return Err(WriteError::UnsupportedResponse {
+                    operation: HidppOperation::WriteFnLock,
+                    feature_hex: FnInversionFeature::ID,
+                });
+            }
+            debug!(index, on, "HID++ 1.0 fn-lock written via register 0x09");
+            Ok(FnLockState {
+                fn_lock,
+                default_fn_lock: None,
+            })
+        }
+        Err(_) => Err(WriteError::DeviceUnreachable { index }),
     }
-    debug!(index, on, "fn-lock written");
-    Ok(echoed)
 }
 
-/// Write keyboard Fn-lock on an already-open [`SharedChannel`] — the fast
+/// Write keyboard Fn-lock on an already-open [`SharedChannel`] - the fast
 /// path that skips enumeration and channel setup.
 pub async fn set_fn_lock_on(shared: &SharedChannel, on: bool) -> Result<FnLockState, WriteError> {
     set_fn_lock_on_channel(shared.channel(), shared.device_index(), on).await
@@ -310,7 +345,10 @@ pub async fn set_fn_lock_on(shared: &SharedChannel, on: bool) -> Result<FnLockSt
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
+    use crate::channel::scripted::{ScriptedRawHidChannel, register_error, scripted_channel};
 
     #[test]
     fn fn_lock_is_the_inverse_of_firmware_inversion() {
@@ -321,5 +359,40 @@ mod tests {
         for on in [true, false] {
             assert_eq!(fn_lock_for(inversion_for(on)), on);
         }
+    }
+
+    #[tokio::test]
+    async fn hidpp10_register_09_fn_swap_fallback_reads_and_writes() -> Result<(), WriteError> {
+        let reg09 = Arc::new(Mutex::new([0x00_u8, 0x01, 0x00]));
+        let reg_c = Arc::clone(&reg09);
+        let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder(move |req| {
+            if req.len() < 7 || req[0] != 0x10 {
+                return None;
+            }
+            match (req[2], req[3]) {
+                (0x00, _) => Some(register_error(req, 0x01)),
+                (0x81, 0x09) => {
+                    let cur = *reg_c.lock().expect("reg09");
+                    Some(vec![0x10, req[1], 0x81, 0x09, cur[0], cur[1], cur[2]])
+                }
+                (0x80, 0x09) => {
+                    reg_c.lock().expect("reg09").copy_from_slice(&req[4..7]);
+                    Some(vec![0x10, req[1], 0x80, 0x09, 0, 0, 0])
+                }
+                _ => None,
+            }
+        });
+        let shared = SharedChannel::new(
+            scripted_channel(raw).await,
+            DeviceRoute::Unifying {
+                receiver_uid: "DA2699E1".into(),
+                slot: 2,
+            },
+        );
+
+        assert!(!get_fn_lock_on(&shared).await?.fn_lock);
+        assert!(set_fn_lock_on(&shared, true).await?.fn_lock);
+        assert!(get_fn_lock_on(&shared).await?.fn_lock);
+        Ok(())
     }
 }

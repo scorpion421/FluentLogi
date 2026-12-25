@@ -6,7 +6,7 @@ use super::{
     ReplayTopology,
 };
 use crate::{DeviceRoute, NodeId, NodeInfo};
-use openlogi_fixture::{DeviceProfile, HidCassette};
+use openlogi_fixture::{CassetteExchange, DeviceProfile, HidCassette, RequestMatch};
 
 const NODE: &str = "openlogi-sanitized-replay-node";
 
@@ -87,14 +87,89 @@ impl ReplayBackend {
                 "settings route does not match inventory",
             ));
         }
+        let augmented = augment_legacy_fallback_probes(cassette);
         let topology = ReplayTopology::for_device(
             &route,
             inventory.receiver.vendor_id,
             inventory.receiver.product_id,
-            cassette,
+            &augmented,
         );
-        Ok((Self::new(topology, vec![cassette.clone()])?, route))
+        Ok((Self::new(topology, vec![augmented])?, route))
     }
+}
+
+/// Pre-v0.14 contributed cassettes recorded only the modern primary feature
+/// probe when a device answered feature index `0x00` (unsupported). Append
+/// optional (`required: false`) `IRoot::getFeature -> 0x00` exchanges for any
+/// unrecorded legacy HID++ 2.0 fallback features so corpus replay stays strict
+/// on every originally recorded exchange while permitting additive fallbacks.
+fn augment_legacy_fallback_probes(cassette: &HidCassette) -> HidCassette {
+    const FALLBACK_CHAINS: &[(u16, &[u16])] = &[
+        (0x1982, &[0x1983, 0x1981]),
+        (0x2121, &[0x2120]),
+        (0x2202, &[0x2200]),
+        (0x1b04, &[0x1b03, 0x1b02]),
+    ];
+
+    let mut augmented = cassette.clone();
+    let mut additions = Vec::new();
+    for &(primary_id, fallbacks) in FALLBACK_CHAINS {
+        let Some((template_req, template_resp)) = augmented
+            .exchanges
+            .iter()
+            .find_map(|ex| unsupported_root_lookup_template(ex, primary_id))
+        else {
+            continue;
+        };
+        for &fallback_id in fallbacks {
+            if !has_root_lookup(&augmented.exchanges, fallback_id)
+                && !has_root_lookup(&additions, fallback_id)
+            {
+                let mut request = template_req.clone();
+                let [hi, lo] = fallback_id.to_be_bytes();
+                request[4] = hi;
+                request[5] = lo;
+                additions.push(CassetteExchange {
+                    request_match: RequestMatch::Hidpp20,
+                    request,
+                    response: Some(template_resp.clone()),
+                    required: false,
+                });
+            }
+        }
+    }
+    augmented.exchanges.extend(additions);
+    augmented
+}
+
+fn unsupported_root_lookup_template(
+    exchange: &CassetteExchange,
+    feature_id: u16,
+) -> Option<(&Vec<u8>, &Vec<u8>)> {
+    if exchange.request_match != RequestMatch::Hidpp20 || !is_root_lookup(&exchange.request, feature_id) {
+        return None;
+    }
+    let resp = exchange.response.as_ref()?;
+    (resp.len() >= 7
+        && matches!(resp[0], 0x10 | 0x11)
+        && resp[2] == 0x00
+        && (resp[3] & 0xf0) == 0x00
+        && resp[4] == 0x00)
+        .then_some((&exchange.request, resp))
+}
+
+fn has_root_lookup(exchanges: &[CassetteExchange], feature_id: u16) -> bool {
+    exchanges
+        .iter()
+        .any(|ex| is_root_lookup(&ex.request, feature_id))
+}
+
+fn is_root_lookup(request: &[u8], feature_id: u16) -> bool {
+    request.len() >= 7
+        && matches!(request[0], 0x10 | 0x11)
+        && request[2] == 0x00
+        && (request[3] & 0xf0) == 0x00
+        && u16::from_be_bytes([request[4], request[5]]) == feature_id
 }
 
 impl ReplayBackend {

@@ -26,6 +26,10 @@ fn raw_light_dev(key: &str) -> AgentDevice {
         settings_revision: 0,
         codename: None,
         battery: None,
+        hidpp10: false,
+        wpid: None,
+        divertable_cids: Vec::new(),
+        is_legacy_usb_hid: false,
     }
 }
 

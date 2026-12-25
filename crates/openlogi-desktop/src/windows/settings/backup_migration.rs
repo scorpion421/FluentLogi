@@ -21,6 +21,10 @@ use gpui_kit::component::{
     input::InputState,
     v_flex,
 };
+use openlogi_core::legacy_options_import::{
+    LegacyOptionsImportError, LegacyOptionsImportPlan, default_legacy_options_dir,
+    scan_legacy_options_from_path,
+};
 use openlogi_core::options_plus_import::{
     OptionsPlusImportPlan, default_options_plus_dir, scan_options_plus_from_path,
 };
@@ -49,6 +53,9 @@ pub(super) struct SystemBackupMigrationEditor {
     options_plus_path: Entity<InputState>,
     options_plus_overwrite: bool,
     scanned_plan: Option<OptionsPlusImportPlan>,
+    legacy_options_path: Entity<InputState>,
+    legacy_options_overwrite: bool,
+    scanned_legacy_plan: Option<LegacyOptionsImportPlan>,
     banner: Option<MigrationBanner>,
     #[expect(dead_code, reason = "held to keep the AppState subscription alive")]
     state_obs: Subscription,
@@ -69,6 +76,18 @@ impl SystemBackupMigrationEditor {
             }
             input
         });
+        let default_legacy_hint = default_legacy_options_dir()
+            .filter(|p| p.exists())
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let legacy_options_path = cx.new(|cx| {
+            let mut input = InputState::new(window, cx)
+                .placeholder(tr!("backup.legacy_options_path_placeholder"));
+            if !default_legacy_hint.is_empty() {
+                input.set_value(default_legacy_hint, window, cx);
+            }
+            input
+        });
         let state_obs = AppState::repaint_on(cx, |event| {
             matches!(
                 event,
@@ -81,6 +100,9 @@ impl SystemBackupMigrationEditor {
             options_plus_path,
             options_plus_overwrite: false,
             scanned_plan: None,
+            legacy_options_path,
+            legacy_options_overwrite: false,
+            scanned_legacy_plan: None,
             banner: None,
             state_obs,
         }
@@ -296,12 +318,111 @@ impl SystemBackupMigrationEditor {
         });
         cx.notify();
     }
+
+    fn browse_legacy_options_dir(window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(tr!("backup.legacy_options_heading")),
+        });
+        let win_handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(chosen) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = win_handle.update(cx, |_, win, cx| {
+                let _ = this.update(cx, |editor, cx| {
+                    editor.legacy_options_path.update(cx, |inp, cx| {
+                        inp.set_value(chosen.display().to_string(), win, cx);
+                    });
+                    editor.scan_legacy_options(cx);
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn scan_legacy_options(&mut self, cx: &mut Context<Self>) {
+        let raw_path = self.legacy_options_path.read(cx).value().trim().to_owned();
+        let explicit = (!raw_path.is_empty()).then(|| PathBuf::from(&raw_path));
+        let existing_cfg = AppState::try_read(cx).map_or_else(
+            openlogi_core::config::Config::default,
+            AppState::config_snapshot,
+        );
+        match scan_legacy_options_from_path(explicit.as_deref(), &existing_cfg) {
+            Ok(plan) => {
+                self.scanned_legacy_plan = Some(plan);
+                self.banner = None;
+            }
+            Err(LegacyOptionsImportError::NotFound) => {
+                self.scanned_legacy_plan = None;
+                self.banner = Some(MigrationBanner {
+                    title: tr!("backup.legacy_options_heading"),
+                    message: tr!("backup.legacy_scan_not_found"),
+                });
+            }
+            Err(error) => {
+                self.scanned_legacy_plan = None;
+                self.banner = Some(MigrationBanner {
+                    title: tr!("backup.legacy_options_heading"),
+                    message: tr!("backup.legacy_import_failed", error => error.to_string()),
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn apply_scanned_legacy_options(&mut self, cx: &mut Context<Self>) {
+        let Some(plan) = self.scanned_legacy_plan.clone() else {
+            return;
+        };
+        let overwrite = self.legacy_options_overwrite;
+        let mut outcome: Option<Result<usize, String>> = None;
+        AppState::apply(cx, |state| {
+            match state.commit_apply_legacy_options_import(&plan, overwrite) {
+                Ok((applied, ev)) => {
+                    outcome = Some(Ok(applied));
+                    ev
+                }
+                Err(error) => {
+                    outcome = Some(Err(error));
+                    crate::state::StateEvents::none()
+                }
+            }
+        });
+        self.refresh_snapshots();
+        self.banner = Some(match outcome {
+            Some(Ok(_)) => MigrationBanner {
+                title: tr!("backup.legacy_options_heading"),
+                message: tr!(
+                    "backup.legacy_import_completed",
+                    bindings => plan.report.total_bindings,
+                    duolink => plan.report.total_duolink_bindings,
+                    profiles => plan.report.total_app_profiles
+                ),
+            },
+            Some(Err(err)) => MigrationBanner {
+                title: tr!("backup.legacy_options_heading"),
+                message: tr!("backup.legacy_import_failed", error => err),
+            },
+            None => MigrationBanner {
+                title: tr!("backup.legacy_options_heading"),
+                message: tr!("presets.state_not_ready"),
+            },
+        });
+        cx.notify();
+    }
 }
 
 fn reason_label(reason: Option<AutoSnapshotReason>) -> SharedString {
     match reason {
         Some(AutoSnapshotReason::PreRestore) => tr!("backup.reason_pre_restore"),
         Some(AutoSnapshotReason::PreOptionsPlusImport) => tr!("backup.reason_pre_import"),
+        Some(AutoSnapshotReason::PreLegacyOptionsImport) => tr!("backup.reason_pre_legacy_import"),
         Some(AutoSnapshotReason::PreSelfUpdate) => tr!("backup.reason_pre_update"),
         None => tr!("backup.auto_snapshots_heading"),
     }
@@ -316,6 +437,12 @@ impl Render for SystemBackupMigrationEditor {
         localize_placeholder(
             &self.options_plus_path,
             tr!("backup.options_plus_path_placeholder"),
+            window,
+            cx,
+        );
+        localize_placeholder(
+            &self.legacy_options_path,
+            tr!("backup.legacy_options_path_placeholder"),
             window,
             cx,
         );
@@ -469,6 +596,7 @@ impl Render for SystemBackupMigrationEditor {
         );
 
         let options_plus_section = self.render_options_plus_card(pal, cx);
+        let legacy_options_section = self.render_legacy_options_card(pal, cx);
 
         v_flex()
             .debug_selector(|| "system-backup-migration-editor".into())
@@ -493,6 +621,7 @@ impl Render for SystemBackupMigrationEditor {
             })
             .child(backup_section)
             .child(options_plus_section)
+            .child(legacy_options_section)
     }
 }
 
@@ -725,6 +854,164 @@ impl SystemBackupMigrationEditor {
                                         dev.display_name,
                                         dev.target_config_key,
                                         dev.mapped_bindings,
+                                        dev.mapped_settings
+                                    ))
+                            })),
+                    )
+                }),
+        )
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "renders legacy Logitech Options folder selector, scan trigger, merge/overwrite pills, and DuoLink dry-run summary"
+    )]
+    fn render_legacy_options_card(&self, pal: Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let view = cx.entity();
+        let overwrite = self.legacy_options_overwrite;
+
+        sub_card(
+            pal,
+            v_flex()
+                .w_full()
+                .gap_3()
+                .child(
+                    v_flex()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_subheading()
+                                .text_color(pal.text_primary)
+                                .child(tr!("backup.legacy_options_heading")),
+                        )
+                        .child(
+                            div()
+                                .text_caption()
+                                .text_color(pal.text_muted)
+                                .child(tr!("backup.legacy_options_description")),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(control_input(&self.legacy_options_path).cleanable(true)),
+                        )
+                        .child(
+                            Button::new("legacy-options-browse")
+                                .outline()
+                                .compact()
+                                .label(tr!("backup.choose_options_plus_db"))
+                                .on_click(cx.listener(|_, _, window, cx| {
+                                    Self::browse_legacy_options_dir(window, cx);
+                                })),
+                        )
+                        .child(
+                            control_button("legacy-options-scan")
+                                .debug_selector(|| "legacy-options-scan".into())
+                                .outline()
+                                .label(tr!("backup.scan_legacy_options"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.scan_legacy_options(cx);
+                                })),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    Pill::new(
+                                        "legacy-opt-mode-merge",
+                                        tr!("backup.import_mode_merge"),
+                                    )
+                                    .selected(!overwrite)
+                                    .on_click({
+                                        let v = view.clone();
+                                        move |_, _, cx| {
+                                            v.update(cx, |this, cx| {
+                                                this.legacy_options_overwrite = false;
+                                                cx.notify();
+                                            });
+                                        }
+                                    }),
+                                )
+                                .child(
+                                    Pill::new(
+                                        "legacy-opt-mode-overwrite",
+                                        tr!("backup.import_mode_overwrite"),
+                                    )
+                                    .selected(overwrite)
+                                    .on_click({
+                                        let v = view;
+                                        move |_, _, cx| {
+                                            v.update(cx, |this, cx| {
+                                                this.legacy_options_overwrite = true;
+                                                cx.notify();
+                                            });
+                                        }
+                                    }),
+                                ),
+                        )
+                        .child(
+                            control_button("legacy-options-import-now")
+                                .debug_selector(|| "legacy-options-import-now".into())
+                                .primary()
+                                .disabled(self.scanned_legacy_plan.is_none())
+                                .label(tr!("backup.import_now"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.apply_scanned_legacy_options(cx);
+                                })),
+                        ),
+                )
+                .when_some(self.scanned_legacy_plan.as_ref(), |col, plan| {
+                    let rep = &plan.report;
+                    col.child(
+                        v_flex()
+                            .w_full()
+                            .p_2p5()
+                            .gap_1p5()
+                            .rounded(pal.control_radius)
+                            .border_1()
+                            .border_color(pal.border)
+                            .bg(pal.control)
+                            .child(
+                                div()
+                                    .text_caption()
+                                    .text_color(pal.text_primary)
+                                    .child(tr!("backup.legacy_scan_summary_title")),
+                            )
+                            .child(div().text_caption().text_color(pal.text_muted).child(tr!(
+                                "backup.legacy_scan_summary_stats",
+                                devices => rep.devices.len(),
+                                bindings => rep.total_bindings,
+                                duolink => rep.total_duolink_bindings,
+                                profiles => rep.total_app_profiles,
+                                settings => rep.total_device_settings
+                            )))
+                            .children(rep.devices.iter().map(|dev| {
+                                div()
+                                    .text_caption()
+                                    .text_color(pal.text_primary)
+                                    .child(format!(
+                                        "{} -> {} ({} bindings, {} DuoLink, {} settings)",
+                                        dev.display_name,
+                                        dev.target_config_key,
+                                        dev.mapped_bindings,
+                                        dev.mapped_duolink_bindings,
                                         dev.mapped_settings
                                     ))
                             })),

@@ -183,122 +183,148 @@ fn starter_ring_entry(
     entry
 }
 
+fn plain_ring_entry(action: Action) -> ActionRingEntry {
+    starter_ring_entry(action, None, false)
+}
+
+fn adjustable_ring_entry(action: Action, adjust: RingAdjustSpec) -> ActionRingEntry {
+    starter_ring_entry(action, Some(adjust), false)
+}
+
 #[must_use]
 pub fn starter_template_ring_layout(template_id: &str) -> Option<ActionRingLayout> {
-    use ActionRingSlot as S;
-    let plain = |action: Action| starter_ring_entry(action, None, false);
-    let adjustable =
-        |action: Action, adjust: RingAdjustSpec| starter_ring_entry(action, Some(adjust), false);
+    let entries = match template_id {
+        "web-browsers" | "code-editors" | "spreadsheets" => {
+            office_starter_ring_entries(template_id)?
+        }
+        "creative-design" | "video-editing" | "meetings" => {
+            media_starter_ring_entries(template_id)?
+        }
+        _ => return None,
+    };
+    Some(ActionRingLayout {
+        slots: BTreeMap::from(entries),
+    })
+}
 
-    let entries: [(S, ActionRingEntry); 8] = match template_id {
-        "web-browsers" => [
-            (S::Top, plain(Action::NewTab)),
+fn office_starter_ring_entries(
+    template_id: &str,
+) -> Option<[(ActionRingSlot, ActionRingEntry); 8]> {
+    use ActionRingSlot as S;
+    match template_id {
+        "web-browsers" => Some([
+            (S::Top, plain_ring_entry(Action::NewTab)),
             (
                 S::TopRight,
-                adjustable(Action::NewTab, RingAdjustSpec::BrowserTabs),
+                adjustable_ring_entry(Action::NewTab, RingAdjustSpec::BrowserTabs),
             ),
-            (S::Right, plain(Action::BrowserForward)),
+            (S::Right, plain_ring_entry(Action::BrowserForward)),
             (
                 S::BottomRight,
-                adjustable(Action::ZoomReset, RingAdjustSpec::Zoom),
+                adjustable_ring_entry(Action::ZoomReset, RingAdjustSpec::Zoom),
             ),
-            (S::Bottom, plain(Action::CloseTab)),
-            (S::BottomLeft, plain(Action::ReopenTab)),
-            (S::Left, plain(Action::BrowserBack)),
-            (S::TopLeft, plain(Action::Find)),
-        ],
-        "code-editors" => [
-            (S::Top, plain(Action::Save)),
+            (S::Bottom, plain_ring_entry(Action::CloseTab)),
+            (S::BottomLeft, plain_ring_entry(Action::ReopenTab)),
+            (S::Left, plain_ring_entry(Action::BrowserBack)),
+            (S::TopLeft, plain_ring_entry(Action::Find)),
+        ]),
+        "code-editors" => Some([
+            (S::Top, plain_ring_entry(Action::Save)),
             (
                 S::TopRight,
-                adjustable(Action::NewTab, RingAdjustSpec::BrowserTabs),
+                adjustable_ring_entry(Action::NewTab, RingAdjustSpec::BrowserTabs),
             ),
-            (S::Right, plain(Action::Paste)),
+            (S::Right, plain_ring_entry(Action::Paste)),
             (
                 S::BottomRight,
-                adjustable(Action::ZoomReset, RingAdjustSpec::Zoom),
+                adjustable_ring_entry(Action::ZoomReset, RingAdjustSpec::Zoom),
             ),
-            (S::Bottom, plain(Action::Find)),
-            (S::BottomLeft, plain(Action::Undo)),
-            (S::Left, plain(Action::Copy)),
-            (S::TopLeft, plain(Action::Redo)),
-        ],
-        "spreadsheets" => [
-            (S::Top, plain(Action::Save)),
-            (S::TopRight, plain(Action::Copy)),
+            (S::Bottom, plain_ring_entry(Action::Find)),
+            (S::BottomLeft, plain_ring_entry(Action::Undo)),
+            (S::Left, plain_ring_entry(Action::Copy)),
+            (S::TopLeft, plain_ring_entry(Action::Redo)),
+        ]),
+        "spreadsheets" => Some([
+            (S::Top, plain_ring_entry(Action::Save)),
+            (S::TopRight, plain_ring_entry(Action::Copy)),
             (
                 S::Right,
-                adjustable(Action::MiddleClick, RingAdjustSpec::HorizontalScroll),
+                adjustable_ring_entry(Action::MiddleClick, RingAdjustSpec::HorizontalScroll),
             ),
             (
                 S::BottomRight,
-                adjustable(Action::ZoomReset, RingAdjustSpec::Zoom),
+                adjustable_ring_entry(Action::ZoomReset, RingAdjustSpec::Zoom),
             ),
-            (S::Bottom, plain(Action::Find)),
-            (S::BottomLeft, plain(Action::Undo)),
-            (S::Left, plain(Action::Paste)),
-            (S::TopLeft, plain(Action::Redo)),
-        ],
-        "creative-design" => [
-            (S::Top, plain(Action::Save)),
+            (S::Bottom, plain_ring_entry(Action::Find)),
+            (S::BottomLeft, plain_ring_entry(Action::Undo)),
+            (S::Left, plain_ring_entry(Action::Paste)),
+            (S::TopLeft, plain_ring_entry(Action::Redo)),
+        ]),
+        _ => None,
+    }
+}
+
+fn media_starter_ring_entries(
+    template_id: &str,
+) -> Option<[(ActionRingSlot, ActionRingEntry); 8]> {
+    use ActionRingSlot as S;
+    match template_id {
+        "creative-design" => Some([
+            (S::Top, plain_ring_entry(Action::Save)),
             (
                 S::TopRight,
-                adjustable(Action::Undo, RingAdjustSpec::BrushSize),
-            ),
-            (
-                S::Right,
-                adjustable(Action::ZoomReset, RingAdjustSpec::Zoom),
-            ),
-            (
-                S::BottomRight,
-                adjustable(Action::CycleDpiPresets, RingAdjustSpec::MouseDpi),
-            ),
-            (S::Bottom, plain(Action::CaptureRegion)),
-            (S::BottomLeft, plain(Action::Undo)),
-            (S::Left, plain(Action::Copy)),
-            (S::TopLeft, plain(Action::Redo)),
-        ],
-        "video-editing" => [
-            (S::Top, plain(Action::PlayPause)),
-            (
-                S::TopRight,
-                adjustable(Action::ZoomReset, RingAdjustSpec::Zoom),
+                adjustable_ring_entry(Action::Undo, RingAdjustSpec::BrushSize),
             ),
             (
                 S::Right,
-                adjustable(Action::MiddleClick, RingAdjustSpec::HorizontalScroll),
+                adjustable_ring_entry(Action::ZoomReset, RingAdjustSpec::Zoom),
             ),
             (
                 S::BottomRight,
-                adjustable(Action::MuteVolume, RingAdjustSpec::SystemVolume),
+                adjustable_ring_entry(Action::CycleDpiPresets, RingAdjustSpec::MouseDpi),
             ),
-            (S::Bottom, plain(Action::Save)),
-            (S::BottomLeft, plain(Action::Undo)),
-            (S::Left, plain(Action::Cut)),
-            (S::TopLeft, plain(Action::Redo)),
-        ],
-        "meetings" => [
+            (S::Bottom, plain_ring_entry(Action::CaptureRegion)),
+            (S::BottomLeft, plain_ring_entry(Action::Undo)),
+            (S::Left, plain_ring_entry(Action::Copy)),
+            (S::TopLeft, plain_ring_entry(Action::Redo)),
+        ]),
+        "video-editing" => Some([
+            (S::Top, plain_ring_entry(Action::PlayPause)),
+            (
+                S::TopRight,
+                adjustable_ring_entry(Action::ZoomReset, RingAdjustSpec::Zoom),
+            ),
+            (
+                S::Right,
+                adjustable_ring_entry(Action::MiddleClick, RingAdjustSpec::HorizontalScroll),
+            ),
+            (
+                S::BottomRight,
+                adjustable_ring_entry(Action::MuteVolume, RingAdjustSpec::SystemVolume),
+            ),
+            (S::Bottom, plain_ring_entry(Action::Save)),
+            (S::BottomLeft, plain_ring_entry(Action::Undo)),
+            (S::Left, plain_ring_entry(Action::Cut)),
+            (S::TopLeft, plain_ring_entry(Action::Redo)),
+        ]),
+        "meetings" => Some([
             (
                 S::Top,
                 starter_ring_entry(Action::ToggleMicMute, None, true),
             ),
-            (S::TopRight, plain(Action::EmojiPicker)),
+            (S::TopRight, plain_ring_entry(Action::EmojiPicker)),
             (
                 S::Right,
-                adjustable(Action::MuteVolume, RingAdjustSpec::SystemVolume),
+                adjustable_ring_entry(Action::MuteVolume, RingAdjustSpec::SystemVolume),
             ),
-            (S::BottomRight, plain(Action::CaptureRegion)),
-            (S::Bottom, plain(Action::ShowDesktop)),
-            (S::BottomLeft, plain(Action::Paste)),
-            (S::Left, plain(Action::Copy)),
-            (S::TopLeft, plain(Action::VoiceTyping)),
-        ],
-        _ => return None,
-    };
-
-    Some(ActionRingLayout {
-        slots: BTreeMap::from(entries),
-    })
+            (S::BottomRight, plain_ring_entry(Action::CaptureRegion)),
+            (S::Bottom, plain_ring_entry(Action::ShowDesktop)),
+            (S::BottomLeft, plain_ring_entry(Action::Paste)),
+            (S::Left, plain_ring_entry(Action::Copy)),
+            (S::TopLeft, plain_ring_entry(Action::VoiceTyping)),
+        ]),
+        _ => None,
+    }
 }
 
 /// Apply the starter template named `template_id` onto `device_key` inside

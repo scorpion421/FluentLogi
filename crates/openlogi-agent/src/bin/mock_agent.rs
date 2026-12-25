@@ -1876,6 +1876,35 @@ impl Agent for MockAgent {
     }
 
     async fn preview_battery_notice(self, _: Context, _critical: bool, _charged: bool) {}
+
+    async fn read_solar_status(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::SolarDashboardStatus, WriteError> {
+        Ok(openlogi_core::hid::SolarDashboardStatus::new(85, 140))
+    }
+
+    async fn trigger_solar_light_check(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::SolarDashboardStatus, WriteError> {
+        Ok(openlogi_core::hid::SolarDashboardStatus::new(85, 140))
+    }
+
+    async fn read_button_swap(self, _: Context, _route: DeviceRoute) -> Result<bool, WriteError> {
+        Ok(false)
+    }
+
+    async fn set_button_swap(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        swapped: bool,
+    ) -> Result<bool, WriteError> {
+        Ok(swapped)
+    }
 }
 
 #[cfg(test)]

@@ -278,42 +278,49 @@ pub(super) fn build_devices(
     let mut devices = Vec::new();
     for inv in inventories {
         for paired in &inv.paired {
-            let Some(model) = paired.model_info.as_ref() else {
-                continue;
-            };
             let route = DeviceRoute::for_slot(inv, paired.slot);
-            let stable_id = DeviceStableId::from_parts(
-                route.as_ref(),
-                paired.slot,
-                model.serial_number.as_deref(),
-                model.unit_id,
-            );
-            // An offline probe reports an all-zero unit id, which is not a
-            // physical identity - offer it only while the device is online,
-            // exactly as the GUI does, or every sleeping device would resolve
-            // to the same non-key.
-            let identity =
-                DeviceIdentity::from_parts(model.serial_number.as_deref(), model.unit_id);
-            let Some(config_key) =
-                config.resolve_device_key(&stable_id, paired.online.then_some(&identity))
-            else {
-                continue;
-            };
-            devices.push(AgentDevice {
-                config_key: config_key.into_string(),
-                model_key: model.model_key(),
-                route,
-                slot: paired.slot,
-                serial: model.serial_number.clone(),
-                unit_id: model.unit_id,
-                capabilities: paired.capabilities,
-                kind: paired.kind,
-                light_capabilities: None,
-                online: paired.online,
-                settings_revision: paired.settings_revision,
-                codename: paired.codename.clone(),
-                battery: paired.battery.clone(),
-            });
+            if let Some(model) = paired.model_info.as_ref() {
+                let stable_id = DeviceStableId::from_parts(
+                    route.as_ref(),
+                    paired.slot,
+                    model.serial_number.as_deref(),
+                    model.unit_id,
+                );
+                // An offline probe reports an all-zero unit id, which is not a
+                // physical identity - offer it only while the device is online,
+                // exactly as the GUI does, or every sleeping device would resolve
+                // to the same non-key.
+                let identity =
+                    DeviceIdentity::from_parts(model.serial_number.as_deref(), model.unit_id);
+                let Some(config_key) =
+                    config.resolve_device_key(&stable_id, paired.online.then_some(&identity))
+                else {
+                    continue;
+                };
+                devices.push(AgentDevice {
+                    config_key: config_key.into_string(),
+                    model_key: model.model_key(),
+                    route,
+                    slot: paired.slot,
+                    serial: model.serial_number.clone(),
+                    unit_id: model.unit_id,
+                    capabilities: paired.capabilities,
+                    kind: paired.kind,
+                    light_capabilities: None,
+                    online: paired.online,
+                    settings_revision: paired.settings_revision,
+                    codename: paired.codename.clone(),
+                    battery: paired.battery.clone(),
+                    hidpp10: paired.hidpp10,
+                    wpid: paired.wpid,
+                    divertable_cids: paired.divertable_cids.clone(),
+                    is_legacy_usb_hid: false,
+                });
+            } else if paired.hidpp10
+                && let Some(hidpp10_dev) = build_hidpp10_paired_device(config, route, paired)
+            {
+                devices.push(hidpp10_dev);
+            }
         }
     }
     for device in standalone {
@@ -346,6 +353,10 @@ pub(super) fn build_devices(
             // Its name is its display name, and it reports no battery.
             codename: None,
             battery: None,
+            hidpp10: false,
+            wpid: None,
+            divertable_cids: Vec::new(),
+            is_legacy_usb_hid: device.driver_id == openlogi_hid::LEGACY_USB_HID_DRIVER_ID,
         });
     }
     // Order by the same canonical key the GUI carousel uses, so the
@@ -358,6 +369,40 @@ pub(super) fn build_devices(
             .then_with(|| a.model_key.cmp(&b.model_key))
     });
     devices
+}
+
+fn build_hidpp10_paired_device(
+    config: &Config,
+    route: Option<DeviceRoute>,
+    paired: &openlogi_core::device::PairedDevice,
+) -> Option<AgentDevice> {
+    let stable_id = DeviceStableId::from_parts(route.as_ref(), paired.slot, None, [0; 4]);
+    let identity = DeviceIdentity::from_parts(None, [0; 4]);
+    let config_key = config.resolve_device_key(&stable_id, paired.online.then_some(&identity))?;
+    let model_key = paired
+        .wpid
+        .map(|wpid| format!("{wpid:04x}"))
+        .or_else(|| paired.codename.clone())
+        .unwrap_or_else(|| format!("slot-{}", paired.slot));
+    Some(AgentDevice {
+        config_key: config_key.into_string(),
+        model_key,
+        route,
+        slot: paired.slot,
+        serial: None,
+        unit_id: [0; 4],
+        capabilities: paired.capabilities,
+        kind: paired.kind,
+        light_capabilities: None,
+        online: paired.online,
+        settings_revision: paired.settings_revision,
+        codename: paired.codename.clone(),
+        battery: paired.battery.clone(),
+        hidpp10: true,
+        wpid: paired.wpid,
+        divertable_cids: paired.divertable_cids.clone(),
+        is_legacy_usb_hid: false,
+    })
 }
 
 /// Count one more settings change the agent made on `route` itself.
@@ -973,30 +1018,35 @@ pub(super) fn plan_disabled_keys_recovery(
     (targets, next_recovery)
 }
 
-/// Index of the selected HID++ input device. Prefer the saved selection while
-/// it is an online input route, otherwise the first online input route. If
-/// every input device is offline, preserve the saved selection (or the first
-/// input route) so its configuration remains stable. Standalone raw-HID
-/// devices participate in inventory and settings re-apply but must never
-/// replace the mouse/keyboard capture target when selected in the GUI.
+/// Index of the selected input device (HID++ or legacy USB-HID `RomMice`).
+/// Prefer the saved selection while it is an online input route, otherwise the
+/// first online input route. If every input device is offline, preserve the
+/// saved selection (or the first input route) so its configuration remains
+/// stable. Non-input standalone raw-HID devices (such as Litra lights)
+/// participate in inventory and settings re-apply but never replace the
+/// mouse/keyboard capture target when selected in the GUI.
 pub(super) fn pick_current(devices: &[AgentDevice], saved: Option<&str>) -> usize {
     let saved = saved.and_then(|key| {
         devices
             .iter()
-            .position(|device| device.config_key == key && is_hidpp_device(device))
+            .position(|device| device.config_key == key && is_input_target_device(device))
     });
     saved
         .filter(|&idx| devices[idx].online)
         .or_else(|| {
             devices
                 .iter()
-                .position(|device| device.online && is_hidpp_device(device))
+                .position(|device| device.online && is_input_target_device(device))
         })
         .or(saved)
-        .or_else(|| devices.iter().position(is_hidpp_device))
+        .or_else(|| devices.iter().position(is_input_target_device))
         .unwrap_or(0)
 }
 
 pub(super) fn is_hidpp_device(device: &AgentDevice) -> bool {
     !matches!(device.route, Some(DeviceRoute::RawHid { .. }))
+}
+
+pub(super) fn is_input_target_device(device: &AgentDevice) -> bool {
+    is_hidpp_device(device) || device.is_legacy_usb_hid
 }

@@ -416,6 +416,18 @@ pub enum HidppOperation {
     /// Write `0x6501 Gestures2` touchpad enable/divert bits. Appended last -
     /// variant order is wire format.
     WriteTouchpad,
+    /// Read `0x4301 SolarKeyboardDashboard` battery charge and ambient lux.
+    /// Appended last - variant order is wire format.
+    ReadSolarDashboard,
+    /// Trigger an on-demand `0x4301 SolarKeyboardDashboard` ambient light measurement.
+    /// Appended last - variant order is wire format.
+    TriggerSolarLightCheck,
+    /// Read primary left/right button swap state (`0x2001` / `0x2005` / HID++ 1.0 `0x01`).
+    /// Appended last - variant order is wire format.
+    ReadButtonSwap,
+    /// Write primary left/right button swap state (`0x2001` / `0x2005` / HID++ 1.0 `0x01`).
+    /// Appended last - variant order is wire format.
+    WriteButtonSwap,
 }
 
 /// HID++ feature error kind in a serializable wire-safe form.

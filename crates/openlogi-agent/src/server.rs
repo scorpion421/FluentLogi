@@ -1372,6 +1372,35 @@ impl Agent for AgentServer {
         };
         self.observable.notices().post(kind, language);
     }
+
+    async fn read_solar_status(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::SolarDashboardStatus, WriteError> {
+        self.shared.read_solar_status(&route).await
+    }
+
+    async fn trigger_solar_light_check(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::SolarDashboardStatus, WriteError> {
+        self.shared.trigger_solar_light_check(&route).await
+    }
+
+    async fn read_button_swap(self, _: Context, route: DeviceRoute) -> Result<bool, WriteError> {
+        self.shared.read_button_swap(&route).await
+    }
+
+    async fn set_button_swap(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        swapped: bool,
+    ) -> Result<bool, WriteError> {
+        self.shared.set_button_swap(&route, swapped).await
+    }
 }
 
 /// Run the action a ring slot selected (closing the haptic session unless the

@@ -548,3 +548,82 @@ async fn a_busy_dpi_list_read_stays_transient() {
         })
     );
 }
+
+#[derive(Clone, Copy)]
+struct FixedMousePointerSensor {
+    dpi: u16,
+}
+
+impl Sensor for FixedMousePointerSensor {
+    const FEATURE_ID: u16 = 0x2200;
+    const INDEX: u8 = 0x06;
+
+    fn respond(&mut self, request: &[u8]) -> Option<[u8; 16]> {
+        if (request[3] >> 4) != 0 {
+            return None;
+        }
+        let mut payload = [0u8; 16];
+        payload[0..2].copy_from_slice(&self.dpi.to_be_bytes());
+        payload[2] = 0x04;
+        Some(payload)
+    }
+}
+
+#[tokio::test]
+async fn fixed_2200_mouse_pointer_reports_single_nominal_dpi_and_refuses_writes()
+-> Result<(), WriteError> {
+    let harness = Harness::new(FixedMousePointerSensor { dpi: 1000 }).await;
+    let info = get_dpi_info_on(&harness.shared).await?;
+    assert_eq!(info.current, Dpi::new(1000));
+    assert_eq!(info.capabilities.values(), &[Dpi::new(1000)]);
+
+    assert_eq!(
+        set_dpi_on(&harness.shared, Dpi::new(1000)).await,
+        Err(WriteError::FeatureUnsupported {
+            feature_hex: 0x2201
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn hidpp10_register_63_dpi_reads_and_writes_using_wpid_table() -> Result<(), WriteError> {
+    use crate::channel::scripted::register_error;
+
+    let raw_code = Arc::new(Mutex::new(0x8a_u8));
+    let raw_c = Arc::clone(&raw_code);
+    let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder(move |req| {
+        if req.len() < 7 || req[0] != 0x10 {
+            return None;
+        }
+        match (req[2], req[3]) {
+            (0x00, _) => Some(register_error(req, 0x01)),
+            (0x81, 0x63) => {
+                let code = *raw_c.lock().expect("dpi code");
+                Some(vec![0x10, req[1], 0x81, 0x63, code, 0, 0])
+            }
+            (0x80, 0x63) => {
+                *raw_c.lock().expect("dpi code") = req[4];
+                Some(vec![0x10, req[1], 0x80, 0x63, 0, 0, 0])
+            }
+            _ => None,
+        }
+    });
+    let shared = SharedChannel::new(
+        scripted_channel(raw).await,
+        DeviceRoute::Unifying {
+            receiver_uid: "DA2699E1".into(),
+            slot: 1,
+        },
+    );
+
+    let info = get_hidpp10_dpi_info_on(&shared, 0x101a).await?;
+    assert_eq!(info.current, Dpi::new(1000));
+    assert_eq!(info.capabilities.min(), Dpi::new(100));
+    assert_eq!(info.capabilities.max(), Dpi::new(1500));
+
+    set_hidpp10_dpi_on(&shared, 0x101a, Dpi::new(1500)).await?;
+    assert_eq!(*raw_code.lock().expect("dpi code"), 0x8f);
+    assert_eq!(get_dpi_info_on(&shared).await?.current, Dpi::new(1500));
+    Ok(())
+}

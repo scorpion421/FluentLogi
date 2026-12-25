@@ -45,7 +45,7 @@ use std::time::{Duration, Instant};
 use openlogi_core::hid::{
     BacklightState, CrownState, DeviceRoute, DisableKeysState, Dpi, EasySwitchHosts, FnLockState,
     ForceSensingInfo, HardwareResetReport, HardwareTelemetry, LightCommand, PersistentRemapSummary,
-    PointerSpeed, ReportRateInfo, SidetoneLevel, TouchpadState, WriteError,
+    PointerSpeed, ReportRateInfo, SidetoneLevel, SolarDashboardStatus, TouchpadState, WriteError,
 };
 use openlogi_ipc::client::{self, ConnectError};
 use openlogi_ipc::{
@@ -74,19 +74,22 @@ use request::LinkLost;
 pub use request::PollEventMonitor;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use request::PreviewTrayFlyout;
+#[cfg(test)]
+pub use request::ReadButtonSwap;
 pub use request::{
     CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, FactoryResetHardware,
     FlowAutoDetectChannels, FlowCancelTransfer, FlowSwitchToPeer, FlowWakePeer, LoadConfig,
     OpenActionsRingPreview, PairDevice, PairFlowPeer, PreviewBatteryNotice, PreviewCustomToast,
     PreviewHudOverlay, QueryActionRingHotkeyConflict, QuerySmartActionStatus, ReadBacklight,
-    ReadCrown, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadFnLock, ReadForceSensing,
-    ReadHardwareTelemetry, ReadOnboard, ReadPersistentRemaps, ReadPointerSpeed, ReadReportRate,
-    ReadSidetone, ReadSmartShift, ReadTouchpad, ReloadConfig, RenameEasySwitchHost,
-    RequestAccessibilityPrompt, ResetHardwareRemaps, ResetHardwareTelemetry, ResetPersistentRemaps,
-    ResumeFromPanic, RetryConnection, RunSmartAction, SetBacklight, SetCrownMode, SetDisableKeys,
-    SetDpi, SetFnLock, SetForceSensing, SetHotkeyRecording, SetLight, SetLightManualPower,
-    SetLighting, SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift, SetTouchpad,
-    StartFlowPairing, StartPairing, StopFlowPairing, StopSmartActions, UnpairDevice,
+    ReadCrown, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadFnLock,
+    ReadForceSensing, ReadHardwareTelemetry, ReadOnboard, ReadPersistentRemaps, ReadPointerSpeed,
+    ReadReportRate, ReadSidetone, ReadSmartShift, ReadSolarStatus, ReadTouchpad, ReloadConfig,
+    RenameEasySwitchHost, RequestAccessibilityPrompt, ResetHardwareRemaps, ResetHardwareTelemetry,
+    ResetPersistentRemaps, ResumeFromPanic, RetryConnection, RunSmartAction, SetBacklight,
+    SetButtonSwap, SetCrownMode, SetDisableKeys, SetDpi, SetFnLock, SetForceSensing,
+    SetHotkeyRecording, SetLight, SetLightManualPower, SetLighting, SetPointerSpeed, SetReportRate,
+    SetSidetone, SetSmartShift, SetTouchpad, StartFlowPairing, StartPairing, StopFlowPairing,
+    StopSmartActions, TriggerSolarLightCheck, UnpairDevice,
 };
 
 /// Complete identity of one Disable Keys write/reload transaction.
@@ -317,6 +320,24 @@ pub enum GuiUpdate {
     SmartActionRunChanged,
     /// Latest running Smart Actions list and `RegisterHotKey` conflicts.
     SmartActionStatusLoaded(SmartActionRuntimeStatus),
+    /// Outcome of reading or triggering a `0x4301` solar keyboard dashboard reading.
+    SolarStatusLoaded {
+        key: DeviceKey,
+        route: DeviceRoute,
+        result: Result<SolarDashboardStatus, WriteError>,
+    },
+    /// Outcome of reading a mouse's hardware primary button swap state.
+    ButtonSwapLoaded {
+        key: DeviceKey,
+        route: DeviceRoute,
+        result: Result<bool, WriteError>,
+    },
+    /// Outcome of writing a mouse's hardware primary button swap state.
+    ButtonSwapWritten {
+        key: DeviceKey,
+        route: DeviceRoute,
+        result: Result<bool, WriteError>,
+    },
 }
 
 /// Why the GUI asked a receiver to drop a pairing, which decides what the
@@ -1494,5 +1515,102 @@ mod tests {
         };
 
         assert_eq!(seen, [snapshot(false), snapshot(true)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn solar_and_button_swap_requests_deliver_updates_over_ipc() {
+        let agent = in_memory_agent(
+            move |request| {
+                Box::pin(async move {
+                    match request {
+                        AgentRequest::ReadSolarStatus { .. } => Ok(AgentResponse::ReadSolarStatus(
+                            Ok(SolarDashboardStatus::new(82, 160)),
+                        )),
+                        AgentRequest::TriggerSolarLightCheck { .. } => {
+                            Ok(AgentResponse::TriggerSolarLightCheck(Ok(
+                                SolarDashboardStatus::new(83, 240),
+                            )))
+                        }
+                        AgentRequest::ReadButtonSwap { .. } => {
+                            Ok(AgentResponse::ReadButtonSwap(Ok(false)))
+                        }
+                        AgentRequest::SetButtonSwap { swapped, .. } => {
+                            Ok(AgentResponse::SetButtonSwap(Ok(swapped)))
+                        }
+                        AgentRequest::Observe { .. } => std::future::pending().await,
+                        other => panic!("unexpected request: {other:?}"),
+                    }
+                })
+            },
+            std::future::pending(),
+        );
+        let mut effects = ScriptedEffects::answering([Ok(agent)]);
+        let (update_tx, mut updates) = mpsc::unbounded_channel();
+        let (commands, mut cmd_rx) = mpsc::unbounded_channel();
+        let key = DeviceKey::from("k750");
+        let route = some_route();
+        commands
+            .send(
+                ReadSolarStatus {
+                    key: key.clone(),
+                    route: route.clone(),
+                }
+                .into(),
+            )
+            .unwrap();
+        commands
+            .send(
+                TriggerSolarLightCheck {
+                    key: key.clone(),
+                    route: route.clone(),
+                }
+                .into(),
+            )
+            .unwrap();
+        commands
+            .send(
+                ReadButtonSwap {
+                    key: key.clone(),
+                    route: route.clone(),
+                }
+                .into(),
+            )
+            .unwrap();
+        commands
+            .send(
+                SetButtonSwap {
+                    key: key.clone(),
+                    route,
+                    swapped: true,
+                }
+                .into(),
+            )
+            .unwrap();
+
+        let (read_lux, checked_lux, loaded_swap, written_swap) = tokio::select! {
+            () = observe_loop(&mut effects, &update_tx, &mut cmd_rx) => panic!("client stopped"),
+            outcomes = async {
+                let mut results = Vec::new();
+                while results.len() < 4 {
+                    if let Some(upd) = updates.recv().await {
+                        results.push(upd);
+                    }
+                }
+                let GuiUpdate::SolarStatusLoaded { result: Ok(s1), .. } = &results[0] else {
+                    panic!("expected first SolarStatusLoaded");
+                };
+                let GuiUpdate::SolarStatusLoaded { result: Ok(s2), .. } = &results[1] else {
+                    panic!("expected second SolarStatusLoaded");
+                };
+                let GuiUpdate::ButtonSwapLoaded { result: Ok(b1), .. } = &results[2] else {
+                    panic!("expected ButtonSwapLoaded");
+                };
+                let GuiUpdate::ButtonSwapWritten { result: Ok(b2), .. } = &results[3] else {
+                    panic!("expected ButtonSwapWritten");
+                };
+                (s1.ambient_lux, s2.ambient_lux, *b1, *b2)
+            } => outcomes,
+        };
+        assert_eq!((read_lux, checked_lux, loaded_swap, written_swap), (160, 240, false, true));
     }
 }

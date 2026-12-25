@@ -674,3 +674,70 @@ fn last_left_click_standing_and_safety_revert_timer_protect_primary_clicks() {
         Some(&Action::RightClick)
     );
 }
+
+#[test]
+fn mx_shift_layer_supports_five_direction_gestures_presets_demotion_and_reset() {
+    use crate::state::BindingLayer;
+
+    let mut state = state_with_a_known_mouse();
+    let _ = state.set_binding_layer(BindingLayer::GShift);
+    assert!(!state.has_custom_bindings_in_current_scope(false));
+    assert!(state.current_gesture_maps().is_empty());
+
+    // Promote MiddleClick to Gestures on the MX-Shift (GShift) layer.
+    let _ = state.commit_gesture_mode(ButtonId::MiddleClick, true);
+    assert!(state.has_custom_bindings_in_current_scope(false));
+    assert!(
+        state
+            .config
+            .gshift_gesture_bindings(KNOWN_MOUSE_KEY)
+            .contains_key(&ButtonId::MiddleClick)
+    );
+
+    // Edit Click and Up directions on MX-Shift.
+    let _ = state.commit_gesture_binding(ButtonId::MiddleClick, GestureDirection::Click, Action::PlayPause);
+    let _ = state.commit_gesture_binding(ButtonId::MiddleClick, GestureDirection::Up, Action::VolumeUp);
+    assert_eq!(
+        state
+            .current_gesture_maps()
+            .get(&ButtonId::MiddleClick)
+            .and_then(|m| m.get(&GestureDirection::Click)),
+        Some(&Action::PlayPause)
+    );
+    assert_eq!(
+        state.button_bindings().get(&ButtonId::MiddleClick),
+        Some(&Action::PlayPause)
+    );
+
+    // Apply a 4-direction gesture preset on MX-Shift.
+    let _ = state.commit_gesture_preset(
+        ButtonId::MiddleClick,
+        [
+            (GestureDirection::Up, Action::VolumeUp),
+            (GestureDirection::Down, Action::VolumeDown),
+            (GestureDirection::Left, Action::PrevTrack),
+            (GestureDirection::Right, Action::NextTrack),
+        ],
+    );
+    assert_eq!(
+        state
+            .current_gesture_maps()
+            .get(&ButtonId::MiddleClick)
+            .and_then(|m| m.get(&GestureDirection::Right)),
+        Some(&Action::NextTrack)
+    );
+
+    // Demote back to single action on MX-Shift; Click action survives in gshift_bindings.
+    let _ = state.commit_gesture_mode(ButtonId::MiddleClick, false);
+    assert!(!state.current_gesture_maps().contains_key(&ButtonId::MiddleClick));
+    assert_eq!(
+        state.button_bindings().get(&ButtonId::MiddleClick),
+        Some(&Action::PlayPause)
+    );
+
+    // Promote again and reset the MX-Shift scope.
+    let _ = state.commit_gesture_mode(ButtonId::MiddleClick, true);
+    let _ = state.reset_current_scope_bindings(false);
+    assert!(!state.has_custom_bindings_in_current_scope(false));
+    assert!(state.current_gesture_maps().is_empty());
+}

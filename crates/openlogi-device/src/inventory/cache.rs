@@ -6,8 +6,8 @@ use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
 
 use super::events::{EventFeatureIndices, EventSubscriptionHandle};
 use super::features::{
-    BatteryProbe, BatteryRead, ProbedFeatures, ProbedProtocol, Refresh, Refreshed, probe_features,
-    read_battery, refresh_features,
+    BatteryProbe, BatteryRead, ProbedFeatures, ProbedProtocol, Refresh, Refreshed,
+    probe_features_with_wpid, read_battery, refresh_features_with_wpid,
 };
 use crate::backend::NodeId;
 use crate::host_lock::ReceiverRegisterPhase;
@@ -193,6 +193,9 @@ pub(super) fn seen(id: Option<CacheKey>) -> CacheOutcome {
 pub(super) struct ProbeTarget<'a> {
     /// A receiver slot, or `0xff` for a direct device.
     pub(super) index: u8,
+    /// Optional Unifying/Nano/Bolt wireless product ID (`WPID`) for register-profile
+    /// capability mapping on HID++ 1.0 peripherals.
+    pub(super) wpid: Option<u16>,
     /// The receiver's register phase, when the caller holds it for the whole
     /// probe. A HID++ 1.0 device's registers are read only under it, because
     /// their replies carry no software id. Only the Unifying slot walk holds
@@ -249,27 +252,34 @@ async fn probe_or_reuse_registered(
     now: Instant,
     subscriptions: Option<&EventSubscriptionHandle>,
 ) -> (ProbedFeatures, CacheOutcome) {
-    let ProbeTarget { index, registers } = target;
+    let ProbeTarget {
+        index,
+        wpid,
+        registers,
+    } = target;
     if let (Some(cached), Some(subscriptions)) = (cached, subscriptions) {
         subscriptions.register_device(index, cached.events);
     }
     if online && cached.is_none_or(|c| is_stale(c, now)) {
         let probed = match cached {
-            None => probe_features(channel, index, subscriptions, registers).await,
+            None => {
+                probe_features_with_wpid(channel, index, wpid, subscriptions, registers).await
+            }
             // The ping tells a re-read that did not finish apart from a
             // device that does not answer (#2107). Neither early return
             // re-reads the battery: the link just failed to carry the ping
             // or the walk.
-            Some(c) => match refresh_features(
+            Some(c) => match refresh_features_with_wpid(
                 channel,
                 index,
+                wpid,
                 subscriptions,
                 registers,
                 REFRESH_WALK_BUDGET,
             )
             .await
             {
-                Refreshed::Answered(Some(probed)) => probed,
+                Refreshed::Answered(Some(probed)) => *probed,
                 Refreshed::Answered(None) => return (c.probe.clone(), seen(id)),
                 Refreshed::Unreachable => return (unreachable_stand_in(c), seen(id)),
             },
@@ -401,6 +411,9 @@ pub(super) fn backfill_identity(fresh: &mut ProbedFeatures, cached: &ProbedFeatu
     }
     if fresh.physical_layout.is_none() {
         fresh.physical_layout = cached.physical_layout;
+    }
+    if fresh.hidpp10_capabilities.is_none() {
+        fresh.hidpp10_capabilities = cached.hidpp10_capabilities;
     }
     if !fresh.identity_incomplete {
         return;

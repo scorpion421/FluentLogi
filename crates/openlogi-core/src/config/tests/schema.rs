@@ -26,6 +26,44 @@ fn rejects_next_schema_version_but_accepts_v1() {
 }
 
 #[test]
+fn v15_legacy_options_fields_roundtrip_and_v16_is_rejected() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let v16_path = dir.path().join("future_config.toml");
+    fs::write(&v16_path, "schema_version = 16\n").expect("write future v16 config");
+    assert_matches!(
+        Config::load_from_path(&v16_path).expect_err("v16 must fail"),
+        ConfigError::UnsupportedSchemaVersion { found: 16, .. }
+    );
+
+    let path = dir.path().join("config.toml");
+    let mut cfg = Config::default();
+    assert_eq!(cfg.schema_version, 15);
+    cfg.set_swap_left_right("mouse", true);
+    cfg.set_fn_triggers_mx_shift("keyboard", true);
+    cfg.set_gshift_gesture_binding(
+        "mouse",
+        ButtonId::GestureButton,
+        std::collections::BTreeMap::from([
+            (GestureDirection::Up, Action::MissionControl),
+            (GestureDirection::Left, Action::PreviousDesktop),
+        ]),
+    );
+    cfg.save_to_path(&path).expect("save v15 config");
+
+    let reloaded = Config::load_from_path(&path).expect("reload v15 config");
+    assert_eq!(reloaded.schema_version, 15);
+    assert!(reloaded.swap_left_right("mouse"));
+    assert!(reloaded.fn_triggers_mx_shift("keyboard"));
+    assert_eq!(
+        reloaded
+            .gshift_gesture_bindings("mouse")
+            .get(&ButtonId::GestureButton)
+            .and_then(|m| m.get(&GestureDirection::Up)),
+        Some(&Action::MissionControl)
+    );
+}
+
+#[test]
 fn future_version_is_rejected_before_incompatible_fields_are_parsed() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.toml");

@@ -17,6 +17,7 @@ use hidpp::register::battery::{
 };
 use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus, DeviceKind};
 use openlogi_device_registry::keypad::find_keypad;
+use openlogi_device_registry::legacy_options::LegacyDeviceKind;
 
 /// Trim NUL padding and whitespace from a `DeviceInformation` serial; an
 /// all-padding serial collapses to `None`.
@@ -93,19 +94,30 @@ pub(crate) fn map_device_type(ty: HidppDeviceType) -> DeviceKind {
 /// curated identity registry (`direct_identity_kind`) on the direct path. This
 /// folds the two HID++ sources; the GUI applies the final asset-registry
 /// override in `effective_kind` (`crates/openlogi-desktop/src/state/devices.rs`).
-/// Adding a kind source means slotting it into this one chain — and updating
+/// Adding a kind source means slotting it into this one chain - and updating
 /// both docs.
 ///
 /// `0x0005` is the device's self-reported marketing type and is authoritative;
 /// the Bolt pairing register is a coarser hint that can misreport (e.g. an
 /// MX Anywhere 3S surfacing as `Keyboard`, which strips its button/pointer tabs
-/// — issue #127). We therefore trust `probed` whenever it names a kind we model,
+/// - issue #127). We therefore trust `probed` whenever it names a kind we model,
 /// falling back to `register` when the device was offline (no probe → `None`),
 /// didn't answer `0x0005`, or reported a type we don't map (`Unknown`).
 pub(crate) fn resolve_device_kind(probed: Option<DeviceKind>, register: DeviceKind) -> DeviceKind {
     match probed {
         Some(kind) if kind != DeviceKind::Unknown => kind,
         _ => register,
+    }
+}
+
+/// Map a curated `legacy_options` peripheral category to [`DeviceKind`].
+pub(crate) const fn map_legacy_device_kind(kind: LegacyDeviceKind) -> DeviceKind {
+    match kind {
+        LegacyDeviceKind::Mouse => DeviceKind::Mouse,
+        LegacyDeviceKind::Keyboard => DeviceKind::Keyboard,
+        LegacyDeviceKind::Trackball => DeviceKind::Trackball,
+        LegacyDeviceKind::Touchpad => DeviceKind::Touchpad,
+        LegacyDeviceKind::Presenter => DeviceKind::Presenter,
     }
 }
 
@@ -370,8 +382,8 @@ pub(crate) fn legacy_battery_level_from_percentage(percentage: u8) -> BatteryLev
 /// discharge level.
 ///
 /// Such a device reports one of four levels as a percentage. The HID++ 2.0
-/// draft maps `0`–`10` to critical, `11`–`30` to low, `31`–`80` to good and
-/// `81`–`100` to full. The Linux HID++ driver (`hidpp_map_battery_level`)
+/// draft maps `0`-`10` to critical, `11`-`30` to low, `31`-`80` to good and
+/// `81`-`100` to full. The Linux HID++ driver (`hidpp_map_battery_level`)
 /// moves `30` to good, because some devices report `30` on new batteries and
 /// Logitech's Windows software shows it as good. This follows the driver.
 pub(crate) fn coarse_legacy_battery_level(discharge_level: u8) -> BatteryLevel {

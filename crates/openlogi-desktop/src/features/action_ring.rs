@@ -444,7 +444,7 @@ impl ActionRingPanel {
             .to_owned();
         if let Some(input) = &self.custom_icon_path_input {
             input.update(cx, |input, cx| {
-                input.set_value(current_icon_path, window, cx)
+                input.set_value(current_icon_path, window, cx);
             });
         }
         let current_label = entry
@@ -462,7 +462,7 @@ impl ActionRingPanel {
             .unwrap_or_default();
         if let Some(input) = &self.shortcut_input {
             input.update(cx, |input, cx| {
-                input.set_value(current_shortcut, window, cx)
+                input.set_value(current_shortcut, window, cx);
             });
         }
         if let Some(input) = &self.workflow_step_input {

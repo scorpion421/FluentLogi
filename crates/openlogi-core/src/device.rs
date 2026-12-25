@@ -281,10 +281,21 @@ pub struct Capabilities {
     #[serde(default)]
     pub crown: bool,
     /// Integrated or standalone multi-touch trackpad surface - HID++ `0x6100
-    /// TouchpadRawXy` or `0x6501 Gestures2` touchpad gesture descriptors.
-    /// Appended: crosses the IPC and the persisted identity.
+    /// TouchpadRawXy`, `0x6010` / `0x6011` / `0x6020` touchpad item tables, or
+    /// `0x6501 Gestures2` touchpad gesture descriptors. Appended: crosses the
+    /// IPC and the persisted identity.
     #[serde(default)]
     pub touchpad: bool,
+    /// Ambient-light lux meter and solar charge buffer status - HID++ `0x4301
+    /// SolarKeyboardDashboard` (`Logitech K750`). Appended: crosses the IPC and
+    /// the persisted identity.
+    #[serde(default)]
+    pub solar_dashboard: bool,
+    /// Primary left/right mouse button swap - HID++ `0x2001 SwapLeftRightButton`
+    /// or `0x2005 ButtonSwapCancel`, HID++ 1.0 register `0x01`, or host-side
+    /// button swap. Appended: crosses the IPC and the persisted identity.
+    #[serde(default)]
+    pub button_swap: bool,
 }
 
 impl Capabilities {
@@ -316,7 +327,7 @@ impl Capabilities {
         const POINTER: [u16; 2] = [0x2201, 0x2202];
         // Every family here is driven by `set_keyboard_color`, which tries
         // effect engines before per-zone paths. The 0x198x backlight is not
-        // lighting: `backlight` below covers 0x1982.
+        // lighting: `backlight` below covers 0x1981..=0x1983.
         const LIGHTING: [u16; 4] = [0x8070, 0x8071, 0x8081, 0x8080];
         let has = |family: &[u16]| ids.iter().any(|id| family.contains(id));
         let pointer = has(&POINTER);
@@ -325,7 +336,7 @@ impl Capabilities {
             pointer,
             lighting: has(&LIGHTING),
             scroll_inversion: false,
-            hires_wheel: ids.contains(&0x2121),
+            hires_wheel: ids.contains(&0x2121) || ids.contains(&0x2120),
             thumbwheel: ids.contains(&0x2150),
             haptic_feedback: ids.contains(&0x19b0),
             haptic_panel: false,
@@ -335,7 +346,7 @@ impl Capabilities {
             // platform; the feature table alone cannot say.
             os_layout: ids.contains(&0x4531),
             report_rate: ids.contains(&0x8060) || ids.contains(&0x8061),
-            backlight: ids.contains(&0x1982),
+            backlight: ids.contains(&0x1981) || ids.contains(&0x1982) || ids.contains(&0x1983),
             easy_switch: ids.contains(&0x1815),
             // Set by the `0x1b04` control walk; the feature table alone
             // cannot say which controls report raw wheel.
@@ -363,7 +374,12 @@ impl Capabilities {
             persistent_remap: ids.contains(&0x1c00),
             disable_keys_by_usage: ids.contains(&0x4522),
             crown: ids.contains(&0x4600),
-            touchpad: ids.contains(&0x6100),
+            touchpad: ids.contains(&0x6100)
+                || ids.contains(&0x6010)
+                || ids.contains(&0x6011)
+                || ids.contains(&0x6020),
+            solar_dashboard: ids.contains(&0x4301),
+            button_swap: ids.contains(&0x2001) || ids.contains(&0x2005),
         }
     }
 
@@ -408,6 +424,24 @@ impl Capabilities {
         Self {
             buttons: Self::presumed_from_kind(kind).buttons,
             ..Self::default()
+        }
+    }
+
+    /// Host-side capabilities for a pure USB HID legacy device (`UsbHidOnly` /
+    /// `RomMice` with no HID++ collection).
+    #[must_use]
+    pub fn for_legacy_usb_hid(kind: DeviceKind) -> Self {
+        match kind {
+            DeviceKind::Mouse | DeviceKind::Trackball => Self {
+                buttons: true,
+                button_swap: true,
+                ..Self::default()
+            },
+            DeviceKind::Keyboard | DeviceKind::Numpad => Self {
+                buttons: true,
+                ..Self::default()
+            },
+            _ => Self::default(),
         }
     }
 }
@@ -1209,6 +1243,8 @@ mod tests {
                     disable_keys_by_usage: false,
                     crown: false,
                     touchpad: false,
+                    solar_dashboard: false,
+                    button_swap: false,
                 }),
                 settings_revision: 0,
                 hidpp10: false,
@@ -1352,6 +1388,8 @@ mod tests {
                 disable_keys_by_usage: false,
                 crown: false,
                 touchpad: false,
+                solar_dashboard: false,
+                button_swap: false,
             }
         );
         assert!(!Capabilities::from_feature_ids(&[0x0003, 0x1b04]).thumbwheel);
@@ -1393,6 +1431,8 @@ mod tests {
                 disable_keys_by_usage: false,
                 crown: false,
                 touchpad: false,
+                solar_dashboard: false,
+                button_swap: false,
             }
         );
         // A G713: the gaming-key features and onboard profiles, no
@@ -1411,9 +1451,18 @@ mod tests {
         assert!(Capabilities::from_feature_ids(&[0x0001, 0x8060]).report_rate);
         assert!(Capabilities::from_feature_ids(&[0x0001, 0x8061]).report_rate);
         assert!(!Capabilities::from_feature_ids(&[0x0001, 0x2202]).report_rate);
-        // Only the 0x1982 backlight is driven; the older 0x1981 is not.
+        // All three HID++ 2.0 backlight revisions (0x1981..=0x1983) enable backlight.
+        assert!(Capabilities::from_feature_ids(&[0x0001, 0x1981]).backlight);
         assert!(Capabilities::from_feature_ids(&[0x0001, 0x1982]).backlight);
-        assert!(!Capabilities::from_feature_ids(&[0x0001, 0x1981]).backlight);
+        assert!(Capabilities::from_feature_ids(&[0x0001, 0x1983]).backlight);
+        // Legacy HID++ 2.0 wheel, touchpad, solar dashboard, and button swap features.
+        assert!(Capabilities::from_feature_ids(&[0x0001, 0x2120]).hires_wheel);
+        assert!(Capabilities::from_feature_ids(&[0x0001, 0x6010]).touchpad);
+        assert!(Capabilities::from_feature_ids(&[0x0001, 0x6011]).touchpad);
+        assert!(Capabilities::from_feature_ids(&[0x0001, 0x6020]).touchpad);
+        assert!(Capabilities::from_feature_ids(&[0x0001, 0x4301]).solar_dashboard);
+        assert!(Capabilities::from_feature_ids(&[0x0001, 0x2001]).button_swap);
+        assert!(Capabilities::from_feature_ids(&[0x0001, 0x2005]).button_swap);
         // 0x1815 HostsInfo offers the Easy-Switch hosts; 0x1814 ChangeHost
         // alone switches channels but cannot name them.
         assert!(Capabilities::from_feature_ids(&[0x0001, 0x1815]).easy_switch);
@@ -1545,6 +1594,23 @@ mod tests {
         );
         assert_eq!(
             Capabilities::presumed_for_hidpp10(DeviceKind::Keyboard),
+            Capabilities::default()
+        );
+    }
+
+    #[test]
+    fn legacy_usb_hid_capabilities_expose_buttons_and_pointer_swap() {
+        let mouse = Capabilities::for_legacy_usb_hid(DeviceKind::Mouse);
+        assert!(mouse.buttons && mouse.button_swap && !mouse.pointer);
+        assert_eq!(
+            Capabilities::for_legacy_usb_hid(DeviceKind::Trackball),
+            mouse
+        );
+        let kb = Capabilities::for_legacy_usb_hid(DeviceKind::Keyboard);
+        assert!(kb.buttons && !kb.button_swap);
+        assert_eq!(Capabilities::for_legacy_usb_hid(DeviceKind::Numpad), kb);
+        assert_eq!(
+            Capabilities::for_legacy_usb_hid(DeviceKind::Presenter),
             Capabilities::default()
         );
     }

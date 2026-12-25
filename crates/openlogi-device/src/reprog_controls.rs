@@ -42,6 +42,38 @@ pub use hidpp_reprog::{control_ids, task_ids};
 /// `ReprogControlsV4` HID++ feature ID.
 pub const FEATURE_ID: u16 = 0x1b04;
 
+/// `ReprogControlsV3` legacy HID++ feature ID (`0x1b03`).
+pub const FEATURE_ID_V3: u16 = 0x1b03;
+
+/// `ReprogControlsV2` legacy HID++ feature ID (`0x1b02`).
+pub const FEATURE_ID_V2: u16 = 0x1b02;
+
+/// Ordered `ReprogControls` feature IDs checked from newest to oldest.
+pub const LEGACY_REPROG_FEATURE_IDS: [u16; 3] = [FEATURE_ID, FEATURE_ID_V3, FEATURE_ID_V2];
+
+/// Resolve whichever `ReprogControls` feature (`0x1b04`, `0x1b03`, or `0x1b02`)
+/// `device` exposes, returning `(feature_id, feature_index)`.
+pub async fn resolve_reprog_feature(
+    device: &hidpp::device::Device,
+) -> Result<Option<(u16, u8)>, Hidpp20Error> {
+    Ok(resolve_reprog_feature_info(device)
+        .await?
+        .map(|(id, info)| (id, info.index)))
+}
+
+/// Resolve whichever `ReprogControls` feature (`0x1b04`, `0x1b03`, or `0x1b02`)
+/// `device` exposes, including its [`hidpp::feature::root::FeatureInformation`].
+pub(crate) async fn resolve_reprog_feature_info(
+    device: &hidpp::device::Device,
+) -> Result<Option<(u16, hidpp::feature::root::FeatureInformation)>, Hidpp20Error> {
+    for id in LEGACY_REPROG_FEATURE_IDS {
+        if let Some(info) = device.root().get_feature(id).await? {
+            return Ok(Some((id, info)));
+        }
+    }
+    Ok(None)
+}
+
 /// Control ID of the MX-line dedicated gesture button (`Mouse_Gesture_Button`,
 /// Logitech "App_Switch_Gesture").
 ///
@@ -209,29 +241,69 @@ impl From<CidInfo> for CtrlIdInfo {
     }
 }
 
-/// `ReprogControlsV4` accessor bound to one device + resolved feature index.
+#[derive(Clone)]
+enum ReprogBackend {
+    V4(Arc<hidpp_reprog::ReprogControlsFeature>),
+    V3(Arc<hidpp_reprog::ReprogControlsV3Feature>),
+    V2(Arc<hidpp_reprog::ReprogControlsV2Feature>),
+}
+
+/// `ReprogControls` accessor (`0x1b04`, `0x1b03`, or `0x1b02`) bound to one
+/// device and resolved feature index.
 ///
-/// Construct with the feature index obtained from the device's root feature
-/// (`get_feature(`[`FEATURE_ID`]`)`), then call the functions below. Cheap to
-/// clone (an `Arc` plus the feature index).
+/// Construct with [`Self::new`] for `0x1b04` or [`Self::with_feature_id`] for
+/// any resolved feature in [`LEGACY_REPROG_FEATURE_IDS`]. Cheap to clone.
 #[derive(Clone)]
 pub struct ReprogControlsV4 {
-    inner: Arc<hidpp_reprog::ReprogControlsFeature>,
+    inner: ReprogBackend,
+    feature_id: u16,
     feature_index: u8,
 }
 
 impl ReprogControlsV4 {
-    /// Bind the feature to `(device_index, feature_index)` on `chan`.
+    /// Bind the `0x1b04` feature to `(device_index, feature_index)` on `chan`.
     #[must_use]
     pub fn new(chan: Arc<HidppChannel>, device_index: u8, feature_index: u8) -> Self {
-        Self {
-            inner: Arc::new(hidpp_reprog::ReprogControlsFeature::new(
+        Self::with_feature_id(chan, device_index, feature_index, FEATURE_ID)
+    }
+
+    /// Bind whichever `ReprogControls` feature `feature_id` names (`0x1b04`,
+    /// `0x1b03`, or `0x1b02`) to `(device_index, feature_index)` on `chan`.
+    #[must_use]
+    pub fn with_feature_id(
+        chan: Arc<HidppChannel>,
+        device_index: u8,
+        feature_index: u8,
+        feature_id: u16,
+    ) -> Self {
+        let inner = match feature_id {
+            FEATURE_ID_V2 => ReprogBackend::V2(Arc::new(hidpp_reprog::ReprogControlsV2Feature::new(
                 chan,
                 device_index,
                 feature_index,
-            )),
+            ))),
+            FEATURE_ID_V3 => ReprogBackend::V3(Arc::new(hidpp_reprog::ReprogControlsV3Feature::new(
+                chan,
+                device_index,
+                feature_index,
+            ))),
+            _ => ReprogBackend::V4(Arc::new(hidpp_reprog::ReprogControlsFeature::new(
+                chan,
+                device_index,
+                feature_index,
+            ))),
+        };
+        Self {
+            inner,
+            feature_id,
             feature_index,
         }
+    }
+
+    /// The HID++ feature ID (`0x1b04`, `0x1b03`, or `0x1b02`) this accessor wraps.
+    #[must_use]
+    pub fn feature_id(&self) -> u16 {
+        self.feature_id
     }
 
     /// The feature index this accessor talks to - used to match unsolicited
@@ -243,12 +315,20 @@ impl ReprogControlsV4 {
 
     /// Number of reprogrammable controls the device exposes.
     pub async fn get_count(&self) -> Result<u8, Hidpp20Error> {
-        self.inner.get_count().await
+        match &self.inner {
+            ReprogBackend::V4(f) => f.get_count().await,
+            ReprogBackend::V3(f) => f.get_count().await,
+            ReprogBackend::V2(f) => f.get_count().await,
+        }
     }
 
     /// Identity + capabilities of the control at `index` (`0..get_count`).
     pub async fn get_cid_info(&self, index: u8) -> Result<CidInfo, Hidpp20Error> {
-        self.inner.get_cid_info(index).await
+        match &self.inner {
+            ReprogBackend::V4(f) => f.get_cid_info(index).await,
+            ReprogBackend::V3(f) => f.get_cid_info(index).await,
+            ReprogBackend::V2(f) => f.get_cid_info(index).await,
+        }
     }
 
     /// Compatibility projection of [`Self::get_cid_info`].
@@ -258,7 +338,12 @@ impl ReprogControlsV4 {
 
     /// Current reporting/remapping state for `cid`.
     pub async fn get_cid_reporting(&self, cid: u16) -> Result<CidReporting, Hidpp20Error> {
-        self.inner.get_cid_reporting(ControlId(cid)).await
+        let control = ControlId(cid);
+        match &self.inner {
+            ReprogBackend::V4(f) => f.get_cid_reporting(control).await,
+            ReprogBackend::V3(f) => f.get_cid_reporting(control).await,
+            ReprogBackend::V2(f) => f.get_cid_reporting(control).await,
+        }
     }
 
     /// Apply the full `setCidReporting` packet.
@@ -273,23 +358,38 @@ impl ReprogControlsV4 {
         if crate::write_guard::assert_no_persistent_diversion(cid, &change).is_err() {
             tracing::error!(
                 cid = format_args!("{cid:#06x}"),
-                "blocked forbidden persistently_diverted = true write on 0x1b04"
+                "blocked forbidden persistently_diverted = true write on ReprogControls"
             );
             return Err(Hidpp20Error::Feature(
                 hidpp::protocol::v20::ErrorType::InvalidArgument,
             ));
         }
-        self.inner.set_cid_reporting(ControlId(cid), change).await
+        let control = ControlId(cid);
+        match &self.inner {
+            ReprogBackend::V4(f) => f.set_cid_reporting(control, change).await,
+            ReprogBackend::V3(f) => f.set_cid_reporting(control, change).await,
+            ReprogBackend::V2(f) => f.set_cid_reporting(control, change).await,
+        }
     }
 
     /// Read v6 feature-level capabilities (such as bulk reset support).
     pub async fn get_capabilities(&self) -> Result<ReprogControlsCapabilities, Hidpp20Error> {
-        self.inner.get_capabilities().await
+        match &self.inner {
+            ReprogBackend::V4(f) => f.get_capabilities().await,
+            ReprogBackend::V3(_) | ReprogBackend::V2(_) => Ok(ReprogControlsCapabilities {
+                reset_all_cid_report_settings: false,
+            }),
+        }
     }
 
     /// Reset all diverted/remapped control settings in one command (`0x1b04 v6`).
     pub async fn reset_all_cid_report_settings(&self) -> Result<(), Hidpp20Error> {
-        self.inner.reset_all_cid_report_settings().await
+        match &self.inner {
+            ReprogBackend::V4(f) => f.reset_all_cid_report_settings().await,
+            ReprogBackend::V3(_) | ReprogBackend::V2(_) => Err(Hidpp20Error::Feature(
+                hidpp::protocol::v20::ErrorType::InvalidFunctionId,
+            )),
+        }
     }
 
     /// Divert `cid`'s reports to software. Raw XY stays off and remapping is
@@ -317,7 +417,12 @@ impl ReprogControlsV4 {
     pub fn reporting_changes(
         &self,
     ) -> impl Stream<Item = CidReportingChangeEcho> + Send + Sync + use<> {
-        self.inner.listen().filter_map(|event| match event {
+        let rx = match &self.inner {
+            ReprogBackend::V4(f) => f.listen(),
+            ReprogBackend::V3(f) => f.listen(),
+            ReprogBackend::V2(f) => f.listen(),
+        };
+        rx.filter_map(|event| match event {
             ReprogControlsEvent::ReportingChangedElsewhere(echo) => Some(echo),
             ReprogControlsEvent::DivertedButtons(_)
             | ReprogControlsEvent::DivertedRawMouseXy { .. }

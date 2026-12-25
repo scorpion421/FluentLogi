@@ -51,6 +51,8 @@ pub enum AutoSnapshotReason {
     PreOptionsPlusImport,
     /// Taken automatically right before staging/applying an in-app self-update.
     PreSelfUpdate,
+    /// Taken automatically right before applying a legacy `Logitech Options` profile import.
+    PreLegacyOptionsImport,
 }
 
 impl AutoSnapshotReason {
@@ -61,6 +63,7 @@ impl AutoSnapshotReason {
             Self::PreRestore => "pre-restore",
             Self::PreOptionsPlusImport => "pre-options-plus-import",
             Self::PreSelfUpdate => "pre-self-update",
+            Self::PreLegacyOptionsImport => "pre-legacy-options-import",
         }
     }
 
@@ -71,6 +74,7 @@ impl AutoSnapshotReason {
             Self::PreRestore => "Before backup restore",
             Self::PreOptionsPlusImport => "Before Logi Options+ import",
             Self::PreSelfUpdate => "Before application update",
+            Self::PreLegacyOptionsImport => "Before Logitech Options (legacy) import",
         }
     }
 }

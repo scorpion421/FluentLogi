@@ -20,7 +20,7 @@ use tracing::debug;
 
 use super::device_key::DeviceKey;
 use super::device_session::ObservedConnection;
-use crate::services::assets::{AssetResolver, ResolvedAsset};
+use crate::services::assets::{AssetResolver, ResolvedAsset, lookup_legacy_descriptor};
 
 pub(super) mod presence;
 
@@ -275,6 +275,31 @@ pub(super) fn persisted_display_name(
     lookup(config_key).or_else(|| canonical_key.and_then(lookup))
 }
 
+fn is_generic_codename(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.is_empty()
+        || matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "mouse"
+                | "keyboard"
+                | "trackball"
+                | "touchpad"
+                | "presenter"
+                | "device"
+                | "unknown"
+                | "wireless mouse"
+                | "wireless keyboard"
+                | "wireless trackball"
+                | "wireless touchpad"
+                | "usb mouse"
+                | "usb keyboard"
+                | "usb receiver"
+                | "unifying receiver"
+                | "hid-compliant mouse"
+                | "hid-compliant keyboard"
+        )
+}
+
 /// Resolve the name a receiver-paired device should show.
 ///
 /// The asset catalog can lag the first inventory refresh. Until it answers,
@@ -286,14 +311,56 @@ fn paired_display_name(
     config_key: &str,
     canonical_key: Option<&str>,
     paired: &PairedDevice,
+    legacy_canonical_name: Option<&str>,
 ) -> String {
     asset
         .map(|a| a.display_name.clone())
-        .or_else(|| persisted_display_name(config, config_key, canonical_key))
+        .or_else(|| {
+            persisted_display_name(config, config_key, canonical_key).filter(|name| {
+                legacy_canonical_name.is_none() || !is_generic_codename(name)
+            })
+        })
+        .or_else(|| {
+            paired
+                .codename
+                .as_deref()
+                .filter(|name| !is_generic_codename(name))
+                .map(prettify_codename)
+        })
+        .or_else(|| legacy_canonical_name.map(str::to_owned))
         .or_else(|| paired.codename.as_deref().map(prettify_codename))
         .unwrap_or_else(|| {
             tr!("device.receiver_slot_number", number => paired.slot.to_string()).to_string()
         })
+}
+
+fn paired_model_parts(
+    paired: &PairedDevice,
+) -> (
+    String,
+    Option<DeviceModelInfo>,
+    Option<String>,
+    Option<String>,
+    [u8; 4],
+) {
+    if let Some(model) = paired.model_info.as_ref() {
+        (
+            model.model_key(),
+            Some(model.clone()),
+            paired.codename.clone(),
+            model.serial_number.clone(),
+            model.unit_id,
+        )
+    } else {
+        // No HID++ 2.0 model info - HID++ 1.0 device or feature walk
+        // timed out. Surface the device anyway using the wpid (or slot
+        // as a last-resort model key) so it appears in the gallery
+        // with a stable display fallback.
+        let key = paired
+            .wpid
+            .map_or_else(|| format!("slot{}", paired.slot), |w| format!("wpid{w:04x}"));
+        (key, None, paired.codename.clone(), None, [0u8; 4])
+    }
 }
 
 /// Build a [`DeviceRecord`] for one receiver-paired slot.
@@ -306,28 +373,19 @@ fn paired_record(
     let route = DeviceRoute::for_slot(inv, paired.slot);
     let receiver_brand =
         find_receiver(inv.receiver.vendor_id, inv.receiver.product_id).map(|r| r.brand);
-    let (model_key, asset, model_info, codename, serial_number, unit_id) =
-        if let Some(model) = paired.model_info.as_ref() {
-            let asset = resolver.resolve(model, paired.codename.as_deref());
-            (
-                model.model_key(),
-                asset,
-                Some(model.clone()),
-                paired.codename.clone(),
-                model.serial_number.clone(),
-                model.unit_id,
-            )
-        } else {
-            // No HID++ 2.0 model info - HID++ 1.0 device or feature walk
-            // timed out. Surface the device anyway using the wpid (or slot
-            // as a last-resort model key) so it appears in the gallery
-            // with a stable display fallback.
-            let key = paired.wpid.map_or_else(
-                || format!("slot{}", paired.slot),
-                |w| format!("wpid{w:04x}"),
-            );
-            (key, None, None, paired.codename.clone(), None, [0u8; 4])
-        };
+    let direct_pid = (paired.slot == openlogi_core::hid::DIRECT_DEVICE_INDEX
+        && inv.receiver.vendor_id == LOGITECH_VENDOR_ID)
+        .then_some(inv.receiver.product_id);
+    let legacy_canonical_name =
+        lookup_legacy_descriptor(paired.model_info.as_ref(), paired.wpid, direct_pid)
+            .map(|desc| desc.canonical_name);
+    let asset = resolver.resolve_with_transport_hints(
+        paired.model_info.as_ref(),
+        paired.wpid,
+        direct_pid,
+        paired.codename.as_deref(),
+    );
+    let (model_key, model_info, codename, serial_number, unit_id) = paired_model_parts(paired);
     let stable_id = DeviceStableId::from_parts(
         route.as_ref(),
         paired.slot,
@@ -351,6 +409,7 @@ fn paired_record(
         &config_key,
         canonical_key.as_deref(),
         paired,
+        legacy_canonical_name,
     );
     let kind = effective_kind(paired.kind, asset.as_ref().and_then(|a| a.kind));
     let known_identity = config.device_identity(&config_key).or_else(|| {
@@ -662,17 +721,26 @@ fn append_standalone(
         let canonical_key = canonical_device_key(&stable_id, device.online.then_some(&identity))
             .map(PhysicalDeviceKey::into_string);
         let route_key = stable_id.route_key();
-        let asset = device
+        let mut asset = device
             .registry_model_id
             .as_deref()
             .and_then(|model_id| resolver.resolve_registry_model(model_id));
-        let display_name = asset
-            .as_ref()
-            .filter(|asset| !asset.display_name.trim().is_empty())
-            .map_or_else(
-                || device.display_name.clone(),
-                |asset| asset.display_name.clone(),
-            );
+        let preserve_driver_name =
+            device.driver_id == "legacy-usb-hid" && !device.display_name.trim().is_empty();
+        if preserve_driver_name && let Some(resolved) = asset.as_mut() {
+            resolved.display_name.clone_from(&device.display_name);
+        }
+        let display_name = if preserve_driver_name {
+            device.display_name.clone()
+        } else {
+            asset
+                .as_ref()
+                .filter(|asset| !asset.display_name.trim().is_empty())
+                .map_or_else(
+                    || device.display_name.clone(),
+                    |asset| asset.display_name.clone(),
+                )
+        };
         list.push(DeviceRecord {
             config_key,
             canonical_key,
@@ -856,27 +924,50 @@ fn offline_record(
         .model_info
         .clone()
         .or_else(|| model_info_from_legacy_model_key(config_key));
-    let asset = identity
+    let wpid_hint = config_key
+        .strip_prefix("wpid")
+        .and_then(|hex| u16::from_str_radix(hex, 16).ok());
+    let direct_pid_hint = config_key
+        .strip_prefix("raw:")
+        .and_then(|hex| u16::from_str_radix(hex, 16).ok())
+        .or_else(|| {
+            let rest = config_key.strip_prefix("direct:046d:")?;
+            let pid_hex = rest.split(':').next()?;
+            u16::from_str_radix(pid_hex, 16).ok()
+        });
+    let mut asset = identity
         .registry_model_id
         .as_deref()
         .and_then(|model_id| resolver.resolve_registry_model(model_id))
         .or_else(|| {
-            model_info
-                .as_ref()
-                .and_then(|model| resolver.resolve(model, identity.codename.as_deref()))
+            resolver.resolve_with_transport_hints(
+                model_info.as_ref(),
+                wpid_hint,
+                direct_pid_hint,
+                identity.codename.as_deref(),
+            )
         });
+    let preserve_driver_name = identity.driver_id.as_deref() == Some("legacy-usb-hid")
+        && !identity.display_name.trim().is_empty();
+    if preserve_driver_name && let Some(resolved) = asset.as_mut() {
+        resolved.display_name.clone_from(&identity.display_name);
+    }
     // Keep offline standalone records keyed exactly as before. The registry id
     // only selects artwork and must not alter configuration or deduplication.
     let model_key = model_info
         .as_ref()
         .map_or_else(|| config_key.to_string(), DeviceModelInfo::model_key);
-    let display_name = asset
-        .as_ref()
-        .filter(|asset| !asset.display_name.trim().is_empty())
-        .map_or_else(
-            || identity.display_name.clone(),
-            |asset| asset.display_name.clone(),
-        );
+    let display_name = if preserve_driver_name {
+        identity.display_name.clone()
+    } else {
+        asset
+            .as_ref()
+            .filter(|asset| !asset.display_name.trim().is_empty())
+            .map_or_else(
+                || identity.display_name.clone(),
+                |asset| asset.display_name.clone(),
+            )
+    };
     DeviceRecord {
         config_key: config_key.to_string(),
         // Nothing was probed this session: the persisted key is all there is.

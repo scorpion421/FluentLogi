@@ -2,16 +2,16 @@
 //!
 //! At render time [`AssetResolver::resolve`] probes (in order):
 //!
-//! 1. The macOS app bundle's `Contents/Resources/assets/` — populated at
+//! 1. The macOS app bundle's `Contents/Resources/assets/` - populated at
 //!    packaging time by `openlogi assets sync` and shipped with every
 //!    release. Zero network at end-user runtime.
-//! 2. The per-user cache at `~/.local/share/openlogi/assets/` —
+//! 2. The per-user cache at `~/.local/share/openlogi/assets/` -
 //!    populated by [`sync::load_registry`] and [`sync::sync_target`] when
 //!    they run (debug builds and the bundle-missing safety net).
 //!
 //! Either tier missing the requested files falls through to the next, and
 //! ultimately to the synthetic silhouette. The write side ([`sync`]) always
-//! targets the user cache — the bundle is read-only.
+//! targets the user cache - the bundle is read-only.
 //!
 //! A resolver reads each asset from disk once and answers from memory after
 //! that, because the device list is rebuilt on every agent snapshot and the
@@ -38,6 +38,8 @@ use openlogi_assets::{
     Metadata,
 };
 use openlogi_core::device::{DeviceKind, DeviceModelInfo};
+use openlogi_core::hid::LOGITECH_VENDOR_ID;
+use openlogi_device_registry::legacy_options::{self, LegacyOptionsDescriptor};
 use tracing::{debug, warn};
 use walkdir::WalkDir;
 
@@ -56,7 +58,7 @@ pub(crate) fn read_image_dimensions_pub(path: &Path) -> std::io::Result<(u32, u3
 pub(crate) use self::paths::user_cache_root;
 use self::paths::{bundle_assets_root, load_index};
 
-/// Total bytes of the per-user asset cache — the tier [`sync`] writes and
+/// Total bytes of the per-user asset cache - the tier [`sync`] writes and
 /// [`clear_cache`] removes. The read-only app bundle (release builds) is a
 /// separate tier and isn't counted.
 #[must_use]
@@ -83,7 +85,7 @@ pub fn clear_cache() -> std::io::Result<()> {
 /// Remove the legacy pre-rendered keyboard glow overlays (`glow-<hex>.png`, plus
 /// any `.tmp` left by an interrupted write) the old overlay path baked into each
 /// depot's user-cache dir. The glow is painted live from the depot's run-mask
-/// now, so these are dead bytes; sweep them once at startup. Best-effort — an
+/// now, so these are dead bytes; sweep them once at startup. Best-effort - an
 /// unreadable dir or undeletable file is skipped silently.
 pub fn cleanup_legacy_glow_pngs() {
     cleanup_glow_pngs_in(&user_cache_root());
@@ -116,7 +118,7 @@ pub fn reveal_cache_in_file_manager() {
 }
 
 /// Open `path` in the platform file manager. `opener` dispatches per OS
-/// (Finder / Explorer / xdg-open), so no `#[cfg]` split — the old macOS-only
+/// (Finder / Explorer / xdg-open), so no `#[cfg]` split - the old macOS-only
 /// gating left the Settings → Assets "Open" button silently dead elsewhere.
 fn open_in_file_manager(path: &Path) {
     if let Err(e) = opener::open(path) {
@@ -132,13 +134,13 @@ pub struct ResolvedAsset {
     pub display_name: String,
     /// The registry's curated device type for this model, normalized from the
     /// asset index `type` string. Per-model and human-maintained, so it's the
-    /// most authoritative kind signal we have — the UI prefers it over the
+    /// most authoritative kind signal we have - the UI prefers it over the
     /// runtime HID++ classification when a device matched a known depot.
     /// `None` when the registry type was missing/unmodelled: no asset opinion.
     pub kind: Option<DeviceKind>,
     pub image_path: PathBuf,
     /// The front/hero render (`device_image`, typically `front_*.png`) used for
-    /// the device gallery cards — distinct from [`Self::image_path`], which is
+    /// the device gallery cards - distinct from [`Self::image_path`], which is
     /// the side/buttons view the mouse model aligns hotspots against. `None`
     /// when the depot ships no front render.
     pub hero_image_path: Option<PathBuf>,
@@ -149,7 +151,7 @@ pub struct ResolvedAsset {
     pub metadata: Metadata,
     /// Actual pixel dimensions of `image_path`. Logi's
     /// `core_metadata.json` `origin` field tracks the *bbox of the mouse
-    /// silhouette inside* the PNG — the PNG ships with extra transparent
+    /// silhouette inside* the PNG - the PNG ships with extra transparent
     /// padding on the sides. Without the real PNG size we can't tell
     /// where that padding lives, and hotspot percentages drift off the
     /// real buttons.
@@ -234,7 +236,7 @@ pub struct AssetResolver {
     /// release builds never touch the user cache; the user cache comes
     /// second so what [`sync`] writes is visible to the next resolver.
     read_roots: Vec<PathBuf>,
-    /// Where [`sync`] is allowed to write. Always the per-user dir — the
+    /// Where [`sync`] is allowed to write. Always the per-user dir - the
     /// bundle is read-only inside the signed `.app`.
     write_root: PathBuf,
     /// `true` when a populated bundle root was discovered; release builds
@@ -460,6 +462,62 @@ impl AssetResolver {
         Some(asset)
     }
 
+    /// Resolve a HID++ 1.0, `0x0003`-free, or legacy sibling-bridged device using
+    /// transport WPID / direct PID hints and `openlogi_device_registry::legacy_options`.
+    #[must_use]
+    pub fn resolve_with_transport_hints(
+        &self,
+        model: Option<&DeviceModelInfo>,
+        wpid: Option<u16>,
+        direct_pid: Option<u16>,
+        codename: Option<&str>,
+    ) -> Option<ResolvedAsset> {
+        if let Some(m) = model
+            && let Some(asset) = self.resolve(m, codename)
+        {
+            return Some(asset);
+        }
+        let ext = model.map_or(0, |m| m.extended_model_id);
+        if let Some(w) = wpid {
+            for candidate in [format!("4{w:04x}"), format!("{w:04x}")] {
+                if let Some(mut asset) = self.resolve_hinted_model(&candidate, ext) {
+                    if let Some(name) = variant_display_name_override(&asset.display_name, codename)
+                    {
+                        asset.display_name = name;
+                    }
+                    return Some(asset);
+                }
+            }
+        }
+        let desc = lookup_legacy_descriptor(model, wpid, direct_pid)?;
+        let hint = desc.asset_model_id_hint?;
+        let mut asset = self.resolve_hinted_model(hint, ext)?;
+        let exact_wpid_depot = wpid.is_some_and(|w| {
+            hint.eq_ignore_ascii_case(&format!("4{w:04x}"))
+                || hint.eq_ignore_ascii_case(&format!("{w:04x}"))
+        });
+        asset.display_name = if exact_wpid_depot {
+            variant_display_name_override(desc.canonical_name, codename)
+                .unwrap_or_else(|| desc.canonical_name.to_owned())
+        } else {
+            desc.canonical_name.to_owned()
+        };
+        Some(asset)
+    }
+
+    fn resolve_hinted_model(&self, model_id: &str, ext: u8) -> Option<ResolvedAsset> {
+        let index = self.index.as_ref()?;
+        let (depot, entry) = index.find_by_model_id(model_id)?;
+        self.remembered(
+            AssetKey::Variant {
+                depot: depot.to_owned(),
+                extended_model_id: ext,
+            },
+            || self.load_files(depot, entry, ext),
+        )
+        .or_else(|| self.resolve_registry_model(model_id))
+    }
+
     /// Resolve a standalone device directly by its registry model id.
     ///
     /// Standalone raw-HID devices do not expose a HID++ `DeviceModelInfo`, so
@@ -510,7 +568,7 @@ impl AssetResolver {
             let Ok(dir) = safe_component_path(root, depot, "asset depot") else {
                 warn!(
                     depot,
-                    "unsafe asset depot component — ignoring registry entry"
+                    "unsafe asset depot component - ignoring registry entry"
                 );
                 continue;
             };
@@ -518,11 +576,11 @@ impl AssetResolver {
             // extended_model_id byte. Logi calibrates the assignment
             // markers against the *buttons* image (typically
             // `side_*.png`), so we prefer that resource for the
-            // mouse-model render — otherwise hotspot percentages drift
+            // mouse-model render - otherwise hotspot percentages drift
             // off every button. `front_*.png` is left for the gallery.
             //
             // The depot's manifest keys variants on one of its model ids,
-            // which isn't always the index primary — the MX Master 3S
+            // which isn't always the index primary - the MX Master 3S
             // manifest is keyed on `2b034` while the index lists `2b043`
             // first. Try each listed id as the variant base so the right
             // colour render resolves regardless of which pid Logi keyed on.
@@ -584,11 +642,11 @@ impl AssetResolver {
 
             let metadata = if let Some((meta_name, meta_path)) = &meta {
                 Metadata::load_from(meta_path).unwrap_or_else(|e| {
-                    warn!(depot, root = %root.display(), file = meta_name.as_str(), error = ?e, "device metadata unparseable — rendering image without hotspots");
+                    warn!(depot, root = %root.display(), file = meta_name.as_str(), error = ?e, "device metadata unparseable - rendering image without hotspots");
                     Metadata::default()
                 })
             } else {
-                debug!(depot, root = %root.display(), "depot ships no hotspot metadata — rendering image without hotspots");
+                debug!(depot, root = %root.display(), "depot ships no hotspot metadata - rendering image without hotspots");
                 Metadata::default()
             };
             let side_view = resolve_side_view(&dir, entry, manifest.as_ref(), ext, &metadata);
@@ -599,7 +657,7 @@ impl AssetResolver {
                     warn!(
                         path = %image_path.display(),
                         error = %e,
-                        "could not read image dimensions — falling back to metadata origin"
+                        "could not read image dimensions - falling back to metadata origin"
                     );
                     let origin = metadata.origin();
                     (
@@ -619,7 +677,7 @@ impl AssetResolver {
             );
             let kind = DeviceKind::from_registry_type(&entry.kind);
             // Only keyboards paint the inter-key glow, and the runtime
-            // fallback decodes the full render — don't pay that for mice.
+            // fallback decodes the full render - don't pay that for mice.
             let glow = (kind == Some(DeviceKind::Keyboard))
                 .then(|| self::glow::resolve_glow_geometry(&dir, &image_path))
                 .flatten()
@@ -733,7 +791,7 @@ fn drawable_variant(
     }
     debug!(
         depot,
-        ext, "colour variant renders are not images — drawing the base model"
+        ext, "colour variant renders are not images - drawing the base model"
     );
     0
 }
@@ -742,8 +800,8 @@ fn drawable_variant(
 ///
 /// The manifest's `image_metadata` for this colour variant comes first, then
 /// the well-known schema names ([`METADATA_FILES`]). Depots whose variants are
-/// *handed* rather than coloured ship none of the well-known names — the Lift
-/// keys its metadata `core_metadata_left.json` / `core_metadata_right.json` —
+/// *handed* rather than coloured ship none of the well-known names - the Lift
+/// keys its metadata `core_metadata_left.json` / `core_metadata_right.json` -
 /// so a name-only lookup skips the depot outright and the GUI falls back to the
 /// generic silhouette. Manifest-sourced names are attacker-influenced, so they
 /// pass the same component check as every other asset file.
@@ -771,7 +829,7 @@ fn resolve_metadata(
 /// Match order:
 /// 1. `OPENLOGI_FORCE_DEPOT` env override (dev convenience).
 /// 2. Strict `{ext:x}{bolt_pid:04x}` against registry `modelId`.
-/// 3. Suffix match on the bare bolt PID — covers devices like MX
+/// 3. Suffix match on the bare bolt PID - covers devices like MX
 ///    Master 4 where Logi's registry prefix doesn't line up with HID++
 ///    `extended_model_id` (registry: `"2b042"`, device reports
 ///    `ext=01 + b042`). Safe in practice because Logitech reserves PID
@@ -779,7 +837,7 @@ fn resolve_metadata(
 /// 4. Firmware `codename` ↔ registry `displayName` (case-insensitive): exact
 ///    first, then the codename's model words ([`find_by_model_words`]).
 ///    Last resort for devices whose live PID is absent from the registry
-///    under every transport — e.g. an MX Master 3S over BTLE reports model
+///    under every transport - e.g. an MX Master 3S over BTLE reports model
 ///    id `b034`, but the registry keys the 3S as `2b043`; only the name
 ///    ("MX Master 3S") still lines up.
 pub(crate) fn resolve_in_index<'a>(
@@ -971,6 +1029,34 @@ fn suffix_candidates(model: &DeviceModelInfo) -> Vec<String> {
         .filter(|id| **id != 0)
         .map(|id| format!("{id:04x}"))
         .collect()
+}
+
+pub(crate) fn lookup_legacy_descriptor(
+    model: Option<&DeviceModelInfo>,
+    wpid: Option<u16>,
+    direct_pid: Option<u16>,
+) -> Option<&'static LegacyOptionsDescriptor> {
+    wpid.and_then(legacy_options::find_by_wpid)
+        .or_else(|| {
+            direct_pid.and_then(|pid| {
+                legacy_options::find_by_usb_pid(LOGITECH_VENDOR_ID, pid)
+                    .or_else(|| legacy_options::find_by_bluetooth_pid(LOGITECH_VENDOR_ID, pid))
+            })
+        })
+        .or_else(|| {
+            model.and_then(|m| {
+                m.model_ids
+                    .into_iter()
+                    .filter(|&id| id != 0)
+                    .find_map(|id| {
+                        legacy_options::find_by_wpid(id)
+                            .or_else(|| {
+                                legacy_options::find_by_bluetooth_pid(LOGITECH_VENDOR_ID, id)
+                            })
+                            .or_else(|| legacy_options::find_by_usb_pid(LOGITECH_VENDOR_ID, id))
+                    })
+            })
+        })
 }
 
 #[cfg(test)]

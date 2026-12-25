@@ -5,7 +5,7 @@
 //! without owning worker shutdown. Source-specific hook interpretation lives
 //! in [`hook`]; the button state machine remains an internal implementation.
 
-mod button;
+pub(crate) mod button;
 pub mod hook;
 mod pointer;
 pub mod scroll;
@@ -351,11 +351,11 @@ impl HeldShortcuts {
 }
 
 #[derive(Clone)]
-struct ActionExecutor {
-    dpi_cycle: Arc<RwLock<DpiCycles>>,
-    pointer_speeds: Arc<PointerSpeeds>,
-    access: DeviceAccess,
-    requests: tokio::sync::mpsc::UnboundedSender<ActionRequest>,
+pub(crate) struct ActionExecutor {
+    pub(crate) dpi_cycle: Arc<RwLock<DpiCycles>>,
+    pub(crate) pointer_speeds: Arc<PointerSpeeds>,
+    pub(crate) access: DeviceAccess,
+    pub(crate) requests: tokio::sync::mpsc::UnboundedSender<ActionRequest>,
 }
 
 /// The request the agent handles itself for `action` pressed on
@@ -1004,8 +1004,8 @@ impl ButtonEventHandler {
 /// controls, keyboard capture, and Actions Ring slot activation.
 #[derive(Clone)]
 pub struct ActionDispatcher {
-    executor: ActionExecutor,
-    buttons: ButtonInputHandle,
+    pub(crate) executor: ActionExecutor,
+    pub(crate) buttons: ButtonInputHandle,
 }
 
 /// Unique owner of the button worker plus its cloneable action dispatcher.

@@ -79,6 +79,8 @@ pub(crate) enum StateEvent {
     EasySwitchChanged(DeviceKey),
     /// Hardware sensor, wheel, or switch telemetry read landed or changed.
     HardwareTelemetryChanged(DeviceKey),
+    /// Solar keyboard `0x4301` ambient-light or charge reading landed or changed.
+    SolarStatusChanged(DeviceKey),
     /// Disable Keys data, write, or persistence recovery changed.
     DisableKeysChanged(DeviceKey),
     /// The onboard-memory read changed.
@@ -130,6 +132,7 @@ impl StateEvent {
             | Self::BacklightChanged(key)
             | Self::EasySwitchChanged(key)
             | Self::HardwareTelemetryChanged(key)
+            | Self::SolarStatusChanged(key)
             | Self::DisableKeysChanged(key)
             | Self::OnboardChanged(key)
             | Self::CrownChanged(key)
@@ -313,6 +316,7 @@ impl AppState {
             | StateEvent::BacklightChanged(_)
             | StateEvent::EasySwitchChanged(_)
             | StateEvent::HardwareTelemetryChanged(_)
+            | StateEvent::SolarStatusChanged(_)
             | StateEvent::DisableKeysChanged(_)
             | StateEvent::OnboardChanged(_)
             | StateEvent::CrownChanged(_)

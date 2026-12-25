@@ -7,15 +7,20 @@ use std::sync::Arc;
 
 use hidpp::{
     channel::HidppChannel,
-    device::Device,
+    device::{Device, DeviceError},
     feature::{
         CreatableFeature as _,
         disable_keys::{DisableKeysFeature, DisableableKeys},
         disable_keys_by_usage::DisableKeysByUsageFeature,
+        high_res_scrolling::HighResScrollingFeature,
         hires_wheel::{HiResWheelFeature, WheelEventTarget, WheelResolution},
         persistent_remappable_action::{HostMask, PersistentRemappableActionFeature},
     },
-    protocol::v20::Hidpp20Error,
+    protocol::{
+        v10::{ErrorType as Hidpp10ErrorType, Hidpp10Error},
+        v20::Hidpp20Error,
+    },
+    register::notifications::{update_feature_flags, update_report_flags},
 };
 use openlogi_core::hid::HardwareResetReport;
 use tracing::{debug, info};
@@ -86,19 +91,79 @@ pub async fn factory_reset_hardware(
     .await
 }
 
+async fn reset_hidpp10_flags(channel: &Arc<HidppChannel>, index: u8) -> Result<bool, WriteError> {
+    let mut changed = false;
+    match update_report_flags(channel, index, |flags| {
+        flags
+            .with_extra_mouse_buttons(false)
+            .with_f_keys(false)
+            .with_vertical_high_res(false)
+    })
+    .await
+    {
+        Ok((before, after)) => changed |= before != after,
+        Err(Hidpp10Error::RegisterAccess(
+            Hidpp10ErrorType::InvalidAddress
+            | Hidpp10ErrorType::InvalidSubId
+            | Hidpp10ErrorType::RequestUnavailable,
+        )) => {}
+        Err(e) => {
+            return Err(super::classify_hidpp10_error(
+                e,
+                super::HidppOperation::WriteWheelMode,
+                HiResWheelFeature::ID,
+                index,
+            ));
+        }
+    }
+
+    match update_feature_flags(channel, index, |flags| {
+        flags
+            .with_special_buttons(false)
+            .with_buttons_swap(false)
+            .with_high_res_wheel(false)
+    })
+    .await
+    {
+        Ok((before, after)) => changed |= before != after,
+        Err(Hidpp10Error::RegisterAccess(
+            Hidpp10ErrorType::InvalidAddress
+            | Hidpp10ErrorType::InvalidSubId
+            | Hidpp10ErrorType::RequestUnavailable,
+        )) => {}
+        Err(e) => {
+            return Err(super::classify_hidpp10_error(
+                e,
+                super::HidppOperation::WriteButtonSwap,
+                0x2005,
+                index,
+            ));
+        }
+    }
+    Ok(changed)
+}
+
 async fn sanitize_orphaned_diversions_on_channel(
     channel: &Arc<HidppChannel>,
     index: u8,
     unlock_disabled_keys: bool,
 ) -> Result<u16, WriteError> {
-    let device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    let device = match Device::new(Arc::clone(channel), index).await {
+        Ok(device) => device,
+        Err(DeviceError::UnsupportedProtocolVersion) => {
+            let changed = reset_hidpp10_flags(channel, index).await?;
+            return Ok(u16::from(changed));
+        }
+        Err(_) => return Err(WriteError::DeviceUnreachable { index }),
+    };
 
     let mut cleared = 0u16;
 
-    if let Ok(Some(info)) = device.root().get_feature(reprog_controls::FEATURE_ID).await {
-        let controls = ReprogControlsV4::new(Arc::clone(channel), index, info.index);
+    if let Ok(Some((feature_id, info))) =
+        reprog_controls::resolve_reprog_feature_info(&device).await
+    {
+        let controls =
+            ReprogControlsV4::with_feature_id(Arc::clone(channel), index, info.index, feature_id);
         if let Ok(count) = controls.get_count().await {
             for row in 0..count {
                 let Ok(ctrl) = controls.get_cid_info(row).await else {
@@ -148,13 +213,25 @@ async fn sanitize_orphaned_diversions_on_channel(
     Ok(cleared)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "coordinates sequential factory resets across ReprogControls, PersistentRemap, DisableKeys, ButtonSwap, Wheels, Crown, and Touchpad"
+)]
 async fn factory_reset_hardware_on_channel(
     channel: &Arc<HidppChannel>,
     index: u8,
 ) -> Result<HardwareResetReport, WriteError> {
-    let device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    let device = match Device::new(Arc::clone(channel), index).await {
+        Ok(device) => device,
+        Err(DeviceError::UnsupportedProtocolVersion) => {
+            let changed = reset_hidpp10_flags(channel, index).await?;
+            return Ok(HardwareResetReport {
+                wheels_restored: changed,
+                ..HardwareResetReport::default()
+            });
+        }
+        Err(_) => return Err(WriteError::DeviceUnreachable { index }),
+    };
 
     NvmWriteLimiter::global()
         .throttle(&format!("factory-reset:{index}"))
@@ -162,10 +239,14 @@ async fn factory_reset_hardware_on_channel(
 
     let mut report = HardwareResetReport::default();
 
-    // 1. 0x1b04 ReprogControlsV4: try v6 bulk reset, then verify/reset each CID.
-    if let Ok(Some(info)) = device.root().get_feature(reprog_controls::FEATURE_ID).await {
-        let controls = ReprogControlsV4::new(Arc::clone(channel), index, info.index);
-        if info.version >= 6
+    // 1. 0x1b04 / 0x1b03 / 0x1b02 ReprogControls: try v6 bulk reset, then verify/reset each CID.
+    if let Ok(Some((feature_id, info))) =
+        reprog_controls::resolve_reprog_feature_info(&device).await
+    {
+        let controls =
+            ReprogControlsV4::with_feature_id(Arc::clone(channel), index, info.index, feature_id);
+        if feature_id == reprog_controls::FEATURE_ID
+            && info.version >= 6
             && controls
                 .get_capabilities()
                 .await
@@ -244,7 +325,8 @@ async fn factory_reset_hardware_on_channel(
     // 3. 0x4521 DisableKeys and 0x4522 DisableKeysByUsage: unlock all keys.
     report.disable_keys_cleared = unlock_all_disabled_keys(&device, channel, index).await;
 
-    // 4. 0x2121 HiResWheel, 0x2150 Thumbwheel, 0x4600 Crown, and 0x6501 Touchpad: restore native HID mode.
+    // 4. ButtonSwap, HiResWheel, Thumbwheel, Crown, and Touchpad: restore native HID mode.
+    let _ = super::button_swap::reset_button_swap_on_device(&device, channel, index).await;
     report.wheels_restored = restore_wheels_native(&device, channel, index).await
         | super::crown::restore_crown_native_on_channel(&device, channel, index).await
         | super::touchpad::restore_touchpad_native_on_channel(&device, channel, index, true).await;
@@ -294,6 +376,21 @@ async fn restore_wheels_native(device: &Device, channel: &Arc<HidppChannel>, ind
                 if wheel.set_wheel_mode(current).await.is_ok() {
                     restored = true;
                 }
+            }
+        }
+    } else if let Ok(Some(info)) = device
+        .root()
+        .get_feature(HighResScrollingFeature::ID)
+        .await
+    {
+        let wheel = HighResScrollingFeature::new(Arc::clone(channel), index, info.index);
+        if let Ok(mut current) = wheel.get_wheel_mode().await
+            && (current.high_resolution || current.inverted)
+        {
+            current.high_resolution = false;
+            current.inverted = false;
+            if wheel.set_wheel_mode(current).await.is_ok() {
+                restored = true;
             }
         }
     }

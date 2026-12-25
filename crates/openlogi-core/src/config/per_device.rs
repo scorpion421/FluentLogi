@@ -15,7 +15,7 @@ use super::{
 };
 use crate::binding::{
     Action, ActionRingConfig, ActionRingIcon, ActionRingSize, ActionRingSlot, Binding, ButtonId,
-    GKeyProfile, GamingLayout, KeypadPage, RingAction, default_binding_on,
+    GKeyProfile, GamingLayout, GestureDirection, KeypadPage, RingAction, default_binding_on,
 };
 use crate::hid::{Dpi, PointerSpeed, ReportRate};
 
@@ -604,11 +604,124 @@ impl Config {
         };
     }
 
-    /// Whether `device_key` uses G-Shift.
+    /// Whether `device_key` swaps primary left and right mouse clicks.
+    #[must_use]
+    pub fn swap_left_right(&self, device_key: &str) -> bool {
+        self.devices
+            .get(device_key)
+            .is_some_and(|d| d.swap_left_right)
+    }
+
+    /// Enable or disable primary left/right click swapping for `device_key`.
+    pub fn set_swap_left_right(&mut self, device_key: &str, swap: bool) {
+        self.devices
+            .entry(device_key.to_string())
+            .or_default()
+            .swap_left_right = swap;
+    }
+
+    /// Whether holding `device_key`'s keyboard `Fn` key activates the
+    /// cross-device `MX-Shift` / `DuoLink` layer.
+    #[must_use]
+    pub fn fn_triggers_mx_shift(&self, device_key: &str) -> bool {
+        self.devices
+            .get(device_key)
+            .is_some_and(|d| d.fn_triggers_mx_shift)
+    }
+
+    /// Enable or disable keyboard `Fn` triggering `MX-Shift` / `DuoLink` for `device_key`.
+    pub fn set_fn_triggers_mx_shift(&mut self, device_key: &str, enabled: bool) {
+        self.devices
+            .entry(device_key.to_string())
+            .or_default()
+            .fn_triggers_mx_shift = enabled;
+    }
+
+    /// The `G-Shift` / `MX-Shift` 4-way and 5-way gesture direction maps configured
+    /// for `device_key` (empty when none are stored).
+    #[must_use]
+    pub fn gshift_gesture_bindings(
+        &self,
+        device_key: &str,
+    ) -> &BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> {
+        static EMPTY: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> = BTreeMap::new();
+        self.devices
+            .get(device_key)
+            .map_or(&EMPTY, |d| &d.gshift_gesture_bindings)
+    }
+
+    /// Set the G-Shift / MX-Shift gesture direction map for `button` on
+    /// `device_key`. Passing an empty `directions` map removes `button` from
+    /// `gshift_gesture_bindings`.
+    pub fn set_gshift_gesture_binding(
+        &mut self,
+        device_key: &str,
+        button: ButtonId,
+        directions: BTreeMap<GestureDirection, Action>,
+    ) {
+        if directions.is_empty() {
+            self.clear_gshift_gesture_binding(device_key, button);
+        } else {
+            self.devices
+                .entry(device_key.to_string())
+                .or_default()
+                .gshift_gesture_bindings
+                .insert(button, directions);
+        }
+    }
+
+    /// Clear any G-Shift / MX-Shift gesture direction map stored for `button`
+    /// on `device_key`.
+    pub fn clear_gshift_gesture_binding(&mut self, device_key: &str, button: ButtonId) {
+        if let Some(device) = self.devices.get_mut(device_key) {
+            device.gshift_gesture_bindings.remove(&button);
+        }
+    }
+
+    /// Set or clear a single `direction` inside `button`'s G-Shift / MX-Shift
+    /// gesture direction map on `device_key`.
+    pub fn set_gshift_gesture_direction(
+        &mut self,
+        device_key: &str,
+        button: ButtonId,
+        direction: GestureDirection,
+        action: Option<Action>,
+    ) {
+        match action {
+            Some(act) => {
+                self.devices
+                    .entry(device_key.to_string())
+                    .or_default()
+                    .gshift_gesture_bindings
+                    .entry(button)
+                    .or_default()
+                    .insert(direction, act);
+            }
+            None => {
+                if let Some(device) = self.devices.get_mut(device_key) {
+                    let remove_button = if let Some(map) =
+                        device.gshift_gesture_bindings.get_mut(&button)
+                    {
+                        map.remove(&direction);
+                        map.is_empty()
+                    } else {
+                        false
+                    };
+                    if remove_button {
+                        device.gshift_gesture_bindings.remove(&button);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether `device_key` uses G-Shift / MX-Shift.
     #[must_use]
     pub fn uses_gshift(&self, device_key: &str) -> bool {
         self.devices.get(device_key).is_some_and(|device| {
-            !device.gshift_bindings.is_empty()
+            device.fn_triggers_mx_shift
+                || !device.gshift_bindings.is_empty()
+                || !device.gshift_gesture_bindings.is_empty()
                 || device.bindings.values().any(Binding::is_gshift)
                 || device
                     .per_app_bindings
@@ -731,6 +844,10 @@ impl Config {
         let kept = |button: &ButtonId| button.grid_slot().is_none_or(|slot| slot.page <= last);
         device.bindings.retain(|button, _| kept(button));
         device.disabled_gestures.retain(|button, _| kept(button));
+        device.gshift_bindings.retain(|button, _| kept(button));
+        device
+            .gshift_gesture_bindings
+            .retain(|button, _| kept(button));
         for overlay in device.per_app_bindings.values_mut() {
             overlay.retain(|button, _| kept(button));
         }

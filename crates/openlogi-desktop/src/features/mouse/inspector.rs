@@ -67,6 +67,7 @@ pub(super) struct BindingInspectorData<'a> {
     /// Buttons that hold the wheel to scroll sideways, from the global profile.
     pub wheel_hold: &'a BTreeSet<ButtonId>,
     pub editing_app: Option<&'a str>,
+    pub editing_gshift: bool,
     pub overridden: Option<&'a BTreeMap<ButtonId, Action>>,
     /// Whether the currently open scope has any customized bindings that can be
     /// reset in bulk.
@@ -321,7 +322,15 @@ fn empty_inspector(
     cx: &Context<MouseModelView>,
 ) -> gpui::Div {
     let app = data.editing_app;
-    let override_count = data.overridden.map_or(0, BTreeMap::len);
+    let override_count = if data.editing_gshift {
+        let mut keys: BTreeSet<ButtonId> = data.gesture_maps.keys().copied().collect();
+        if let Some(ov) = data.overridden {
+            keys.extend(ov.keys().copied());
+        }
+        keys.len()
+    } else {
+        data.overridden.map_or(0, BTreeMap::len)
+    };
     let has_custom_bindings = data.has_custom_bindings;
     let summary = match (app, override_count) {
         (Some(app), 0) => tr!(
@@ -409,13 +418,15 @@ fn button_inspector(
     let gesture_map = data.gesture_maps.get(&button);
     let overridden = data
         .overridden
-        .is_some_and(|overrides| overrides.contains_key(&button));
-    if data.editing_app.is_none()
+        .is_some_and(|overrides| overrides.contains_key(&button))
+        || (data.editing_gshift && gesture_map.is_some());
+    if (data.editing_app.is_none() || data.editing_gshift)
         && let Some(gesture_map) = gesture_map
     {
         return gesture_inspector(button, gesture_map, direction, data, picker, pal, cx);
     }
     if let Some(app) = data.editing_app
+        && !data.editing_gshift
         && !overridden
         && gesture_map.is_some()
     {
@@ -550,12 +561,14 @@ fn button_inspector(
                 )
             },
         )
-        .when(can_enable_gestures(button, data.editing_app), |panel| {
-            let observer = picker.view.clone();
-            let unavailable = button == ButtonId::DpiToggle && !data.dpi_gestures;
-            panel
-                .child(
-                    control_button("inspector-use-gestures")
+        .when(
+            can_enable_gestures(button, data.editing_app, data.editing_gshift),
+            |panel| {
+                let observer = picker.view.clone();
+                let unavailable = button == ButtonId::DpiToggle && !data.dpi_gestures;
+                panel
+                    .child(
+                        control_button("inspector-use-gestures")
                         .w_full()
                         .icon(Icon::empty().path(GESTURE_BUTTON_ICON))
                         .label(tr!("actions.use_gestures"))
@@ -652,6 +665,9 @@ fn wheel_hold_section(
     view: &Entity<MouseModelView>,
     pal: Palette,
 ) -> Option<gpui::AnyElement> {
+    if data.editing_gshift {
+        return None;
+    }
     let enabled = data.wheel_hold.contains(&button);
     match data.editing_app {
         None if button.supports_wheel_hold() && (data.virtual_thumbwheel || enabled) => {
@@ -766,6 +782,51 @@ fn inherited_gesture_inspector(
         })
 }
 
+fn gesture_reset_button(
+    button: ButtonId,
+    editing_gshift: bool,
+    is_default: bool,
+    view: &Entity<MouseModelView>,
+) -> Option<gpui::AnyElement> {
+    if editing_gshift {
+        let observer = view.clone();
+        return Some(
+            control_button("inspector-use-default")
+                .w_full()
+                .icon(IconName::Undo)
+                .label(tr!("profiles.use_the_default_profile"))
+                .on_click(move |_, _, cx| {
+                    AppState::apply(cx, |state| state.clear_app_binding(button));
+                    observer.update(cx, |view, cx| {
+                        view.close_action_picker();
+                        view.select_gesture_direction(GestureDirection::Click);
+                        cx.notify();
+                    });
+                })
+                .into_any_element(),
+        );
+    }
+    if !is_default {
+        let observer = view.clone();
+        return Some(
+            control_button("inspector-reset-default")
+                .debug_selector(|| "inspector-reset-default".into())
+                .w_full()
+                .icon(IconName::Undo)
+                .label(tr!("profiles.reset_to_factory_default"))
+                .on_click(move |_, _, cx| {
+                    AppState::apply(cx, |state| state.clear_binding(button));
+                    observer.update(cx, |view, cx| {
+                        view.close_action_picker();
+                        view.select_gesture_direction(GestureDirection::Click);
+                        cx.notify();
+                    });
+                })
+                .into_any_element(),
+        );
+    }
+    None
+}
 fn gesture_inspector(
     button: ButtonId,
     gesture_map: &BTreeMap<GestureDirection, Action>,
@@ -777,7 +838,8 @@ fn gesture_inspector(
 ) -> gpui::Div {
     // Gesture mode never holds the wheel, so the switch here is off and only
     // turning it on is useful, which needs measured raw wheel.
-    let offer_wheel_hold = button.supports_wheel_hold() && data.virtual_thumbwheel;
+    let offer_wheel_hold =
+        !data.editing_gshift && button.supports_wheel_hold() && data.virtual_thumbwheel;
     let current = gesture_action(gesture_map, button, direction);
     let observer = picker.view.clone();
     let on_pick: PickFn = Rc::new(move |action, _window, cx| {
@@ -823,24 +885,12 @@ fn gesture_inspector(
                     });
                 }),
         )
-        .when(!is_default, |panel| {
-            let observer = picker.view.clone();
-            panel.child(
-                control_button("inspector-reset-default")
-                    .debug_selector(|| "inspector-reset-default".into())
-                    .w_full()
-                    .icon(IconName::Undo)
-                    .label(tr!("profiles.reset_to_factory_default"))
-                    .on_click(move |_, _, cx| {
-                        AppState::apply(cx, |state| state.clear_binding(button));
-                        observer.update(cx, |view, cx| {
-                            view.close_action_picker();
-                            view.select_gesture_direction(GestureDirection::Click);
-                            cx.notify();
-                        });
-                    }),
-            )
-        })
+        .children(gesture_reset_button(
+            button,
+            data.editing_gshift,
+            is_default,
+            picker.view,
+        ))
         .children(
             data.press_force
                 .map(|press_force| force_sensing_row(press_force, pal)),
@@ -932,11 +982,14 @@ fn gesture_directions(
         )
 }
 
-/// Whether the default-profile inspector may promote `button` into gesture
-/// mode. Per-app bindings are single-action overrides, so they cannot carry a
-/// direction map.
-fn can_enable_gestures(button: ButtonId, editing_app: Option<&str>) -> bool {
-    editing_app.is_none() && button.supports_gesture_mode()
+/// Whether the default-profile or `MX-Shift` (`G-Shift`) inspector may promote
+/// `button` into gesture mode. Per-app bindings remain single-action overrides.
+fn can_enable_gestures(
+    button: ButtonId,
+    editing_app: Option<&str>,
+    editing_gshift: bool,
+) -> bool {
+    (editing_app.is_none() || editing_gshift) && button.supports_gesture_mode()
 }
 
 fn thumbwheel_body(
@@ -2496,7 +2549,7 @@ mod tests {
     fn default_profile_offers_gestures_for_every_supported_button() {
         let supported: Vec<_> = ButtonId::ALL
             .into_iter()
-            .filter(|button| can_enable_gestures(*button, None))
+            .filter(|button| can_enable_gestures(*button, None, false))
             .collect();
 
         assert_eq!(
@@ -2513,10 +2566,16 @@ mod tests {
     }
 
     #[test]
-    fn per_app_profile_does_not_offer_forward_gesture_mode() {
+    fn per_app_profile_does_not_offer_forward_gesture_mode_while_gshift_does() {
         assert!(!can_enable_gestures(
             ButtonId::Forward,
-            Some("com.apple.Safari")
+            Some("com.apple.Safari"),
+            false
+        ));
+        assert!(can_enable_gestures(
+            ButtonId::Forward,
+            Some("MX-Shift"),
+            true
         ));
     }
 
@@ -2539,6 +2598,7 @@ mod tests {
             show_primary_clicks: false,
             wheel_hold,
             editing_app: None,
+            editing_gshift: false,
             overridden: None,
             has_custom_bindings: false,
             press_force: None,

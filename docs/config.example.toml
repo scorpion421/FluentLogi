@@ -1,5 +1,5 @@
 # OpenLogi configuration example. Copy only the sections you need.
-schema_version = 14
+schema_version = 15
 selected_device = "receiver:aabbccdd:slot:1"
 
 [app_settings]
@@ -57,6 +57,9 @@ dpi_presets = [800, 1600, 3200]
 thumbwheel_sensitivity = 20
 invert_scroll = false
 scroll_resolution = "high"
+# Swap primary left and right mouse buttons (hardware swap where supported,
+# otherwise host-hook fallback).
+swap_left_right = false
 # Ease this mouse's main wheel in software (needs Accessibility on macOS).
 smooth_wheel = true
 
@@ -84,6 +87,15 @@ Up = "MissionControl"
 Down = "AppExpose"
 Left = "PreviousDesktop"
 Right = "NextDesktop"
+
+# Secondary MX-Shift / DuoLink four-way movement gestures while holding MX-Shift
+# (or Fn on a paired keyboard with `fn_triggers_mx_shift = true`).
+# [devices."receiver:aabbccdd:slot:1".gshift_gesture_bindings.MiddleClick]
+# Click = "PlayPause"
+# Up = "VolumeUp"
+# Down = "VolumeDown"
+# Left = "PrevTrack"
+# Right = "NextTrack"
 
 [devices."receiver:aabbccdd:slot:1".per_app_bindings."com.microsoft.VSCode"]
 Back = "Undo"
@@ -127,6 +139,9 @@ glide_ms = 600
 [devices."receiver:aabbccdd:slot:2"]
 host_switch_targets = ["receiver:aabbccdd:slot:1"]
 fn_lock = false
+# Allow holding Fn (when exposed over HID++ 0x1b04) to activate MX-Shift /
+# DuoLink across connected mice.
+fn_triggers_mx_shift = false
 
 # Keyboard keys are named by their HID++ control: a catalog name such as
 # `KeyScreenCapture`, or `control:0x<cid>` for any control `openlogi diag

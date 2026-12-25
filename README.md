@@ -1,7 +1,7 @@
 # FluentLogi
 
-![Version](https://img.shields.io/badge/version-0.13.0--beta.1-0078D4?style=flat)
-![Tests](https://img.shields.io/badge/tests-5%2C061%20passing-107C10?style=flat)
+![Version](https://img.shields.io/badge/version-0.14.0--beta.1-0078D4?style=flat)
+![Tests](https://img.shields.io/badge/tests-5%2C126%20passing-107C10?style=flat)
 ![Stack](https://img.shields.io/badge/stack-Rust%201.99%20%2B%20GPUI%20%2B%20Fluent%202-B7410E?style=flat)
 ![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-5C2D91?style=flat)
 
@@ -32,9 +32,9 @@ FluentLogi is a lightweight, local-first Windows 11 companion for Logitech HID++
 | Developer mode and Visual Hardware Layout Studio | Two-tier **Settings -> Developer** controls (**Enable developer settings**, **Allow design editor on devices**, and a live six-level **Log level** selector from `None (off)` through `Trace (all)` writing strictly separated `logs\` directories for Portable vs Installed copies) plus a direct per-device **Design editor** on/off switch on mouse **Buttons** and keyboard **Keys**: import custom `PNG`/`WebP` device photos (`Stage`, `Hero`, `Side`), drag button/keycap dots with `4 px` magnetic Smart Guides and a `0.5%` snap grid, draw non-crossing leader lines straight from callout cards onto hardware controls across compact and fullscreen window sizes, rearrange cards across sides or four keyboard perimeter bands with equal-spacing snap and one-click **Auto-align spacing**, adjust leader elbows, undo/redo, export/import `.zip` hardware packs, and reset cleanly to factory layouts. Stored in `data/custom_hardware/` with strict Portable vs Installed separation so cache clears never touch user assets. |
 | Profiles, Actions Ring 2.0, and Flow 2.0 | Per-app profiles for mouse buttons, keyboard keys, DPI, and SmartShift with UWP app unwrapping, curated Windows 11 starter templates (including per-app radial ring layouts), TOML/JSON profile import and export, top-level Fluent 2 **Actions Ring Studio 2.0** (cross-device shared ring with optional per-device overrides, global keyboard shortcut and tray launcher, two-way analog wheel/drag scrubbing across 12 presets and custom `-`/`+` pairs, three-level nested sub-ring folders with hover dwell, click-and-hold or click-only policies, live hardware/audio status badges, and portable custom SVG/PNG/WebP icons), and mTLS QUIC Flow 2.0 cross-machine orchestration (2D multi-monitor topology sync, corner/drag/fullscreen edge guards, UIPI boundary fallback, automatic Easy-Switch channel discovery, unified Switch Together across mice and keyboards, Bluetooth transition keystroke buffer and software KVM, rich HTML and deferred disk-streamed multi-gigabyte file transfers, cross-border file drag and drop, and Wake-on-LAN). |
 | Windows tray quick controls | Native Windows 11 Fluent 2 system tray flyout with in-card device submenus (battery, DPI presets, SmartShift mode), customizable live multi-line mouseover tooltip (connected devices, battery status, transport, DPI, wheel mode, active profile, scroll and Flow status, and custom text), global smooth-scrolling and microphone-mute toggles, configurable left-click action, and a full **Settings -> Tray menu** customizer. |
-| CLI automation | Scriptable `fluentlogi` CLI with JSON envelopes for device diagnostics, DPI, SmartShift, backlight, `macro` Smart Actions 2.0 execution and import/export, `backup` offline `.fluentlogi-backup.zip` archives and rollback snapshots, `import-options-plus` read-only migration, `ring` radial menu control, `flow` cross-machine control and Wake-on-LAN, `profile export` / `import`, and `api scroll-policy`. |
-| Local-first privacy, backup, and migration | Zero cloud accounts, zero telemetry, complete offline `.fluentlogi-backup.zip` backups with `SHA-256` verification, selective restore (including Flow identity opt-out for second-PC migration), automatic rollback snapshots before restores/imports/updates, strictly read-only local `Logi Options+` SQLite + WAL profile and macro import, native `%APPDATA%\FluentLogi` or self-contained portable storage, and open editable `locales\*.toml` catalogs. |
-| Full Logitech peripheral coverage | Supports Logi Bolt, Unifying, Lightspeed, native in-app Windows Bluetooth pairing and unpairing, and wired USB devices, per-app button and gesture remapping, Actions Ring, Easy-Switch, Flow, and UVC webcams. |
+| CLI automation | Scriptable `fluentlogi` CLI with JSON envelopes for device diagnostics, DPI, SmartShift, backlight, `macro` Smart Actions 2.0 execution and import/export, `backup` offline `.fluentlogi-backup.zip` archives and rollback snapshots, `import-options-plus` and `import-legacy-options` read-only migration, `ring` radial menu control, `flow` cross-machine control and Wake-on-LAN, `profile export` / `import`, and `api scroll-policy`. |
+| Local-first privacy, backup, and migration | Zero cloud accounts, zero telemetry, complete offline `.fluentlogi-backup.zip` backups with `SHA-256` verification, selective restore (including Flow identity opt-out for second-PC migration), automatic rollback snapshots before restores/imports/updates, strictly read-only local `Logi Options+` (SQLite + WAL) and classic `Logitech Options` (XML + DuoLink) profile importers, native `%APPDATA%\FluentLogi` or self-contained portable storage, and open editable `locales\*.toml` catalogs. |
+| Full Logitech peripheral coverage (Options+ and classic Options) | Covers both modern `Logi Options+` (`HID++ 2.0`, Bolt, Lightspeed, Bluetooth LE) and discontinued classic `Logitech Options` peripherals (`HID++ 1.0` registers for `Performance MX`, `Anywhere MX`, `M705`, `M570`, `K800`, `K350`, `K520`; legacy `HID++ 2.0` `0x2120` hi-res wheels, `0x1981`/`0x1983` backlights, `0x4301` `K750` solar lux meter, `0x2001`/`0x2005` button swap, `0x6010` touchpads; `DuoLink` `Fn` + mouse 4-way gestures via `MX-Shift`; and corded USB `M500` / `TrackMan Marble` / `K740` host-hook support), plus Litra lights and UVC webcams. |
 
 ### Key differences from OpenLogi
 
@@ -63,8 +63,8 @@ FluentLogi builds on the Rust HID++ and GPUI foundation of [AprilNEA/OpenLogi](h
 
 Release packages are staged under `dist/` with matching checksums in `dist/SHA256SUMS.txt`:
 
-- **Windows installer (`.msi`)**: Run `dist/FluentLogi-0.13.0-beta.1-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). Settings, data, backups, and diagnostic logs live in `%APPDATA%\FluentLogi`, editable translation catalogs live in `locales\`, license and attribution notices (`LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`) are installed beside the binaries, and `bin\fluentlogi.exe` is added to your user `PATH`.
-- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-0.13.0-beta.1-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker keeps `config.toml`, `locales\`, `data\`, `backups\`, `state\`, and `logs\` completely self-contained inside the executable directory, updates in place from the signed `-portable.zip` feed without invoking `msiexec`, and provides the CLI at `bin/fluentlogi.exe`.
+- **Windows installer (`.msi`)**: Run `dist/FluentLogi-0.14.0-beta.1-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). Settings, data, backups, and diagnostic logs live in `%APPDATA%\FluentLogi`, editable translation catalogs live in `locales\`, license and attribution notices (`LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`) are installed beside the binaries, and `bin\fluentlogi.exe` is added to your user `PATH`.
+- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-0.14.0-beta.1-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker keeps `config.toml`, `locales\`, `data\`, `backups\`, `state\`, and `logs\` completely self-contained inside the executable directory, updates in place from the signed `-portable.zip` feed without invoking `msiexec`, and provides the CLI at `bin/fluentlogi.exe`.
 
 ### Building from source
 
@@ -84,7 +84,7 @@ cargo test --workspace
 cargo build --release -p openlogi -p openlogi-desktop -p openlogi-agent -p openlogi-overlay
 
 # Package signed portable ZIP, MSI installer, .minisig signatures, and SHA256SUMS.txt into dist/
-pwsh -File scripts/package-windows.ps1 -Version 0.13.0-beta.1 -Channel beta
+pwsh -File scripts/package-windows.ps1 -Version 0.14.0-beta.1 -Channel beta
 ```
 
 ## Usage and commands
@@ -160,6 +160,8 @@ fluentlogi backup restore my-setup.fluentlogi-backup.zip --no-flow-identity
 fluentlogi backup list-auto
 fluentlogi import-options-plus --dry-run
 fluentlogi import-options-plus
+fluentlogi import-legacy-options --dry-run
+fluentlogi import-legacy-options
 
 # Emergency safety rescue commands
 fluentlogi panic-reset
@@ -173,12 +175,12 @@ Evaluation order follows four deterministic tiers:
 3. `enabled_apps` -> `smooth_hi_dpi` (user-defined executables and glob patterns in `selective` mode)
 4. `unmatched_fallback` -> `standard120` (default discrete detents for games, CAD tools, and unlisted apps)
 
-### Configuration (schema v14)
+### Configuration (schema v15)
 
-Settings are stored in plain TOML at `%APPDATA%\FluentLogi\config.toml` for installed Windows copies (or next to `FluentLogi.exe` for portable copies). Existing schema v13 and older files migrate automatically on load.
+Settings are stored in plain TOML at `%APPDATA%\FluentLogi\config.toml` for installed Windows copies (or next to `FluentLogi.exe` for portable copies). Existing schema v14 and older files migrate automatically on load.
 
 ```toml
-schema_version = 14
+schema_version = 15
 selected_device = "unit:12345678"
 
 [action_ring]
@@ -234,11 +236,11 @@ Logitech Mouse (HID++ 0x2121 HiResWheel diverted reports)
 
 ```text
 FluentLogi/
-|-- Cargo.toml                  Workspace manifest and unified SemVer 0.13.0-beta.1
+|-- Cargo.toml                  Workspace manifest and unified SemVer 0.14.0-beta.1
 |-- crates/
 |   |-- openlogi/               `fluentlogi.exe` CLI binary entrypoint
-|   |-- openlogi-cli/           CLI subcommands (`macro`, `backup`, `import-options-plus`, `ring`, `flow`, `api`)
-|   |-- openlogi-core/          Config schema v14, Smart Actions 2.0, offline ZIP backup, Options+ SQLite importer
+|   |-- openlogi-cli/           CLI subcommands (`macro`, `backup`, `import-options-plus`, `import-legacy-options`, `ring`, `flow`, `api`)
+|   |-- openlogi-core/          Config schema v15, Smart Actions 2.0, offline ZIP backup, Options+ & classic Options importers
 |   |-- openlogi-flow/          mTLS QUIC Flow 2.0 transport, UDP beacon, WoL, and streaming clipboard
 |   |-- openlogi-hidpp/         Logitech HID++ 1.0 / 2.0 protocol implementation
 |   |-- openlogi-hid/           Windows/macOS/Linux HID transport and receiver routing

@@ -4,8 +4,8 @@ use openlogi_assets::DeviceEntry;
 use openlogi_core::device::DeviceTransports;
 use std::collections::HashMap;
 
-/// A resolver over `roots` — the bundle first when there are two, as in
-/// production — with `index` already in memory instead of read from them.
+/// A resolver over `roots` - the bundle first when there are two, as in
+/// production - with `index` already in memory instead of read from them.
 fn resolver_over(roots: &[&Path], index: Option<Index>) -> AssetResolver {
     AssetResolver {
         read_roots: roots.iter().map(|root| root.to_path_buf()).collect(),
@@ -53,8 +53,8 @@ fn legacy_mx_master_3s_index() -> Index {
 }
 
 /// An MX Master 3S connected over BTLE reports bolt pid `b034` / ext 1.
-/// The strict `{ext}{pid}` key (`1b034`) matches no registry entry — the
-/// depot lists `2b034`/`2b043` (ext 2) — so the suffix `b034` is what
+/// The strict `{ext}{pid}` key (`1b034`) matches no registry entry - the
+/// depot lists `2b034`/`2b043` (ext 2) - so the suffix `b034` is what
 /// bridges it.
 fn btle_3s_model() -> DeviceModelInfo {
     DeviceModelInfo {
@@ -73,7 +73,7 @@ fn btle_3s_model() -> DeviceModelInfo {
 #[test]
 fn secondary_pid_resolves_btle_3s_without_codename() {
     // The fix: the depot lists `2b034` alongside `2b043`, so the suffix
-    // match on `b034` resolves the BTLE 3S by pid — no codename needed.
+    // match on `b034` resolves the BTLE 3S by pid - no codename needed.
     let index = mx_master_3s_index();
     let hit = resolve_in_index(&index, &btle_3s_model(), None);
     assert_eq!(hit.map(|(depot, _)| depot), Some("mx_master_3s"));
@@ -209,7 +209,7 @@ fn registry_files(names: &[&str]) -> Vec<openlogi_assets::FileEntry> {
 }
 
 /// A 24-byte PNG: signature + an `IHDR` chunk header carrying only the
-/// width/height — all `read_image_dimensions` reads of a PNG.
+/// width/height - all `read_image_dimensions` reads of a PNG.
 fn png_header(width: u32, height: u32) -> Vec<u8> {
     let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
     bytes.extend_from_slice(&13u32.to_be_bytes());
@@ -220,7 +220,7 @@ fn png_header(width: u32, height: u32) -> Vec<u8> {
 }
 
 /// An old-schema depot (`metadata.json` + `front.png`, no `*_core`
-/// names, no manifest) must still resolve — this is what makes the
+/// names, no manifest) must still resolve - this is what makes the
 /// MX Vertical and the older mice render.
 #[test]
 fn resolves_old_schema_depot_on_disk() {
@@ -262,7 +262,7 @@ fn resolves_old_schema_depot_on_disk() {
 }
 
 /// A depot whose variants are handed rather than coloured ships none of
-/// [`METADATA_FILES`] — the Lift keys its metadata `core_metadata_left`
+/// [`METADATA_FILES`] - the Lift keys its metadata `core_metadata_left`
 /// / `core_metadata_right` and names the right one in the manifest's
 /// `image_metadata`. Resolving by well-known name alone skipped the
 /// depot outright and rendered the generic silhouette.
@@ -964,7 +964,7 @@ fn colour_variants_of_one_depot_are_remembered_apart() {
 }
 
 /// A camera depot (the C922 / StreamCam family) ships `front.png` and a
-/// manifest but none of the hotspot metadata files — its `image_metadata` is a
+/// manifest but none of the hotspot metadata files - its `image_metadata` is a
 /// per-PID `metadata_<pid>.json` nobody reads. The render alone must resolve,
 /// or every webcam falls back to the gallery glyph.
 #[test]
@@ -1059,7 +1059,7 @@ fn metadata_publishing_depot_without_cached_metadata_still_misses() {
     );
 }
 
-/// An unsynced depot directory — no render at all — must still miss, so the
+/// An unsynced depot directory - no render at all - must still miss, so the
 /// metadata relaxation above doesn't turn an empty cache into a broken image.
 #[test]
 fn depot_without_any_render_still_misses() {
@@ -1852,4 +1852,70 @@ fn custom_hardware_overlay_replaces_existing_render_and_synthesizes_unlisted_dev
     assert_eq!((synth.png_width, synth.png_height), (640, 400));
     assert_eq!(synth.kind, Some(DeviceKind::Mouse));
     assert!(synth.hero_image_path.is_some());
+}
+
+#[test]
+fn resolve_with_transport_hints_bridges_hidpp10_wpids_and_sibling_depots_without_model_info() {
+    let root = tempfile::tempdir().expect("create temp dir");
+    for (depot_name, model_id) in [
+        ("anywhere_mx", "41017"),
+        ("performance_mx", "4101a"),
+        ("k545", "4076"),
+        ("m500s", "8c093"),
+    ] {
+        let dir = root.path().join(depot_name);
+        std::fs::create_dir_all(&dir).expect("create depot dir");
+        std::fs::write(
+            dir.join("manifest.json"),
+            format!(
+                r#"{{"devices":[{{"modelId":"{model_id}","resources":[{{"key":"device_image","src":"front.png"}}]}}],"resources":[]}}"#
+            ),
+        )
+        .expect("write manifest");
+        std::fs::write(dir.join("front.png"), png_header(320, 200)).expect("write front.png");
+    }
+
+    let index = catalog_index([
+        (
+            "anywhere_mx",
+            catalog_entry("41017", "Anywhere Mouse MX", "MOUSE"),
+        ),
+        (
+            "performance_mx",
+            catalog_entry("4101a", "Performance Mouse MX", "MOUSE"),
+        ),
+        ("k545", catalog_entry("4076", "K545", "KEYBOARD")),
+        ("m500s", catalog_entry("8c093", "M500s", "MOUSE")),
+    ]);
+    let resolver = resolver_over(&[root.path()], Some(index));
+
+    let anywhere = resolver
+        .resolve_with_transport_hints(None, Some(0x1017), None, None)
+        .expect("HID++ 1.0 WPID 0x1017 resolves directly");
+    assert_eq!(anywhere.depot, "anywhere_mx");
+    assert_eq!(anywhere.display_name, "Anywhere Mouse MX");
+
+    let perf = resolver
+        .resolve_with_transport_hints(None, Some(0x101a), None, None)
+        .expect("HID++ 1.0 WPID 0x101a resolves directly");
+    assert_eq!(perf.depot, "performance_mx");
+    assert_eq!(perf.display_name, "Performance Mouse MX");
+
+    let k540e = resolver
+        .resolve_with_transport_hints(None, Some(0x4077), None, Some("K540"))
+        .expect("K540e WPID 0x4077 bridges to sibling depot 4076");
+    assert_eq!(k540e.depot, "k545");
+    assert_eq!(
+        k540e.display_name, "Wireless Keyboard K540e",
+        "sibling depot stand-in must keep K540e canonical name instead of K545"
+    );
+
+    let m500 = resolver
+        .resolve_with_transport_hints(None, None, Some(0xc069), None)
+        .expect("M500 USB PID 0xc069 bridges to sibling depot 8c093");
+    assert_eq!(m500.depot, "m500s");
+    assert_eq!(
+        m500.display_name, "Corded Mouse M500",
+        "sibling depot stand-in must keep Corded Mouse M500 instead of M500s"
+    );
 }

@@ -286,7 +286,7 @@ pub async fn run_host_switch_session(
 
     let ArmedHostKeys {
         armed,
-        controls_index,
+        controls_feature,
         listener: key_listener,
     } = match arm_host_keys(&mut device, &shared, position.announces, &trigger_tx).await {
         Ok(host_keys) => host_keys,
@@ -329,8 +329,9 @@ pub async fn run_host_switch_session(
     drop(rename_listener);
     drop(announcement_listener);
 
-    let pending =
-        controls_index.and_then(|index| PendingHostSwitchRestore::new(&shared, index, armed));
+    let pending = controls_feature.and_then(|(feature_id, index)| {
+        PendingHostSwitchRestore::with_feature_id(&shared, feature_id, index, armed)
+    });
     if let HostSwitchStop::Departed(host) = stop {
         let departure = Departure::new(&shared, hosts.table(), host);
         return Ok(depart(departure, pending, followers).await);
@@ -339,12 +340,12 @@ pub async fn run_host_switch_session(
     Ok(restore_after(stop, pending, &shared, registry, &device_io).await)
 }
 
-/// The host keys that a session armed, the `ReprogControlsV4` index they
-/// were armed through, and the listener that hears them.
+/// The host keys that a session armed, the `ReprogControls` `(feature_id, index)`
+/// they were armed through, and the listener that hears them.
 #[derive(Default)]
 struct ArmedHostKeys {
     armed: Vec<ArmedControl>,
-    controls_index: Option<u8>,
+    controls_feature: Option<(u16, u8)>,
     listener: Option<MessageListenerGuard>,
 }
 
@@ -353,7 +354,7 @@ struct ArmedHostKeys {
 type ArmFailure = (HostSwitchError, Option<PendingHostSwitchRestore>);
 
 /// Arm the host keys of the keyboard on `shared`, unless it `announces` its
-/// host changes. A keyboard without `ReprogControlsV4` arms nothing.
+/// host changes. A keyboard without `ReprogControls` arms nothing.
 ///
 /// Every host key is read before the first one is armed, and the listener
 /// that sends their presses to `triggers` is installed in between: the
@@ -368,20 +369,21 @@ async fn arm_host_keys(
     if announces {
         return Ok(ArmedHostKeys::default());
     }
-    let feature = match timed_hidpp(
+    let (feature_id, feature_index) = match timed_hidpp(
         "locating host controls",
-        device.root().get_feature(reprog_controls::FEATURE_ID),
+        reprog_controls::resolve_reprog_feature(device),
     )
     .await
     {
-        Ok(Some(feature)) => feature,
+        Ok(Some(found)) => found,
         Ok(None) => return Ok(ArmedHostKeys::default()),
         Err(error) => return Err(Box::new((error, None))),
     };
-    let controls = ReprogControlsV4::new(
+    let controls = ReprogControlsV4::with_feature_id(
         Arc::clone(shared.channel()),
         shared.device_index(),
-        feature.index,
+        feature_index,
+        feature_id,
     );
     let host_keys = read_host_controls(&controls)
         .await
@@ -390,7 +392,7 @@ async fn arm_host_keys(
         listen_for_host_keys(
             shared.channel(),
             shared.device_index(),
-            feature.index,
+            feature_index,
             host_keys.clone(),
             triggers.clone(),
         )
@@ -399,11 +401,16 @@ async fn arm_host_keys(
     match arm_host_controls(&controls, &host_keys, &mut armed).await {
         Ok(()) => Ok(ArmedHostKeys {
             armed,
-            controls_index: Some(feature.index),
+            controls_feature: Some((feature_id, feature_index)),
             listener,
         }),
         Err(error) => {
-            let pending = PendingHostSwitchRestore::new(shared, feature.index, armed);
+            let pending = PendingHostSwitchRestore::with_feature_id(
+                shared,
+                feature_id,
+                feature_index,
+                armed,
+            );
             Err(Box::new((error, pending)))
         }
     }
@@ -1468,12 +1475,12 @@ where
 /// status, and asking is advisory: a device that does not implement it, times
 /// out, returns a feature error, or answers with a status byte outside the
 /// spec has not said the slot is empty, and must still be allowed to switch.
-/// Only an explicit `Empty` refuses, so this returns a plain `bool` — an
+/// Only an explicit `Empty` refuses, so this returns a plain `bool` - an
 /// unreadable status can never abort the transition it was meant to protect.
 ///
 /// Some devices (confirmed on an MX Vertical, see #1709) answer `status ==
 /// Empty` for every slot, including the one they are currently connected on
-/// and others that are genuinely paired and carry a real friendly name — the
+/// and others that are genuinely paired and carry a real friendly name - the
 /// status byte is simply unimplemented/stuck at 0 on these units. A nonzero
 /// `name_len` is independent evidence the slot has a stored pairing, so it
 /// overrides an `Empty` status; only a slot with both `Empty` and no name is

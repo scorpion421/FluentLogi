@@ -27,6 +27,7 @@ pub mod safety;
 pub mod scroll;
 pub mod sidetone;
 pub mod smartshift;
+pub mod solar;
 pub mod telemetry;
 
 pub use backlight::{
@@ -60,6 +61,7 @@ pub use sidetone::SidetoneLevel;
 pub use smartshift::{
     SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TunableTorque,
 };
+pub use solar::{SolarDashboardStatus, SolarLightTier};
 pub use telemetry::{
     HardwareTelemetry, HardwareTelemetryCounters, MICROMETERS_PER_INCH, TelemetrySwitch,
 };

@@ -23,8 +23,8 @@ use openlogi_core::hid::{
     DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, FnLockState, ForceSensingInfo,
     HardwareResetReport, HardwareTelemetry, LightCommand, OnboardState, PairingError,
     PasskeyMethod, PersistentRemapSummary, PointerSpeed, ReceiverSelector, ReportRate,
-    ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, TouchpadConfig,
-    TouchpadState, WriteError,
+    ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, SolarDashboardStatus,
+    TouchpadConfig, TouchpadState, WriteError,
 };
 use serde::{Deserialize, Serialize};
 pub use succession::Identity;
@@ -257,7 +257,12 @@ pub use succession::Identity;
 ///      `SmartActionRuntimeStatus`, and `Agent::{read_crown, set_crown_mode,
 ///      read_touchpad, set_touchpad, run_smart_action, stop_smart_actions,
 ///      smart_action_status, preview_battery_notice}` appended.
-pub const PROTOCOL_VERSION: u32 = 61;
+/// v62: Legacy Logitech Options hardware parity: `Capabilities::{solar_dashboard,
+///      button_swap}`, `HidppOperation::{ReadSolarDashboard,
+///      TriggerSolarLightCheck, ReadButtonSwap, WriteButtonSwap}`,
+///      `SolarDashboardStatus`, `SolarLightTier`, and `Agent::{read_solar_status,
+///      trigger_solar_light_check, read_button_swap, set_button_swap}` appended.
+pub const PROTOCOL_VERSION: u32 = 62;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -1802,4 +1807,18 @@ pub trait Agent {
     async fn smart_action_status() -> SmartActionRuntimeStatus;
     /// Post a live preview battery alert (`Low`, `Critical`, or `BatteryCharged`) on the notice overlay.
     async fn preview_battery_notice(critical: bool, charged: bool);
+    /// Read the live battery charge percentage and ambient lux reading (`0x4301`
+    /// `SolarKeyboardDashboard`, e.g. `K750` solar keyboard) on `route`.
+    async fn read_solar_status(route: DeviceRoute) -> Result<SolarDashboardStatus, WriteError>;
+    /// Trigger an immediate ambient light check (and status LED pulse) on a
+    /// `0x4301` solar keyboard on `route`, returning the measured status.
+    async fn trigger_solar_light_check(
+        route: DeviceRoute,
+    ) -> Result<SolarDashboardStatus, WriteError>;
+    /// Read the hardware left/right primary mouse button swap state (`0x2005`,
+    /// `0x2001`, or `HID++ 1.0` register `0x01`) on `route`.
+    async fn read_button_swap(route: DeviceRoute) -> Result<bool, WriteError>;
+    /// Set the hardware left/right primary mouse button swap state on `route`
+    /// (`true` = right button is primary, `false` = left button is primary).
+    async fn set_button_swap(route: DeviceRoute, swapped: bool) -> Result<bool, WriteError>;
 }

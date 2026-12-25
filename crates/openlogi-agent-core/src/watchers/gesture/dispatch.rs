@@ -54,21 +54,42 @@ impl WheelConfiguration {
     }
 }
 
+#[derive(Clone, Debug)]
+struct HeldPress {
+    press: PressToken,
+    is_gesture: bool,
+    started_shifted: bool,
+}
+
 /// Correlates what happens during a held press - a completed HID++ gesture,
 /// or wheel movement under a wheel-hold button - with the exact physical
 /// press token admitted by the shared button runtime. The runtime remains the
 /// sole authority on whether the token is still active.
 #[derive(Default)]
 struct HeldPresses {
-    tokens: HashMap<(HidppSessionId, ButtonId), PressToken>,
+    tokens: HashMap<(HidppSessionId, ButtonId), HeldPress>,
 }
 
 impl HeldPresses {
-    fn start(&mut self, session: &HidppSessionId, button: ButtonId, press: PressToken) {
-        self.tokens.insert((session.clone(), button), press);
+    fn start(
+        &mut self,
+        session: &HidppSessionId,
+        button: ButtonId,
+        press: PressToken,
+        is_gesture: bool,
+        started_shifted: bool,
+    ) {
+        self.tokens.insert(
+            (session.clone(), button),
+            HeldPress {
+                press,
+                is_gesture,
+                started_shifted,
+            },
+        );
     }
 
-    fn get(&self, session: &HidppSessionId, button: ButtonId) -> Option<&PressToken> {
+    fn get(&self, session: &HidppSessionId, button: ButtonId) -> Option<&HeldPress> {
         self.tokens.get(&(session.clone(), button))
     }
 
@@ -195,7 +216,9 @@ impl InputDispatcher {
     /// Whether `session` still holds an admitted gesture press for `button`.
     #[cfg(test)]
     pub(super) fn holds_gesture_press(&self, session: &HidppSessionId, button: ButtonId) -> bool {
-        self.held_presses.get(session, button).is_some()
+        self.held_presses
+            .get(session, button)
+            .is_some_and(|held| held.is_gesture)
     }
 
     /// Cancel every input lifecycle retained for one capture session.
@@ -315,55 +338,10 @@ impl InputDispatcher {
         let key = session.device_key();
         match input {
             CapturedInput::Gesture(button, direction) => {
-                let Some(press) = self.held_presses.get(session, button) else {
-                    debug!(key, %button, ?direction, "gesture from a canceled button lifecycle - ignored");
-                    return;
-                };
-                if let Some(action) = plan
-                    .gesture_bindings
-                    .get(&button)
-                    .or_else(|| plan.side_gesture_bindings.get(&button))
-                    .and_then(|map| map.get(&direction))
-                {
-                    debug!(key, %button, ?direction, action = %action.label(), "gesture → action");
-                    if !self
-                        .outputs
-                        .actions
-                        .try_dispatch_while_pressed(press, action)
-                    {
-                        debug!(key, %button, ?direction, "gesture press no longer active - ignored");
-                    }
-                } else {
-                    debug!(key, %button, ?direction, "gesture with no binding - ignored");
-                }
+                self.dispatch_gesture(session, plan, button, direction);
             }
             CapturedInput::ButtonDown(button) => {
-                if self.start_gshift(session, plan, button) {
-                    return;
-                }
-                // A raw-XY gesture source owns its click/swipe map; its physical
-                // lifecycle is still tracked, but it must not also fire the
-                // single-action projection on down.
-                let is_gesture = plan.gesture_bindings.contains_key(&button)
-                    || plan.side_gesture_bindings.contains_key(&button);
-                let (binding, pointer) = self.binding_for(session, plan, button, is_gesture);
-                let tracks_hold = is_gesture || binding.is_some_and(Binding::is_wheel_hold);
-                if let Some(binding) = binding {
-                    debug!(key, ?button, action = %binding.click_action().label(), "HID++ button → binding");
-                } else {
-                    debug!(key, ?button, "HID++ button with no binding - ignored");
-                }
-                let press = self
-                    .outputs
-                    .actions
-                    .try_hidpp_button_down(session, button, binding, pointer);
-                if tracks_hold {
-                    if let Some(press) = press {
-                        self.held_presses.start(session, button, press);
-                    } else {
-                        self.held_presses.end(session, button);
-                    }
-                }
+                self.dispatch_button_down(session, plan, button);
             }
             CapturedInput::ButtonUp(button) => {
                 if self.end_gshift(session, button) {
@@ -394,6 +372,92 @@ impl InputDispatcher {
             }
             CapturedInput::ButtonDiverted(_) => {
                 unreachable!("the session's forwarder records diverted buttons instead")
+            }
+        }
+    }
+
+    fn dispatch_gesture(
+        &self,
+        session: &HidppSessionId,
+        plan: &DispatchPlan,
+        button: ButtonId,
+        direction: openlogi_core::binding::GestureDirection,
+    ) {
+        let key = session.device_key();
+        let Some(held) = self
+            .held_presses
+            .get(session, button)
+            .filter(|held| held.is_gesture)
+        else {
+            debug!(key, %button, ?direction, "gesture from a non-gesture or canceled button lifecycle - ignored");
+            return;
+        };
+        let gesture_map = if held.started_shifted {
+            plan.shift_gestures.get(&button)
+        } else {
+            plan.gesture_bindings
+                .get(&button)
+                .or_else(|| plan.side_gesture_bindings.get(&button))
+        };
+        if let Some(action) = gesture_map.and_then(|map| map.get(&direction)) {
+            debug!(key, %button, ?direction, action = %action.label(), "gesture -> action");
+            if !self
+                .outputs
+                .actions
+                .try_dispatch_while_pressed(&held.press, action)
+            {
+                debug!(key, %button, ?direction, "gesture press no longer active - ignored");
+            }
+        } else {
+            debug!(key, %button, ?direction, "gesture with no binding - ignored");
+        }
+    }
+
+    fn dispatch_button_down(
+        &mut self,
+        session: &HidppSessionId,
+        plan: &DispatchPlan,
+        button: ButtonId,
+    ) {
+        if self.start_gshift(session, plan, button) {
+            return;
+        }
+        let key = session.device_key();
+        let shifted = self.shift_held.active(session) || crate::runtime::global_shift().is_active();
+        // A raw-XY gesture source owns its click/swipe map; its physical
+        // lifecycle is still tracked, but it must not also fire the
+        // single-action projection on down. When a source was raw-XY
+        // diverted solely for `shift_gestures`, an unshifted press
+        // dispatches its normal single/long-press/wheel-hold binding.
+        let (is_gesture, started_shifted) = if shifted && plan.shift_gestures.contains_key(&button)
+        {
+            (true, true)
+        } else if shifted && plan.shift_bindings.contains_key(&button) {
+            (false, false)
+        } else {
+            (
+                plan.gesture_bindings.contains_key(&button)
+                    || plan.side_gesture_bindings.contains_key(&button),
+                false,
+            )
+        };
+        let (binding, pointer) = self.binding_for(session, plan, button, is_gesture);
+        let tracks_hold = is_gesture || binding.is_some_and(Binding::is_wheel_hold);
+        if let Some(binding) = binding {
+            debug!(key, ?button, action = %binding.click_action().label(), "HID++ button -> binding");
+        } else {
+            debug!(key, ?button, "HID++ button with no binding - ignored");
+        }
+        let press = self
+            .outputs
+            .actions
+            .try_hidpp_button_down(session, button, binding, pointer);
+        if tracks_hold {
+            if let Some(press) = press {
+                self.held_presses
+                    .start(session, button, press, is_gesture, started_shifted);
+            } else {
+                self.held_presses.end(session, button);
             }
         }
     }
@@ -475,11 +539,11 @@ impl InputDispatcher {
         per_notch: NonZeroU8,
     ) {
         let key = session.device_key();
-        let Some(press) = self.held_presses.get(session, button) else {
+        let Some(held) = self.held_presses.get(session, button) else {
             debug!(key, %button, delta, "held wheel from a canceled button lifecycle - ignored");
             return;
         };
-        if !self.outputs.actions.try_wheel_while_pressed(press) {
+        if !self.outputs.actions.try_wheel_while_pressed(&held.press) {
             debug!(key, %button, delta, "held wheel after the press ended - ignored");
             return;
         }

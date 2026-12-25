@@ -494,6 +494,21 @@ impl Runtime {
                     AppState::apply(cx, |state| state.apply_smart_action_status(status));
                 });
             }
+            ipc::GuiUpdate::SolarStatusLoaded { key, route, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_solar_status_loaded(&key, &route, result)
+                    });
+                });
+            }
+            ipc::GuiUpdate::ButtonSwapLoaded { key, route, result }
+            | ipc::GuiUpdate::ButtonSwapWritten { key, route, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_button_swap_result(&key, &route, &result)
+                    });
+                });
+            }
         }
     }
 

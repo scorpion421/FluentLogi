@@ -214,22 +214,31 @@ pub(crate) struct HidppWatcherHandles {
     keyboard: WatcherHandle,
     key_display: WatcherHandle,
     crown_touchpad: WatcherHandle,
+    hidpp10: WatcherHandle,
 }
 
 impl HidppWatcherHandles {
     /// Stop all managers concurrently and confirm firmware teardown. The
     /// lifecycle retains this future and owns the terminal-exit deadline.
     pub(crate) async fn stop_and_wait(self) -> bool {
-        let (gesture, host_switch, keyboard, key_display, crown_touchpad) = tokio::join!(
+        let (gesture, host_switch, keyboard, key_display, crown_touchpad, hidpp10) = tokio::join!(
             self.gesture.stop_and_wait("gesture"),
             self.host_switch.stop_and_wait("host-switch"),
             self.keyboard.stop_and_wait("keyboard"),
             self.key_display.stop_and_wait("key-display"),
             self.crown_touchpad.stop_and_wait("crown-touchpad"),
+            self.hidpp10.stop_and_wait("hidpp10"),
         );
-        [gesture, host_switch, keyboard, key_display, crown_touchpad]
-            .into_iter()
-            .all(StopOutcome::is_stopped)
+        [
+            gesture,
+            host_switch,
+            keyboard,
+            key_display,
+            crown_touchpad,
+            hidpp10,
+        ]
+        .into_iter()
+        .all(StopOutcome::is_stopped)
     }
 }
 
@@ -270,12 +279,19 @@ pub(crate) fn spawn_hidpp_watchers(
         shared.device_access(),
         inputs.trigger_tx.clone(),
     );
+    let hidpp10 = watchers::hidpp10::spawn(
+        &shared.hidpp10_specs,
+        shared.device_access(),
+        inputs.dispatcher.clone(),
+        shared.hook_maps.clone(),
+    );
     HidppWatcherHandles {
         gesture,
         host_switch,
         keyboard,
         key_display,
         crown_touchpad,
+        hidpp10,
     }
 }
 

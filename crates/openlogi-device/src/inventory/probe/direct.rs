@@ -101,6 +101,7 @@ pub(super) async fn probe_direct(
         &channel,
         ProbeTarget {
             index: DIRECT_DEVICE_INDEX,
+            wpid: None,
             registers: None,
         },
         Some(id),

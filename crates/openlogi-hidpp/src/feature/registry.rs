@@ -15,9 +15,12 @@ use crate::{
         adc_measurement::AdcMeasurementFeature,
         adjustable_dpi::AdjustableDpiFeature,
         backlight::BacklightFeature,
+        backlight1::Backlight1Feature,
+        backlight3::Backlight3Feature,
         battery_status::BatteryStatusFeature,
         battery_voltage::BatteryVoltageFeature,
         brightness_control::BrightnessControlFeature,
+        button_swap::{ButtonSwapCancelFeature, SwapLeftRightButtonFeature},
         change_host::ChangeHostFeature,
         color_led_effects::{ColorLedEffectsFeature, ColorLedEffectsV1Feature},
         crown::CrownFeature,
@@ -38,6 +41,7 @@ use crate::{
         gaming_g_keys::GamingGKeysFeature,
         gestures2::Gestures2Feature,
         haptic_feedback::HapticFeedbackFeature,
+        high_res_scrolling::HighResScrollingFeature,
         hires_wheel::HiResWheelFeature,
         hosts_info::HostsInfoFeature,
         illumination::IlluminationFeature,
@@ -52,8 +56,12 @@ use crate::{
         per_key_lighting::PerKeyLightingFeature,
         persistent_remappable_action::PersistentRemappableActionFeature,
         pointer_motion_scaling::PointerMotionScalingFeature,
+        presenter_control::PresenterControlFeature,
+        ratchet_wheel::RatchetWheelFeature,
         report_rate::ReportRateFeature,
-        reprog_controls::ReprogControlsFeature,
+        reprog_controls::{
+            ReprogControlsFeature, ReprogControlsV2Feature, ReprogControlsV3Feature,
+        },
         rgb_effects::RgbEffectsFeature,
         root::RootFeature,
         sidetone::SidetoneFeature,
@@ -62,6 +70,7 @@ use crate::{
         solar_dashboard::SolarDashboardFeature,
         thumbwheel::ThumbwheelFeature,
         touch_mouse_raw::TouchMouseRawFeature,
+        touchpad_legacy::{TapEnableFeature, TouchpadFwItemsFeature, TouchpadSwItemsFeature},
         touchpad_raw_xy::TouchpadRawXyFeature,
         unified_battery::UnifiedBatteryFeature,
         vertical_scrolling::VerticalScrollingFeature,
@@ -194,18 +203,18 @@ static KNOWN_FEATURES: LazyLock<HashMap<u16, KnownFeature>> = LazyLock::new(|| {
     0x1806 "ConfigDeviceProps",
     0x1814 "ChangeHost" => ChangeHostFeature,
     0x1815 "HostsInfo" => HostsInfoFeature,
-    0x1981 "Backlight1",
+    0x1981 "Backlight1" => Backlight1Feature,
     0x1982 "Backlight2" => BacklightFeature,
-    0x1983 "Backlight3",
+    0x1983 "Backlight3" => Backlight3Feature,
     0x1990 "Illumination" => IlluminationFeature,
     0x19b0 "HapticFeedback" => HapticFeedbackFeature,
     0x19c0 "ForceSensingButton" => ForceSensingButtonFeature,
-    0x1a00 "PresenterControl",
+    0x1a00 "PresenterControl" => PresenterControlFeature,
     0x1a01 "Sensor3D",
     0x1b00 "ReprogControls",
     0x1b01 "ReprogControls2",
-    0x1b02 "ReprogControls3",
-    0x1b03 "ReprogControls4",
+    0x1b02 "ReprogControls3" => ReprogControlsV2Feature,
+    0x1b03 "ReprogControls4" => ReprogControlsV3Feature,
     0x1b04 "ReprogControls5" => ReprogControlsFeature,
     0x1bc0 "ReportHidUsages",
     0x1c00 "PersistentRemappableAction" => PersistentRemappableActionFeature,
@@ -213,15 +222,15 @@ static KNOWN_FEATURES: LazyLock<HashMap<u16, KnownFeature>> = LazyLock::new(|| {
     0x1df0 "RemainingPairings",
     0x1f1f "FirmwareProperties",
     0x1f20 "AdcMeasurement" => AdcMeasurementFeature,
-    0x2001 "SwapLeftRightButton",
-    0x2005 "ButtonSwapCancel",
+    0x2001 "SwapLeftRightButton" => SwapLeftRightButtonFeature,
+    0x2005 "ButtonSwapCancel" => ButtonSwapCancelFeature,
     0x2006 "PointerAxesOrientation",
     0x2100 "VerticalScrolling" => VerticalScrollingFeature,
     0x2110 "SmartShiftWheel" => SmartShiftFeature,
     0x2111 "SmartShiftWheelEnhanced" => SmartShiftEnhancedFeature,
-    0x2120 "HighResolutionScrolling",
+    0x2120 "HighResolutionScrolling" => HighResScrollingFeature,
     0x2121 "HiResWheel" => HiResWheelFeature,
-    0x2130 "RatchetWheel",
+    0x2130 "RatchetWheel" => RatchetWheelFeature,
     0x2150 "Thumbwheel" => ThumbwheelFeature,
     0x2200 "MousePointer" => MousePointerFeature,
     0x2201 "AdjustableDpi" => AdjustableDpiFeature,
@@ -245,10 +254,10 @@ static KNOWN_FEATURES: LazyLock<HashMap<u16, KnownFeature>> = LazyLock::new(|| {
     0x4531 "MultiPlatform" => MultiPlatformFeature,
     0x4540 "KeyboardInternationalLayouts" => KeyboardInternationalLayoutsFeature,
     0x4600 "Crown" => CrownFeature,
-    0x6010 "TouchpadFwItems",
-    0x6011 "TouchpadSwItems",
+    0x6010 "TouchpadFwItems" => TouchpadFwItemsFeature,
+    0x6011 "TouchpadSwItems" => TouchpadSwItemsFeature,
     0x6012 "TouchpadWin8FwItems",
-    0x6020 "TapEnable",
+    0x6020 "TapEnable" => TapEnableFeature,
     0x6021 "TapEnableExtended",
     0x6030 "CursorBallistic",
     0x6040 "TouchpadResolutionDivider",
@@ -303,5 +312,21 @@ mod tests {
         assert_eq!(map[&0x0002].versions.len(), 0);
         assert_eq!(map[&0x0000].versions.len(), 1);
         assert_eq!(map[&0x0001].versions.len(), 2);
+    }
+
+    #[test]
+    fn legacy_options_features_have_registered_producers() {
+        for id in [
+            0x1981, 0x1983, 0x1a00, 0x1b02, 0x1b03, 0x2001, 0x2005, 0x2120, 0x2130, 0x6010,
+            0x6011, 0x6020,
+        ] {
+            let Some(versions) = super::lookup_version(id, 0) else {
+                panic!("missing feature {id:#06x} in registry");
+            };
+            assert!(
+                !versions.is_empty(),
+                "feature {id:#06x} has no registered v0 producer"
+            );
+        }
     }
 }

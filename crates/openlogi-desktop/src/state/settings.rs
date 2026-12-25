@@ -918,6 +918,47 @@ impl AppState {
         Ok((applied, events))
     }
 
+    /// Clone a read-only snapshot of the current in-memory [`Config`] for
+    /// dry-run migration planners (`Logitech Options` / `Logi Options+`).
+    #[must_use]
+    pub fn config_snapshot(&self) -> openlogi_core::config::Config {
+        (*self.config).clone()
+    }
+
+    /// Apply a scanned legacy `Logitech Options` XML import plan (`Merge` or
+    /// `Overwrite`), taking an automatic pre-import rollback snapshot first
+    /// when backed by a disk config file, persisting `config.toml`, and
+    /// reloading the agent.
+    pub fn commit_apply_legacy_options_import(
+        &mut self,
+        plan: &openlogi_core::legacy_options_import::LegacyOptionsImportPlan,
+        overwrite: bool,
+    ) -> Result<(usize, StateEvents), String> {
+        if self.config.should_reload_agent() {
+            let _ = openlogi_core::system_backup::create_auto_rollback_snapshot(
+                openlogi_core::system_backup::AutoSnapshotReason::PreLegacyOptionsImport,
+            );
+        }
+        let applied = self
+            .config
+            .edit(|config| plan.apply_to_config(config, overwrite));
+        if !self.persist_and_reload("Logitech Options (legacy) profile import") {
+            return Err(rust_i18n::t!("presets.save_config_failed").into_owned());
+        }
+        self.restore_binding_projections();
+        self.pointer.dpi = self
+            .editing_app_dpi_override()
+            .unwrap_or_else(|| self.dpi_for_current());
+        let events = StateEvents::from(StateEvent::SettingsChanged)
+            .and(self.for_current_device(StateEvent::BindingsChanged))
+            .and(self.for_current_device(StateEvent::CrownChanged))
+            .and(self.for_current_device(StateEvent::TouchpadChanged))
+            .and(self.for_current_device(StateEvent::DpiChanged))
+            .and(self.for_current_device(StateEvent::SmartShiftChanged))
+            .and(self.for_current_device(StateEvent::DeviceConfigChanged));
+        Ok((applied, events))
+    }
+
     /// Reload in-memory `ConfigState`, locale, projections, and the background
     /// agent right after [`openlogi_core::system_backup::restore_system_backup`]
     /// replaces `config.toml` and user assets on disk.

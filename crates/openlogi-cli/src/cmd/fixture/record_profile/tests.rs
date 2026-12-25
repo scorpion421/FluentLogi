@@ -792,6 +792,39 @@ impl Agent for TestAgent {
     ) -> Result<openlogi_core::hid::PersistentRemapSummary, WriteError> {
         unreachable!("profile capture must never reset persistent remaps")
     }
+
+    async fn read_solar_status(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::SolarDashboardStatus, WriteError> {
+        Ok(openlogi_core::hid::SolarDashboardStatus::new(85, 140))
+    }
+
+    async fn trigger_solar_light_check(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::SolarDashboardStatus, WriteError> {
+        Ok(openlogi_core::hid::SolarDashboardStatus::new(85, 140))
+    }
+
+    async fn read_button_swap(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<bool, WriteError> {
+        Ok(false)
+    }
+
+    async fn set_button_swap(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _swapped: bool,
+    ) -> Result<bool, WriteError> {
+        unreachable!("profile capture must never set button swap")
+    }
 }
 
 /// The client end of an in-process agent, past the handshake `connect_as`

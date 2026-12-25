@@ -8,7 +8,8 @@ use crate::session::restore::{
     PendingRestore, RestoreOutcome, RestorePlan, SessionFailure, rollback_start,
 };
 use crate::{
-    ChannelRegistry, DeviceIoGate, DeviceRoute, SharedChannel, reprog_controls::ReprogControlsV4,
+    ChannelRegistry, DeviceIoGate, DeviceRoute, SharedChannel,
+    reprog_controls::{self, ReprogControlsV4},
 };
 
 /// How a host-switch session released its temporary firmware reporting state.
@@ -73,6 +74,7 @@ impl HostSwitchSessionOutcome {
 /// Each write is bounded and tried twice (`restore_host_controls`); a control
 /// that still fails leaves the whole plan owed.
 pub struct HostSwitchRestorePlan {
+    feature_id: u16,
     feature_index: u8,
     controls: Vec<ArmedControl>,
 }
@@ -87,10 +89,11 @@ impl fmt::Debug for HostSwitchRestorePlan {
 
 impl RestorePlan for HostSwitchRestorePlan {
     async fn restore_on(&self, current: &SharedChannel) -> bool {
-        let controls = ReprogControlsV4::new(
+        let controls = ReprogControlsV4::with_feature_id(
             Arc::clone(current.channel()),
             current.device_index(),
             self.feature_index,
+            self.feature_id,
         );
         restore_host_controls(&controls, &self.controls).await
     }
@@ -113,6 +116,7 @@ impl PendingHostSwitchRestore {
         Self::without_channel(
             route,
             HostSwitchRestorePlan {
+                feature_id: reprog_controls::FEATURE_ID,
                 feature_index: 0,
                 controls: Vec::new(),
             },
@@ -120,8 +124,18 @@ impl PendingHostSwitchRestore {
     }
 
     /// The restore owed for `controls`, or `None` when nothing was armed.
+    #[cfg(test)]
     pub(super) fn new(
         retired: &SharedChannel,
+        feature_index: u8,
+        controls: Vec<ArmedControl>,
+    ) -> Option<Self> {
+        Self::with_feature_id(retired, reprog_controls::FEATURE_ID, feature_index, controls)
+    }
+
+    pub(super) fn with_feature_id(
+        retired: &SharedChannel,
+        feature_id: u16,
         feature_index: u8,
         controls: Vec<ArmedControl>,
     ) -> Option<Self> {
@@ -129,6 +143,7 @@ impl PendingHostSwitchRestore {
             Self::owing(
                 retired,
                 HostSwitchRestorePlan {
+                    feature_id,
                     feature_index,
                     controls,
                 },

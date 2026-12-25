@@ -124,7 +124,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 61);
+    assert_eq!(PROTOCOL_VERSION, 62);
 }
 
 #[test]
@@ -1142,6 +1142,8 @@ fn device_inventory() {
                 disable_keys_by_usage: false,
                 crown: false,
                 touchpad: false,
+                solar_dashboard: false,
+                button_swap: false,
             }),
             settings_revision: 7,
             hidpp10: false,
@@ -1151,7 +1153,7 @@ fn device_inventory() {
     }];
     assert_wire(
         &inventory,
-        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b01010100000101010101000101010101010100000001000000000101010101000000070001fb17010103",
+        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b010101000001010101010001010101010101000000010000000001010101010000000000070001fb17010103",
     );
 }
 
@@ -1838,5 +1840,36 @@ fn v61_smart_actions_crown_touchpad_and_battery_charged_roundtrip() {
     let _ = wire_bytes(&AgentRequest::PreviewBatteryNotice {
         critical: true,
         charged: false,
+    });
+}
+
+#[test]
+fn v62_solar_dashboard_and_button_swap_wire_roundtrip() {
+    use openlogi_core::hid::{SolarDashboardStatus, SolarLightTier};
+
+    let solar = SolarDashboardStatus::new(85, 140);
+    assert_eq!(solar.tier, SolarLightTier::GoodIndoor);
+    assert_wire(&solar, "558c01");
+    assert_wire(&HidppOperation::ReadSolarDashboard, "29");
+    assert_wire(&HidppOperation::TriggerSolarLightCheck, "2a");
+    assert_wire(&HidppOperation::ReadButtonSwap, "2b");
+    assert_wire(&HidppOperation::WriteButtonSwap, "2c");
+
+    let route = DeviceRoute::Bolt {
+        receiver_uid: "F00DCAFE".into(),
+        slot: 1,
+    };
+    let _ = wire_bytes(&AgentRequest::ReadSolarStatus {
+        route: route.clone(),
+    });
+    let _ = wire_bytes(&AgentRequest::TriggerSolarLightCheck {
+        route: route.clone(),
+    });
+    let _ = wire_bytes(&AgentRequest::ReadButtonSwap {
+        route: route.clone(),
+    });
+    let _ = wire_bytes(&AgentRequest::SetButtonSwap {
+        route,
+        swapped: true,
     });
 }

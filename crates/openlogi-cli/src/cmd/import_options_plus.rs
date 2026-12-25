@@ -81,7 +81,7 @@ fn print_human_report(
             report.source_schema_version
         ),
         Some(n) => {
-            println!("Imported {n} item(s) from Logi Options+ (agent reloaded: {reloaded}):")
+            println!("Imported {n} item(s) from Logi Options+ (agent reloaded: {reloaded}):");
         }
     }
     println!(

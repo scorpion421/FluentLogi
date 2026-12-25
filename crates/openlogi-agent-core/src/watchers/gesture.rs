@@ -404,6 +404,7 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
         smooth_thumbwheel_verdict: _,
         pointer: _,
         shift_bindings,
+        shift_gestures,
     } = a;
     *config_key == b.config_key
         && *bindings == b.bindings
@@ -413,6 +414,7 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
         && *invert_wheel == b.invert_wheel
         && *momentum == b.momentum
         && *shift_bindings == b.shift_bindings
+        && *shift_gestures == b.shift_gestures
 }
 
 fn reconcile_session(

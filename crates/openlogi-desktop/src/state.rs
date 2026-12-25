@@ -120,6 +120,7 @@ mod settings;
 mod sidetone;
 mod smart_actions;
 mod smartshift;
+mod solar;
 mod telemetry;
 
 #[cfg(test)]
@@ -242,6 +243,8 @@ pub struct AppState {
     duration_steps: DurationSteps,
     /// Per-device local hardware odometer and switch telemetry reads.
     telemetry: telemetry::TelemetryUiState,
+    /// Per-device `0x4301` solar keyboard ambient-light and charge reads.
+    solar: solar::SolarUiState,
     /// Pending inline `InfoBar` confirmation for coupled smooth-wheel and
     /// momentum-glide toggles on a specific device config key.
     smooth_wheel_momentum_prompt: Option<(String, SmoothWheelMomentumPrompt)>,
@@ -306,6 +309,7 @@ impl AppState {
             state.load_current_touchpad(cx);
             state.request_current_hardware_telemetry();
             state.request_current_persistent_remaps();
+            state.request_current_solar_status();
         });
     }
 
@@ -372,6 +376,7 @@ impl AppState {
             lights: LightSession::default(),
             duration_steps: DurationSteps::Short,
             telemetry: telemetry::TelemetryUiState::default(),
+            solar: solar::SolarUiState::default(),
             smooth_wheel_momentum_prompt: None,
             hardware_remap_reset_notices: BTreeSet::new(),
             safety: safety::SafetyUiState::default(),

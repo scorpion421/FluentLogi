@@ -249,6 +249,7 @@ async fn walk_bolt_slot(
             // The slot walks run after the register phase is released.
             ProbeTarget {
                 index: slot,
+                wpid,
                 registers: None,
             },
             id.clone(),

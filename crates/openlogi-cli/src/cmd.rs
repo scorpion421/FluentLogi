@@ -12,6 +12,7 @@ pub mod diag;
 pub mod fixture;
 pub mod flow;
 pub mod hardware_reset;
+pub mod import_legacy_options;
 pub mod import_options_plus;
 #[cfg(target_os = "macos")]
 mod input_monitoring;
@@ -60,6 +61,8 @@ pub enum Command {
     Backup(backup::BackupArgs),
     /// Read-only local `Logi Options+` SQLite3 + WAL profile, Actions Ring, and Smart Actions importer.
     ImportOptionsPlus(import_options_plus::ImportOptionsPlusArgs),
+    /// Read-only local legacy `Logitech Options` XML profile, `DuoLink` (`MX-Shift`), and hardware settings importer.
+    ImportLegacyOptions(import_legacy_options::ImportLegacyOptionsArgs),
     /// Emergency panic reset: undivert controls, unlock keys, and enter or exit safe mode.
     PanicReset(panic_reset::PanicResetArgs),
     /// Reset mutable hardware state on matched Logitech HID++ devices to factory defaults.
@@ -91,6 +94,7 @@ impl Command {
             Self::Macro(args) => macro_cmd::run(args).await?,
             Self::Backup(args) => backup::run(args).await?,
             Self::ImportOptionsPlus(args) => import_options_plus::run(args).await?,
+            Self::ImportLegacyOptions(args) => import_legacy_options::run(args).await?,
             Self::PanicReset(args) => panic_reset::run(args).await?,
             Self::HardwareReset(args) => hardware_reset::run(args).await?,
         }

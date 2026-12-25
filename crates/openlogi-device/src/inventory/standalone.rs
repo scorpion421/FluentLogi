@@ -5,11 +5,17 @@ use std::collections::{HashMap, HashSet};
 use openlogi_core::device::{Capabilities, DeviceKind, RawDeviceAddress, StandaloneDevice};
 use openlogi_device_registry::g600::{G600_DRIVER_ID, G600_NAME, matches_g600};
 use openlogi_device_registry::headset::{GAMING_HEADSET_DRIVER_ID, find_gaming_headset};
+use openlogi_device_registry::legacy_options::{LegacyDeviceKind, find_usb_hid_only};
 use openlogi_device_registry::litra::find_litra;
 
 use super::InventoryError;
+use super::mappings::map_legacy_device_kind;
 use crate::backend::HidBackend;
 use crate::write::litra_capabilities;
+
+/// Driver identifier assigned to pure USB HID legacy peripherals (`RomMice` /
+/// `UsbHidOnly`) enrolled without a HID++ vendor collection.
+pub const LEGACY_USB_HID_DRIVER_ID: &str = "legacy-usb-hid";
 
 /// Enumerate recognized standalone devices without probing them as HID++.
 ///
@@ -114,7 +120,52 @@ pub(super) fn standalone_device(device: &crate::backend::NodeInfo) -> Option<Sta
         });
     }
 
-    None
+    legacy_usb_hid_standalone(device)
+}
+
+fn legacy_usb_hid_standalone(device: &crate::backend::NodeInfo) -> Option<StandaloneDevice> {
+    let desc = find_usb_hid_only(device.vendor_id, device.product_id)?;
+    let expected_usage = if desc.kind == LegacyDeviceKind::Keyboard {
+        (0x0001, 0x0006)
+    } else {
+        (0x0001, 0x0002)
+    };
+    if (device.usage_page, device.usage_id) != expected_usage {
+        return None;
+    }
+    // Corded classic USB HID devices (`RomMice` / `K740`) omit a USB serial
+    // descriptor. Give a sole enumerated unit a port-stable `stable:<pid>`
+    // identity so GUI and agent persist bindings across USB ports, while
+    // `validate_no_ambiguous_nodes` still rejects two serial-less units of the
+    // same model plugged in simultaneously.
+    let identity = device
+        .serial_number
+        .as_deref()
+        .filter(|serial| !serial.is_empty())
+        .map_or_else(
+            || format!("stable:{:04x}", device.product_id),
+            |serial| format!("serial:{}", serial.to_ascii_lowercase()),
+        );
+    let kind = map_legacy_device_kind(desc.kind);
+    Some(StandaloneDevice {
+        address: RawDeviceAddress {
+            vendor_id: device.vendor_id,
+            product_id: device.product_id,
+            usage_page: device.usage_page,
+            usage_id: device.usage_id,
+            identity,
+        },
+        display_name: desc.canonical_name.to_owned(),
+        manufacturer: device.manufacturer.clone(),
+        serial_number: device.serial_number.clone(),
+        unit_id: [0; 4],
+        kind,
+        online: true,
+        capabilities: Some(Capabilities::for_legacy_usb_hid(kind)),
+        light_capabilities: None,
+        driver_id: LEGACY_USB_HID_DRIVER_ID.to_owned(),
+        registry_model_id: desc.asset_model_id_hint.map(str::to_owned),
+    })
 }
 
 /// Reject multiple nodes that the route cannot distinguish safely.
@@ -240,5 +291,61 @@ mod tests {
             validation.is_ok(),
             "serial-backed nodes stay distinguishable: {validation:?}"
         );
+    }
+
+    fn usb_node(product_id: u16, usage_page: u16, usage_id: u16) -> NodeInfo {
+        NodeInfo {
+            id: NodeId::from(format!("usb-{product_id:04x}-{usage_page:04x}-{usage_id:04x}")),
+            vendor_id: 0x046d,
+            product_id,
+            usage_page,
+            usage_id,
+            name: "USB HID".into(),
+            manufacturer: Some("Logitech".into()),
+            serial_number: None,
+        }
+    }
+
+    #[test]
+    fn rom_mice_m500_and_trackman_marble_claim_pointer_collection_once() {
+        use openlogi_core::device_order::DeviceStableId;
+
+        let m500 = standalone_device(&usb_node(0xc069, 0x0001, 0x0002)).expect("M500 claimed");
+        assert_eq!(m500.display_name, "Corded Mouse M500");
+        assert_eq!(m500.kind, DeviceKind::Mouse);
+        assert_eq!(m500.driver_id, super::LEGACY_USB_HID_DRIVER_ID);
+        assert_eq!(m500.address.identity, "stable:c069");
+        assert_eq!(m500.registry_model_id.as_deref(), Some("8c093"));
+        assert_eq!(
+            DeviceStableId::from_parts(Some(&m500.route()), 0xff, None, [0; 4])
+                .physical_key()
+                .map(|k| k.into_string()),
+            Some("raw:046d:c069:0001:0002:stable:c069".to_string())
+        );
+        assert_eq!(
+            m500.capabilities,
+            Some(Capabilities::for_legacy_usb_hid(DeviceKind::Mouse))
+        );
+        assert!(standalone_device(&usb_node(0xc069, 0x0001, 0x0006)).is_none());
+        // Two serial-less M500 units simultaneously stay rejected as ambiguous.
+        assert!(matches!(
+            validate_no_ambiguous_nodes(&[m500.clone(), m500]),
+            Err(InventoryError::AmbiguousRawDevice)
+        ));
+
+        let marble =
+            standalone_device(&usb_node(0xc408, 0x0001, 0x0002)).expect("TrackMan Marble claimed");
+        assert_eq!(marble.display_name, "TrackMan Marble");
+        assert_eq!(marble.kind, DeviceKind::Trackball);
+        assert_eq!(marble.driver_id, super::LEGACY_USB_HID_DRIVER_ID);
+        assert_eq!(
+            marble.capabilities,
+            Some(Capabilities::for_legacy_usb_hid(DeviceKind::Trackball))
+        );
+        assert!(standalone_device(&usb_node(0xc408, 0x0001, 0x0006)).is_none());
+
+        let k740 = standalone_device(&usb_node(0xc318, 0x0001, 0x0006)).expect("K740 claimed");
+        assert_eq!(k740.kind, DeviceKind::Keyboard);
+        assert!(standalone_device(&usb_node(0xc318, 0x0001, 0x0002)).is_none());
     }
 }

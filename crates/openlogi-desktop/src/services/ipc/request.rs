@@ -22,7 +22,7 @@ use openlogi_core::hid::{
     DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, FnLockState, ForceSensingInfo,
     HardwareResetReport, HardwareTelemetry, LightCommand, OnboardState, PersistentRemapSummary,
     PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
-    TouchpadConfig, TouchpadState, WriteError,
+    SolarDashboardStatus, TouchpadConfig, TouchpadState, WriteError,
 };
 use openlogi_ipc::{
     AgentClient, ChosenLight, ConfigReloadError, FlowPairTarget, FlowPairingCommandError,
@@ -1621,6 +1621,103 @@ impl Request for PreviewBatteryNotice {
     fn deliver(self, _outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {}
 }
 
+/// Read a device's `0x4301 SolarKeyboardDashboard` charge and ambient lux status.
+pub struct ReadSolarStatus {
+    pub key: DeviceKey,
+    pub route: DeviceRoute,
+}
+
+impl Request for ReadSolarStatus {
+    type Answer = Result<SolarDashboardStatus, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_solar_status(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::SolarStatusLoaded {
+            key: self.key,
+            route: self.route,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Trigger an immediate ambient light measurement on a `0x4301` solar keyboard.
+pub struct TriggerSolarLightCheck {
+    pub key: DeviceKey,
+    pub route: DeviceRoute,
+}
+
+impl Request for TriggerSolarLightCheck {
+    type Answer = Result<SolarDashboardStatus, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .trigger_solar_light_check(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::SolarStatusLoaded {
+            key: self.key,
+            route: self.route,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Read a device's hardware primary left/right button swap state.
+pub struct ReadButtonSwap {
+    pub key: DeviceKey,
+    pub route: DeviceRoute,
+}
+
+impl Request for ReadButtonSwap {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_button_swap(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::ButtonSwapLoaded {
+            key: self.key,
+            route: self.route,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Write a device's hardware primary left/right button swap state.
+pub struct SetButtonSwap {
+    pub key: DeviceKey,
+    pub route: DeviceRoute,
+    pub swapped: bool,
+}
+
+impl Request for SetButtonSwap {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_button_swap(context::current(), self.route.clone(), self.swapped)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::ButtonSwapWritten {
+            key: self.key,
+            route: self.route,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
 /// The message from the GPUI thread to the client thread: one variant per
 /// request type, so the state tests can see exactly what was sent. Every
 /// request converts into it with `From`, and running it dispatches to the
@@ -1720,6 +1817,10 @@ commands! {
     StopSmartActions,
     QuerySmartActionStatus,
     PreviewBatteryNotice,
+    ReadSolarStatus,
+    TriggerSolarLightCheck,
+    ReadButtonSwap,
+    SetButtonSwap,
     #[cfg(all(target_os = "macos", debug_assertions))]
     PollEventMonitor,
 }

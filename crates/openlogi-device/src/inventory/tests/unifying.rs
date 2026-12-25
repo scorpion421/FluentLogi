@@ -11,7 +11,7 @@ use crate::channel::scripted::register_error;
 
 /// Slot 1's offline re-broadcast. The exact wire bytes once misread as proof
 /// that the online bit is stuck: `04 62 69 40` is an encrypted MX Master 2S
-/// (wpid 0x4069) slot re-broadcast with bit 6 *set* — link not established,
+/// (wpid 0x4069) slot re-broadcast with bit 6 *set* - link not established,
 /// device offline.
 fn offline_mx_master_2s_arrival() -> DeviceConnection {
     let message = Message::Short(
@@ -161,11 +161,18 @@ async fn hidpp10_slot_is_named_by_the_receiver_and_reports_its_battery() {
     assert_eq!(device.kind, DeviceKind::Mouse);
     assert!(
         device.hidpp10,
-        "the GUI presumes only host-side tabs for it"
+        "HID++ 1.0 flag stays true while known WPIDs receive curated register capabilities"
     );
     assert_eq!(
-        device.capabilities, None,
-        "no feature table: the UI keeps its kind-based fallback"
+        device.capabilities,
+        Some(Capabilities {
+            buttons: true,
+            pointer: true,
+            hires_wheel: true,
+            button_swap: true,
+            ..Capabilities::default()
+        }),
+        "Performance MX WPID 0x101a derives register capabilities from legacy_options"
     );
     let battery = device.battery.expect("register 0x07 reports the battery");
     assert_eq!(battery.level, BatteryLevel::Full);
@@ -230,7 +237,15 @@ async fn hidpp10_trackball_slot_takes_its_kind_from_the_arrival() {
 
     assert_eq!(device.codename.as_deref(), Some("M570"));
     assert_eq!(device.kind, DeviceKind::Trackball);
-    assert_eq!(device.capabilities, None);
+    assert_eq!(
+        device.capabilities,
+        Some(Capabilities {
+            buttons: true,
+            pointer: true,
+            button_swap: true,
+            ..Capabilities::default()
+        })
+    );
     assert!(device.hidpp10);
 }
 

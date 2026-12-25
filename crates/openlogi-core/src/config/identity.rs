@@ -310,6 +310,8 @@ pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_ke
     // `smooth_wheel` is a bare opt-in with no per-link slot: for the same
     // reason only a legacy `true` is evidence of a choice, so it carries over.
     device.smooth_wheel |= legacy.smooth_wheel;
+    device.swap_left_right |= legacy.swap_left_right;
+    device.fn_triggers_mx_shift |= legacy.fn_triggers_mx_shift;
     // Handing the G-keys to OpenLogi is the same kind of bare opt-in.
     if legacy.g_key_owner == GKeyOwner::OpenLogi {
         device.g_key_owner = GKeyOwner::OpenLogi;
@@ -342,6 +344,7 @@ pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_ke
     fold_if_empty!(dpi_presets);
     fold_if_empty!(host_switch_targets);
     fold_if_empty!(gshift_bindings);
+    fold_if_empty!(gshift_gesture_bindings);
 
     // `ActionRingConfig` has its own notion of "unset". Two configured rings
     // cannot be merged - the slots are positional - so the canonical one wins
@@ -401,6 +404,8 @@ fn fold_scalars(device: &mut DeviceConfig, legacy: &mut DeviceConfig, route_key:
     fold_option_field!(force_sensing);
     fold_option_field!(disabled_keys);
     fold_option_field!(custom_name);
+    fold_option_field!(crown);
+    fold_option_field!(touchpad);
 
     if device.identity.is_none() {
         device.identity = legacy.identity.take();

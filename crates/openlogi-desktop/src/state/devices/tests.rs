@@ -390,6 +390,8 @@ fn mouse_identity(name: &str) -> DeviceIdentity {
             disable_keys_by_usage: false,
             crown: false,
             touchpad: false,
+            solar_dashboard: false,
+            button_swap: false,
         },
         light_capabilities: None,
         model_info: None,
@@ -466,17 +468,22 @@ fn no_model_info_falls_back_to_slot_when_no_wpid() {
 fn no_model_info_display_name_falls_back_to_slot() {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
-    let inv = inventory_with(vec![paired_device_no_model_info(2, Some(0x4051))]);
+    let unknown_inv = inventory_with(vec![paired_device_no_model_info(2, Some(0xdead))]);
     let resolver = AssetResolver::new();
-    let list = build_device_list(&[inv], &[], &resolver, &Config::default(), &[]);
+    let list = build_device_list(&[unknown_inv], &[], &resolver, &Config::default(), &[]);
     assert_eq!(list[0].display_name, "Slot 2");
+
+    // Known legacy WPIDs without HID++ 2.0 model_info resolve their canonical model name.
+    let m510_inv = inventory_with(vec![paired_device_no_model_info(2, Some(0x4051))]);
+    let m510_list = build_device_list(&[m510_inv], &[], &resolver, &Config::default(), &[]);
+    assert_eq!(m510_list[0].display_name, "Wireless Mouse M510");
 }
 
 #[test]
 fn saved_custom_name_identifies_the_device_without_replacing_its_model_name() {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
-    let inv = inventory_with(vec![paired_device_no_model_info(2, Some(0x4051))]);
+    let inv = inventory_with(vec![paired_device_no_model_info(2, Some(0xdead))]);
     let mut config = Config::default();
     config.set_device_custom_name("receiver:da2699e1:slot:2", Some("Office keyboard".into()));
 
@@ -960,4 +967,59 @@ fn physical_layout_persists_through_offline_and_transient_adoption() {
     let live_none = online_record("direct:046d:b366:00000000");
     let merged = adopt_transient_record(&offline, live_none);
     assert_eq!(merged.physical_layout, Some(PhysicalKeyboardLayout::German));
+}
+
+#[test]
+fn legacy_options_devices_without_depot_use_canonical_names_and_preserve_usb_hid_names() {
+    use openlogi_core::device::{RawDeviceAddress, StandaloneDevice};
+
+    let resolver = AssetResolver::empty();
+    let config = Config::default();
+
+    let mut inv = receiver_inventory();
+    inv.paired[0].model_info = None;
+    inv.paired[0].codename = None;
+    inv.paired[0].wpid = Some(0x4002);
+    inv.paired[0].kind = DeviceKind::Keyboard;
+
+    let mut t650 = inv.paired[0].clone();
+    t650.slot = 2;
+    t650.wpid = Some(0x4101);
+    t650.codename = Some("Wireless Touchpad".to_string());
+    t650.kind = DeviceKind::Touchpad;
+
+    let mut k350 = inv.paired[0].clone();
+    k350.slot = 3;
+    k350.wpid = Some(0x200a);
+    k350.hidpp10 = true;
+    k350.codename = Some("Keyboard".to_string());
+    inv.paired.push(t650);
+    inv.paired.push(k350);
+
+    let m500 = StandaloneDevice {
+        address: RawDeviceAddress {
+            vendor_id: 0x046d,
+            product_id: 0xc069,
+            usage_page: 0x0001,
+            usage_id: 0x0002,
+            identity: "id:m500-usb".to_string(),
+        },
+        driver_id: "legacy-usb-hid".to_string(),
+        registry_model_id: Some("8c093".to_string()),
+        display_name: "Corded Mouse M500".to_string(),
+        manufacturer: Some("Logitech".to_string()),
+        kind: DeviceKind::Mouse,
+        online: true,
+        serial_number: None,
+        unit_id: [0; 4],
+        capabilities: Some(Capabilities::for_legacy_usb_hid(DeviceKind::Mouse)),
+        light_capabilities: None,
+    };
+
+    let list = build_device_list(&[inv], &[m500], &resolver, &config, &[]);
+    let names: Vec<&str> = list.iter().map(|r| r.display_name.as_str()).collect();
+    assert!(names.contains(&"Wireless Solar Keyboard K750"), "{names:?}");
+    assert!(names.contains(&"Rechargeable Touchpad T650"), "{names:?}");
+    assert!(names.contains(&"Wireless Keyboard K350"), "{names:?}");
+    assert!(names.contains(&"Corded Mouse M500"), "{names:?}");
 }

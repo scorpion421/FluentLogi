@@ -101,6 +101,10 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// persisted shape or enum vocabulary changes; readers inspect this value
 /// before consuming the rest of the file.
 ///
+/// v15 adds per-device primary left/right click swapping (`swap_left_right`),
+/// keyboard `Fn` `DuoLink` `MX-Shift` activation (`fn_triggers_mx_shift`), and
+/// `G-Shift` / `MX-Shift` 4-way and 5-way gesture overlays (`gshift_gesture_bindings`).
+///
 /// v14 adds the reusable top-level `smart_actions` library (buttonless global
 /// hotkeys, application lifecycle triggers, live input sequences, repeat modes,
 /// and hardware/window workflow steps), configurable `battery_alerts` thresholds,
@@ -180,7 +184,7 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// next save; [`Config::load_from_path`] accepts supported versions `1` through
 /// [`SCHEMA_VERSION`] so an invalid or forward file fails loudly instead of
 /// silently losing bindings.
-pub const SCHEMA_VERSION: u32 = 14;
+pub const SCHEMA_VERSION: u32 = 15;
 
 /// Top-level config document.
 #[derive(Debug, Clone, Serialize, Deserialize)]

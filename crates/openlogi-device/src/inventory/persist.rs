@@ -70,7 +70,9 @@ use super::features::{BatteryProbe, ProbedFeatures};
 /// factory keyboard layout discovery.
 /// v25 adds `Capabilities::{crown, touchpad}` for HID++ `0x4600 Crown` and
 /// `0x6501` / `0x6100 Touchpad` discovery.
-const SCHEMA_VERSION: u32 = 25;
+/// v26 adds `Capabilities::{solar_dashboard, button_swap}`, `BatteryProbe::Solar`,
+/// legacy `ReprogControls` event indexing, and optional `HID++ 1.0` capabilities.
+const SCHEMA_VERSION: u32 = 26;
 
 impl ProbeCacheError {
     /// Report why a store could not keep a snapshot.
@@ -270,6 +272,7 @@ mod tests {
             backlight: Some(16),
             lock_key_state: Some(17),
             hires_wheel: Some(19),
+            reprog_controls: None,
         };
         let mut cache = HashMap::new();
         cache.insert(

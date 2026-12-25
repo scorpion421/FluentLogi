@@ -9,6 +9,7 @@ mod capture_session;
 pub mod crown_touchpad;
 pub mod foreground_app;
 pub mod gesture;
+pub mod hidpp10;
 pub mod host_switch;
 pub mod input_monitoring;
 pub mod inventory;

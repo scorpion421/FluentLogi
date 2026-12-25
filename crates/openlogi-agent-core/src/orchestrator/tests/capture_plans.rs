@@ -1353,3 +1353,183 @@ fn cold_start_sanitizer_holds_back_mouse_and_keyboard_captures_until_complete() 
     orch.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
     assert!(orch.take_pending_cold_start_sanitizes().is_empty());
 }
+
+#[test]
+fn fn_triggers_mx_shift_seeds_duolink_fn_cids_without_overwriting_user_or_0x00d1() {
+    use openlogi_core::binding::Cid;
+
+    let fn_primary = Cid::new(0x0154);
+    let fn_alt = Cid::new(0x00c1);
+    let easy_switch_host1 = Cid::new(0x00d1);
+
+    let mut config = Config::default();
+    config.set_fn_triggers_mx_shift("serial:craft", true);
+
+    let mut kbd = dev("serial:craft", 1, true);
+    kbd.kind = DeviceKind::Keyboard;
+    kbd.capabilities = Some(Capabilities {
+        buttons: true,
+        ..Capabilities::default()
+    });
+    kbd.divertable_cids = vec![0x00c1, 0x0154];
+
+    let mut orch = orchestrator(config.clone());
+    orch.devices = vec![kbd];
+    orch.rebuild();
+
+    let spec = sole_keyboard_spec(&orch).expect("fn_triggers_mx_shift publishes keyboard spec");
+    assert_eq!(
+        spec.bindings.get(&ButtonId::Control(fn_primary)),
+        Some(&Binding::Single(Action::GShift))
+    );
+    assert_eq!(
+        spec.bindings.get(&ButtonId::Control(fn_alt)),
+        Some(&Binding::Single(Action::GShift)),
+        "DuoLink Fn on 0x00c1 must win over host-default BrightnessUp"
+    );
+    assert!(!spec.wanted.contains_key(&easy_switch_host1.raw()));
+    assert!(!spec.bindings.contains_key(&ButtonId::Control(easy_switch_host1)));
+
+    // Explicit user binding on 0x0154 is preserved over synthesized GShift.
+    config.set_binding(
+        "serial:craft",
+        ButtonId::Control(fn_primary),
+        Binding::Single(Action::PlayPause),
+    );
+    orch.reload_config(config);
+    let updated = sole_keyboard_spec(&orch).expect("keyboard spec");
+    assert_eq!(
+        updated.bindings.get(&ButtonId::Control(fn_primary)),
+        Some(&Binding::Single(Action::PlayPause))
+    );
+    assert_eq!(
+        updated.bindings.get(&ButtonId::Control(fn_alt)),
+        Some(&Binding::Single(Action::GShift))
+    );
+}
+
+#[test]
+fn rom_mice_and_hidpp10_enroll_cleanly_and_route_swap_left_right_and_panic_mode() {
+    use openlogi_core::binding::GestureDirection;
+    use std::collections::BTreeMap;
+
+    let m500_key = "raw:046d:c069:0001:0002:stable:c069";
+    let mut config = Config::default();
+    config.set_swap_left_right(m500_key, true);
+    config.set_binding(m500_key, ButtonId::Back, Binding::Single(Action::Copy));
+    config.set_gshift_gesture_binding(
+        m500_key,
+        ButtonId::MiddleClick,
+        BTreeMap::from([(
+            GestureDirection::Up,
+            Action::MissionControl,
+        )]),
+    );
+
+    let m500 = StandaloneDevice {
+        address: RawDeviceAddress {
+            vendor_id: 0x046d,
+            product_id: 0xc069,
+            usage_page: 0x0001,
+            usage_id: 0x0002,
+            identity: "stable:c069".to_string(),
+        },
+        display_name: "Corded Mouse M500".to_string(),
+        manufacturer: Some("Logitech".to_string()),
+        serial_number: None,
+        unit_id: [0; 4],
+        kind: DeviceKind::Mouse,
+        online: true,
+        capabilities: Some(Capabilities::for_legacy_usb_hid(DeviceKind::Mouse)),
+        light_capabilities: None,
+        driver_id: openlogi_hid::LEGACY_USB_HID_DRIVER_ID.to_string(),
+        registry_model_id: Some("8c069".to_string()),
+    };
+
+    let mut orch = orchestrator(config.clone());
+    orch.refresh_inventory(&[], &[m500], false);
+
+    // Pure USB-HID RomMice becomes selected input target for HookMaps (with host swap_left_right),
+    // while publishing zero HID++ 2.0 capture sessions.
+    assert_eq!(orch.current_key(), Some(m500_key));
+    assert!(orch.shared.capture_plans.borrow().plans().is_empty());
+    {
+        let maps = orch.shared.hook_maps.read().expect("hook maps");
+        assert!(
+            maps.swap_left_right,
+            "legacy-usb-hid mouse has no hardware swap register so HookMaps must swap L/R"
+        );
+        assert_eq!(
+            maps.bindings.get(&ButtonId::Back),
+            Some(&Binding::Single(Action::Copy))
+        );
+        assert_eq!(
+            maps.shift_gestures
+                .get(&ButtonId::MiddleClick)
+                .and_then(|g| g.get(&GestureDirection::Up)),
+            Some(&Action::MissionControl)
+        );
+    }
+
+    // Panic safe mode immediately clears swap_left_right and shift_gestures.
+    orch.set_panic_safe_mode(true);
+    {
+        let maps = orch.shared.hook_maps.read().expect("hook maps");
+        assert!(!maps.swap_left_right);
+        assert!(maps.shift_gestures.is_empty());
+    }
+    orch.set_panic_safe_mode(false);
+
+    // A HID++ 1.0 Performance MX (hidpp10: true, model_info: None, capabilities.button_swap: true)
+    // enrolls without model_info, records its WPID, publishes Hidpp10Spec when extra buttons are
+    // rebound, and leaves HookMaps.swap_left_right false because swap runs in hardware register 0x01.
+    let unifying_key = "receiver:da2699e1:slot:1";
+    config.set_swap_left_right(unifying_key, true);
+    config.set_binding(unifying_key, ButtonId::Back, Binding::Single(Action::Paste));
+    config.set_selected_device(Some(unifying_key.to_string()));
+    orch.reload_config(config);
+
+    let perf_mx_inv = DeviceInventory {
+        receiver: ReceiverInfo {
+            name: "Unifying Receiver".to_string(),
+            vendor_id: 0x046d,
+            product_id: 0xc52b,
+            unique_id: Some("da2699e1".to_string()),
+        },
+        paired: vec![PairedDevice {
+            slot: 1,
+            codename: Some("Performance MX".to_string()),
+            wpid: Some(0x101a),
+            kind: DeviceKind::Mouse,
+            online: true,
+            battery: None,
+            model_info: None,
+            capabilities: Some(Capabilities {
+                buttons: true,
+                pointer: true,
+                hires_wheel: true,
+                button_swap: true,
+                ..Capabilities::default()
+            }),
+            divertable_cids: Vec::new(),
+            settings_revision: 0,
+            hidpp10: true,
+            physical_layout: None,
+        }],
+    };
+    orch.refresh_inventory(&[perf_mx_inv], &[], false);
+
+    assert_eq!(orch.current_key(), Some(unifying_key));
+    {
+        let maps = orch.shared.hook_maps.read().expect("hook maps");
+        assert!(
+            !maps.swap_left_right,
+            "hardware button_swap mouse must not double-swap in HookMaps"
+        );
+    }
+    let hidpp10_specs = orch.shared.hidpp10_specs.borrow();
+    assert_eq!(hidpp10_specs.len(), 1);
+    assert_eq!(hidpp10_specs[0].config_key, unifying_key);
+    assert!(hidpp10_specs[0].wanted.extra_mouse_buttons);
+    assert!(!hidpp10_specs[0].wanted.f_keys);
+}

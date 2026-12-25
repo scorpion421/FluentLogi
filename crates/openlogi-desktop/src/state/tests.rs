@@ -58,6 +58,7 @@ mod flow;
 mod fn_lock;
 pub(crate) mod force_sensing;
 pub(crate) mod keypad_pages;
+mod legacy_options;
 mod light_adoption;
 mod lighting;
 mod os_layout;

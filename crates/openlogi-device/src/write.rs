@@ -21,6 +21,7 @@ use crate::channel::route::{DeviceRoute, open_route_channel};
 
 mod backlight;
 mod button_spy;
+mod button_swap;
 pub(crate) mod crown;
 mod diagnostics;
 mod disable_keys;
@@ -44,12 +45,14 @@ mod pointer_scaling;
 mod report_rate;
 mod sidetone;
 mod smartshift;
+mod solar;
 mod telemetry;
 pub(crate) mod touchpad;
 mod unit_id;
 
 pub use backlight::{get_backlight, get_backlight_on, update_backlight, update_backlight_on};
 pub use button_spy::{ButtonSpyError, ButtonSpyWatch, watch_button_spy};
+pub use button_swap::{get_button_swap, get_button_swap_on, set_button_swap, set_button_swap_on};
 pub use crown::{
     get_crown_state, get_crown_state_on, set_crown_tactile_mode, set_crown_tactile_mode_on,
 };
@@ -63,8 +66,8 @@ pub use disable_keys::{
     set_disable_keys_write_through_on,
 };
 pub use dpi::{
-    Dpi, DpiCapabilities, DpiInfo, DpiTarget, get_dpi, get_dpi_info, get_dpi_info_on, set_dpi,
-    set_dpi_on, set_dpi_target_on,
+    Dpi, DpiCapabilities, DpiInfo, DpiTarget, get_dpi, get_dpi_info, get_dpi_info_on,
+    get_hidpp10_dpi_info_on, set_dpi, set_dpi_on, set_dpi_target_on, set_hidpp10_dpi_on,
 };
 pub use dpi_led::{DpiLed, set_dpi_led_on};
 pub(crate) use easy_switch::read_name as read_host_friendly_name;
@@ -132,6 +135,10 @@ pub use smartshift::{
     set_smartshift_sensitivity, set_smartshift_torque, toggle_smartshift, toggle_smartshift_on,
     toggle_smartshift_status_on,
 };
+pub use solar::{
+    SolarDashboardStatus, SolarLightTier, get_solar_status, get_solar_status_on,
+    trigger_solar_light_check, trigger_solar_light_check_on,
+};
 pub use telemetry::{HarvestedHardwareStats, harvest_hardware_telemetry_on};
 pub use touchpad::{
     get_touchpad_state, get_touchpad_state_on, set_touchpad_config, set_touchpad_config_on,
@@ -143,7 +150,7 @@ pub use unit_id::get_unit_id_on;
 // module's callers name it through here, next to the writes it feeds.
 pub use openlogi_core::hid::light::commands_for_light_settings;
 
-pub(crate) use error::classify_hidpp_error;
+pub(crate) use error::{classify_hidpp_error, classify_hidpp10_error};
 pub(crate) use force_sensing::{force_button_is_changeable, panel_button};
 
 /// Look up `F` on a device by HID++ feature ID, register it with
