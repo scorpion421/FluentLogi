@@ -121,6 +121,42 @@ impl Config {
             .copied()
     }
 
+    /// Persist a hardware-toggled [`SmartShift`] state into the active scope so
+    /// subsequent cold restarts, wireless wakes (`0x1d4b`), and confirmation
+    /// passes preserve the user's chosen wheel mode instead of reverting it.
+    ///
+    /// - When `active_app` matches an authored [`DeviceConfig::per_app_smartshift`]
+    ///   entry for `device_key`, updates that per-application override.
+    /// - Otherwise, when `route_key` carries a per-link SmartShift override,
+    ///   updates that link override.
+    /// - Otherwise updates the device-wide [`DeviceConfig::smartshift`] setting.
+    pub fn persist_toggled_smartshift(
+        &mut self,
+        device_key: &str,
+        route_key: &str,
+        active_app: Option<&str>,
+        smartshift: SmartShift,
+    ) {
+        let matched_app_key = active_app.and_then(|app| {
+            let device = self.devices.get(device_key)?;
+            profile_key_for(&device.per_app_smartshift, &self.apps, app).map(str::to_owned)
+        });
+        if let Some(app_key) = matched_app_key {
+            self.set_per_app_smartshift(device_key, &app_key, Some(smartshift));
+            return;
+        }
+        if let Some(link) = self
+            .devices
+            .get_mut(device_key)
+            .and_then(|device| device.links.get_mut(route_key))
+            && link.overrides.smartshift.is_some()
+        {
+            link.overrides.smartshift = Some(smartshift);
+            return;
+        }
+        self.set_smartshift(device_key, smartshift);
+    }
+
     /// The overrides `device_key` stores for the application key `app`,
     /// or `None` when it has no profile for it.
     ///
@@ -252,5 +288,52 @@ mod tests {
         assert_eq!(cfg.per_app_dpi_override(dev, "exe:Photoshop.exe"), None);
         assert_eq!(cfg.per_app_overrides(dev, "exe:Photoshop.exe"), None);
         assert_eq!(cfg.app_profiles(dev).collect::<Vec<_>>(), ["exe:excel.exe"]);
+    }
+
+    #[test]
+    fn persist_toggled_smartshift_updates_active_scope_without_clobbering_defaults() {
+        let mut cfg = Config::default();
+        let dev = "serial:2340lz53k178";
+        let route = "bolt:aa00:1";
+        let ratchet = SmartShift {
+            mode: WheelMode::Ratchet,
+            auto_disengage: SmartShiftAutoDisengage::Threshold(SMARTSHIFT_AUTO_DISENGAGE_DEFAULT),
+            tunable_torque: None,
+        };
+        let free = SmartShift {
+            mode: WheelMode::Free,
+            ..ratchet
+        };
+
+        // 1. Default device scope: persists `free` directly to `[devices.<key>.smartshift]`.
+        cfg.set_smartshift(dev, ratchet);
+        cfg.persist_toggled_smartshift(dev, route, Some("exe:notepad.exe"), free);
+        assert_eq!(cfg.devices[dev].smartshift, Some(free));
+
+        // 2. Active per-app SmartShift override: updates the matching app override
+        //    while leaving the device-wide fallback untouched.
+        cfg.set_per_app_smartshift(dev, "exe:excel.exe", Some(ratchet));
+        cfg.persist_toggled_smartshift(dev, route, Some(r"C:\Office\EXCEL.EXE"), free);
+        assert_eq!(cfg.per_app_smartshift_override(dev, "exe:excel.exe"), Some(free));
+
+        // 3. Per-link SmartShift override (when no per-app override matches):
+        //    updates the link override so reconnects on that link keep free-spin.
+        cfg.set_smartshift(dev, ratchet);
+        let canonical = crate::device_order::PhysicalDeviceKey::parse(dev).expect("canonical key");
+        cfg.adopt_route(&canonical, route, None);
+        cfg.devices
+            .get_mut(dev)
+            .expect("device exists")
+            .links
+            .get_mut(route)
+            .expect("link exists")
+            .overrides
+            .smartshift = Some(ratchet);
+        cfg.persist_toggled_smartshift(dev, route, Some("exe:notepad.exe"), free);
+        assert_eq!(
+            cfg.devices[dev].effective_smartshift(route),
+            Some(free),
+            "per-link override must update to the toggled wheel mode"
+        );
     }
 }

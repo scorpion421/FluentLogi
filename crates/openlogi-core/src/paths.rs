@@ -42,6 +42,9 @@ pub const CONFIG_FILE: &str = "config.toml";
 pub const PORTABLE_MARKER_FILE: &str = "fluentlogi-installation.json";
 /// Subdirectory holding user-editable `*.toml` translation catalogs.
 pub const LOCALES_DIR_NAME: &str = "locales";
+/// Subdirectory holding daily rolling diagnostic log files (`agent`, `desktop`,
+/// and `overlay`), separated between portable and installed distributions.
+pub const LOGS_DIR_NAME: &str = "logs";
 /// Subdirectory under [`data_dir`] holding user-supplied hardware images and
 /// visual layout overrides. Deliberately separated from `data_dir()/assets`
 /// so clearing the downloaded Logitech asset cache never deletes user files.
@@ -471,8 +474,8 @@ pub fn resolve_flow_receive_dir(custom: Option<&str>) -> Result<PathBuf, PathsEr
     default_flow_receive_dir()
 }
 
-/// Directory for logs and other rebuildable process state - the agent's
-/// rotated log files live here.
+/// Directory for rebuildable process state such as single-instance locks,
+/// IPC sockets, and pending deeplinks.
 ///
 /// - Portable mode: `<portable_root>\state`.
 /// - Windows (installed): `%APPDATA%\FluentLogi\state`.
@@ -493,6 +496,32 @@ pub fn state_dir() -> Result<PathBuf, PathsError> {
         Ok(xdg
             .state_dir()
             .map_or_else(|| xdg.data_dir().join(app_dir()), |dir| dir.join(app_dir())))
+    }
+}
+
+/// Directory for daily rolling diagnostic log files (`desktop.<date>.log`,
+/// `agent.<date>.log`, and `overlay.<date>.log`), strictly separated between
+/// portable and installed distributions:
+///
+/// - Portable mode: `<portable_root>\logs` (completely self-contained inside
+///   the portable directory and preserved across `-portable.zip` updates).
+/// - Windows (installed): `%APPDATA%\FluentLogi\logs` (isolated in the user's
+///   profile folder outside `%LocalAppData%\Programs\FluentLogi`).
+/// - Unix: `<state_dir>/logs` (`$XDG_STATE_HOME/fluentlogi/logs`, defaulting
+///   to `~/.local/state/fluentlogi/logs`).
+pub fn logs_dir() -> Result<PathBuf, PathsError> {
+    if Profile::current() == Profile::Production
+        && let Some(root) = portable_root()
+    {
+        return Ok(root.join(LOGS_DIR_NAME));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Ok(windows_appdata_root(Profile::current())?.join(LOGS_DIR_NAME))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(state_dir()?.join(LOGS_DIR_NAME))
     }
 }
 

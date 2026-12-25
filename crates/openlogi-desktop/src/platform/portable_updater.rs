@@ -643,7 +643,9 @@ pub fn is_protected_user_data_rel_path(rel_path: &Path) -> bool {
     if components.next().is_none() && first_str.eq_ignore_ascii_case("config.toml") {
         return true;
     }
-    first_str.eq_ignore_ascii_case("data") || first_str.eq_ignore_ascii_case("state")
+    first_str.eq_ignore_ascii_case("data")
+        || first_str.eq_ignore_ascii_case("state")
+        || first_str.eq_ignore_ascii_case("logs")
 }
 
 /// Overlay every extracted application file from `payload_dir` into
@@ -2030,5 +2032,16 @@ mod tests {
                 b"title = \"FluentLogi\"\n"
             );
         }
+    }
+
+    #[test]
+    fn protected_portable_paths_preserve_config_data_state_and_logs() {
+        assert!(is_protected_user_data_rel_path(Path::new("config.toml")));
+        assert!(is_protected_user_data_rel_path(Path::new(r"data\custom_hardware\mx\layout.toml")));
+        assert!(is_protected_user_data_rel_path(Path::new(r"state\agent.sock")));
+        assert!(is_protected_user_data_rel_path(Path::new(r"logs\agent.2026-12-25.log")));
+        assert!(is_protected_user_data_rel_path(Path::new(r"LOGS\desktop.2026-12-25.log")));
+        assert!(!is_protected_user_data_rel_path(Path::new("FluentLogi.exe")));
+        assert!(!is_protected_user_data_rel_path(Path::new(r"locales\de.toml")));
     }
 }

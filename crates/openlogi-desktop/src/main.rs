@@ -98,6 +98,7 @@ fn main() -> Result<()> {
     };
 
     let (initial_config, config_persistence) = load_initial_config();
+    openlogi_core::logging::set_log_level(initial_config.app_settings.log_level);
 
     if !elevated_restart
         && initial_config.app_settings.always_run_as_admin
@@ -255,6 +256,7 @@ fn load_initial_config() -> (Config, ConfigPersistence) {
     match ConfigFile::load_or_default() {
         Ok((config, file)) => (config, ConfigPersistence::UserFile(file)),
         Err(error) => {
+            openlogi_core::logging::set_log_level(openlogi_core::config::LogLevel::default());
             warn!(error = %error, "could not load config.toml; disabling config writes");
             (
                 Config::ephemeral(),
@@ -265,5 +267,5 @@ fn load_initial_config() -> (Config, ConfigPersistence) {
 }
 
 fn init_tracing() {
-    openlogi_core::logging::init_stderr();
+    openlogi_core::logging::init_process("desktop", openlogi_core::config::LogLevel::Off);
 }

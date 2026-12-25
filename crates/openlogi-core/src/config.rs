@@ -72,10 +72,10 @@ pub use settings::LightSettings;
 pub use settings::{
     AppIcon, AppSettings, Appearance, AssetSourcePreference, CameraControls, CameraStreamMode,
     DeviceViewMode, GKeyOwner, GamingKeyMode, GlideShape, HudDisplayTarget, HudOverlaySettings,
-    HudPosition, Lighting, MomentumParams, MomentumScrolling, MouseProfileTarget, OnboardMemory,
-    SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SMARTSHIFT_MIN_AUTO_DISENGAGE, ScrollResolution, SmartShift,
-    SmoothWheelMode, SmoothWheelPolicy, ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity,
-    WheelMode,
+    HudPosition, Lighting, LogLevel, MomentumParams, MomentumScrolling, MouseProfileTarget,
+    OnboardMemory, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SMARTSHIFT_MIN_AUTO_DISENGAGE,
+    ScrollResolution, SmartShift, SmoothWheelMode, SmoothWheelPolicy, ThumbwheelSensitivity,
+    UiScale, VerticalScrollSensitivity, WheelMode,
 };
 pub use starter_templates::{
     STARTER_TEMPLATES, StarterAppTemplate, apply_starter_template, starter_template_by_id,

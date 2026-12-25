@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use crate::binding::ButtonId;
 use crate::color::Rgb;
 use crate::device::ChangedOnLight;
-use crate::hid::{LightCommand, SmartShiftAutoDisengage, SmartShiftThreshold, TunableTorque};
+use crate::hid::{
+    LightCommand, SmartShiftAutoDisengage, SmartShiftStatus, SmartShiftThreshold, TunableTorque,
+};
 use crate::update_feed::UpdateChannel;
 
 use super::popup_rules::{CustomPopupRule, PopupEventSettings};
@@ -411,6 +413,102 @@ pub enum MouseProfileTarget {
     Focused,
 }
 
+/// Diagnostic log verbosity configured in Settings -> Developer.
+///
+/// Controls runtime tracing filters and daily rolling log file output across
+/// `FluentLogi`, `fluentlogi-agent`, and `fluentlogi-overlay`. Log files live
+/// in [`crate::paths::logs_dir`], separated between portable (`<portable_root>\logs`)
+/// and installed (`%APPDATA%\FluentLogi\logs` on Windows) layouts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogLevel {
+    /// Disable diagnostic logging completely (`off`) and create no log files.
+    Off,
+    /// Record unrecoverable or unexpected failures only (`error`).
+    Error,
+    /// Record warnings and errors (`warn`).
+    #[default]
+    Warn,
+    /// Record standard operational lifecycle events (`info`).
+    Info,
+    /// Record verbose debugging diagnostics (`debug`).
+    Debug,
+    /// Record full low-level protocol and event traces (`trace`).
+    Trace,
+}
+
+impl LogLevel {
+    /// Every selectable log level in ascending verbosity order.
+    pub const ALL: [Self; 6] = [
+        Self::Off,
+        Self::Error,
+        Self::Warn,
+        Self::Info,
+        Self::Debug,
+        Self::Trace,
+    ];
+
+    /// Whether `self` equals [`Self::default`] (`Warn`), used to omit default
+    /// values from `config.toml`.
+    #[must_use]
+    pub const fn is_default(self) -> bool {
+        matches!(self, Self::Warn)
+    }
+
+    /// Whether file and diagnostic logging are turned off completely.
+    #[must_use]
+    pub const fn is_off(self) -> bool {
+        matches!(self, Self::Off)
+    }
+
+    /// `tracing_subscriber::EnvFilter` directive corresponding to this level.
+    #[must_use]
+    pub const fn directive(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Error => "error",
+            Self::Warn => "warn",
+            Self::Info => "info",
+            Self::Debug => "debug",
+            Self::Trace => "trace",
+        }
+    }
+
+    /// Encoding index (`0..=5`) for lock-free atomic state tracking.
+    #[must_use]
+    pub const fn to_u8(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::Error => 1,
+            Self::Warn => 2,
+            Self::Info => 3,
+            Self::Debug => 4,
+            Self::Trace => 5,
+        }
+    }
+
+    /// Decode an atomic index produced by [`Self::to_u8`].
+    #[must_use]
+    pub const fn from_u8(raw: u8) -> Self {
+        match raw {
+            0 => Self::Off,
+            1 => Self::Error,
+            3 => Self::Info,
+            4 => Self::Debug,
+            5 => Self::Trace,
+            _ => Self::Warn,
+        }
+    }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if predicates receive the field by reference"
+)]
+const fn is_default_log_level(level: &LogLevel) -> bool {
+    level.is_default()
+}
+
 /// App-wide preferences not tied to any particular device.
 ///
 /// All fields are `#[serde(default)]` so adding a new one is backward
@@ -618,6 +716,9 @@ pub struct AppSettings {
     /// allowing developers to disable the on-device editor independently.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub allow_device_layout_studio: bool,
+    /// Diagnostic log verbosity configured in Settings -> Developer.
+    #[serde(default, skip_serializing_if = "is_default_log_level")]
+    pub log_level: LogLevel,
 }
 
 const SENSITIVITY_MIN: u8 = 1;
@@ -888,6 +989,7 @@ impl Default for AppSettings {
             tray_menu: TrayMenuConfig::default(),
             developer_mode: false,
             allow_device_layout_studio: true,
+            log_level: LogLevel::default(),
         }
     }
 }
@@ -1409,6 +1511,24 @@ impl SmartShift {
     #[must_use]
     pub fn accepts_auto_disengage(value: SmartShiftAutoDisengage) -> bool {
         !matches!(value, SmartShiftAutoDisengage::Threshold(threshold) if threshold < SMARTSHIFT_MIN_AUTO_DISENGAGE)
+    }
+
+    /// Convert a live firmware [`SmartShiftStatus`] into a persistable
+    /// [`SmartShift`] entry, raising any sub-floor firmware threshold (such as
+    /// `4` on MX Master 3) to [`SMARTSHIFT_AUTO_DISENGAGE_DEFAULT`] so
+    /// `config.toml` never rejects the saved value on reload.
+    #[must_use]
+    pub fn from_persistable_status(status: SmartShiftStatus) -> Self {
+        let auto_disengage = if Self::accepts_auto_disengage(status.auto_disengage) {
+            status.auto_disengage
+        } else {
+            SmartShiftAutoDisengage::Threshold(SMARTSHIFT_AUTO_DISENGAGE_DEFAULT)
+        };
+        Self {
+            mode: status.mode.into(),
+            auto_disengage,
+            tunable_torque: status.tunable_torque,
+        }
     }
 }
 

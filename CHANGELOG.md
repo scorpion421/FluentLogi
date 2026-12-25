@@ -5,6 +5,18 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.2-beta.2] - 2026-12-25
+
+Fixed Free-spin (`SmartShift`) wheel mode persistence across restarts, updates, and wireless reconnects, and added a runtime **Log level** selector in **Settings -> Developer** with separated log directories for Portable and Installed setups.
+
+### Added
+
+- **Developer diagnostic log level selector and separated log storage**: Added a **Diagnostics and logging** section under **Settings -> Developer** with a six-level **Log level** dropdown (`None (off)`, `Error`, `Warning`, `Info`, `Debug`, and `Trace (all)`) that applies immediately across the desktop UI, background agent, and overlay without restarting. Log files stay strictly separated between portable copies (`<portable_root>\logs`, preserved across in-place `.zip` updates) and `.msi` installations (`%APPDATA%\FluentLogi\logs`), and selecting `None (off)` disables log file creation completely.
+
+### Fixed
+
+- **Persistent Free-spin (`SmartShift`) wheel mode across restarts and confirmation passes**: Toggling Free-spin or Ratchet via a bound mouse button, keyboard shortcut, system tray item, or Actions Ring slot now persists the active wheel mode directly to `config.toml`, cancels pending cold-start confirmation replays, and serializes background volatile reapplies so Free-spin no longer reverts repeatedly after an application restart or update.
+
 ## [0.12.2-beta.1] - 2026-12-21
 
 Enabled instant runtime switching between the **Stable** and **Beta** update channels with automatic CDN cache-busting, consolidated all update controls directly into a unified **About** page without nested sidebar sub-entries, reorganized the **Settings** sidebar with clear visual dividers before **Developer** and **About**, and adopted explicit `-beta.N` SemVer pre-release tagging with channel-isolated feed publishing.

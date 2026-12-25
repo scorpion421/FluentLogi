@@ -122,7 +122,7 @@ fn encode_tunable_torque(torque: TunableTorque) -> TorquePercent {
 /// Map the fork's `0x2110` [`WheelMode`] onto OpenLogi's [`SmartShiftMode`].
 /// A future `#[non_exhaustive]` variant maps to [`SmartShiftMode::Ratchet`],
 /// the "safe" clicky default OpenLogi uses elsewhere. (Reserved wire bytes
-/// never reach here — the fork's `get_ratchet_control_mode` rejects them.)
+/// never reach here - the fork's `get_ratchet_control_mode` rejects them.)
 pub(super) fn wheel_mode_to_smartshift(wheel: WheelMode) -> SmartShiftMode {
     if matches!(wheel, WheelMode::Freespin) {
         SmartShiftMode::Free
@@ -131,7 +131,7 @@ pub(super) fn wheel_mode_to_smartshift(wheel: WheelMode) -> SmartShiftMode {
     }
 }
 
-/// Map OpenLogi's [`SmartShiftMode`] onto the fork's `0x2110` [`WheelMode`] —
+/// Map OpenLogi's [`SmartShiftMode`] onto the fork's `0x2110` [`WheelMode`] -
 /// the inverse of [`wheel_mode_to_smartshift`], used when writing the legacy
 /// ratchet-control mode.
 pub(super) fn smartshift_to_wheel(mode: SmartShiftMode) -> WheelMode {
@@ -156,7 +156,7 @@ impl SmartShift {
     /// first; on a missing-`0x2111` error (and only that), re-checks once before
     /// falling back to `0x2110`. A concurrent multi-open of the same HID node
     /// can mis-deliver a `root.get_feature` response and make a present `0x2111`
-    /// look absent (#485) — the second probe catches that before we write the
+    /// look absent (#485) - the second probe catches that before we write the
     /// wrong feature. Any other error from either attempt propagates unchanged.
     async fn open(device: &mut Device) -> Result<Self, WriteError> {
         match open_feature::<SmartShiftEnhancedFeature>(device).await {
@@ -212,7 +212,7 @@ impl SmartShift {
         }
     }
 
-    /// Write a full desired status — wheel mode plus the auto-disengage
+    /// Write a full desired status - wheel mode plus the auto-disengage
     /// threshold and (Enhanced only) tunable torque.
     ///
     /// A `None` torque is sent as HID++'s zero "do not change" sentinel. A
@@ -298,8 +298,8 @@ impl SmartShift {
     /// A full status write still applies its mode and threshold when the
     /// device keeps its own torque, but this write has nothing else to apply,
     /// so a device without
-    /// [`SmartShiftEnhancedCapabilities::TUNABLE_TORQUE`] — and every
-    /// `0x2110` wheel — refuses it with [`WriteError::FeatureUnsupported`].
+    /// [`SmartShiftEnhancedCapabilities::TUNABLE_TORQUE`] - and every
+    /// `0x2110` wheel - refuses it with [`WriteError::FeatureUnsupported`].
     /// The write counts only when the reply carries the torque it wrote.
     async fn set_torque(&self, value: TunableTorque) -> Result<(), WriteError> {
         let unsupported = WriteError::FeatureUnsupported {
@@ -334,7 +334,7 @@ impl SmartShift {
 
 /// The tunable torque to put on the wire for a requested `torque`.
 ///
-/// The status reply's torque byte is not a capability claim — only the
+/// The status reply's torque byte is not a capability claim - only the
 /// `0x2111` capabilities bit is, and both Options+ and Solaar gate their
 /// torque control on it. Without the bit the torque is sent as the zero
 /// "do not change" sentinel so the mode and threshold still apply.
@@ -366,7 +366,7 @@ async fn writable_torque(
     }
 }
 
-/// Read the device's current SmartShift mode + sensitivity — companion to
+/// Read the device's current SmartShift mode + sensitivity - companion to
 /// [`toggle_smartshift`].
 pub async fn get_smartshift_status(
     backend: &dyn HidBackend,
@@ -437,11 +437,11 @@ pub async fn set_smartshift_torque(
 }
 
 /// Toggle SmartShift mode (free ↔ ratchet) on `route`. Reads the current
-/// mode first, then writes the opposite — keeps current sensitivity.
+/// mode first, then writes the opposite - keeps current sensitivity.
 /// Returns the new mode written.
 ///
 /// `FeatureUnsupported` when the device exposes neither HID++ `0x2111`
-/// (MX Master 3 / 3S) nor the older `0x2110` (MX Master 2S) — i.e. it has no
+/// (MX Master 3 / 3S) nor the older `0x2110` (MX Master 2S) - i.e. it has no
 /// SmartShift wheel.
 pub async fn toggle_smartshift(
     backend: &dyn HidBackend,
@@ -457,7 +457,7 @@ pub async fn toggle_smartshift(
 /// The SmartShift toggle itself, on an already-open channel at HID++ `index`.
 /// Shared by [`toggle_smartshift`] and [`toggle_smartshift_on`].
 ///
-/// Retries once on the same transient errors as [`set_smartshift_on_channel`] —
+/// Retries once on the same transient errors as [`set_smartshift_on_channel`] -
 /// a ModeShift binding can race concurrent HID++ traffic the same way (#485).
 /// The target is decided once, from the first read. A retried write re-sends
 /// it rather than toggling again: the first write may have landed even when
@@ -467,42 +467,67 @@ pub(super) async fn toggle_smartshift_on_channel(
     channel: &Arc<HidppChannel>,
     index: u8,
 ) -> Result<SmartShiftMode, WriteError> {
+    toggle_smartshift_status_on_channel(channel, index)
+        .await
+        .map(|status| status.mode)
+}
+
+/// Toggle SmartShift mode on an already-open channel at HID++ `index` and
+/// return the full resulting [`SmartShiftStatus`] (preserving the read
+/// threshold and tunable-torque level for persistence).
+pub(super) async fn toggle_smartshift_status_on_channel(
+    channel: &Arc<HidppChannel>,
+    index: u8,
+) -> Result<SmartShiftStatus, WriteError> {
     let mut device = Device::new(Arc::clone(channel), index)
         .await
         .map_err(|_| WriteError::DeviceUnreachable { index })?;
-    let (smartshift, target) = retry_transient_toggle(index, async || {
-        let smartshift = SmartShift::open(&mut device).await?;
-        let status = smartshift.status().await?;
-        let target = SmartShiftStatus {
-            mode: status.mode.flipped(),
-            tunable_torque: None,
-            ..status
-        };
-        Ok((smartshift, target))
-    })
-    .await?;
-    retry_transient_toggle(index, async || smartshift.set_status(target).await).await?;
-    debug!(index, next = ?target.mode, "wrote SmartShift mode");
-    Ok(target.mode)
-}
-
-/// Run one step of the toggle, and once more after a transient error.
-async fn retry_transient_toggle<T>(
-    index: u8,
-    mut step: impl AsyncFnMut() -> Result<T, WriteError>,
-) -> Result<T, WriteError> {
-    match step().await {
+    let (smartshift, write_target, applied) = match read_toggle_target(&mut device).await {
+        Ok(triple) => triple,
         Err(err) if is_transient_smartshift_error(&err) => {
             debug!(
                 index,
                 error = ?err,
-                "SmartShift toggle hit a transient error; retrying once"
+                "SmartShift toggle read hit a transient error; retrying once"
             );
             tokio::time::sleep(TRANSIENT_RETRY_DELAY).await;
-            step().await
+            read_toggle_target(&mut device).await?
         }
-        result => result,
+        Err(err) => return Err(err),
+    };
+    match smartshift.set_status(write_target).await {
+        Ok(()) => {}
+        Err(err) if is_transient_smartshift_error(&err) => {
+            debug!(
+                index,
+                error = ?err,
+                "SmartShift toggle write hit a transient error; retrying once"
+            );
+            tokio::time::sleep(TRANSIENT_RETRY_DELAY).await;
+            smartshift.set_status(write_target).await?;
+        }
+        Err(err) => return Err(err),
     }
+    debug!(index, next = ?applied.mode, "wrote SmartShift mode");
+    Ok(applied)
+}
+
+async fn read_toggle_target(
+    device: &mut Device,
+) -> Result<(SmartShift, SmartShiftStatus, SmartShiftStatus), WriteError> {
+    let smartshift = SmartShift::open(device).await?;
+    let status = smartshift.status().await?;
+    let next_mode = status.mode.flipped();
+    let write_target = SmartShiftStatus {
+        mode: next_mode,
+        tunable_torque: None,
+        ..status
+    };
+    let applied = SmartShiftStatus {
+        mode: next_mode,
+        ..status
+    };
+    Ok((smartshift, write_target, applied))
 }
 
 /// Write a full SmartShift configuration to `route`. The values are volatile
@@ -531,7 +556,7 @@ pub async fn set_smartshift(
 /// Shared by [`set_smartshift`] and [`set_smartshift_on`].
 ///
 /// Skips the HID++ write when the device already holds the desired config, and
-/// retries once after a short delay on transient device errors — the first
+/// retries once after a short delay on transient device errors - the first
 /// post-start reapply races concurrent opens of the same Bolt/Unifying node and
 /// can return `InvalidArgument` for byte-identical parameters (#485).
 pub(super) async fn set_smartshift_on_channel(
@@ -594,6 +619,14 @@ pub async fn toggle_smartshift_on(shared: &SharedChannel) -> Result<SmartShiftMo
     toggle_smartshift_on_channel(shared.channel(), shared.device_index()).await
 }
 
+/// Toggle SmartShift on an already-open [`SharedChannel`] and return the full
+/// resulting [`SmartShiftStatus`] (mode, threshold, and readback torque).
+pub async fn toggle_smartshift_status_on(
+    shared: &SharedChannel,
+) -> Result<SmartShiftStatus, WriteError> {
+    toggle_smartshift_status_on_channel(shared.channel(), shared.device_index()).await
+}
+
 /// Read SmartShift mode and sensitivity on an already-open [`SharedChannel`].
 pub async fn get_smartshift_status_on(
     shared: &SharedChannel,
@@ -602,7 +635,7 @@ pub async fn get_smartshift_status_on(
 }
 
 /// Write a full SmartShift configuration on an already-open [`SharedChannel`]
-/// — the fast path that skips enumeration and channel setup.
+/// - the fast path that skips enumeration and channel setup.
 pub async fn set_smartshift_on(
     shared: &SharedChannel,
     status: SmartShiftStatus,

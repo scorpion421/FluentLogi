@@ -9,7 +9,7 @@ use gpui_kit::component::ThemeMode;
 use openlogi_core::config::TrayMenuConfig;
 use openlogi_core::config::{
     AppIcon, AppSettings, Appearance, AssetSourcePreference, CustomPopupRule, DeviceViewMode,
-    MomentumScrolling, MouseProfileTarget, PopupEventSettings, PopupSignalContext,
+    LogLevel, MomentumScrolling, MouseProfileTarget, PopupEventSettings, PopupSignalContext,
     PopupStateFilter, PopupTriggerKind, ProfileBundle, ThumbwheelSensitivity, UiScale,
     VerticalScrollSensitivity,
 };
@@ -207,6 +207,20 @@ impl AppState {
         self.config
             .edit(|config| config.app_settings.allow_device_layout_studio = allowed);
         self.persist_config("allow device layout studio setting");
+        StateEvent::SettingsChanged.into()
+    }
+    /// Persist the diagnostic log level (`Off`, `Error`, `Warn`, `Info`,
+    /// `Debug`, `Trace`), immediately reload the desktop process's tracing
+    /// filter and file writer, and trigger an agent config reload so the
+    /// background agent switches log levels live too.
+    pub fn commit_log_level(&mut self, level: LogLevel) -> StateEvents {
+        if self.config.app_settings.log_level == level {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.log_level = level);
+        self.persist_and_reload("diagnostic log level setting");
+        openlogi_core::logging::set_log_level(self.config.app_settings.log_level);
         StateEvent::SettingsChanged.into()
     }
     /// Whether OpenLogi manages `key` (capture + volatile re-apply).

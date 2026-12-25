@@ -121,7 +121,13 @@ pub enum ActionRequest {
         /// Whether precision mode is now engaged.
         enabled: bool,
     },
-    /// SmartShift wheel mode toggle completed for `route`.
+    /// Toggle SmartShift wheel mode on the firing or active mouse and persist
+    /// the resulting mode to `config.toml` ([`Action::ToggleSmartShift`]).
+    ToggleSmartShift {
+        /// The pressing device, when known.
+        device_key: Option<String>,
+    },
+    /// SmartShift wheel mode change completed for `route` (e.g. from the tray).
     SmartShiftToggled {
         /// The target mouse route.
         route: DeviceRoute,
@@ -334,6 +340,7 @@ fn agent_request(action: &Action, device_key: Option<&str>) -> Option<ActionRequ
             turn: PageTurn::Next,
         }),
         Action::ToggleSmoothScroll => Some(ActionRequest::ToggleSmoothScroll),
+        Action::ToggleSmartShift => Some(ActionRequest::ToggleSmartShift { device_key }),
         Action::CycleBacklightEffect => Some(ActionRequest::CycleBacklightEffect { device_key }),
         Action::BacklightLevelUp => Some(ActionRequest::BacklightLevelStep {
             device_key,
@@ -591,30 +598,6 @@ impl ActionExecutor {
         true
     }
 
-    fn toggle_smartshift(&self, device_key: Option<&str>) {
-        let target = self
-            .dpi_cycle
-            .read()
-            .ok()
-            .and_then(|cycles| cycles.target_for(device_key));
-        let Some(route) = target else {
-            debug!("no target device - SmartShift toggle skipped");
-            return;
-        };
-        info!("SmartShift toggle -> flipping wheel mode");
-        let requests = self.requests.clone();
-        let op = self.access.op(&route);
-        op.detach("SmartShift toggle", move |c| async move {
-            let next_mode = openlogi_hid::toggle_smartshift_on(&c).await?;
-            debug!(?next_mode, "SmartShift toggled");
-            let _ = requests.send(ActionRequest::SmartShiftToggled {
-                route,
-                ratchet: Some(next_mode == openlogi_hid::SmartShiftMode::Ratchet),
-            });
-            Ok(())
-        });
-    }
-
     fn dispatch_to(&self, action: &Action, device_key: Option<&str>, target: ActionDispatchTarget) {
         if let Some(request) = agent_request(action, device_key) {
             if self.requests.send(request).is_err() {
@@ -662,10 +645,6 @@ impl ActionExecutor {
                     None
                 }
             },
-            Action::ToggleSmartShift => {
-                self.toggle_smartshift(device_key);
-                return;
-            }
             Action::TogglePrecisionMode => {
                 if !self.toggle_precision_mode(device_key, PrecisionPress::Assigned) {
                     debug!("no online mouse with pointer scaling - precision toggle skipped");

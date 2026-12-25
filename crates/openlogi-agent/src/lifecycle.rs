@@ -409,6 +409,11 @@ impl Armed {
                             .await
                             .announce_precision_changed(&route, enabled);
                     }
+                    ActionRequest::ToggleSmartShift { device_key } => {
+                        running
+                            .toggle_smartshift_for_action(device_key.as_deref())
+                            .await;
+                    }
                     ActionRequest::SmartShiftToggled { route, ratchet } => {
                         running
                             .orchestrator
@@ -523,6 +528,85 @@ impl Running {
             let _ = muted;
             debug!("microphone mute control is only supported on Windows");
         }
+    }
+
+    /// Toggle SmartShift wheel mode on the firing or active mouse, announce the
+    /// status popup, update live orchestrator/GUI state, and persist the new
+    /// wheel mode to `config.toml` so restarts and reconnects keep it.
+    async fn toggle_smartshift_for_action(&self, device_key: Option<&str>) {
+        let Some(route) = self
+            .orchestrator
+            .lock()
+            .await
+            .resolve_smartshift_target(device_key)
+        else {
+            debug!("no target device - SmartShift toggle skipped");
+            return;
+        };
+        info!(%route, "SmartShift toggle -> flipping and persisting wheel mode");
+        let toggle_fut = self.shared.toggle_smartshift(&route);
+        let shared = self.shared.clone();
+        let orchestrator = Arc::clone(&self.orchestrator);
+        let server = self.server.clone();
+        tokio::spawn(async move {
+            let (seq, outcome) = toggle_fut.await;
+            let status = match outcome {
+                Ok(status) => status,
+                Err(error) => {
+                    warn!(%route, %error, "SmartShift toggle failed");
+                    return;
+                }
+            };
+            let ratchet = status.mode == openlogi_hid::SmartShiftMode::Ratchet;
+            let persist_target = {
+                let mut orch = orchestrator.lock().await;
+                orch.announce_wheel_mode(&route, Some(ratchet));
+                if !shared.is_latest_smartshift_request(&route, seq) {
+                    debug!(%route, seq, "newer SmartShift request queued; skipping intermediate save");
+                    return;
+                }
+                orch.record_toggled_smartshift(&route, status)
+            };
+            let Some(target) = persist_target else {
+                return;
+            };
+            let save_result = tokio::task::spawn_blocking(move || -> Result<bool, String> {
+                let path = openlogi_core::paths::config_path().map_err(|e| e.to_string())?;
+                for attempt in 0..3 {
+                    let mut edit = ConfigEdit::load(&path).map_err(|e| e.to_string())?;
+                    if !target.apply_to(edit.config_mut()) {
+                        return Ok(false);
+                    }
+                    match edit.commit() {
+                        Ok(_) => return Ok(true),
+                        Err(openlogi_core::config::ConfigError::Conflict { .. }) if attempt < 2 => {
+                        }
+                        Err(error) => return Err(error.to_string()),
+                    }
+                }
+                Ok(false)
+            })
+            .await;
+
+            match save_result {
+                Ok(Ok(true)) => {
+                    if shared.is_latest_smartshift_request(&route, seq)
+                        && let Err(error) = server.reload_from_disk().await
+                    {
+                        warn!(
+                            %route,
+                            error = %error.message,
+                            "SmartShift toggle saved, but agent reload failed"
+                        );
+                    }
+                }
+                Ok(Ok(false)) => {
+                    debug!(%route, "SmartShift toggle skipped config save (no persistent device key)");
+                }
+                Ok(Err(error)) => warn!(%route, %error, "SmartShift toggle failed to save"),
+                Err(error) => warn!(%route, %error, "SmartShift toggle save task panicked"),
+            }
+        });
     }
 
     /// Toggle global smooth scrolling between `Selective` and `Off`, persist

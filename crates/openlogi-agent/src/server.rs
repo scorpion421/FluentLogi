@@ -126,6 +126,7 @@ impl AgentServer {
                 #[cfg(any(target_os = "macos", target_os = "windows"))]
                 let show_in_menu_bar = config.app_settings.show_in_menu_bar;
                 let language = config.app_settings.language.clone();
+                crate::logging::apply_level(config.app_settings.log_level);
                 // The menu reads the config on the main thread, from its own
                 // copy.
                 #[cfg(target_os = "macos")]

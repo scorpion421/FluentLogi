@@ -1,17 +1,74 @@
 //! Developer settings page: opt-in Hardware Layout Studio toggle, Portable vs
-//! Installed custom hardware storage status, `.zip` pack import/export, per-device
-//! and global reset controls, and live HID++ hardware diagnostics.
+//! Installed custom hardware and diagnostic log storage, runtime log level
+//! selector, `.zip` pack import/export, per-device and global reset controls,
+//! and live HID++ hardware diagnostics.
 
 use gpui::{App, PathPromptOptions, prelude::FluentBuilder as _};
+use openlogi_core::config::LogLevel;
 
 use super::assets::{action_button, send_asset_command};
 use super::{
-    AppState, AssetCommand, Entity, IconName, ParentElement, SettingField, SettingGroup,
-    SettingItem, SettingPage, SettingsView, SharedString, Styled, div, h_flex, v_flex,
+    AppState, AssetCommand, Entity, IconName, IndexPath, IntoElement, ParentElement, SelectItem,
+    SelectState, SettingField, SettingGroup, SettingItem, SettingPage, SettingsView, SharedString,
+    Styled, div, h_flex, px, v_flex,
 };
 use crate::services::custom_hardware::{self, CustomHardwareSummary};
-use crate::ui::components::info_bar;
+use crate::ui::components::{control_select, info_bar};
 use crate::ui::theme::{self, Typography as _};
+
+/// Selectable diagnostic log level option in `Settings -> Developer`.
+#[derive(Clone)]
+pub(super) struct LogLevelOption {
+    pub(super) level: LogLevel,
+}
+
+impl SelectItem for LogLevelOption {
+    type Value = LogLevel;
+
+    fn title(&self) -> SharedString {
+        match self.level {
+            LogLevel::Off => tr!("developer.log_level_off"),
+            LogLevel::Error => tr!("developer.log_level_error"),
+            LogLevel::Warn => tr!("developer.log_level_warn"),
+            LogLevel::Info => tr!("developer.log_level_info"),
+            LogLevel::Debug => tr!("developer.log_level_debug"),
+            LogLevel::Trace => tr!("developer.log_level_trace"),
+        }
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.level
+    }
+}
+
+#[must_use]
+pub(super) fn log_level_options() -> Vec<LogLevelOption> {
+    LogLevel::ALL
+        .into_iter()
+        .map(|level| LogLevelOption { level })
+        .collect()
+}
+
+#[must_use]
+pub(super) fn selected_log_level_index(current: LogLevel, options: &[LogLevelOption]) -> IndexPath {
+    let row = options
+        .iter()
+        .position(|option| option.level == current)
+        .unwrap_or(2);
+    IndexPath::default().row(row)
+}
+
+/// Reveal the active portable (`<portable_root>\logs`) or installed
+/// (`%APPDATA%\FluentLogi\logs`) diagnostic log directory in the OS file manager.
+pub(super) fn reveal_logs_in_file_manager() {
+    let Ok(dir) = openlogi_core::paths::logs_dir() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    if let Err(error) = opener::open(&dir) {
+        tracing::warn!(%error, dir = %dir.display(), "could not open log directory");
+    }
+}
 
 /// Inline Fluent 2 status notice shown after importing, exporting, or resetting
 /// custom hardware packs on the Developer settings page.
@@ -35,6 +92,7 @@ pub(super) fn load_entries() -> Vec<CustomHardwareSummary> {
 )]
 pub(super) fn developer_page(
     view: &Entity<SettingsView>,
+    log_level_select: Entity<SelectState<Vec<LogLevelOption>>>,
     entries: &[CustomHardwareSummary],
     banner: Option<DeveloperBanner>,
     cx: &App,
@@ -153,18 +211,77 @@ pub(super) fn developer_page(
         }));
     }
 
+    let logs_path = openlogi_core::paths::logs_dir()
+        .map_or_else(|_| "logs".to_owned(), |p| p.display().to_string());
+    let logs_desc: SharedString = format!("{storage_mode}: {logs_path}").into();
+    let logging_group = SettingGroup::new()
+        .title(tr!("developer.logging_group_title"))
+        .description(tr!("developer.logging_group_description"))
+        .item(
+            SettingItem::new(
+                tr!("developer.log_level"),
+                SettingField::render(move |options, _, _| {
+                    log_level_select_field(log_level_select.clone(), options.is_disabled())
+                }),
+            )
+            .disabled(!developer_mode)
+            .description(tr!("developer.log_level_description")),
+        )
+        .item(
+            SettingItem::new(
+                tr!("developer.log_location"),
+                SettingField::render(move |options, _, cx| {
+                    let pal = theme::palette(cx);
+                    let disabled = options.is_disabled();
+                    action_button(
+                        "developer-open-logs-dir",
+                        tr!("common.open"),
+                        pal,
+                        move |_| {
+                            if !disabled {
+                                reveal_logs_in_file_manager();
+                            }
+                        },
+                    )
+                }),
+            )
+            .disabled(!developer_mode)
+            .description(logs_desc),
+        );
+
     let mut page = SettingPage::new(tr!("developer.page_title"))
         .icon(IconName::Cpu)
         .separator_before()
         .description(tr!("developer.page_description"))
         .resettable(false)
-        .group(studio_group);
+        .group(studio_group)
+        .group(logging_group);
     if developer_mode {
         page = page
             .group(custom_layouts_group(view, entries))
             .group(hardware_inspector_group(cx));
     }
     page
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "built inside an `Fn` render closure where `Entity` is a cheap cloned handle"
+)]
+fn log_level_select_field(
+    log_level_select: Entity<SelectState<Vec<LogLevelOption>>>,
+    disabled: bool,
+) -> impl IntoElement {
+    div()
+        .flex_shrink_0()
+        .w(px(220.))
+        .h(px(crate::ui::theme::CONTROL_H))
+        .child(
+            control_select(&log_level_select)
+                .disabled(disabled)
+                .w(px(220.))
+                .menu_width(px(220.)),
+        )
 }
 
 fn custom_layouts_group(

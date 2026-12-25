@@ -894,6 +894,7 @@ pub(super) fn plan_reapply(
     confirm_followup: bool,
 ) -> (Vec<usize>, BTreeMap<DeviceStableId, u8>) {
     let followup = carry_lifecycle_budgets(prev, next, followup);
+    let moved = settings_moved(prev, next);
     let mut targets = reapply_targets(prev, next, forced.is_some());
     let mut next_followup: BTreeMap<DeviceStableId, u8> = targets
         .iter()
@@ -925,6 +926,7 @@ pub(super) fn plan_reapply(
         if dev.online
             && dev.route.is_some()
             && !targets.contains(&idx)
+            && !moved.contains(&idx)
             && let id = stable_id(dev)
             && let Some(&remaining) = followup.get(&id)
         {

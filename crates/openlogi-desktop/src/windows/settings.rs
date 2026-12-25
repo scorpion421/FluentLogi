@@ -32,8 +32,8 @@ pub(super) use gpui_kit::component::{
 pub(super) use gpui_updater::{UpdateStatus, Updater};
 pub(super) use openlogi_core::brand::{HELP_URL, RELEASES_URL, REPO_URL};
 pub(super) use openlogi_core::config::{
-    Appearance, AssetSourcePreference, HudOverlaySettings, ThumbwheelSensitivity, UiScale,
-    VerticalScrollSensitivity,
+    Appearance, AssetSourcePreference, HudOverlaySettings, LogLevel, ThumbwheelSensitivity,
+    UiScale, VerticalScrollSensitivity,
 };
 
 use crate::features::pointer::momentum::{MomentumPanel, MomentumScope};
@@ -211,6 +211,7 @@ pub struct SettingsView {
     initial_page: SettingsPage,
     language_select: Entity<SelectState<Vec<language::LanguageOption>>>,
     asset_source_select: Entity<SelectState<Vec<assets::AssetSourceOption>>>,
+    log_level_select: Entity<SelectState<Vec<developer::LogLevelOption>>>,
     thumbwheel_sensitivity: CommitSlider<ThumbwheelSensitivity>,
     vertical_scroll_sensitivity: CommitSlider<VerticalScrollSensitivity>,
     /// Floating status popup opacity (`30..=100%`), edge distance (`16..=120 px`),
@@ -338,6 +339,7 @@ impl SettingsView {
         let theme_search = Self::build_theme_search(window, cx);
         let language_select = Self::build_language_select(window, cx);
         let asset_source_select = Self::build_asset_source_select(window, cx);
+        let log_level_select = Self::build_log_level_select(window, cx);
 
         let thumbwheel_sensitivity = Self::thumbwheel_sensitivity_slider(cx);
         let vertical_scroll_sensitivity = Self::vertical_scroll_sensitivity_slider(cx);
@@ -385,6 +387,7 @@ impl SettingsView {
             initial_page,
             language_select,
             asset_source_select,
+            log_level_select,
             thumbwheel_sensitivity,
             vertical_scroll_sensitivity,
             hud_opacity,
@@ -460,6 +463,20 @@ impl SettingsView {
         cx.subscribe_in(&asset_source_select, window, Self::on_asset_source_select)
             .detach();
         asset_source_select
+    }
+
+    fn build_log_level_select(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SelectState<Vec<developer::LogLevelOption>>> {
+        let current_level =
+            AppState::try_read(cx).map_or_else(LogLevel::default, |s| s.app_settings().log_level);
+        let options = developer::log_level_options();
+        let selected = developer::selected_log_level_index(current_level, &options);
+        let log_level_select = cx.new(|cx| SelectState::new(options, Some(selected), window, cx));
+        cx.subscribe_in(&log_level_select, window, Self::on_log_level_select)
+            .detach();
+        log_level_select
     }
 
     #[cfg(all(target_os = "macos", debug_assertions))]
@@ -558,6 +575,7 @@ impl SettingsView {
                     // state (it interpolates an IO-derived size); rebuild it
                     // in the new locale.
                     this.asset_cache_desc = assets::cache_size_description();
+                    this.refresh_log_level_select(window, cx);
                 }
                 if matches!(
                     event,
@@ -572,6 +590,7 @@ impl SettingsView {
                     // registration ensure, so re-read the status snapshot.
                     if matches!(event, StateEvent::SettingsChanged) {
                         this.refresh_registration_status(cx);
+                        this.sync_log_level_selection(window, cx);
                     }
                     cx.notify();
                 }
@@ -658,6 +677,7 @@ impl SettingsView {
             select.set_items(options, window, cx);
             select.set_selected_index(Some(selected), window, cx);
         });
+        self.refresh_log_level_select(window, cx);
         self.asset_cache_desc = assets::cache_size_description();
         cx.notify();
         cx.defer(|cx| {
@@ -788,6 +808,46 @@ impl SettingsView {
         AppState::apply(cx, |state| state.commit_asset_source(source));
         if refresh {
             assets::send_asset_command(cx, AssetCommand::Refresh);
+        }
+    }
+
+    fn on_log_level_select(
+        &mut self,
+        _: &Entity<SelectState<Vec<developer::LogLevelOption>>>,
+        event: &SelectEvent<Vec<developer::LogLevelOption>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let SelectEvent::Confirm(_) = event;
+        let level = self
+            .log_level_select
+            .read(cx)
+            .selected_value()
+            .copied()
+            .unwrap_or_default();
+        AppState::apply(cx, |state| state.commit_log_level(level));
+    }
+
+    fn refresh_log_level_select(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let current_level =
+            AppState::try_read(cx).map_or_else(LogLevel::default, |s| s.app_settings().log_level);
+        let options = developer::log_level_options();
+        let selected = developer::selected_log_level_index(current_level, &options);
+        self.log_level_select.update(cx, |select, cx| {
+            select.set_items(options, window, cx);
+            select.set_selected_index(Some(selected), window, cx);
+        });
+    }
+
+    fn sync_log_level_selection(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let current_level =
+            AppState::try_read(cx).map_or_else(LogLevel::default, |s| s.app_settings().log_level);
+        if self.log_level_select.read(cx).selected_value().copied() != Some(current_level) {
+            let options = developer::log_level_options();
+            let selected = developer::selected_log_level_index(current_level, &options);
+            self.log_level_select.update(cx, |select, cx| {
+                select.set_selected_index(Some(selected), window, cx);
+            });
         }
     }
 
@@ -1171,6 +1231,7 @@ impl SettingsView {
         settings
             .page(developer::developer_page(
                 &view,
+                self.log_level_select.clone(),
                 &self.developer_entries,
                 self.developer_banner.clone(),
                 cx,

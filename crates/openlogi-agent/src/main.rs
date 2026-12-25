@@ -130,9 +130,11 @@ fn main() {
     binary_watch::spawn(shutdown_tx.clone());
 
     let config = Config::load_or_default().unwrap_or_else(|e| {
+        logging::apply_level(openlogi_core::config::LogLevel::default());
         warn!(error = %e, "could not load config.toml; using defaults");
         Config::default()
     });
+    logging::apply_level(config.app_settings.log_level);
     // The tray renders localized strings; resolve the stored preference (or
     // the system locale) before any menu is built. A live language switch
     // reaches the running agent through `reload_config`.

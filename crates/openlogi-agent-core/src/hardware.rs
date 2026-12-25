@@ -1288,15 +1288,15 @@ impl VolatileMouseSettings {
 /// because it only ever reads its fields - it never hands the operation
 /// itself to [`DeviceOp::run`] or [`DeviceOp::detach`].
 ///
-/// The report rate is the one setting here the GUI also writes on its own, so
-/// its write is numbered in `report_rate_order` now, as the reapply is
-/// scheduled: a pick the user makes before the reapply reaches the mouse is
-/// newer, and the reapply then leaves the rate to it rather than writing the
-/// configured one over it.
+/// Both report rate and SmartShift can be changed directly by the user while a
+/// volatile reapply is queued, so their writes are numbered in
+/// `report_rate_order` and `smartshift_order` at schedule time: any newer user
+/// write or toggle supersedes the queued reapply instead of being overwritten.
 pub(crate) fn reapply_mouse_volatile_in_background(
     op: &DeviceOp,
     settings: VolatileMouseSettings,
     report_rate_order: &WriteOrder,
+    smartshift_order: &WriteOrder,
     capture_plans: &SharedCapturePlans,
 ) {
     match op.resolve() {
@@ -1315,6 +1315,7 @@ pub(crate) fn reapply_mouse_volatile_in_background(
     // Numbered only once the reapply will run: a ticket that never writes
     // would still supersede a pick already waiting for its turn.
     let report_rate = report_rate.map(|rate| (rate, report_rate_order.request(&op.route)));
+    let smartshift = smartshift.map(|ss| (ss, smartshift_order.request(&op.route)));
     let access = op.access.clone();
     let route = op.route.clone();
     let index = route.device_index();
@@ -1375,13 +1376,25 @@ pub(crate) fn reapply_mouse_volatile_in_background(
                     }
                 });
             }
-            if let Some(ss) = smartshift {
-                let result = timed_on_current_channel(&op, &turn, |shared| async move {
-                    openlogi_hid::set_smartshift_on(&shared, ss).await
-                })
+            if let Some((ss, ticket)) = smartshift {
+                let result = within_turn(
+                    &ticket,
+                    &turn,
+                    || async {
+                        let shared = op.resolve()?;
+                        openlogi_hid::set_smartshift_on(&shared, ss)
+                            .await
+                            .map(|()| true)
+                    },
+                    || async { Ok(false) },
+                )
                 .await;
-                log_outcome(index, "SmartShift write", result, |()| {
-                    debug!(index, status = ?ss, "SmartShift config written");
+                log_outcome(index, "SmartShift write", result, |applied| {
+                    if applied {
+                        debug!(index, status = ?ss, "SmartShift config written");
+                    } else {
+                        debug!(index, status = ?ss, "SmartShift reapply superseded by a newer write");
+                    }
                 });
             }
         });
@@ -1977,6 +1990,7 @@ mod tests {
         let rates = WriteOrder::default();
         let pick = rates.request(&route);
 
+        let smartshifts = WriteOrder::default();
         reapply_mouse_volatile_in_background(
             &device_op(&capture, &registry, &receiver_access, &device_io, &route),
             VolatileMouseSettings {
@@ -1984,6 +1998,7 @@ mod tests {
                 ..VolatileMouseSettings::default()
             },
             &rates,
+            &smartshifts,
             &no_capture_plans(),
         );
 
@@ -2293,6 +2308,7 @@ mod tests {
                 ..VolatileMouseSettings::default()
             },
             &WriteOrder::default(),
+            &WriteOrder::default(),
             &no_capture_plans(),
         );
         wait_until_a_worker_holds_the_receiver(&receiver_access).await;
@@ -2387,6 +2403,7 @@ mod tests {
                     wheel: Some(change),
                     ..VolatileMouseSettings::default()
                 },
+                &WriteOrder::default(),
                 &WriteOrder::default(),
                 &plans,
             ),

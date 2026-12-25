@@ -91,6 +91,42 @@ use devices::{
     stable_id, wheel_inverted,
 };
 
+/// Persisted SmartShift update staged when a button, shortcut, tray item, or
+/// Actions Ring action toggles the wheel between free-spin and ratchet.
+#[derive(Debug, Clone)]
+pub struct PersistedSmartShiftTarget {
+    /// Stable runtime identifier of the toggled mouse.
+    pub stable: DeviceStableId,
+    /// Probed hardware identity when online, used to resolve and adopt its key.
+    pub identity: Option<DeviceIdentity>,
+    /// Foreground application active when the toggle occurred, so an active
+    /// `per_app_smartshift` override updates consistently.
+    pub active_app: Option<String>,
+    /// Normalized SmartShift entry ready for `config.toml`.
+    pub smartshift: openlogi_core::config::SmartShift,
+}
+
+impl PersistedSmartShiftTarget {
+    /// Apply this toggled SmartShift state into `config`, adopting the online
+    /// route so subsequent sleeping/offline lookups resolve the same device.
+    pub fn apply_to(&self, config: &mut Config) -> bool {
+        let Some(key) = config.resolve_device_key(&self.stable, self.identity.as_ref()) else {
+            return false;
+        };
+        let route_key = self.stable.route_key();
+        if self.identity.is_some() && key.as_str() != route_key {
+            config.adopt_route(&key, &route_key, None);
+        }
+        config.persist_toggled_smartshift(
+            key.as_str(),
+            &route_key,
+            self.active_app.as_deref(),
+            self.smartshift,
+        );
+        true
+    }
+}
+
 /// The minimal per-device facts the agent needs: the config key (binding /
 /// preset lookup), the HID++ route (DPI/SmartShift writes + capture target), and
 /// the identity fields the canonical ordering keys on (so the no-selection
@@ -575,6 +611,44 @@ impl SharedHandles {
             guard.insert(route.clone(), status);
         }
         result
+    }
+
+    /// Toggle SmartShift on the mouse at `route` in strict request order,
+    /// reserving the request sequence number synchronously and resolving to
+    /// `(seq, Result<SmartShiftStatus, WriteError>)`.
+    pub fn toggle_smartshift(
+        &self,
+        route: &DeviceRoute,
+    ) -> impl std::future::Future<Output = (u64, Result<SmartShiftStatus, WriteError>)>
+    + Send
+    + 'static
+    + use<> {
+        let ticket = self.smartshift_order.request(route);
+        let seq = self.smartshift_order.requested(route);
+        let device = self.device(route);
+        let baseline = Arc::clone(&self.baseline_smartshift);
+        let route_key = route.clone();
+        async move {
+            let result = device
+                .run_in_order(
+                    HidppOperation::WriteSmartShift,
+                    ticket,
+                    move |c| async move { openlogi_hid::toggle_smartshift_status_on(&c).await },
+                )
+                .await;
+            if let Ok(status) = result
+                && let Ok(mut guard) = baseline.write()
+            {
+                guard.insert(route_key, status);
+            }
+            (seq, result)
+        }
+    }
+
+    /// Whether `seq` is still the latest SmartShift intent requested on `route`.
+    #[must_use]
+    pub fn is_latest_smartshift_request(&self, route: &DeviceRoute, seq: u64) -> bool {
+        self.smartshift_order.requested(route) == seq
     }
 
     /// Apply `change` to the backlight of the keyboard at `route` and return
@@ -2715,6 +2789,81 @@ impl Orchestrator {
         );
     }
 
+    /// Resolve the target mouse route for [`openlogi_core::binding::Action::ToggleSmartShift`]:
+    /// prefers `device_key` when it names an online enabled mouse or trackball,
+    /// otherwise falls back to the DPI-cycle target or the first online enabled
+    /// mouse or trackball.
+    #[must_use]
+    pub fn resolve_smartshift_target(&self, device_key: Option<&str>) -> Option<DeviceRoute> {
+        if let Some(key) = device_key
+            && let Some(route) = self
+                .devices
+                .iter()
+                .find(|d| {
+                    d.config_key == key
+                        && d.online
+                        && self.config.device_enabled(&d.config_key)
+                        && matches!(d.kind, DeviceKind::Mouse | DeviceKind::Trackball)
+                })
+                .and_then(|d| d.route.clone())
+        {
+            return Some(route);
+        }
+        if let Some(route) = self
+            .shared
+            .dpi_cycle
+            .read()
+            .ok()
+            .and_then(|cycles| cycles.target_for(device_key))
+        {
+            return Some(route);
+        }
+        self.devices
+            .iter()
+            .find(|d| {
+                d.online
+                    && self.config.device_enabled(&d.config_key)
+                    && matches!(d.kind, DeviceKind::Mouse | DeviceKind::Trackball)
+            })
+            .and_then(|d| d.route.clone())
+    }
+
+    /// Record a hardware-applied SmartShift toggle on `route` into live
+    /// orchestrator state, cancel any remaining boot/wake confirmation retries
+    /// for that mouse, bump its published `settings_revision` so open GUI and
+    /// tray surfaces re-read immediately, and return the target descriptor to
+    /// persist to `config.toml`.
+    pub fn record_toggled_smartshift(
+        &mut self,
+        route: &DeviceRoute,
+        status: SmartShiftStatus,
+    ) -> Option<PersistedSmartShiftTarget> {
+        let smartshift = openlogi_core::config::SmartShift::from_persistable_status(status);
+        let normalized_status = SmartShiftStatus::from(smartshift);
+        if let Ok(mut guard) = self.shared.baseline_smartshift.write() {
+            guard.insert(route.clone(), normalized_status);
+        }
+        let dev = self
+            .devices
+            .iter()
+            .find(|d| d.online && d.route.as_ref() == Some(route))
+            .or_else(|| self.devices.iter().find(|d| d.route.as_ref() == Some(route)))?;
+        let stable = stable_id(dev);
+        self.reapply_followup.remove(&stable);
+        let identity = dev
+            .online
+            .then(|| DeviceIdentity::from_parts(dev.serial.as_deref(), dev.unit_id));
+        let target = PersistedSmartShiftTarget {
+            stable,
+            identity,
+            active_app: self.current_app.clone(),
+            smartshift,
+        };
+        target.apply_to(&mut self.config);
+        self.announce_settings_changed(route);
+        Some(target)
+    }
+
     /// Announce a SmartShift wheel mode toggle (`ratchet = Some(true)` -> Ratchet,
     /// `Some(false)` -> Free spin, `None` -> toggled).
     pub fn announce_wheel_mode(&self, route: &DeviceRoute, ratchet: Option<bool>) {
@@ -3051,6 +3200,7 @@ impl Orchestrator {
                     &self.shared.device(&route),
                     settings,
                     &self.shared.report_rate_order,
+                    &self.shared.smartshift_order,
                     &self.shared.capture_plans,
                 );
             }
@@ -3129,6 +3279,7 @@ impl Orchestrator {
                 &self.shared.device(&route),
                 settings,
                 &self.shared.report_rate_order,
+                &self.shared.smartshift_order,
                 &self.shared.capture_plans,
             );
         }
@@ -4504,5 +4655,91 @@ mod popup_trigger_tests {
         assert!(!free_spin.active);
         assert_eq!(free_spin.title, "Wheel mode: Free spin");
         assert_eq!(free_spin.subtitle.as_deref(), Some("MX Master 3S"));
+    }
+
+    #[test]
+    fn record_toggled_smartshift_persists_free_spin_cancels_confirm_retries_and_bumps_revision() {
+        use openlogi_core::config::{SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift, WheelMode};
+        use openlogi_core::hid::{
+            SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus, SmartShiftThreshold,
+        };
+
+        let mut config = Config::default();
+        config.set_smartshift(
+            "serial:ser222",
+            SmartShift {
+                mode: WheelMode::Ratchet,
+                auto_disengage: SmartShiftAutoDisengage::Threshold(
+                    SMARTSHIFT_AUTO_DISENGAGE_DEFAULT,
+                ),
+                tunable_torque: None,
+            },
+        );
+        let observable = Arc::new(ObservableState::new("test".to_string()));
+        let mut orch = Orchestrator::new(config, Arc::clone(&observable));
+
+        let inv = test_mouse_inventory("SER222", "MX Master 3S", None);
+        let route = DeviceRoute::for_slot(&inv, DIRECT_DEVICE_INDEX).expect("direct route");
+        orch.refresh_inventory(std::slice::from_ref(&inv), &[], false);
+
+        // First sighting queues the 4 volatile confirmation retries (`1 + 4 = 5`).
+        assert!(
+            !orch.reapply_followup.is_empty(),
+            "cold-start sighting should arm volatile confirmation retries"
+        );
+        let rev_before = observable.snapshot().inventory[0].paired[0].settings_revision;
+
+        // Toggling to Free spin (even with a sub-floor firmware threshold `4`)
+        // must normalize the threshold, persist `WheelMode::Free` into live
+        // config, clear `reapply_followup` so confirmation passes 2..5 never
+        // revert the wheel to Ratchet, and bump `settings_revision` for the GUI.
+        let sub_floor = SmartShiftThreshold::try_new(4).expect("valid firmware threshold");
+        let toggled = SmartShiftStatus {
+            mode: SmartShiftMode::Free,
+            auto_disengage: SmartShiftAutoDisengage::Threshold(sub_floor),
+            tunable_torque: None,
+        };
+        let target = orch
+            .record_toggled_smartshift(&route, toggled)
+            .expect("online mouse produces persistence target");
+
+        assert_eq!(target.smartshift.mode, WheelMode::Free);
+        assert_eq!(
+            target.smartshift.auto_disengage,
+            SmartShiftAutoDisengage::Threshold(SMARTSHIFT_AUTO_DISENGAGE_DEFAULT)
+        );
+        assert!(
+            orch.reapply_followup.is_empty(),
+            "user SmartShift toggle must cancel remaining boot confirmation replays"
+        );
+        assert_eq!(
+            orch.config.devices["serial:ser222"].smartshift,
+            Some(target.smartshift)
+        );
+        let rev_after = observable.snapshot().inventory[0].paired[0].settings_revision;
+        assert_eq!(rev_after, rev_before + 1);
+
+        // Simulated disk round-trip + subsequent confirmation refreshes keep Free spin.
+        let mut disk_cfg = Config::default();
+        assert!(target.apply_to(&mut disk_cfg));
+        assert_eq!(
+            disk_cfg.devices["serial:ser222"]
+                .smartshift
+                .map(|ss| ss.mode),
+            Some(WheelMode::Free)
+        );
+        for _ in 0..5 {
+            orch.refresh_inventory_for_settings_confirmation(
+                std::slice::from_ref(&inv),
+                &[],
+                false,
+            );
+            assert_eq!(
+                orch.config.devices["serial:ser222"]
+                    .smartshift
+                    .map(|ss| ss.mode),
+                Some(WheelMode::Free)
+            );
+        }
     }
 }

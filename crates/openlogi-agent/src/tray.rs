@@ -16,14 +16,14 @@
 //! A device's submenu also changes its settings. Opening it shows what the
 //! tray last read from the device, starts a fresh read on the core's runtime,
 //! and fills in the answer when it lands, while the submenu is open. A click
-//! runs its change on the core the same way — through the layer the IPC
-//! handlers call, not the IPC — and the submenu shows a change that did not
+//! runs its change on the core the same way - through the layer the IPC
+//! handlers call, not the IPC - and the submenu shows a change that did not
 //! take the next time it opens. Webcams are listed from a scan on a blocking
 //! thread, refreshed each time the menu opens; the scan reads metadata only, so
 //! the agent never asks for the Camera permission.
 //!
 //! GUI-directed actions open [`DeeplinkCommand`] `openlogi://` URLs which macOS
-//! delivers to the GUI via Apple Events — works for both cold start (app
+//! delivers to the GUI via Apple Events - works for both cold start (app
 //! launched then URL delivered) and warm reactivation (URL delivered to the
 //! running app).
 //!
@@ -129,7 +129,7 @@ thread_local! {
 }
 
 /// The menu-bar glyph for `icon`: a monochrome template the system tints for
-/// the current menu bar, not the app icon itself — which is why these are
+/// the current menu bar, not the app icon itself - which is why these are
 /// hand-drawn silhouettes rather than renders of the Icon Composer documents.
 const fn glyph(icon: AppIcon) -> &'static [u8] {
     match icon {
@@ -206,7 +206,7 @@ pub async fn watch_attention(mut changes: watch::Receiver<Observation>) {
 }
 
 /// Show or hide the menu-bar item to match the "Show in menu bar" setting,
-/// after a config reload — so the toggle applies without an agent restart.
+/// after a config reload - so the toggle applies without an agent restart.
 /// Same shape as [`set_icon`]: the work hops to the main queue. Installing
 /// an already-shown item or removing a hidden one is a no-op.
 pub fn set_visible(show: bool, app_icon: AppIcon) {
@@ -444,8 +444,8 @@ impl MenuTarget {
         });
     }
 
-    /// Make `change` to `device` on the core, then remember it — or why it
-    /// did not take — for the next opening of its submenu.
+    /// Make `change` to `device` on the core, then remember it - or why it
+    /// did not take - for the next opening of its submenu.
     fn change(&self, device: RoutedDevice, change: Change) {
         let server = self.ivars().backend.server.clone();
         self.ivars().backend.runtime.spawn(async move {
@@ -563,7 +563,7 @@ async fn apply(
 }
 
 /// Refill every submenu of `device` from what the menu now remembers of it
-/// — while it is open, too.
+/// - while it is open, too.
 fn refill(device: &RoutedDevice) {
     let Some(target) = TRAY.with_borrow(|state| state.as_ref().map(|state| state.target.clone()))
     else {
@@ -622,7 +622,7 @@ fn scan_cameras(runtime: &tokio::runtime::Handle) {
 
 fn open_url(url: &str) {
     match opener::open(url) {
-        Ok(()) => info!(url, "menu-bar — opening URL"),
+        Ok(()) => info!(url, "menu-bar - opening URL"),
         Err(e) => warn!(error = %e, url, "could not open URL from menu bar"),
     }
 }
@@ -635,11 +635,14 @@ fn open_command(command: &DeeplinkCommand) {
 
 /// Show the directory the agent's logs are written to in Finder.
 fn show_logs() {
-    match openlogi_core::paths::state_dir() {
-        Ok(dir) => match opener::open(&dir) {
-            Ok(()) => info!(dir = %dir.display(), "menu-bar — showing logs"),
-            Err(e) => warn!(error = %e, dir = %dir.display(), "could not show logs"),
-        },
+    match openlogi_core::paths::logs_dir() {
+        Ok(dir) => {
+            let _ = std::fs::create_dir_all(&dir);
+            match opener::open(&dir) {
+                Ok(()) => info!(dir = %dir.display(), "menu-bar - showing logs"),
+                Err(e) => warn!(error = %e, dir = %dir.display(), "could not show logs"),
+            }
+        }
         Err(e) => warn!(error = %e, "no log directory to show"),
     }
 }
@@ -647,12 +650,12 @@ fn show_logs() {
 /// Menu-bar Quit: take a running GUI with us, then hand process termination to
 /// the lifecycle that owns firmware capture and the input hook.
 ///
-/// Kept out of `define_class!` so the lint set actually sees the exit — clippy
+/// Kept out of `define_class!` so the lint set actually sees the exit - clippy
 /// does not look inside macro expansions.
 fn quit_agent() -> ! {
     // Tell a *running* GUI to quit too, but don't let `open` cold-launch one
-    // just to immediately quit it (it would flash a window — and on first run
-    // the update-consent prompt — before exiting). The gate keeps the target
+    // just to immediately quit it (it would flash a window - and on first run
+    // the update-consent prompt - before exiting). The gate keeps the target
     // warm in the common case, so the blocking `.output()` (which guarantees
     // Apple-Event delivery) returns at once; a GUI that races to exit after the
     // check was quitting anyway.
@@ -662,7 +665,7 @@ fn quit_agent() -> ! {
             .output();
     }
     crate::overlay::evict_on_quit();
-    info!("menu-bar Quit — requesting graceful agent shutdown");
+    info!("menu-bar Quit - requesting graceful agent shutdown");
     let requests = SHUTDOWN_TX.with_borrow(Clone::clone);
     shutdown::request_tray_quit(requests.as_ref(), 0)
 }
@@ -707,7 +710,7 @@ pub fn run_app_loop(
     let app_icon = config.app_settings.app_icon;
     CONFIG.set(config);
     let Some(mtm) = MainThreadMarker::new() else {
-        warn!("agent AppKit loop not started off the main thread — exiting");
+        warn!("agent AppKit loop not started off the main thread - exiting");
         let requests = SHUTDOWN_TX.with_borrow(Clone::clone);
         shutdown::request_tray_quit(requests.as_ref(), 1);
     };
@@ -729,8 +732,8 @@ pub fn run_app_loop(
     // `NSWorkspaceSessionDidResignActiveNotification` between its will- and
     // did-finish-launching notifications. Finish that lifecycle while the
     // launch hold still keeps the hardware gate closed, then read both levels
-    // — the console from CoreGraphics, the power state from powerd, which
-    // also starts the transition stream — before releasing the hold. Every
+    // - the console from CoreGraphics, the power state from powerd, which
+    // also starts the transition stream - before releasing the hold. Every
     // one of those is a level, so the order they land in cannot matter.
     app.finishLaunching();
     let _power = activity_macos::connect(&gate);
@@ -739,14 +742,14 @@ pub fn run_app_loop(
     info!(show_in_menu_bar, "agent AppKit loop started");
 
     app.run();
-    info!("agent AppKit loop ended — requesting graceful core shutdown");
+    info!("agent AppKit loop ended - requesting graceful core shutdown");
     let requests = SHUTDOWN_TX.with_borrow(Clone::clone);
     shutdown::request_tray_quit(requests.as_ref(), 0);
 }
 
 /// Forward the login session's console edges to the gate. These are the fast
 /// user switching notifications; sleep and wake are deliberately not observed
-/// here — powerd reports them as levels (`activity_macos`).
+/// here - powerd reports them as levels (`activity_macos`).
 fn install_session_observer(gate: Arc<ActivityGate>) -> Retained<SessionTarget> {
     let target = SessionTarget::new(gate);
     let workspace = NSWorkspace::sharedWorkspace();
