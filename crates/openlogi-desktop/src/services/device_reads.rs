@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use gpui::{Context, Subscription};
 use openlogi_core::hid::{
-    BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
-    WriteError,
+    BacklightChange, BacklightState, CrownState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts,
+    FnLockState, ForceSensingInfo, OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel,
+    SmartShiftStatus, TouchpadState, WriteError,
 };
 use swr_core::{
     MaybeSend, MaybeSync, QueryHandle, QueryOptions, QueryState, Retry, RetryPolicy, Runtime,
@@ -20,13 +20,13 @@ use swr_gpui::Query;
 use tokio::sync::mpsc;
 
 use super::ipc::{
-    Command, ReadBacklight, ReadDpi, ReadEasySwitchHosts, ReadFnLock, ReadForceSensing,
-    ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
+    Command, ReadBacklight, ReadCrown, ReadDpi, ReadEasySwitchHosts, ReadFnLock, ReadForceSensing,
+    ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift, ReadTouchpad,
 };
 use crate::state::{
-    AppState, BacklightLoad, DeviceKey, DpiLoad, EasySwitchLoad, FnLockLoad, ForceSensingLoad,
-    HostRenameRefusal, Load, OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad,
-    SmartShiftLoad, StateEvent,
+    AppState, BacklightLoad, CrownLoad, DeviceKey, DpiLoad, EasySwitchLoad, FnLockLoad,
+    ForceSensingLoad, HostRenameRefusal, Load, OnboardLoad, PointerSpeedLoad, ReportRateLoad,
+    SidetoneLoad, SmartShiftLoad, StateEvent, TouchpadLoad,
 };
 
 const ROOT: &str = "device-read";
@@ -40,6 +40,8 @@ const FORCE_SENSING: &str = "force-sensing";
 const BACKLIGHT: &str = "backlight";
 const EASY_SWITCH: &str = "easy-switch";
 const ONBOARD: &str = "onboard";
+const CROWN: &str = "crown";
+const TOUCHPAD: &str = "touchpad";
 
 /// Preserve the old budget: one initial attempt and two retries.
 const READ_RETRY_POLICY: RetryPolicy = RetryPolicy {
@@ -89,6 +91,8 @@ pub(crate) struct DeviceReads {
     host_renames: BTreeMap<DeviceKey, HostRenames>,
     next_host_rename: u64,
     onboard: BTreeMap<DeviceKey, DeviceRead<OnboardState>>,
+    crown: BTreeMap<DeviceKey, DeviceRead<CrownState>>,
+    touchpad: BTreeMap<DeviceKey, DeviceRead<TouchpadState>>,
 }
 
 /// The Easy-Switch host renames sent to one device that have not been
@@ -459,6 +463,166 @@ impl DeviceReads {
         self.onboard.get(key).map(|read| &read.load)
     }
 
+    pub(crate) fn ensure_crown(
+        &mut self,
+        key: DeviceKey,
+        route: DeviceRoute,
+        commands: mpsc::UnboundedSender<Command>,
+        cx: &mut Context<AppState>,
+    ) {
+        if self.crown.get(&key).is_some_and(|read| read.route == route) {
+            return;
+        }
+        self.remove_crown(&key);
+        let Some((client, runtime)) = self.cache() else {
+            return;
+        };
+        let flight = self.take_flight();
+        let fetch_route = route.clone();
+        let fetcher = Retry::new(
+            runtime,
+            move |_| {
+                let commands = commands.clone();
+                let route = fetch_route.clone();
+                read_ipc(move |reply| ReadCrown { route, reply }.into(), commands)
+            },
+            READ_RETRY_POLICY,
+        )
+        .retry_if(|error| !unsupported_error_is_permanent(error));
+        let handle = client.subscribe(query_key(CROWN, &key), fetcher, QueryOptions::immutable());
+        read_through(&client, CROWN, &key, &handle);
+        let query = Query::new(&client, handle, cx);
+        let load = project_load(query.read(cx), unsupported_error_is_permanent);
+        let observed_key = key.clone();
+        let observer = cx.observe(query.state(), move |state, query_state, cx| {
+            let load = project_load(query_state.read(cx), unsupported_error_is_permanent);
+            if state
+                .device_reads_mut()
+                .update_crown(&observed_key, flight, load)
+            {
+                cx.emit(StateEvent::CrownChanged(observed_key.clone()));
+            }
+        });
+        self.crown.insert(
+            key,
+            DeviceRead {
+                route,
+                flight,
+                load,
+                query,
+                _observer: observer,
+            },
+        );
+    }
+
+    pub(crate) fn set_crown_ready(&mut self, key: &DeviceKey, state: CrownState) {
+        let value = Arc::new(state);
+        if let Some(client) = &self.client {
+            client.set::<_, Cached<CrownState>, WriteError>(
+                query_key(CROWN, key),
+                Some(value.clone()),
+            );
+        }
+        if let Some(read) = self.crown.get_mut(key) {
+            read.load = Load::Ready(value);
+        }
+    }
+
+    pub(crate) fn refresh_crown(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.crown.get_mut(key) {
+            read.query.revalidate();
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn crown_load(&self, key: &DeviceKey) -> Option<&CrownLoad> {
+        self.crown.get(key).map(|read| &read.load)
+    }
+
+    pub(crate) fn ensure_touchpad(
+        &mut self,
+        key: DeviceKey,
+        route: DeviceRoute,
+        commands: mpsc::UnboundedSender<Command>,
+        cx: &mut Context<AppState>,
+    ) {
+        if self
+            .touchpad
+            .get(&key)
+            .is_some_and(|read| read.route == route)
+        {
+            return;
+        }
+        self.remove_touchpad(&key);
+        let Some((client, runtime)) = self.cache() else {
+            return;
+        };
+        let flight = self.take_flight();
+        let fetch_route = route.clone();
+        let fetcher = Retry::new(
+            runtime,
+            move |_| {
+                let commands = commands.clone();
+                let route = fetch_route.clone();
+                read_ipc(move |reply| ReadTouchpad { route, reply }.into(), commands)
+            },
+            READ_RETRY_POLICY,
+        )
+        .retry_if(|error| !unsupported_error_is_permanent(error));
+        let handle = client.subscribe(
+            query_key(TOUCHPAD, &key),
+            fetcher,
+            QueryOptions::immutable(),
+        );
+        read_through(&client, TOUCHPAD, &key, &handle);
+        let query = Query::new(&client, handle, cx);
+        let load = project_load(query.read(cx), unsupported_error_is_permanent);
+        let observed_key = key.clone();
+        let observer = cx.observe(query.state(), move |state, query_state, cx| {
+            let load = project_load(query_state.read(cx), unsupported_error_is_permanent);
+            if state
+                .device_reads_mut()
+                .update_touchpad(&observed_key, flight, load)
+            {
+                cx.emit(StateEvent::TouchpadChanged(observed_key.clone()));
+            }
+        });
+        self.touchpad.insert(
+            key,
+            DeviceRead {
+                route,
+                flight,
+                load,
+                query,
+                _observer: observer,
+            },
+        );
+    }
+
+    pub(crate) fn set_touchpad_ready(&mut self, key: &DeviceKey, state: TouchpadState) {
+        let value = Arc::new(state);
+        if let Some(client) = &self.client {
+            client.set::<_, Cached<TouchpadState>, WriteError>(
+                query_key(TOUCHPAD, key),
+                Some(value.clone()),
+            );
+        }
+        if let Some(read) = self.touchpad.get_mut(key) {
+            read.load = Load::Ready(value);
+        }
+    }
+
+    pub(crate) fn refresh_touchpad(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.touchpad.get_mut(key) {
+            read.query.revalidate();
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn touchpad_load(&self, key: &DeviceKey) -> Option<&TouchpadLoad> {
+        self.touchpad.get(key).map(|read| &read.load)
+    }
+
     /// Show `state` as `key`'s Fn-lock reading now. Used for the value the
     /// GUI just asked the keyboard to take and again for the value the
     /// keyboard echoed back. A local write supersedes a fetch still in
@@ -581,7 +745,7 @@ impl DeviceReads {
     }
 
     /// Re-read `key`'s report rate from the mouse, keeping the last value on
-    /// screen while it answers — when the read is still on `route`, the
+    /// screen while it answers - when the read is still on `route`, the
     /// connection a refused write went out on. Returns whether it was.
     pub(crate) fn refresh_report_rate(&mut self, key: &DeviceKey, route: &DeviceRoute) -> bool {
         let Some(read) = self.report_rate_on(key, route) else {
@@ -1013,15 +1177,15 @@ impl DeviceReads {
         );
     }
 
-    /// Show `shown` — what is shown now with `change` applied — as `key`'s
+    /// Show `shown` - what is shown now with `change` applied - as `key`'s
     /// backlight while `change` is written, and number the write. A local
     /// write supersedes a fetch still in flight. `None` when no read is
     /// subscribed on `route`, the connection the change goes out on: there is
     /// then nothing to show it on or to match its answer to.
     ///
     /// Until its answer arrives, `change` stays applied over every reading
-    /// that comes in — the answer to an earlier change, or a re-read after
-    /// the keyboard reported a change of its own — so a quick second click is
+    /// that comes in - the answer to an earlier change, or a re-read after
+    /// the keyboard reported a change of its own - so a quick second click is
     /// neither hidden nor taken for a click on what is already shown.
     pub(crate) fn begin_backlight_write(
         &mut self,
@@ -1054,7 +1218,7 @@ impl DeviceReads {
 
     /// The keyboard's answer to change `write`, which went out on `route`:
     /// its `read_back`, shown with the changes sent after `write` still
-    /// applied, or — `None`, when it refused or could not be reached — a
+    /// applied, or - `None`, when it refused or could not be reached - a
     /// re-read, with the last value on screen while it answers.
     ///
     /// Like [`Self::set_report_rate_ready`], only the read subscribed on
@@ -1226,7 +1390,7 @@ impl DeviceReads {
 
     /// The device's answer to rename `write`, which went out on `route`: the
     /// slots it reads back, shown with the renames sent after `write` still
-    /// applied, or — when it refused or could not be reached — the refusal,
+    /// applied, or - when it refused or could not be reached - the refusal,
     /// kept for the card, and a re-read, with the last reading on screen
     /// while it answers.
     ///
@@ -1310,7 +1474,7 @@ impl DeviceReads {
 
     /// Re-read `key`'s settings after the device or agent announced a change,
     /// keeping the shown values while it answers. Covers the settings
-    /// such a report can concern — DPI, Fn lock, report rate, backlight,
+    /// such a report can concern - DPI, Fn lock, report rate, backlight,
     /// sidetone and the SmartShift wheel mode (see
     /// [`PairedDevice::settings_revision`]); a read nothing subscribed to
     /// stays unsubscribed.
@@ -1443,6 +1607,8 @@ impl DeviceReads {
         self.remove_backlight(key);
         self.remove_easy_switch(key);
         self.remove_onboard(key);
+        self.remove_crown(key);
+        self.remove_touchpad(key);
     }
 
     pub(crate) fn remove_dpi(&mut self, key: &DeviceKey) {
@@ -1463,6 +1629,20 @@ impl DeviceReads {
         if let Some(read) = self.onboard.remove(key) {
             drop(read);
             self.clear::<OnboardState>(ONBOARD, key);
+        }
+    }
+
+    fn remove_crown(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.crown.remove(key) {
+            drop(read);
+            self.clear::<CrownState>(CROWN, key);
+        }
+    }
+
+    fn remove_touchpad(&mut self, key: &DeviceKey) {
+        if let Some(read) = self.touchpad.remove(key) {
+            drop(read);
+            self.clear::<TouchpadState>(TOUCHPAD, key);
         }
     }
 
@@ -1531,6 +1711,8 @@ impl DeviceReads {
             .chain(self.backlight.keys())
             .chain(self.easy_switch.keys())
             .chain(self.onboard.keys())
+            .chain(self.crown.keys())
+            .chain(self.touchpad.keys())
             .filter(|key| !present(key.as_str()))
             .cloned()
             .collect();
@@ -1556,7 +1738,7 @@ impl DeviceReads {
         // `set(None)` fences the old flight: whatever it answers is dropped.
         // The next subscription reads afresh through [`read_through`].
         // Invalidating here would refetch at once with the dropped read's
-        // fetcher — and so over the route the device just left — because a
+        // fetcher - and so over the route the device just left - because a
         // dropped `Query` unsubscribes only when its watcher task next runs.
         client.set::<_, Cached<T>, WriteError>(query_key(kind, key), None);
     }
@@ -1719,6 +1901,32 @@ impl DeviceReads {
         true
     }
 
+    fn update_crown(&mut self, key: &DeviceKey, flight: u64, load: CrownLoad) -> bool {
+        let Some(read) = self.crown.get_mut(key).filter(|read| read.flight == flight) else {
+            return false;
+        };
+        if read.load == load {
+            return false;
+        }
+        read.load = load;
+        true
+    }
+
+    fn update_touchpad(&mut self, key: &DeviceKey, flight: u64, load: TouchpadLoad) -> bool {
+        let Some(read) = self
+            .touchpad
+            .get_mut(key)
+            .filter(|read| read.flight == flight)
+        else {
+            return false;
+        };
+        if read.load == load {
+            return false;
+        }
+        read.load = load;
+        true
+    }
+
     fn update_smartshift(&mut self, key: &DeviceKey, flight: u64, load: SmartShiftLoad) -> bool {
         let Some(read) = self
             .smartshift
@@ -1746,8 +1954,8 @@ fn query_key(kind: &'static str, key: &DeviceKey) -> (&'static str, &'static str
 /// absence, or one on a new route. A fresh entry starts that read on its own;
 /// an entry [`DeviceReads::clear`] emptied, or one holding a write's
 /// optimistic value, does not, because these queries are immutable. Only now
-/// that subscribing has made this fetcher the entry's — fetchers are
-/// last-wins — does invalidating read over `route` rather than the last one.
+/// that subscribing has made this fetcher the entry's - fetchers are
+/// last-wins - does invalidating read over `route` rather than the last one.
 fn read_through<T>(
     client: &SwrClient,
     kind: &'static str,

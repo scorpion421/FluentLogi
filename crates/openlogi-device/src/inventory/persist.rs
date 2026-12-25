@@ -68,7 +68,9 @@ use super::features::{BatteryProbe, ProbedFeatures};
 /// `ProbedFeatures::divertable_cids` for dynamic `0x1b04` key discovery.
 /// v24 adds `ProbedFeatures::physical_layout` for read-only HID++ `0x4540`
 /// factory keyboard layout discovery.
-const SCHEMA_VERSION: u32 = 24;
+/// v25 adds `Capabilities::{crown, touchpad}` for HID++ `0x4600 Crown` and
+/// `0x6501` / `0x6100 Touchpad` discovery.
+const SCHEMA_VERSION: u32 = 25;
 
 impl ProbeCacheError {
     /// Report why a store could not keep a snapshot.

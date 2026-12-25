@@ -47,7 +47,10 @@ pub(crate) enum RingKeyCommand {
 /// through to the underlying application.
 #[cfg_attr(
     not(any(target_os = "windows", test)),
-    expect(dead_code, reason = "exercised by Win32 hook on Windows and unit tests on all hosts")
+    expect(
+        dead_code,
+        reason = "exercised by Win32 hook on Windows and unit tests on all hosts"
+    )
 )]
 #[must_use]
 pub(crate) const fn translate_win32_vk(
@@ -71,21 +74,20 @@ pub(crate) const fn translate_win32_vk(
         0x27 => Some(RingKeyCommand::Direction(RingDirection::Right)), // VK_RIGHT
         0x28 => Some(RingKeyCommand::Direction(RingDirection::Down)), // VK_DOWN
         0x25 => Some(RingKeyCommand::Direction(RingDirection::Left)), // VK_LEFT
-        0x31..=0x38 if !shift_down => {
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "0x31..=0x38 maps to 1..=8"
-            )]
+        0x31..=0x38 if !shift_down =>
+        {
+            #[expect(clippy::cast_possible_truncation, reason = "0x31..=0x38 maps to 1..=8")]
             Some(RingKeyCommand::Digit((vk_code - 0x30) as u8))
         }
-        0x61..=0x68 if !shift_down => {
+        0x61..=0x68 if !shift_down =>
+        {
             #[expect(
                 clippy::cast_possible_truncation,
                 reason = "VK_NUMPAD1..=VK_NUMPAD8 maps to 1..=8"
             )]
             Some(RingKeyCommand::Digit((vk_code - 0x60) as u8))
         }
-        0xBB | 0x6B => Some(RingKeyCommand::Step(1)),  // VK_OEM_PLUS | VK_ADD
+        0xBB | 0x6B => Some(RingKeyCommand::Step(1)), // VK_OEM_PLUS | VK_ADD
         0xBD | 0x6D => Some(RingKeyCommand::Step(-1)), // VK_OEM_MINUS | VK_SUBTRACT
         _ => None,
     }
@@ -219,9 +221,12 @@ mod imp {
                 if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
                     // SAFETY: read-only modifier key-state queries.
                     let (shift, ctrl_alt_win) = unsafe {
-                        let down = |vk: u16| (GetAsyncKeyState(i32::from(vk)).cast_unsigned() & 0x8000) != 0;
+                        let down = |vk: u16| {
+                            (GetAsyncKeyState(i32::from(vk)).cast_unsigned() & 0x8000) != 0
+                        };
                         let shift = down(VK_SHIFT);
-                        let other = down(VK_CONTROL) || down(VK_MENU) || down(VK_LWIN) || down(VK_RWIN);
+                        let other =
+                            down(VK_CONTROL) || down(VK_MENU) || down(VK_LWIN) || down(VK_RWIN);
                         (shift, other)
                     };
                     if let Some(cmd) = translate_win32_vk(kb.vkCode, shift, ctrl_alt_win) {

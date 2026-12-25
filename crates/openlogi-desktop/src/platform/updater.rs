@@ -257,6 +257,9 @@ fn portable_zip_updater(
 
     cx.spawn(async move |this, cx| {
         while let Some(staged) = relaunch_rx.recv().await {
+            let _ = openlogi_core::system_backup::create_auto_rollback_snapshot(
+                openlogi_core::system_backup::AutoSnapshotReason::PreSelfUpdate,
+            );
             cx.update(|_| {
                 crate::services::ipc::mark_suite_quitting();
             });
@@ -386,6 +389,9 @@ pub fn install(cx: &mut App, settings: &AppSettings) {
         if is_sparkle_backed(&updater, cx) {
             adopt_sparkle_auto_install(&updater, auto_install, cx);
         } else if auto_install && matches!(updater.read(cx).status(), UpdateStatus::Available(_)) {
+            let _ = openlogi_core::system_backup::create_auto_rollback_snapshot(
+                openlogi_core::system_backup::AutoSnapshotReason::PreSelfUpdate,
+            );
             // The engine or portable ZIP driver found a newer version and the
             // user opted into automatic install: download and stage it (applied
             // on the next restart, never mid-session). Sparkle does this on its own.

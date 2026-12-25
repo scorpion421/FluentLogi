@@ -214,15 +214,19 @@ fn slot_live_status(
     }
 
     match entry.action() {
-        Action::MuteVolume | Action::VolumeUp | Action::VolumeDown => live
-            .speaker_volume
-            .map_or((None, None), |(pct, muted)| {
+        Action::MuteVolume | Action::VolumeUp | Action::VolumeDown => {
+            live.speaker_volume.map_or((None, None), |(pct, muted)| {
                 format_speaker_status(pct, muted, entry.action())
-            }),
-        Action::ToggleMicMute | Action::MuteMic | Action::UnmuteMic => live.mic_muted.map_or(
-            (None, None),
-            |muted| (Some(if muted { "Muted" } else { "Live" }.to_owned()), Some(muted)),
-        ),
+            })
+        }
+        Action::ToggleMicMute | Action::MuteMic | Action::UnmuteMic => {
+            live.mic_muted.map_or((None, None), |muted| {
+                (
+                    Some(if muted { "Muted" } else { "Live" }.to_owned()),
+                    Some(muted),
+                )
+            })
+        }
         Action::ToggleSmoothScroll => (
             Some(if live.smooth_scroll_on { "On" } else { "Off" }.to_owned()),
             Some(live.smooth_scroll_on),
@@ -708,6 +712,31 @@ impl ActionRingManager {
         }))
     }
 
+    /// Step the currently hovered 2-way slot of an open Actions Ring session
+    /// (used when rotating a `0x4600 Crown` while the ring overlay is open).
+    pub fn adjust_hovered(&self, steps: i32) -> Option<(u64, ActionRingAdjustOutcome)> {
+        if steps == 0 {
+            return None;
+        }
+        let mut state = self.state();
+        self.expire_and_publish(&mut state);
+        let session = state.active.as_mut()?;
+        let slot = session.hovered?;
+        let entry = session.entries.get(&slot)?;
+        let spec = entry.adjust().cloned()?;
+        session.last_active_at = Instant::now();
+        let session_id = session.invocation.session_id;
+        Some((
+            session_id,
+            ActionRingAdjustOutcome {
+                device_key: session.device_key.clone(),
+                haptic_route: session.haptic_route.clone(),
+                spec,
+                steps: steps.clamp(-12, 12),
+            },
+        ))
+    }
+
     /// Activate `slot` on `session_id` without forcing `keep_open`.
     pub fn activate(
         &self,
@@ -824,7 +853,10 @@ impl ActionRingManager {
         };
         self.publish(&state);
         let session_id = session.invocation.session_id;
-        match session.hovered.and_then(|slot| session.into_activation(slot)) {
+        match session
+            .hovered
+            .and_then(|slot| session.into_activation(slot))
+        {
             Some(activation) => ActionRingRelease::Activated {
                 session_id,
                 activation,
@@ -1307,12 +1339,20 @@ mod tests {
         // Cancel pops one level at a time: Calls -> Audio -> Editing -> Root -> Closed!
         assert!(!manager.cancel(opened.session_id));
         assert_eq!(
-            ring.borrow_and_update().invocation.as_ref().unwrap().breadcrumb,
+            ring.borrow_and_update()
+                .invocation
+                .as_ref()
+                .unwrap()
+                .breadcrumb,
             vec!["Editing".to_string(), "Audio".to_string()]
         );
         assert!(!manager.cancel(opened.session_id));
         assert_eq!(
-            ring.borrow_and_update().invocation.as_ref().unwrap().breadcrumb,
+            ring.borrow_and_update()
+                .invocation
+                .as_ref()
+                .unwrap()
+                .breadcrumb,
             vec!["Editing".to_string()]
         );
         assert!(!manager.cancel(opened.session_id));
@@ -1411,7 +1451,11 @@ mod tests {
                 .is_none()
         );
         assert_eq!(
-            ring.borrow_and_update().invocation.as_ref().unwrap().breadcrumb,
+            ring.borrow_and_update()
+                .invocation
+                .as_ref()
+                .unwrap()
+                .breadcrumb,
             vec!["Media".to_string(), "Editing".to_string()]
         );
         assert!(
@@ -1421,7 +1465,11 @@ mod tests {
                 .is_none()
         );
         assert_eq!(
-            ring.borrow_and_update().invocation.as_ref().unwrap().breadcrumb,
+            ring.borrow_and_update()
+                .invocation
+                .as_ref()
+                .unwrap()
+                .breadcrumb,
             vec!["Media".to_string()]
         );
 

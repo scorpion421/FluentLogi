@@ -13,12 +13,8 @@ use gpui::{
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Icon, IconName, Selectable as _,
-    button::Button,
-    h_flex,
-    input::InputState,
-    scroll::ScrollableElement as _,
-    v_flex,
+    Icon, IconName, Selectable as _, button::Button, h_flex, input::InputState,
+    scroll::ScrollableElement as _, v_flex,
 };
 use openlogi_core::binding::{
     Action, ActionRingEntry, ActionRingIcon, ActionRingSlot, Category, MouseButton, RingAction,
@@ -181,7 +177,10 @@ fn build_inspector_body(ctx: &SlotInspectorContext<'_>, pal: Palette, cx: &App) 
         |entry| SharedString::from(entry_tooltip_caption(entry)),
     );
     let jump_ring = current_action.as_ref().and_then(|act| match act {
-        Action::OpenSubRing(sub_id) => Some((Some(sub_id.clone()), tr!("action_ring.edit_sub_ring_folder"))),
+        Action::OpenSubRing(sub_id) => Some((
+            Some(sub_id.clone()),
+            tr!("action_ring.edit_sub_ring_folder"),
+        )),
         Action::OpenMainRing => Some((None, tr!("action_ring.back_to_main_ring"))),
         _ => None,
     });
@@ -189,7 +188,12 @@ fn build_inspector_body(ctx: &SlotInspectorContext<'_>, pal: Palette, cx: &App) 
     v_flex()
         .w_full()
         .gap_3()
-        .child(slot_inspector_heading(slot, status_summary, current.is_some(), pal))
+        .child(slot_inspector_heading(
+            slot,
+            status_summary,
+            current.is_some(),
+            pal,
+        ))
         .child(slot_current_action_card(
             current,
             ctx.picker_open,
@@ -269,7 +273,12 @@ fn slot_inspector_heading(
                     )
                 }),
         )
-        .child(div().text_caption().text_color(pal.text_muted).child(status))
+        .child(
+            div()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(status),
+        )
 }
 
 fn slot_current_action_card(
@@ -356,12 +365,7 @@ fn unified_action_picker_section(
     cx: &App,
 ) -> gpui::Div {
     let slot = ctx.slot;
-    let query = ctx
-        .search_input
-        .read(cx)
-        .value()
-        .trim()
-        .to_lowercase();
+    let query = ctx.search_input.read(cx).value().trim().to_lowercase();
     let flow_extra = paired_flow_peer_actions(cx);
     let mut rows = Vec::new();
     if let Some(nav_section) = ring_navigation_section(
@@ -787,23 +791,18 @@ fn ring_modified_click_editor(ctx: &SlotInspectorContext<'_>, pal: Palette) -> i
                 .items_center()
                 .justify_between()
                 .gap_1p5()
-                .child(
-                    h_flex().flex_wrap().gap_1().children(
-                        MOUSE_BUTTONS.into_iter().enumerate().map(|(idx, button)| {
-                            let view = ctx.view.clone();
-                            Pill::new(
-                                ("ring-modclick-btn", idx),
-                                mouse_button_short_label(button),
-                            )
+                .child(h_flex().flex_wrap().gap_1().children(
+                    MOUSE_BUTTONS.into_iter().enumerate().map(|(idx, button)| {
+                        let view = ctx.view.clone();
+                        Pill::new(("ring-modclick-btn", idx), mouse_button_short_label(button))
                             .selected(draft.button == button)
                             .on_click(move |_, _, cx| {
                                 view.update(cx, |panel, cx| {
                                     panel.update_modified_click(|mc| mc.button = button, cx);
                                 });
                             })
-                        }),
-                    ),
-                )
+                    }),
+                ))
                 .child(
                     Button::new("ring-modclick-add")
                         .compact()
@@ -889,7 +888,10 @@ fn slot_presentation_editor(
     let has_custom_label = entry.custom_label().is_some();
     let keep_open = entry.keep_open();
     let current_accent = entry.accent();
-    let is_ring_nav = matches!(entry.action(), Action::OpenSubRing(_) | Action::OpenMainRing);
+    let is_ring_nav = matches!(
+        entry.action(),
+        Action::OpenSubRing(_) | Action::OpenMainRing
+    );
     let has_overrides = has_custom_label
         || entry.custom_icon().is_some()
         || entry.custom_icon_path().is_some()
@@ -971,27 +973,32 @@ fn slot_accent_picker(
                     Pill::new("ring-accent-default", tr!("action_ring.accent_default"))
                         .selected(current_accent.is_none())
                         .on_click(move |_, _, cx| {
-                            AppState::apply(cx, |state| state.commit_action_ring_accent(slot, None));
+                            AppState::apply(cx, |state| {
+                                state.commit_action_ring_accent(slot, None)
+                            });
                         }),
                 )
-                .children(RingSlotAccent::ALL.into_iter().enumerate().map(
-                    move |(idx, accent)| {
-                        let label = accent_label(accent);
-                        let swatch = accent_preview_color(accent);
-                        Button::new(("ring-accent-swatch", idx))
-                            .compact()
-                            .outline()
-                            .selected(current_accent == Some(accent))
-                            .tooltip(label.clone())
-                            .child(div().size(px(10.0)).rounded_full().bg(swatch))
-                            .label(label)
-                            .on_click(move |_, _, cx| {
-                                AppState::apply(cx, |state| {
-                                    state.commit_action_ring_accent(slot, Some(accent))
-                                });
-                            })
-                    },
-                )),
+                .children(
+                    RingSlotAccent::ALL
+                        .into_iter()
+                        .enumerate()
+                        .map(move |(idx, accent)| {
+                            let label = accent_label(accent);
+                            let swatch = accent_preview_color(accent);
+                            Button::new(("ring-accent-swatch", idx))
+                                .compact()
+                                .outline()
+                                .selected(current_accent == Some(accent))
+                                .tooltip(label.clone())
+                                .child(div().size(px(10.0)).rounded_full().bg(swatch))
+                                .label(label)
+                                .on_click(move |_, _, cx| {
+                                    AppState::apply(cx, |state| {
+                                        state.commit_action_ring_accent(slot, Some(accent))
+                                    });
+                                })
+                        }),
+                ),
         )
 }
 
@@ -1150,7 +1157,9 @@ fn two_way_adjust_editor(
                     Pill::new("ring-adjust-off", tr!("tray.state_off"))
                         .selected(current_adjust.is_none())
                         .on_click(move |_, _, cx| {
-                            AppState::apply(cx, |state| state.commit_action_ring_adjust(slot, None));
+                            AppState::apply(cx, |state| {
+                                state.commit_action_ring_adjust(slot, None)
+                            });
                         }),
                 )
                 .children(RingAdjustSpec::PRESETS.into_iter().enumerate().map(
@@ -1320,7 +1329,11 @@ fn collapsible_icon_editor(
                             .label(tr!("common.save"))
                             .on_click(move |_, _, cx| {
                                 let path = save_input.read(cx).value().trim().to_string();
-                                commit_custom_icon_path(slot, (!path.is_empty()).then_some(path), cx);
+                                commit_custom_icon_path(
+                                    slot,
+                                    (!path.is_empty()).then_some(path),
+                                    cx,
+                                );
                             }),
                     )
                     .when(current_custom_path.is_some(), |row| {
@@ -1513,8 +1526,18 @@ mod tests {
 
     #[test]
     fn search_query_matches_labels_categories_and_keyboard_shortcut_hints() {
-        assert!(action_matches_query(&Action::Copy, "Kopieren", false, "ctrl+c"));
-        assert!(action_matches_query(&Action::Copy, "Kopieren", false, "strg+c"));
+        assert!(action_matches_query(
+            &Action::Copy,
+            "Kopieren",
+            false,
+            "ctrl+c"
+        ));
+        assert!(action_matches_query(
+            &Action::Copy,
+            "Kopieren",
+            false,
+            "strg+c"
+        ));
         assert!(action_matches_query(
             &Action::OpenFileExplorer,
             "Open File Explorer",
@@ -1527,6 +1550,11 @@ mod tests {
             false,
             "alt+f4"
         ));
-        assert!(!action_matches_query(&Action::Copy, "Copy", false, "alt+f4"));
+        assert!(!action_matches_query(
+            &Action::Copy,
+            "Copy",
+            false,
+            "alt+f4"
+        ));
     }
 }

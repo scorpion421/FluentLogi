@@ -593,12 +593,12 @@ mod tests {
             powered: u16,
             not_powered: u16,
         ) -> Self {
-            for (slot, value) in self.config[6..14]
-                .as_chunks_mut::<2>()
-                .0
-                .iter_mut()
-                .zip([hands_out, hands_in, powered, not_powered])
-            {
+            for (slot, value) in self.config[6..14].as_chunks_mut::<2>().0.iter_mut().zip([
+                hands_out,
+                hands_in,
+                powered,
+                not_powered,
+            ]) {
                 *slot = value.to_le_bytes();
             }
             self
@@ -943,11 +943,8 @@ mod tests {
             version: 2,
             ..Keyboard::v3()
         };
-        let (unsupported, unsupported_writes) = update(
-            before_v3,
-            BacklightChange::HandsInDuration(duration(45)),
-        )
-        .await;
+        let (unsupported, unsupported_writes) =
+            update(before_v3, BacklightChange::HandsInDuration(duration(45))).await;
         assert!(matches!(
             unsupported,
             Err(WriteError::BacklightChangeUnsupported {
@@ -960,11 +957,8 @@ mod tests {
             fault: Some(KeyboardFault::IgnoresDurations),
             ..Keyboard::v3()
         };
-        let (not_applied, ignored_writes) = update(
-            ignored,
-            BacklightChange::HandsInDuration(duration(45)),
-        )
-        .await;
+        let (not_applied, ignored_writes) =
+            update(ignored, BacklightChange::HandsInDuration(duration(45))).await;
         assert!(matches!(
             not_applied,
             Err(WriteError::BacklightNotApplied {

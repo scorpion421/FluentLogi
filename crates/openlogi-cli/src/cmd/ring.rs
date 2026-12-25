@@ -145,22 +145,17 @@ async fn run_status(raw_device: Option<&str>, json: bool, out: &mut impl Write) 
     let config = load_disk_config()?;
     let resolved_device = raw_device.map(|q| resolve_device_key(&config, q));
     let (agent_connected, hotkey_conflict) = query_agent_hotkey_state().await;
-    let payload = build_status_json(
-        &config,
-        resolved_device,
-        agent_connected,
-        hotkey_conflict,
-    );
+    let payload = build_status_json(&config, resolved_device, agent_connected, hotkey_conflict);
 
     if json {
         writeln!(out, "{}", serde_json::to_string_pretty(&payload)?)?;
         return Ok(());
     }
 
-    let target_desc = payload
-        .device_key
-        .as_deref()
-        .map_or_else(|| "shared".to_owned(), |dk| format!("{dk} ({})", payload.scope));
+    let target_desc = payload.device_key.as_deref().map_or_else(
+        || "shared".to_owned(),
+        |dk| format!("{dk} ({})", payload.scope),
+    );
     writeln!(
         out,
         "Actions Ring: {} (scope: {target_desc}, agent: {})",
@@ -498,11 +493,7 @@ fn apply_clear_hotkey(config_path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn apply_reset(
-    config_path: &Path,
-    raw_device: Option<&str>,
-    all: bool,
-) -> Result<Option<String>> {
+fn apply_reset(config_path: &Path, raw_device: Option<&str>, all: bool) -> Result<Option<String>> {
     let mut edit = ConfigEdit::load(config_path).context("could not load config.toml")?;
     let resolved_device = raw_device.map(|q| resolve_device_key(edit.config(), q));
     if let Some(ref dk) = resolved_device {
@@ -547,10 +538,9 @@ fn resolve_device_key(config: &Config, query: &str) -> String {
         return trimmed.to_owned();
     }
     let needle = trimmed.to_ascii_lowercase();
-    let mut matches = config
-        .devices
-        .keys()
-        .filter(|key| key.to_ascii_lowercase() == needle || key.to_ascii_lowercase().contains(&needle));
+    let mut matches = config.devices.keys().filter(|key| {
+        key.to_ascii_lowercase() == needle || key.to_ascii_lowercase().contains(&needle)
+    });
     if let Some(first) = matches.next()
         && matches.next().is_none()
     {
@@ -614,8 +604,7 @@ fn describe_adjust(spec: &RingAdjustSpec) -> String {
 }
 
 fn config_file_path() -> Result<std::path::PathBuf> {
-    openlogi_core::paths::config_path()
-        .context("could not resolve FluentLogi configuration path")
+    openlogi_core::paths::config_path().context("could not resolve FluentLogi configuration path")
 }
 
 fn load_disk_config() -> Result<Config> {
@@ -628,7 +617,8 @@ fn load_disk_config() -> Result<Config> {
 
 async fn query_agent_hotkey_state() -> (bool, Option<String>) {
     if let Ok(client) = agent::connect().await
-        && let Ok(conflict) = agent::call(client.action_ring_hotkey_conflict(context::current())).await
+        && let Ok(conflict) =
+            agent::call(client.action_ring_hotkey_conflict(context::current())).await
     {
         return (true, conflict);
     }
@@ -691,8 +681,8 @@ mod tests {
             other => panic!("expected ring command, got {other:?}"),
         }
 
-        let open = TestCli::try_parse_from(["fluentlogi", "ring", "open", "--device", "mx3s"])
-            .unwrap();
+        let open =
+            TestCli::try_parse_from(["fluentlogi", "ring", "open", "--device", "mx3s"]).unwrap();
         match open.command {
             Command::Ring(args) => {
                 assert_eq!(
@@ -705,13 +695,9 @@ mod tests {
             other => panic!("expected ring open command, got {other:?}"),
         }
 
-        let hotkey = TestCli::try_parse_from([
-            "fluentlogi",
-            "ring",
-            "set-hotkey",
-            "Ctrl+Shift+Space",
-        ])
-        .unwrap();
+        let hotkey =
+            TestCli::try_parse_from(["fluentlogi", "ring", "set-hotkey", "Ctrl+Shift+Space"])
+                .unwrap();
         match hotkey.command {
             Command::Ring(args) => {
                 assert_eq!(
@@ -783,8 +769,7 @@ mod tests {
         assert_eq!(shared_status.sub_ring_count, 1);
         assert!(shared_status.global_shortcut.is_some());
 
-        let custom_status =
-            build_status_json(&disk, Some("unit:mx3s".to_owned()), true, None);
+        let custom_status = build_status_json(&disk, Some("unit:mx3s".to_owned()), true, None);
         assert!(custom_status.enabled);
         assert_eq!(custom_status.scope, "custom");
 

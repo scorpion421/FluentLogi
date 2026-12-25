@@ -1,6 +1,6 @@
 //! Shared types and configuration for OpenLogi.
 //!
-//! Everything here is data — the device model, the action catalogue, the
+//! Everything here is data - the device model, the action catalogue, the
 //! binding types, the shape of the config file. It must never depend on
 //! `hidpp`, `async-hid`, or any platform-specific event/window API; those live
 //! in sibling crates.
@@ -30,12 +30,18 @@ pub mod hid;
 pub mod locale;
 #[cfg(feature = "logging")]
 pub mod logging;
+pub mod options_plus_import;
 #[cfg(feature = "fs")]
 pub mod paths;
 pub mod scroll;
 #[cfg(feature = "fs")]
 pub mod single_instance;
+pub mod smart_actions;
+#[cfg(feature = "fs")]
+pub mod system_backup;
 pub mod uinput;
 pub mod update_feed;
 #[cfg(feature = "worker")]
 pub mod worker;
+#[cfg(feature = "fs")]
+pub mod zip_archive;

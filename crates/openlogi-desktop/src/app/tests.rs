@@ -302,14 +302,13 @@ fn a_tab_opens_at_its_top_after_another_tab_scrolled(cx: &mut gpui::TestAppConte
     // Short enough that both tabs scroll: a tab that fits clamps any offset
     // to zero and would hide a shared one.
     cx.simulate_resize(size(px(1280.), px(600.)));
-    let open_tab_body =
-        |cx: &mut gpui::VisualTestContext, rail: &'static str| -> Bounds<Pixels> {
-            let item = cx.debug_bounds(rail).expect("the rail lists the tab");
-            cx.simulate_click(item.center(), Modifiers::none());
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-            cx.debug_bounds("detail-tab-body")
-                .expect("the tab has a scrolling body")
-        };
+    let open_tab_body = |cx: &mut gpui::VisualTestContext, rail: &'static str| -> Bounds<Pixels> {
+        let item = cx.debug_bounds(rail).expect("the rail lists the tab");
+        cx.simulate_click(item.center(), Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.debug_bounds("detail-tab-body")
+            .expect("the tab has a scrolling body")
+    };
 
     let device_top = open_tab_body(cx, "detail-navigation-Device").top();
     let pointer = open_tab_body(cx, "detail-navigation-Pointer");
@@ -1347,6 +1346,8 @@ fn tabs_prefer_buttons_when_a_keyboard_kind_measures_a_pointer() {
         button_analytics: false,
         persistent_remap: false,
         disable_keys_by_usage: false,
+        crown: false,
+        touchpad: false,
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, caps));
     assert!(
@@ -1396,6 +1397,8 @@ fn tabs_follow_capabilities_not_kind() {
         button_analytics: false,
         persistent_remap: false,
         disable_keys_by_usage: false,
+        crown: false,
+        touchpad: false,
     });
     // After 0x0005 kind-correction the record has kind=Mouse, not Keyboard.
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Mouse, caps));
@@ -1492,6 +1495,8 @@ fn keyboard_without_asset_hides_buttons_tab() {
         button_analytics: false,
         persistent_remap: false,
         disable_keys_by_usage: false,
+        crown: false,
+        touchpad: false,
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, caps));
     assert!(
@@ -1535,6 +1540,8 @@ fn keyboard_with_buttons_shows_keys_tab() {
         button_analytics: false,
         persistent_remap: false,
         disable_keys_by_usage: false,
+        crown: false,
+        touchpad: false,
     });
     let keyboard = record(DeviceKind::Keyboard, caps);
     let tabs = DetailTab::tabs_for(&keyboard);
@@ -2404,4 +2411,89 @@ fn home_header_and_gallery_share_exact_alignment_and_uniform_control_heights(
             );
         }
     }
+}
+
+#[test]
+fn crown_and_touchpad_tabs_follow_device_capabilities() {
+    // MX Master 2S exposes 0x6501 for its gesture button, and from_feature_ids
+    // never marks 0x6501 alone as a touchpad surface (so mice never receive DetailTab::Touchpad).
+    let mx_master_2s = Capabilities::from_feature_ids(&[0x1b04, 0x2201, 0x6501]);
+    assert!(!mx_master_2s.touchpad);
+    assert!(!mx_master_2s.crown);
+    let mouse_tabs = DetailTab::tabs_for(&record(DeviceKind::Mouse, Some(mx_master_2s)));
+    assert!(!mouse_tabs.contains(&DetailTab::Touchpad));
+    assert!(!mouse_tabs.contains(&DetailTab::Crown));
+
+    // Craft keyboard exposes 0x4600 Crown and gets DetailTab::Crown.
+    let craft = Capabilities::from_feature_ids(&[0x1b04, 0x1982, 0x4600]);
+    assert!(craft.crown);
+    assert!(!craft.touchpad);
+    let craft_tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, Some(craft)));
+    assert!(craft_tabs.contains(&DetailTab::Crown));
+    assert!(!craft_tabs.contains(&DetailTab::Touchpad));
+
+    // K400 Plus / K830 integrated touchpad keyboard exposes 0x6501 / 0x6100 and gets DetailTab::Touchpad.
+    let k400_plus = Capabilities::from_feature_ids(&[0x1b04, 0x6501, 0x6100]);
+    assert!(k400_plus.touchpad);
+    let k400_tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, Some(k400_plus)));
+    assert!(k400_tabs.contains(&DetailTab::Touchpad));
+    assert!(!k400_tabs.contains(&DetailTab::Crown));
+}
+
+#[test]
+fn smart_actions_library_crud_reverse_lookup_and_pruning() {
+    use openlogi_core::binding::{Action, ActionRingSlot, ButtonId, RingAction, WorkflowStep};
+    use openlogi_core::config::{Config, SmartAction, SmartActionCategory, SmartActionRepeatMode};
+
+    use crate::services::assets::AssetResolver;
+    use crate::state::tests::direct_inventory;
+    use crate::state::{AppState, Sources};
+
+    let resolver = AssetResolver::new();
+    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let inventories = [direct_inventory([0xa3, 0x93, 0xca, 0xe0])];
+    let mut state = AppState::new(Sources {
+        inventories: &inventories,
+        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+    });
+
+    let _ = state.commit_upsert_smart_action(SmartAction {
+        id: "focus-mode".into(),
+        name: "Focus Mode".into(),
+        description: Some("Mute and dim".into()),
+        icon: None,
+        enabled: true,
+        category: SmartActionCategory::Productivity,
+        triggers: Vec::new(),
+        repeat_mode: SmartActionRepeatMode::Once,
+        steps: vec![WorkflowStep::SystemAction(Box::new(Action::MuteMic))],
+    });
+    assert!(state.smart_actions().contains_key("focus-mode"));
+
+    // Bind both a mouse button and an Actions Ring slot to the library Smart Action.
+    let _ = state.commit_binding(
+        ButtonId::GestureButton,
+        Action::RunSmartAction("focus-mode".into()),
+    );
+    let _ = state.commit_action_ring_slot(
+        ActionRingSlot::Top,
+        Some(RingAction::new(Action::RunSmartAction("focus-mode".into())).unwrap()),
+    );
+
+    let refs = state.bound_hardware_for_smart_action("focus-mode");
+    assert_eq!(
+        refs.len(),
+        2,
+        "expected mouse button + Actions Ring badge: {refs:?}"
+    );
+    assert!(refs.iter().any(|r| r.contains("Actions Ring: #1")));
+
+    // Deleting the Smart Action removes it from the library and prunes dangling references.
+    let _ = state.commit_remove_smart_action("focus-mode");
+    assert!(!state.smart_actions().contains_key("focus-mode"));
+    assert!(
+        state
+            .bound_hardware_for_smart_action("focus-mode")
+            .is_empty()
+    );
 }

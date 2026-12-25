@@ -16,7 +16,10 @@ use crate::binding::{
     Action, ActionRingConfig, Binding, ButtonId, GKeyProfile, GestureDirection, KeypadPage,
 };
 use crate::device::{Capabilities, DeviceKind, DeviceModelInfo, LightCapabilities};
-use crate::hid::{DisableKeysMask, Dpi, PhysicalKeyboardLayout, PointerSpeed, ReportRate};
+use crate::hid::{
+    CrownConfig, DisableKeysMask, Dpi, PhysicalKeyboardLayout, PointerSpeed, ReportRate,
+    TouchpadConfig,
+};
 
 /// A known key controlled by HID++ `0x4521 DisableKeys`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -459,6 +462,12 @@ pub struct DeviceConfig {
     /// HostsInfo`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub confirmed_host_slots: BTreeSet<u8>,
+    /// Rotary `0x4600 Crown` settings and per-application tool overrides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crown: Option<CrownConfig>,
+    /// Integrated or standalone `0x6501` / `0x6100` touchpad gesture settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub touchpad: Option<TouchpadConfig>,
 }
 
 impl DeviceConfig {
@@ -636,6 +645,8 @@ impl Default for DeviceConfig {
             show_extended_keys: false,
             show_primary_clicks: false,
             confirmed_host_slots: BTreeSet::new(),
+            crown: None,
+            touchpad: None,
         }
     }
 }
@@ -838,6 +849,10 @@ struct RawDeviceConfig {
     show_primary_clicks: bool,
     #[serde(default)]
     confirmed_host_slots: BTreeSet<u8>,
+    #[serde(default)]
+    crown: Option<CrownConfig>,
+    #[serde(default)]
+    touchpad: Option<TouchpadConfig>,
 }
 
 impl From<RawDeviceConfig> for DeviceConfig {
@@ -917,6 +932,8 @@ impl From<RawDeviceConfig> for DeviceConfig {
             show_extended_keys: raw.show_extended_keys,
             show_primary_clicks: raw.show_primary_clicks,
             confirmed_host_slots: raw.confirmed_host_slots,
+            crown: raw.crown,
+            touchpad: raw.touchpad,
         }
     }
 }

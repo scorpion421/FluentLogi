@@ -505,7 +505,11 @@ impl AppState {
     }
 
     /// Toggle whether clicking `slot` executes its action without closing the ring.
-    pub fn commit_action_ring_keep_open(&mut self, slot: ActionRingSlot, keep_open: bool) -> StateEvents {
+    pub fn commit_action_ring_keep_open(
+        &mut self,
+        slot: ActionRingSlot,
+        keep_open: bool,
+    ) -> StateEvents {
         self.edit_action_ring_layout("Actions Ring keep-open flag", |layout| {
             layout.set_keep_open(slot, keep_open);
         })
@@ -524,7 +528,10 @@ impl AppState {
 
     /// Reset custom label, custom icon, and custom accent on `slot` back to the
     /// underlying action's defaults while preserving its action and 2-way adjuster.
-    pub fn commit_reset_action_ring_slot_presentation(&mut self, slot: ActionRingSlot) -> StateEvents {
+    pub fn commit_reset_action_ring_slot_presentation(
+        &mut self,
+        slot: ActionRingSlot,
+    ) -> StateEvents {
         self.edit_action_ring_layout("Actions Ring slot presentation reset", |layout| {
             layout.reset_slot_presentation(slot);
         })
@@ -812,10 +819,7 @@ pub(crate) fn import_custom_icon_to_data_dir(src: &Path) -> Result<String, Strin
         hash ^= u64::from(b);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
-    let raw_stem = src
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("icon");
+    let raw_stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("icon");
     let mut clean_stem: String = raw_stem
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')

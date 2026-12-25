@@ -19,11 +19,12 @@ use openlogi_core::device::{
     BatteryInfo, ChangedOnLight, DeviceInventory, DeviceKind, LightState, LockKey, StandaloneDevice,
 };
 use openlogi_core::hid::{
-    BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, HardwareResetReport, HardwareTelemetry,
-    LightCommand, OnboardState, PairingError, PasskeyMethod, PersistentRemapSummary, PointerSpeed,
-    ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
-    WriteError,
+    BacklightChange, BacklightState, CrownState, CrownTactileMode, DeviceRoute, DisableKeysMask,
+    DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, FnLockState, ForceSensingInfo,
+    HardwareResetReport, HardwareTelemetry, LightCommand, OnboardState, PairingError,
+    PasskeyMethod, PersistentRemapSummary, PointerSpeed, ReceiverSelector, ReportRate,
+    ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, TouchpadConfig,
+    TouchpadState, WriteError,
 };
 use serde::{Deserialize, Serialize};
 pub use succession::Identity;
@@ -249,7 +250,14 @@ pub use succession::Identity;
 /// v60: `Action::OpenMainRing` and `ActionRingIcon::{ActionsRing, MouseLeft,
 ///      MouseRight}` appended for bidirectional Main Ring <-> Sub-ring
 ///      interlinking and distinct mouse/ring iconography.
-pub const PROTOCOL_VERSION: u32 = 60;
+/// v61: Smart Actions 2.0, Low-Battery Warning 2.0, and Crown/Touchpad runtime:
+///      `Action::RunSmartAction`, expanded `WorkflowStep` variants,
+///      `Capabilities::{crown, touchpad}`, `HidppOperation::{ReadCrown,
+///      WriteCrown, ReadTouchpad, WriteTouchpad}`, `NoticeKind::BatteryCharged`,
+///      `SmartActionRuntimeStatus`, and `Agent::{read_crown, set_crown_mode,
+///      read_touchpad, set_touchpad, run_smart_action, stop_smart_actions,
+///      smart_action_status, preview_battery_notice}` appended.
+pub const PROTOCOL_VERSION: u32 = 61;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -1296,6 +1304,24 @@ pub enum NoticeKind {
         /// The reading that made the battery low.
         battery: BatteryInfo,
     },
+    /// A charging device reached full charge while `notify_when_charged` is enabled.
+    BatteryCharged {
+        /// Display name of the device, or `None` to fall back to `kind`.
+        name: Option<String>,
+        /// Device category fallback.
+        kind: DeviceKind,
+        /// Full-charge battery reading.
+        battery: BatteryInfo,
+    },
+}
+
+/// Live runtime execution and global-shortcut registration status for Smart Actions 2.0.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmartActionRuntimeStatus {
+    /// Smart Action IDs currently executing an active sequence, hold, or toggle loop.
+    pub running_ids: Vec<String>,
+    /// Global shortcut registration conflicts keyed by Smart Action ID.
+    pub hotkey_conflicts: BTreeMap<String, String>,
 }
 
 /// One notice the overlay is showing.
@@ -1752,4 +1778,28 @@ pub trait Agent {
     /// Report any OS registration conflict for the configured global Actions
     /// Ring keyboard shortcut (`None` when unset or active without conflict).
     async fn action_ring_hotkey_conflict() -> Option<String>;
+    /// Read the live tactile mode and capabilities of a `0x4600 Crown` dial on `route`.
+    async fn read_crown(route: DeviceRoute) -> Result<CrownState, WriteError>;
+    /// Switch the volatile tactile mode (`Ratchet` or `FreeSpin`) of a `0x4600 Crown`
+    /// dial on `route` and return the updated hardware snapshot.
+    async fn set_crown_mode(
+        route: DeviceRoute,
+        mode: CrownTactileMode,
+    ) -> Result<CrownState, WriteError>;
+    /// Read the live `0x6501` / `0x6100` touchpad gesture capabilities and enable flags on `route`.
+    async fn read_touchpad(route: DeviceRoute) -> Result<TouchpadState, WriteError>;
+    /// Apply `config`'s `0x6501` touchpad enable flags (`tap_to_click`, `natural_scroll`,
+    /// two-finger scroll, `pinch_to_zoom`) on `route` and return the read-back state.
+    async fn set_touchpad(
+        route: DeviceRoute,
+        config: TouchpadConfig,
+    ) -> Result<TouchpadState, WriteError>;
+    /// Trigger a configured library Smart Action by `id` immediately.
+    async fn run_smart_action(id: String) -> Result<(), String>;
+    /// Cancel all running Smart Action sequences and loops immediately, releasing any held keys.
+    async fn stop_smart_actions() -> u32;
+    /// Query active Smart Action loops/sequences and global-hotkey conflicts.
+    async fn smart_action_status() -> SmartActionRuntimeStatus;
+    /// Post a live preview battery alert (`Low`, `Critical`, or `BatteryCharged`) on the notice overlay.
+    async fn preview_battery_notice(critical: bool, charged: bool);
 }

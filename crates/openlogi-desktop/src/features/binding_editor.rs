@@ -82,6 +82,7 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         Action::Undo => "action-icons/undo-2.svg",
         Action::Redo => "action-icons/redo-2.svg",
         Action::SelectAll | Action::Workflow(_) => "action-icons/list-checks.svg",
+        Action::RunSmartAction(_) => openlogi_ui::action_icons::SMART_ACTIONS_ICON,
         Action::Find
         | Action::ZoomIn
         | Action::ZoomOut
@@ -216,16 +217,21 @@ pub(crate) fn action_shortcut_search_hint(action: &Action) -> &'static str {
 }
 
 /// Dynamic direct-switch actions (`Action::FlowSwitchPeer`) for every paired
-/// Flow computer in `[flow.peers]`.
+/// Flow computer in `[flow.peers]`, plus every configured library Smart Action
+/// (`Action::RunSmartAction`) in `[smart_actions]`.
 pub(crate) fn paired_flow_peer_actions(cx: &App) -> Vec<Action> {
     crate::state::AppState::try_read(cx)
         .map(|state| {
-            state
+            let mut out: Vec<Action> = state
                 .flow_config()
                 .peers()
                 .iter()
                 .map(|peer| Action::FlowSwitchPeer(peer.name.to_string()))
-                .collect()
+                .collect();
+            for id in state.smart_actions().keys() {
+                out.push(Action::RunSmartAction(id.clone()));
+            }
+            out
         })
         .unwrap_or_default()
 }

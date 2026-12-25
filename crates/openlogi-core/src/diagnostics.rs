@@ -710,6 +710,8 @@ mod tests {
                         button_analytics: false,
                         persistent_remap: false,
                         disable_keys_by_usage: false,
+                        crown: false,
+                        touchpad: false,
                     }),
                     dpi: Some("1600 dpi (range 200-8000, 5 steps)".to_string()),
                     config_key: "4082d".to_string(),

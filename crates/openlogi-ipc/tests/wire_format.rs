@@ -124,7 +124,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 60);
+    assert_eq!(PROTOCOL_VERSION, 61);
 }
 
 #[test]
@@ -1140,6 +1140,8 @@ fn device_inventory() {
                 button_analytics: true,
                 persistent_remap: true,
                 disable_keys_by_usage: false,
+                crown: false,
+                touchpad: false,
             }),
             settings_revision: 7,
             hidpp10: false,
@@ -1149,7 +1151,7 @@ fn device_inventory() {
     }];
     assert_wire(
         &inventory,
-        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b0101010000010101010100010101010101010000000100000000010101010100070001fb17010103",
+        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b01010100000101010101000101010101010100000001000000000101010101000000070001fb17010103",
     );
 }
 
@@ -1774,4 +1776,67 @@ fn bluetooth_pairing_wire_variants_are_appended() {
         },
         "0e036f6666",
     );
+}
+
+#[test]
+fn v61_smart_actions_crown_touchpad_and_battery_charged_roundtrip() {
+    use openlogi_core::hid::{CrownState, CrownTactileMode, TouchpadConfig, TouchpadState};
+    use openlogi_ipc::SmartActionRuntimeStatus;
+
+    let charged = NoticeKind::BatteryCharged {
+        name: Some("MX".into()),
+        kind: DeviceKind::Mouse,
+        battery: BatteryInfo {
+            percentage: Some(100),
+            level: BatteryLevel::Full,
+            status: BatteryStatus::Full,
+        },
+    };
+    assert_wire(&charged, "0101024d580001640303");
+
+    let crown = CrownState {
+        tactile_mode: CrownTactileMode::FreeSpin,
+        supports_ratchet_control: true,
+        supports_touch_tap: true,
+        supports_proximity: false,
+        supports_press: true,
+    };
+    assert_wire(&crown, "0101010001");
+
+    let tp = TouchpadState::default();
+    assert_wire(&tp, "000000000000000000000000");
+
+    let status = SmartActionRuntimeStatus {
+        running_ids: vec!["loop-1".into()],
+        hotkey_conflicts: std::collections::BTreeMap::new(),
+    };
+    assert_wire(&status, "01066c6f6f702d3100");
+
+    let route = DeviceRoute::Bolt {
+        receiver_uid: "F00DCAFE".into(),
+        slot: 1,
+    };
+    let _ = wire_bytes(&AgentRequest::ReadCrown {
+        route: route.clone(),
+    });
+    let _ = wire_bytes(&AgentRequest::SetCrownMode {
+        route: route.clone(),
+        mode: CrownTactileMode::Ratchet,
+    });
+    let _ = wire_bytes(&AgentRequest::ReadTouchpad {
+        route: route.clone(),
+    });
+    let _ = wire_bytes(&AgentRequest::SetTouchpad {
+        route,
+        config: TouchpadConfig::default(),
+    });
+    let _ = wire_bytes(&AgentRequest::RunSmartAction {
+        id: "macro-1".into(),
+    });
+    let _ = wire_bytes(&AgentRequest::StopSmartActions {});
+    let _ = wire_bytes(&AgentRequest::SmartActionStatus {});
+    let _ = wire_bytes(&AgentRequest::PreviewBatteryNotice {
+        critical: true,
+        charged: false,
+    });
 }

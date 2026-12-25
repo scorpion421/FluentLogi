@@ -34,6 +34,7 @@ pub(super) struct ProfileManagementProps {
     pub(super) json_format: bool,
     pub(super) overwrite: bool,
     pub(super) banner: Option<ProfileBanner>,
+    pub(super) backup_migration: Entity<super::backup_migration::SystemBackupMigrationEditor>,
 }
 
 pub(super) fn general_page(
@@ -133,6 +134,24 @@ pub(super) fn general_page(
             profiles.overwrite,
             io_banner,
         ))
+        .group(backup_and_migration_group(profiles.backup_migration))
+}
+
+fn backup_and_migration_group(
+    editor: Entity<super::backup_migration::SystemBackupMigrationEditor>,
+) -> SettingGroup {
+    SettingGroup::new()
+        .title(tr!("backup.group_title"))
+        .description(tr!("backup.group_description"))
+        .item(
+            SettingItem::render(move |_, _, _| editor.clone()).keywords([
+                tr!("backup.group_title"),
+                tr!("backup.create_backup"),
+                tr!("backup.restore_backup"),
+                tr!("backup.options_plus_heading"),
+                tr!("backup.scan_options_plus"),
+            ]),
+        )
 }
 
 fn localized_starter_template(

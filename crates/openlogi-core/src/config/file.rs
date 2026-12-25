@@ -324,6 +324,11 @@ impl Config {
         ConfigFile::load_from_path(path).map(|(config, _)| config)
     }
 
+    /// Parse and migrate an in-memory `config.toml` document without touching disk.
+    pub fn parse_from_str(virtual_path: &Path, source: &str) -> Result<Self, ConfigError> {
+        parse_config(virtual_path, source).map(|(config, _)| config)
+    }
+
     /// Atomically save to the default path. Long-lived writers should retain
     /// and use [`ConfigFile`] so concurrent edits can be detected.
     pub fn save_atomic(&self) -> Result<(), ConfigError> {

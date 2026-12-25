@@ -347,10 +347,7 @@ impl Serialize for BacklightControls {
             object.serialize_field("powered_duration", &self.contains(Self::POWERED_DURATION))?;
             object.serialize_field("effect", &self.contains(Self::EFFECT))?;
             object.serialize_field("wow", &self.contains(Self::WOW))?;
-            object.serialize_field(
-                "hands_in_duration",
-                &self.contains(Self::HANDS_IN_DURATION),
-            )?;
+            object.serialize_field("hands_in_duration", &self.contains(Self::HANDS_IN_DURATION))?;
             object.end()
         } else {
             // The IPC payload carries the set as one byte.
@@ -486,8 +483,8 @@ impl BacklightDuration {
     /// cleanly to `5..=[Self::MAX_SECONDS]`.
     #[must_use]
     pub fn step_units(self, delta_units: i16) -> Self {
-        let next_units = (i32::from(self.units()) + i32::from(delta_units))
-            .clamp(1, i32::from(Self::MAX_UNITS));
+        let next_units =
+            (i32::from(self.units()) + i32::from(delta_units)).clamp(1, i32::from(Self::MAX_UNITS));
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
@@ -720,7 +717,9 @@ impl BacklightState {
     #[must_use]
     pub fn is_at_factory_durations(self) -> bool {
         let out_ok = !self.controls.contains(BacklightControls::DURATION)
-            || self.oob_duration.is_none_or(|oob| self.duration == Some(oob));
+            || self
+                .oob_duration
+                .is_none_or(|oob| self.duration == Some(oob));
         let in_ok = !self.controls.contains(BacklightControls::HANDS_IN_DURATION)
             || self
                 .oob_hands_in_duration

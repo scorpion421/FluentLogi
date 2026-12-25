@@ -384,7 +384,11 @@ pub fn try_intercept_flow_tunnel_key(
     let delivered = FLOW_TUNNEL_SINK
         .try_read()
         .ok()
-        .and_then(|guard| guard.as_ref().map(|sink| sink(FlowKeyTunnelEvent::Key(key))))
+        .and_then(|guard| {
+            guard
+                .as_ref()
+                .map(|sink| sink(FlowKeyTunnelEvent::Key(key)))
+        })
         .unwrap_or(false);
 
     if delivered {

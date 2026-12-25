@@ -23,8 +23,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use openlogi_core::config::{
-    CustomPopupRule, HudDisplayTarget, HudOverlaySettings, HudPosition, PopupAccent,
-    PopupEventSettings, PopupStateFilter, PopupTriggerKind,
+    BatteryAlertSettings, BatteryReminderInterval, CustomPopupRule, HudDisplayTarget,
+    HudOverlaySettings, HudPosition, PopupAccent, PopupEventSettings, PopupStateFilter,
+    PopupTriggerKind,
 };
 
 use super::{
@@ -54,12 +55,10 @@ const _: () = assert!(
 /// Convert a millisecond HUD duration (`500..=10000`) to rounded tenths of a
 /// second (`5..=100`) for the coarse slider thumb.
 pub(super) fn duration_ms_to_tenths(duration_ms: u16) -> u8 {
-    u8::try_from(
-        (duration_ms.saturating_add(50) / 100).clamp(
-            u16::from(MIN_DURATION_TENTHS),
-            u16::from(MAX_DURATION_TENTHS),
-        ),
-    )
+    u8::try_from((duration_ms.saturating_add(50) / 100).clamp(
+        u16::from(MIN_DURATION_TENTHS),
+        u16::from(MAX_DURATION_TENTHS),
+    ))
     .unwrap_or(15)
 }
 
@@ -91,6 +90,10 @@ pub(super) struct HudPopupSliders {
     pub(super) duration_tenths: Entity<SliderState>,
     /// Continuous `1 ms` custom duration input (`500..=10000 ms`).
     pub(super) duration_input: Entity<InputState>,
+    /// Low-battery warning threshold percentage (`10..=40%`).
+    pub(super) battery_low: Entity<SliderState>,
+    /// Critical-battery escalation threshold percentage (`2..=20%`).
+    pub(super) battery_critical: Entity<SliderState>,
 }
 
 /// Interactive Fluent 2 editor for Advanced Mode custom popup rules.
@@ -306,12 +309,246 @@ pub(super) fn popups_page(
     custom_editor: Entity<CustomPopupRulesEditor>,
     sliders: HudPopupSliders,
 ) -> SettingPage {
+    let battery_low = sliders.battery_low.clone();
+    let battery_critical = sliders.battery_critical.clone();
     SettingPage::new(tr!("app.hud_popups_title"))
         .icon(IconName::Bell)
         .resettable(false)
         .group(popup_events_group())
+        .group(battery_alerts_group(battery_low, battery_critical))
         .group(advanced_rules_group(custom_editor))
         .group(popup_layout_group(sliders))
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Battery alerts group lays out thresholds, presets, reminder frequency, charge-complete switch, and live previews"
+)]
+fn battery_alerts_group(
+    battery_low: Entity<SliderState>,
+    battery_critical: Entity<SliderState>,
+) -> SettingGroup {
+    SettingGroup::new()
+        .title(tr!("battery_alerts.group_title"))
+        .description(tr!("battery_alerts.group_description"))
+        .item(
+            SettingItem::new(
+                tr!("battery_alerts.enable_alerts"),
+                SettingField::switch(
+                    |cx| {
+                        AppState::try_read(cx)
+                            .is_some_and(|s| s.app_settings().low_battery_notifications)
+                    },
+                    |enabled, cx| {
+                        AppState::apply(cx, |state| {
+                            state.commit_low_battery_notifications(enabled)
+                        });
+                    },
+                ),
+            )
+            .description(tr!("battery_alerts.enable_alerts_description")),
+        )
+        .item(
+            SettingItem::render(move |_, _, cx| {
+                let value = u8::from_slider(battery_low.read(cx).value().start());
+                SliderRow::new(
+                    tr!("battery_alerts.low_threshold"),
+                    Slider::new(&battery_low).horizontal(),
+                )
+                .value(format!("{value}%"), ["40%"])
+                .when(value == BatteryAlertSettings::DEFAULT_LOW_PERCENT, |r| {
+                    r.marker(tr!("common.default"))
+                })
+                .description(tr!("battery_alerts.low_threshold_description"))
+                .compact()
+            })
+            .keywords([tr!("battery_alerts.low_threshold")]),
+        )
+        .item(
+            SettingItem::render(move |_, _, cx| {
+                let value = u8::from_slider(battery_critical.read(cx).value().start());
+                SliderRow::new(
+                    tr!("battery_alerts.critical_threshold"),
+                    Slider::new(&battery_critical).horizontal(),
+                )
+                .value(format!("{value}%"), ["20%"])
+                .when(
+                    value == BatteryAlertSettings::DEFAULT_CRITICAL_PERCENT,
+                    |r| r.marker(tr!("common.default")),
+                )
+                .description(tr!("battery_alerts.critical_threshold_description"))
+                .compact()
+            })
+            .keywords([tr!("battery_alerts.critical_threshold")]),
+        )
+        .item(
+            SettingItem::render(|_, _, cx| {
+                let alerts = AppState::try_read(cx)
+                    .map_or_else(BatteryAlertSettings::default, |s| {
+                        s.app_settings().battery_alerts.resolved()
+                    });
+                let is_opt_plus =
+                    alerts.low_threshold_percent == 15 && alerts.critical_threshold_percent == 5;
+                let is_def = alerts.low_threshold_percent
+                    == BatteryAlertSettings::DEFAULT_LOW_PERCENT
+                    && alerts.critical_threshold_percent
+                        == BatteryAlertSettings::DEFAULT_CRITICAL_PERCENT;
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Pill::new(
+                            "battery-preset-options-plus",
+                            tr!("battery_alerts.preset_options_plus"),
+                        )
+                        .selected(is_opt_plus)
+                        .on_click(|_, _, cx| {
+                            AppState::apply(cx, |state| {
+                                let mut next = state.app_settings().battery_alerts.resolved();
+                                next.low_threshold_percent = 15;
+                                next.critical_threshold_percent = 5;
+                                state.commit_battery_alerts(next)
+                            });
+                        }),
+                    )
+                    .child(
+                        Pill::new(
+                            "battery-preset-default",
+                            tr!("battery_alerts.preset_default"),
+                        )
+                        .selected(is_def)
+                        .on_click(|_, _, cx| {
+                            AppState::apply(cx, |state| {
+                                let mut next = state.app_settings().battery_alerts.resolved();
+                                next.low_threshold_percent =
+                                    BatteryAlertSettings::DEFAULT_LOW_PERCENT;
+                                next.critical_threshold_percent =
+                                    BatteryAlertSettings::DEFAULT_CRITICAL_PERCENT;
+                                state.commit_battery_alerts(next)
+                            });
+                        }),
+                    )
+            })
+            .keywords([
+                tr!("battery_alerts.preset_options_plus"),
+                tr!("battery_alerts.preset_default"),
+            ]),
+        )
+        .item(
+            SettingItem::new(
+                tr!("battery_alerts.reminder_label"),
+                SettingField::render(|_, _, cx| {
+                    let current = AppState::try_read(cx)
+                        .map_or(BatteryReminderInterval::OncePerDischarge, |s| {
+                            s.app_settings().battery_alerts.repeat_reminder
+                        });
+                    h_flex().flex_wrap().gap_1p5().children(
+                        [
+                            (
+                                BatteryReminderInterval::OncePerDischarge,
+                                "once",
+                                tr!("battery_alerts.reminder_once"),
+                            ),
+                            (
+                                BatteryReminderInterval::Every12Hours,
+                                "12h",
+                                tr!("battery_alerts.reminder_12h"),
+                            ),
+                            (
+                                BatteryReminderInterval::Every24Hours,
+                                "24h",
+                                tr!("battery_alerts.reminder_24h"),
+                            ),
+                        ]
+                        .into_iter()
+                        .map(|(interval, slug, label)| {
+                            Pill::new(
+                                SharedString::from(format!("battery-reminder-{slug}")),
+                                label,
+                            )
+                            .selected(current == interval)
+                            .on_click(move |_, _, cx| {
+                                AppState::apply(cx, |state| {
+                                    let mut next = state.app_settings().battery_alerts.resolved();
+                                    next.repeat_reminder = interval;
+                                    state.commit_battery_alerts(next)
+                                });
+                            })
+                        }),
+                    )
+                }),
+            )
+            .layout(gpui::Axis::Vertical)
+            .description(tr!("battery_alerts.reminder_description")),
+        )
+        .item(
+            SettingItem::new(
+                tr!("battery_alerts.notify_charged"),
+                SettingField::switch(
+                    |cx| {
+                        AppState::try_read(cx)
+                            .is_some_and(|s| s.app_settings().battery_alerts.notify_when_charged)
+                    },
+                    |enabled, cx| {
+                        AppState::apply(cx, |state| {
+                            let mut next = state.app_settings().battery_alerts.resolved();
+                            next.notify_when_charged = enabled;
+                            state.commit_battery_alerts(next)
+                        });
+                    },
+                ),
+            )
+            .description(tr!("battery_alerts.notify_charged_description")),
+        )
+        .item(
+            SettingItem::render(|_, _, _| {
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        control_button("battery-preview-low")
+                            .debug_selector(|| "battery-preview-low".into())
+                            .outline()
+                            .label(tr!("battery_alerts.preview_low"))
+                            .on_click(|_, _, cx| {
+                                if let Some(state) = AppState::try_read(cx) {
+                                    state.preview_battery_notice(false, false);
+                                }
+                            }),
+                    )
+                    .child(
+                        control_button("battery-preview-critical")
+                            .debug_selector(|| "battery-preview-critical".into())
+                            .outline()
+                            .label(tr!("battery_alerts.preview_critical"))
+                            .on_click(|_, _, cx| {
+                                if let Some(state) = AppState::try_read(cx) {
+                                    state.preview_battery_notice(true, false);
+                                }
+                            }),
+                    )
+                    .child(
+                        control_button("battery-preview-charged")
+                            .debug_selector(|| "battery-preview-charged".into())
+                            .outline()
+                            .label(tr!("battery_alerts.preview_charged"))
+                            .on_click(|_, _, cx| {
+                                if let Some(state) = AppState::try_read(cx) {
+                                    state.preview_battery_notice(false, true);
+                                }
+                            }),
+                    )
+            })
+            .keywords([
+                tr!("battery_alerts.preview_low"),
+                tr!("battery_alerts.preview_critical"),
+                tr!("battery_alerts.preview_charged"),
+            ]),
+        )
 }
 
 fn popup_events_group() -> SettingGroup {
@@ -402,6 +639,7 @@ fn popup_layout_group(sliders: HudPopupSliders) -> SettingGroup {
         margin,
         duration_tenths,
         duration_input,
+        ..
     } = sliders;
 
     SettingGroup::new()
@@ -1072,18 +1310,22 @@ fn hud_duration_custom_controls(
                 .min_w_0()
                 .flex_wrap()
                 .gap_1p5()
-                .children(HudOverlaySettings::DURATION_PRESETS_MS.into_iter().map(|ms| {
-                    let slider_for_pill = slider.clone();
-                    Pill::new(("hud-duration-preset", usize::from(ms)), format!("{ms} ms"))
-                        .selected(current_ms == ms)
-                        .on_click(move |_, window, cx| {
-                            update_hud(cx, |hud| hud.duration_ms = ms);
-                            let snapped_tenths = duration_ms_to_tenths(ms);
-                            slider_for_pill.update(cx, |state, cx| {
-                                state.set_value(f32::from(snapped_tenths), window, cx);
-                            });
-                        })
-                })),
+                .children(
+                    HudOverlaySettings::DURATION_PRESETS_MS
+                        .into_iter()
+                        .map(|ms| {
+                            let slider_for_pill = slider.clone();
+                            Pill::new(("hud-duration-preset", usize::from(ms)), format!("{ms} ms"))
+                                .selected(current_ms == ms)
+                                .on_click(move |_, window, cx| {
+                                    update_hud(cx, |hud| hud.duration_ms = ms);
+                                    let snapped_tenths = duration_ms_to_tenths(ms);
+                                    slider_for_pill.update(cx, |state, cx| {
+                                        state.set_value(f32::from(snapped_tenths), window, cx);
+                                    });
+                                })
+                        }),
+                ),
         )
         .child(
             h_flex()

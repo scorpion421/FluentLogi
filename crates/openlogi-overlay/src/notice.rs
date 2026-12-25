@@ -18,7 +18,8 @@ use gpui::{
     WindowBackgroundAppearance, WindowHandle, WindowKind, WindowOptions, div,
     prelude::FluentBuilder as _, px, size, svg,
 };
-use openlogi_core::config::HudOverlaySettings;
+use openlogi_core::config::{BatteryAlertSettings, HudOverlaySettings};
+use openlogi_core::device::BatteryAttention;
 use openlogi_ipc::{Notice, NoticeKind};
 use openlogi_ui::action_icons::LOW_BATTERY_ICON;
 use tracing::warn;
@@ -47,6 +48,22 @@ const WARNING: Hsla = Hsla {
     h: 38.0 / 360.0,
     s: 0.92,
     l: 0.56,
+    a: 1.0,
+};
+
+/// Fluent 2 critical crimson accent for critical battery alerts.
+const CRITICAL: Hsla = Hsla {
+    h: 358.0 / 360.0,
+    s: 0.85,
+    l: 0.60,
+    a: 1.0,
+};
+
+/// Fluent 2 positive emerald accent for charge-complete notifications.
+const CHARGED: Hsla = Hsla {
+    h: 145.0 / 360.0,
+    s: 0.68,
+    l: 0.50,
     a: 1.0,
 };
 
@@ -162,7 +179,15 @@ pub(crate) struct NoticeText {
 }
 
 /// The text of one notice, in the active locale.
+#[cfg(test)]
 pub(crate) fn notice_text(kind: &NoticeKind) -> NoticeText {
+    notice_text_with_settings(kind, crate::hud_config::battery_alerts())
+}
+
+pub(crate) fn notice_text_with_settings(
+    kind: &NoticeKind,
+    alerts: BatteryAlertSettings,
+) -> NoticeText {
     match kind {
         NoticeKind::LowBattery {
             name,
@@ -172,14 +197,49 @@ pub(crate) fn notice_text(kind: &NoticeKind) -> NoticeText {
             let device = name
                 .clone()
                 .unwrap_or_else(|| rust_i18n::t!(kind.translation_key()).into_owned());
+            let title_key =
+                if battery.attention_with_settings(&alerts) == Some(BatteryAttention::Critical) {
+                    "device.critical_battery"
+                } else {
+                    "device.low_battery"
+                };
             NoticeText {
-                title: rust_i18n::t!("device.low_battery").into_owned().into(),
+                title: rust_i18n::t!(title_key).into_owned().into(),
                 device: device.into(),
                 charge: battery
                     .percentage
                     .map(|percentage| format!("{percentage}%").into()),
             }
         }
+        NoticeKind::BatteryCharged {
+            name,
+            kind,
+            battery,
+        } => {
+            let device = name
+                .clone()
+                .unwrap_or_else(|| rust_i18n::t!(kind.translation_key()).into_owned());
+            NoticeText {
+                title: rust_i18n::t!("device.battery_charged").into_owned().into(),
+                device: device.into(),
+                charge: battery
+                    .percentage
+                    .map(|percentage| format!("{percentage}%").into()),
+            }
+        }
+    }
+}
+
+pub(crate) fn notice_accent_color(kind: &NoticeKind, alerts: BatteryAlertSettings) -> Hsla {
+    match kind {
+        NoticeKind::LowBattery { battery, .. } => {
+            if battery.attention_with_settings(&alerts) == Some(BatteryAttention::Critical) {
+                CRITICAL
+            } else {
+                WARNING
+            }
+        }
+        NoticeKind::BatteryCharged { .. } => CHARGED,
     }
 }
 
@@ -268,11 +328,12 @@ pub(crate) struct NoticeView {
 
 impl NoticeView {
     fn card(&self, notice: &Notice) -> impl IntoElement + use<> {
+        let alerts = crate::hud_config::battery_alerts();
         let NoticeText {
             title,
             device,
             charge,
-        } = notice_text(&notice.kind);
+        } = notice_text_with_settings(&notice.kind, alerts);
         let id = notice.id;
         let notice_shelf = Rc::clone(&self.shelf);
         let opacity = self.hud.opacity_percent;
@@ -280,9 +341,10 @@ impl NoticeView {
         let edge = fluent::border_dark(opacity);
         let title_color = fluent::text_primary_dark(opacity);
         let detail_color = fluent::text_secondary_dark(opacity);
+        let base_accent = notice_accent_color(&notice.kind, alerts);
         let warning_color = Hsla {
             a: fluent::content_alpha(opacity),
-            ..WARNING
+            ..base_accent
         };
         fluent::apply_overlay_font(div())
             .id(("notice", id))

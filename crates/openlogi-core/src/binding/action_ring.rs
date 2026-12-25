@@ -12,9 +12,9 @@ use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use super::Action;
 use super::key_combo::{KeyCombo, KeyboardUsage};
 use super::modifiers::Modifiers;
-use super::Action;
 use crate::app::{AppAliases, overlay_for, profile_key_for};
 
 mod icon;
@@ -185,7 +185,11 @@ impl ActionRingSlot {
     #[must_use]
     pub const fn step_clockwise(self, forward: bool) -> Self {
         let idx = self.index();
-        let next = if forward { (idx + 1) % 8 } else { (idx + 7) % 8 };
+        let next = if forward {
+            (idx + 1) % 8
+        } else {
+            (idx + 7) % 8
+        };
         Self::ALL[next]
     }
 }
@@ -1565,10 +1569,7 @@ Bottom = { action = { CustomShortcut = "Cmd+Shift+P" } }
             ActionRingSlot::Right,
             Some(RingAction::new(Action::MuteVolume).expect("valid mute")),
         );
-        layout.set_adjust(
-            ActionRingSlot::Right,
-            Some(RingAdjustSpec::SystemVolume),
-        );
+        layout.set_adjust(ActionRingSlot::Right, Some(RingAdjustSpec::SystemVolume));
         layout.set_keep_open(ActionRingSlot::Right, true);
         layout.set_accent(ActionRingSlot::Right, Some(RingSlotAccent::Teal));
 
@@ -1606,7 +1607,8 @@ Bottom = { action = { CustomShortcut = "Cmd+Shift+P" } }
     }
 
     #[test]
-    fn sub_ring_mesh_allows_bidirectional_interlinking_and_main_ring_return_while_blocking_self_links() {
+    fn sub_ring_mesh_allows_bidirectional_interlinking_and_main_ring_return_while_blocking_self_links()
+     {
         let mut config = ActionRingConfig::default();
         for id in ["level1", "level2", "level3", "level4"] {
             let mut sub = ActionRingLayout::empty();
@@ -1623,43 +1625,27 @@ Bottom = { action = { CustomShortcut = "Cmd+Shift+P" } }
             Some(RingAction::new(Action::OpenSubRing("level1".into())).expect("l1")),
         );
         assert!(config.can_link_sub_ring(Some("level1"), "level2"));
-        config
-            .sub_rings
-            .get_mut("level1")
-            .expect("l1")
-            .set_action(
-                ActionRingSlot::Top,
-                Some(RingAction::new(Action::OpenSubRing("level2".into())).expect("l2")),
-            );
+        config.sub_rings.get_mut("level1").expect("l1").set_action(
+            ActionRingSlot::Top,
+            Some(RingAction::new(Action::OpenSubRing("level2".into())).expect("l2")),
+        );
         assert!(config.can_link_sub_ring(Some("level2"), "level3"));
-        config
-            .sub_rings
-            .get_mut("level2")
-            .expect("l2")
-            .set_action(
-                ActionRingSlot::Top,
-                Some(RingAction::new(Action::OpenSubRing("level3".into())).expect("l3")),
-            );
+        config.sub_rings.get_mut("level2").expect("l2").set_action(
+            ActionRingSlot::Top,
+            Some(RingAction::new(Action::OpenSubRing("level3".into())).expect("l3")),
+        );
 
         // Bidirectional interlinking (`level3 -> level1`, `level3 -> level4`, and `OpenMainRing`) is allowed!
         assert!(config.can_link_sub_ring(Some("level3"), "level1"));
         assert!(config.can_link_sub_ring(Some("level3"), "level4"));
-        config
-            .sub_rings
-            .get_mut("level3")
-            .expect("l3")
-            .set_action(
-                ActionRingSlot::Left,
-                Some(RingAction::new(Action::OpenSubRing("level1".into())).expect("back to l1")),
-            );
-        config
-            .sub_rings
-            .get_mut("level3")
-            .expect("l3")
-            .set_action(
-                ActionRingSlot::Bottom,
-                Some(RingAction::new(Action::OpenMainRing).expect("main ring")),
-            );
+        config.sub_rings.get_mut("level3").expect("l3").set_action(
+            ActionRingSlot::Left,
+            Some(RingAction::new(Action::OpenSubRing("level1".into())).expect("back to l1")),
+        );
+        config.sub_rings.get_mut("level3").expect("l3").set_action(
+            ActionRingSlot::Bottom,
+            Some(RingAction::new(Action::OpenMainRing).expect("main ring")),
+        );
 
         // Direct self-links (`level2 -> level2`), unknown sub-rings, and root `OpenMainRing` are pruned/blocked.
         assert!(!config.can_link_sub_ring(Some("level2"), "level2"));

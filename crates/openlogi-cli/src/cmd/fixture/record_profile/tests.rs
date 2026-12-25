@@ -528,6 +528,56 @@ impl Agent for TestAgent {
         unreachable!("profile capture must not drive the Actions Ring")
     }
 
+    async fn read_crown(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::CrownState, WriteError> {
+        unreachable!("profile capture is read-only")
+    }
+
+    async fn set_crown_mode(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _mode: openlogi_core::hid::CrownTactileMode,
+    ) -> Result<openlogi_core::hid::CrownState, WriteError> {
+        unreachable!("profile capture is read-only")
+    }
+
+    async fn read_touchpad(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::TouchpadState, WriteError> {
+        unreachable!("profile capture is read-only")
+    }
+
+    async fn set_touchpad(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _config: openlogi_core::hid::TouchpadConfig,
+    ) -> Result<openlogi_core::hid::TouchpadState, WriteError> {
+        unreachable!("profile capture is read-only")
+    }
+
+    async fn run_smart_action(self, _: TarpcContext, _id: String) -> Result<(), String> {
+        unreachable!("profile capture is read-only")
+    }
+
+    async fn stop_smart_actions(self, _: TarpcContext) -> u32 {
+        unreachable!("profile capture is read-only")
+    }
+
+    async fn smart_action_status(self, _: TarpcContext) -> openlogi_ipc::SmartActionRuntimeStatus {
+        unreachable!("profile capture is read-only")
+    }
+
+    async fn preview_battery_notice(self, _: TarpcContext, _critical: bool, _charged: bool) {
+        unreachable!("profile capture is read-only")
+    }
+
     async fn reload_saved_config(
         self,
         _: TarpcContext,

@@ -308,9 +308,7 @@ impl PhysicalKeyboardLayout {
             (Self::German | Self::GermanGsCertified | Self::Swiss | Self::Uk, 0x011e) => {
                 Some("keyboard.regional_hash_key")
             }
-            (Self::French | Self::Belgian, 0x010b) => {
-                Some("keyboard.regional_superscript_two_key")
-            }
+            (Self::French | Self::Belgian, 0x010b) => Some("keyboard.regional_superscript_two_key"),
             (Self::French | Self::Belgian, 0x011e) => Some("keyboard.regional_asterisk_key"),
             (_, 0x0112) => match self.form_factor() {
                 Some(PhysicalFormFactor::Iso | PhysicalFormFactor::Abnt2) => {

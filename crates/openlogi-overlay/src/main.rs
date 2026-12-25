@@ -54,8 +54,10 @@ use crate::session::{
     reason = "the overlay bootstraps its independent IPC observation tasks"
 )]
 fn main() -> Result<()> {
-    let initial_log_level = openlogi_core::config::Config::load_or_default()
-        .map_or_else(|_| openlogi_core::config::LogLevel::default(), |cfg| cfg.app_settings.log_level);
+    let initial_log_level = openlogi_core::config::Config::load_or_default().map_or_else(
+        |_| openlogi_core::config::LogLevel::default(),
+        |cfg| cfg.app_settings.log_level,
+    );
     openlogi_core::logging::init_process("overlay", initial_log_level);
 
     openlogi_core::locale::activate(None);

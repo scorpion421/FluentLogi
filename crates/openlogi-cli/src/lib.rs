@@ -767,9 +767,8 @@ mod tests {
             other => panic!("expected Flow, got {other:?}"),
         }
 
-        let switch =
-            Cli::try_parse_from(["fluentlogi", "flow", "switch", "Work PC", "--json"])
-                .expect("flow switch --json parses");
+        let switch = Cli::try_parse_from(["fluentlogi", "flow", "switch", "Work PC", "--json"])
+            .expect("flow switch --json parses");
         match switch.cmd.expect("subcommand") {
             Command::Flow(args) => {
                 assert!(args.json);

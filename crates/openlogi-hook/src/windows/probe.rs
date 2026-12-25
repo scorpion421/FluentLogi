@@ -379,15 +379,16 @@ fn query_window_process_facts(hwnd: HWND) -> (bool, Option<String>) {
     // SAFETY: Opening with `PROCESS_QUERY_LIMITED_INFORMATION` is read-only.
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if process.is_null() {
-        let denied = io::Error::last_os_error().raw_os_error()
-            == i32::try_from(ERROR_ACCESS_DENIED).ok();
+        let denied =
+            io::Error::last_os_error().raw_os_error() == i32::try_from(ERROR_ACCESS_DENIED).ok();
         return (denied, None);
     }
     let elevated = process_handle_is_elevated(process);
     let mut path_buf = [0_u16; 512];
     let mut len: u32 = 512;
     // SAFETY: `path_buf` holds `len` writable u16 code units.
-    let named = unsafe { QueryFullProcessImageNameW(process, 0, path_buf.as_mut_ptr(), &raw mut len) };
+    let named =
+        unsafe { QueryFullProcessImageNameW(process, 0, path_buf.as_mut_ptr(), &raw mut len) };
     // SAFETY: `process` is a valid handle returned by `OpenProcess`.
     unsafe {
         CloseHandle(process);

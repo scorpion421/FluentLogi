@@ -1,7 +1,7 @@
 //! The route-addressed device API, wired to this host's HID stack.
 //!
 //! Resolving a [`DeviceRoute`] means enumerating and opening, so every function
-//! here needs a backend. The layer that implements them takes one explicitly —
+//! here needs a backend. The layer that implements them takes one explicitly -
 //! that is what lets it be driven by a scripted device tree, or by another
 //! host's HID stack. These are the same functions with *this* host's backend
 //! supplied, for the overwhelmingly common caller who means "this machine".
@@ -13,7 +13,8 @@ use std::sync::Arc;
 
 use openlogi_core::device::{DeviceInventory, LightState, StandaloneDevice};
 use openlogi_core::hid::{
-    FnLockState, HardwareResetReport, LightCommand, OnboardState, PairingError, WriteError,
+    CrownState, CrownTactileMode, FnLockState, HardwareResetReport, LightCommand, OnboardState,
+    PairingError, TouchpadConfig, TouchpadState, WriteError,
 };
 
 use crate::probe_cache::FileProbeCacheStore;
@@ -37,8 +38,8 @@ use openlogi_device::{DeviceIoGate, DeviceIoSignal, DeviceRoute};
 
 /// This host's HID stack.
 ///
-/// Public because the entry points with a wide parameter list — a capture
-/// session, a pairing flow — are clearer passed a backend than wrapped again;
+/// Public because the entry points with a wide parameter list - a capture
+/// session, a pairing flow - are clearer passed a backend than wrapped again;
 /// an agent that drives them names its backend once and hands it down.
 #[must_use]
 pub fn backend() -> Arc<dyn HidBackend> {
@@ -341,7 +342,7 @@ pub fn enumerator() -> Enumerator {
 /// An enumerator over this host's HID stack whose probe cache is the on-disk
 /// one, so a device fully probed once keeps its identity across restarts.
 ///
-/// Falls back to memory-only when no data dir resolves — a warm start is an
+/// Falls back to memory-only when no data dir resolves - a warm start is an
 /// optimization, never a requirement.
 #[must_use]
 pub fn persisted_enumerator() -> Enumerator {
@@ -381,4 +382,30 @@ pub async fn enumerate() -> Result<Vec<DeviceInventory>, InventoryError> {
 /// List the pairing-capable receivers connected to this host.
 pub async fn list_pairing_receivers() -> Result<Vec<PairingReceiver>, PairingError> {
     openlogi_device::pairing::list_pairing_receivers(&*native_backend()).await
+}
+
+/// Read the live tactile mode and capabilities of a `0x4600 Crown` dial on `route`.
+pub async fn get_crown_state(route: &DeviceRoute) -> Result<CrownState, WriteError> {
+    device::get_crown_state(&*native_backend(), route).await
+}
+
+/// Switch the volatile tactile mode (`Ratchet` or `FreeSpin`) on `route`.
+pub async fn set_crown_tactile_mode(
+    route: &DeviceRoute,
+    mode: CrownTactileMode,
+) -> Result<CrownState, WriteError> {
+    device::set_crown_tactile_mode(&*native_backend(), route, mode).await
+}
+
+/// Read the live `0x6501` / `0x6100` touchpad gesture capabilities and enable flags on `route`.
+pub async fn get_touchpad_state(route: &DeviceRoute) -> Result<TouchpadState, WriteError> {
+    device::get_touchpad_state(&*native_backend(), route).await
+}
+
+/// Apply `config`'s `0x6501` touchpad enable flags on `route`.
+pub async fn set_touchpad_config(
+    route: &DeviceRoute,
+    config: &TouchpadConfig,
+) -> Result<TouchpadState, WriteError> {
+    device::set_touchpad_config(&*native_backend(), route, config).await
 }

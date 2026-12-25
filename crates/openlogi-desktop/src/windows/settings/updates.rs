@@ -88,12 +88,18 @@ pub(super) fn update_hero_action(status: &UpdateStatus, updater: &Entity<Updater
             .outline()
             .label(tr!("updates.download_install"))
             .on_click(move |_, _, cx| {
+                let _ = openlogi_core::system_backup::create_auto_rollback_snapshot(
+                    openlogi_core::system_backup::AutoSnapshotReason::PreSelfUpdate,
+                );
                 u.update(cx, Updater::download_and_install);
             }),
         UpdateStatus::Staged(_) => Button::new("update-restart")
             .outline()
             .label(tr!("updates.restart_to_update"))
             .on_click(move |_, _, cx| {
+                let _ = openlogi_core::system_backup::create_auto_rollback_snapshot(
+                    openlogi_core::system_backup::AutoSnapshotReason::PreSelfUpdate,
+                );
                 u.update(cx, Updater::restart);
             }),
         _ => Button::new("update-check")

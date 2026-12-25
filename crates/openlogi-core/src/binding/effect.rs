@@ -405,7 +405,8 @@ impl Action {
             | Action::OpenMainRing
             | Action::FlowToggle
             | Action::FlowNextPeer
-            | Action::FlowSwitchPeer(_) => Effect::AgentSide,
+            | Action::FlowSwitchPeer(_)
+            | Action::RunSmartAction(_) => Effect::AgentSide,
 
             Action::ScrollUp => Effect::Scroll { dx: 0, dy: 1 },
             Action::ScrollDown => Effect::Scroll { dx: 0, dy: -1 },

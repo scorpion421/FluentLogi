@@ -7,13 +7,13 @@
 //! the long-poll that waits for a change also waits for the next notice to end,
 //! and every read and every post first drops the notices whose time is up.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use openlogi_core::config::AppSettings;
-use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
+use openlogi_core::device::{BatteryAttention, BatteryInfo, BatteryLevel, BatteryStatus};
 use openlogi_ipc::{Generation, Notice, NoticeKind, NoticeObservation, OBSERVE_HOLD};
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -132,22 +132,115 @@ impl NoticeBoard {
     }
 }
 
+/// Distinct battery notification event emitted by [`LowBatteryWatch::evaluate_reading`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatteryNoticeEvent {
+    /// Device crossed or repeated the configurable low-battery warning threshold.
+    Low,
+    /// Device crossed, escalated into, or repeated the configurable critical-battery threshold.
+    Critical,
+    /// Device reached full charge after charging while `notify_when_charged` is enabled.
+    Charged,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct DeviceBatteryState {
+    announced_tier: Option<BatteryAttention>,
+    last_notified_at: Option<Instant>,
+    was_charging: bool,
+    charged_announced: bool,
+}
+
 /// Which devices have had their low battery announced.
 ///
-/// A device is announced once per discharge: when its battery first needs
-/// attention ([`BatteryInfo::needs_attention`]), and again only after it has
-/// been charged. A reading that wobbles around the threshold is not a new
-/// discharge.
-///
-/// While the user has the notices off, [`Self::take_reading`] still takes in
-/// every reading, so a recharge in that time still ends the device's
-/// discharge.
+/// Supports both the legacy boolean [`Self::take_reading`] entry point and the
+/// 2-tier configurable [`Self::evaluate_reading`] state machine (`Low -> Critical`
+/// escalation, periodic reminders, and full-charge completion alerts).
 #[derive(Debug, Default)]
 pub struct LowBatteryWatch {
     announced: HashSet<String>,
+    states: HashMap<String, DeviceBatteryState>,
 }
 
 impl LowBatteryWatch {
+    /// Evaluate `device`'s latest reading against configurable [`AppSettings::battery_alerts`],
+    /// supporting two-tier `Low -> Critical` escalation, periodic 12h/24h reminders,
+    /// and optional full-charge completion notifications.
+    pub fn evaluate_reading(
+        &mut self,
+        settings: &AppSettings,
+        device: &str,
+        battery: &BatteryInfo,
+        now: Instant,
+    ) -> Option<BatteryNoticeEvent> {
+        let alerts = settings.battery_alerts.resolved();
+        let entry = self.states.entry(device.to_owned()).or_default();
+        let is_charging = matches!(
+            battery.status,
+            BatteryStatus::Charging | BatteryStatus::ChargingSlow
+        );
+
+        if battery.is_fully_charged_after_charging(entry.was_charging) {
+            entry.announced_tier = None;
+            entry.last_notified_at = None;
+            entry.was_charging = false;
+            if !entry.charged_announced {
+                entry.charged_announced = true;
+                if settings.low_battery_notifications && alerts.notify_when_charged {
+                    return Some(BatteryNoticeEvent::Charged);
+                }
+            }
+            return None;
+        }
+
+        if is_charging {
+            entry.was_charging = true;
+            entry.charged_announced = false;
+            entry.announced_tier = None;
+            entry.last_notified_at = None;
+            return None;
+        }
+
+        if let Some(tier) = battery.attention_with_settings(&alerts) {
+            entry.was_charging = false;
+            entry.charged_announced = false;
+            if !settings.low_battery_notifications {
+                return None;
+            }
+            let first_or_escalated = match entry.announced_tier {
+                None => true,
+                Some(BatteryAttention::Low) => tier == BatteryAttention::Critical,
+                Some(BatteryAttention::Critical) => false,
+            };
+            let reminder_due = !first_or_escalated
+                && alerts
+                    .repeat_reminder
+                    .repeat_seconds()
+                    .map(std::time::Duration::from_secs)
+                    .is_some_and(|interval| {
+                        entry
+                            .last_notified_at
+                            .is_some_and(|prev| now.saturating_duration_since(prev) >= interval)
+                    });
+            if first_or_escalated || reminder_due {
+                entry.announced_tier = Some(tier);
+                entry.last_notified_at = Some(now);
+                return Some(match tier {
+                    BatteryAttention::Low => BatteryNoticeEvent::Low,
+                    BatteryAttention::Critical => BatteryNoticeEvent::Critical,
+                });
+            }
+            return None;
+        }
+
+        if battery.has_recharged_with_settings(&alerts) {
+            entry.announced_tier = None;
+            entry.last_notified_at = None;
+            entry.was_charging = false;
+        }
+        None
+    }
+
     /// Take in `device`'s latest reading under the user's
     /// [`AppSettings::low_battery_notifications`] choice. Answers whether to
     /// announce its low battery now.

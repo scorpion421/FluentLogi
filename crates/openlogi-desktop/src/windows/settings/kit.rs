@@ -878,8 +878,7 @@ impl Settings {
                             .map(|group_ix| {
                                 let is_active = selected_index.page_ix == page_ix
                                     && selected_index.group_ix == Some(group_ix);
-                                let title =
-                                    page.groups[group_ix].title.clone().unwrap_or_default();
+                                let title = page.groups[group_ix].title.clone().unwrap_or_default();
                                 Self::render_sidebar_group_item(
                                     page_ix,
                                     group_ix,
@@ -952,11 +951,11 @@ impl SidebarItem for SettingsSidebarMenu {
     ) -> impl IntoElement {
         let id = id.into();
         let divider_color = self.divider_color;
-        v_flex().w_full().gap_2().children(
-            self.rows
-                .into_iter()
-                .enumerate()
-                .map(|(ix, row)| match row {
+        v_flex()
+            .w_full()
+            .gap_2()
+            .children(self.rows.into_iter().enumerate().map(|(ix, row)| {
+                match row {
                     SettingsSidebarRow::Item(item) => {
                         let row_id = SharedString::from(format!("{id}-{ix}"));
                         item.collapsed(self.collapsed)
@@ -970,8 +969,8 @@ impl SidebarItem for SettingsSidebarMenu {
                         .debug_selector(move || format!("settings-nav-separator-{sep_ix}"))
                         .child(div().w_full().h(px(1.)).bg(divider_color))
                         .into_any_element(),
-                }),
-        )
+                }
+            }))
     }
 }
 

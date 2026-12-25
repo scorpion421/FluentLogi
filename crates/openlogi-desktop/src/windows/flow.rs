@@ -160,9 +160,8 @@ impl FlowView {
         let receive_dir_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr!("flow.receive_directory_default"))
         });
-        let peer_mac_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(tr!("flow.mac_address_placeholder"))
-        });
+        let peer_mac_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder(tr!("flow.mac_address_placeholder")));
 
         let sub_excluded = cx.subscribe_in(
             &excluded_app_input,
@@ -340,11 +339,7 @@ impl FlowView {
         if self.synced_receive_dir != model.config.receive_directory {
             self.synced_receive_dir
                 .clone_from(&model.config.receive_directory);
-            let value = model
-                .config
-                .receive_directory
-                .clone()
-                .unwrap_or_default();
+            let value = model.config.receive_directory.clone().unwrap_or_default();
             self.receive_dir_input
                 .update(cx, |input, cx| input.set_value(value, window, cx));
         }
@@ -603,12 +598,7 @@ fn transfer_banner(progress: &FlowTransferProgress, pal: Palette) -> impl IntoEl
                 .rounded(pal.control_radius)
                 .bg(pal.muted)
                 .overflow_hidden()
-                .child(
-                    div()
-                        .h_full()
-                        .w(gpui::relative(ratio))
-                        .bg(theme::accent()),
-                ),
+                .child(div().h_full().w(gpui::relative(ratio)).bg(theme::accent())),
         )
 }
 

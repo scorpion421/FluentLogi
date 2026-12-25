@@ -132,6 +132,9 @@ async fn sanitize_orphaned_diversions_on_channel(
     }
 
     let _ = restore_wheels_native(&device, channel, index).await;
+    let _ = super::crown::restore_crown_native_on_channel(&device, channel, index).await;
+    let _ =
+        super::touchpad::restore_touchpad_native_on_channel(&device, channel, index, false).await;
     if unlock_disabled_keys {
         let _ = unlock_all_disabled_keys(&device, channel, index).await;
     }
@@ -241,8 +244,10 @@ async fn factory_reset_hardware_on_channel(
     // 3. 0x4521 DisableKeys and 0x4522 DisableKeysByUsage: unlock all keys.
     report.disable_keys_cleared = unlock_all_disabled_keys(&device, channel, index).await;
 
-    // 4. 0x2121 HiResWheel and 0x2150 Thumbwheel: restore native HID mode.
-    report.wheels_restored = restore_wheels_native(&device, channel, index).await;
+    // 4. 0x2121 HiResWheel, 0x2150 Thumbwheel, 0x4600 Crown, and 0x6501 Touchpad: restore native HID mode.
+    report.wheels_restored = restore_wheels_native(&device, channel, index).await
+        | super::crown::restore_crown_native_on_channel(&device, channel, index).await
+        | super::touchpad::restore_touchpad_native_on_channel(&device, channel, index, true).await;
 
     info!(index, ?report, "completed full hardware factory reset");
     Ok(report)

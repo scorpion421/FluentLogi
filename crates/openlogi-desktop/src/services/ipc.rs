@@ -43,13 +43,14 @@
 use std::time::{Duration, Instant};
 
 use openlogi_core::hid::{
-    BacklightState, DeviceRoute, DisableKeysState, Dpi, EasySwitchHosts, FnLockState,
+    BacklightState, CrownState, DeviceRoute, DisableKeysState, Dpi, EasySwitchHosts, FnLockState,
     ForceSensingInfo, HardwareResetReport, HardwareTelemetry, LightCommand, PersistentRemapSummary,
-    PointerSpeed, ReportRateInfo, SidetoneLevel, WriteError,
+    PointerSpeed, ReportRateInfo, SidetoneLevel, TouchpadState, WriteError,
 };
 use openlogi_ipc::client::{self, ConnectError};
 use openlogi_ipc::{
     AgentClient, AgentSnapshot, ClientKind, ConfigReloadError, PairingFailure, SavedConfigVerdict,
+    SmartActionRuntimeStatus,
 };
 use tarpc::client::RpcError;
 use tokio::sync::mpsc;
@@ -76,14 +77,16 @@ pub use request::PreviewTrayFlyout;
 pub use request::{
     CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, FactoryResetHardware,
     FlowAutoDetectChannels, FlowCancelTransfer, FlowSwitchToPeer, FlowWakePeer, LoadConfig,
-    OpenActionsRingPreview, PairDevice, PairFlowPeer, PreviewCustomToast, PreviewHudOverlay,
-    QueryActionRingHotkeyConflict, ReadBacklight, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadFnLock, ReadForceSensing,
+    OpenActionsRingPreview, PairDevice, PairFlowPeer, PreviewBatteryNotice, PreviewCustomToast,
+    PreviewHudOverlay, QueryActionRingHotkeyConflict, QuerySmartActionStatus, ReadBacklight,
+    ReadCrown, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadFnLock, ReadForceSensing,
     ReadHardwareTelemetry, ReadOnboard, ReadPersistentRemaps, ReadPointerSpeed, ReadReportRate,
-    ReadSidetone, ReadSmartShift, ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt,
-    ResetHardwareRemaps, ResetHardwareTelemetry, ResetPersistentRemaps, ResumeFromPanic,
-    RetryConnection, SetBacklight, SetDisableKeys, SetDpi, SetFnLock, SetForceSensing,
-    SetHotkeyRecording, SetLight, SetLightManualPower, SetLighting, SetPointerSpeed, SetReportRate,
-    SetSidetone, SetSmartShift, StartFlowPairing, StartPairing, StopFlowPairing, UnpairDevice,
+    ReadSidetone, ReadSmartShift, ReadTouchpad, ReloadConfig, RenameEasySwitchHost,
+    RequestAccessibilityPrompt, ResetHardwareRemaps, ResetHardwareTelemetry, ResetPersistentRemaps,
+    ResumeFromPanic, RetryConnection, RunSmartAction, SetBacklight, SetCrownMode, SetDisableKeys,
+    SetDpi, SetFnLock, SetForceSensing, SetHotkeyRecording, SetLight, SetLightManualPower,
+    SetLighting, SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift, SetTouchpad,
+    StartFlowPairing, StartPairing, StopFlowPairing, StopSmartActions, UnpairDevice,
 };
 
 /// Complete identity of one Disable Keys write/reload transaction.
@@ -298,6 +301,22 @@ pub enum GuiUpdate {
     },
     /// Latest `RegisterHotKey` conflict reported for the global Actions Ring shortcut.
     ActionRingHotkeyConflict(Option<String>),
+    /// Outcome of a live `0x4600 Crown` tactile mode write.
+    CrownWritten {
+        key: DeviceKey,
+        route: DeviceRoute,
+        result: Result<CrownState, WriteError>,
+    },
+    /// Outcome of a live `0x6501` Touchpad settings write.
+    TouchpadWritten {
+        key: DeviceKey,
+        route: DeviceRoute,
+        result: Result<TouchpadState, WriteError>,
+    },
+    /// Running Smart Actions list or conflict map changed; trigger a refresh.
+    SmartActionRunChanged,
+    /// Latest running Smart Actions list and `RegisterHotKey` conflicts.
+    SmartActionStatusLoaded(SmartActionRuntimeStatus),
 }
 
 /// Why the GUI asked a receiver to drop a pairing, which decides what the

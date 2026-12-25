@@ -859,6 +859,83 @@ impl AppState {
             .and(self.for_current_device(StateEvent::SmartShiftChanged));
         Ok((imported, events))
     }
+
+    /// Persist configurable 2-tier low/critical battery thresholds, reminder
+    /// interval, and full-charge notifications, reloading the agent immediately.
+    pub fn commit_battery_alerts(
+        &mut self,
+        alerts: openlogi_core::config::BatteryAlertSettings,
+    ) -> StateEvents {
+        let alerts = alerts.resolved();
+        if self.config.app_settings.battery_alerts == alerts {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.battery_alerts = alerts);
+        self.persist_and_reload("battery alert settings");
+        StateEvent::SettingsChanged.into()
+    }
+
+    /// Trigger a live preview of a Low, Critical, or Fully Charged battery
+    /// alert card on screen via the background agent.
+    pub fn preview_battery_notice(&self, critical: bool, charged: bool) {
+        let _ = self
+            .ipc_commands
+            .send(crate::services::ipc::PreviewBatteryNotice { critical, charged }.into());
+    }
+
+    /// Apply a scanned `Logi Options+` import plan (`Merge` or `Overwrite`),
+    /// taking an automatic pre-import rollback snapshot first when backed by a
+    /// disk config file, persisting `config.toml`, and reloading the agent.
+    pub fn commit_apply_options_plus_import(
+        &mut self,
+        plan: &openlogi_core::options_plus_import::OptionsPlusImportPlan,
+        overwrite: bool,
+    ) -> Result<(usize, StateEvents), String> {
+        if self.config.should_reload_agent() {
+            let _ = openlogi_core::system_backup::create_auto_rollback_snapshot(
+                openlogi_core::system_backup::AutoSnapshotReason::PreOptionsPlusImport,
+            );
+        }
+        let applied = self
+            .config
+            .edit(|config| plan.apply_to_config(config, overwrite));
+        if !self.persist_and_reload("Logi Options+ profile import") {
+            return Err(rust_i18n::t!("presets.save_config_failed").into_owned());
+        }
+        self.restore_binding_projections();
+        self.pointer.dpi = self
+            .editing_app_dpi_override()
+            .unwrap_or_else(|| self.dpi_for_current());
+        self.refresh_smart_action_status();
+        let events = StateEvents::from(StateEvent::SettingsChanged)
+            .and(StateEvent::SmartActionsChanged)
+            .and(self.for_current_device(StateEvent::BindingsChanged))
+            .and(self.for_current_device(StateEvent::CrownChanged))
+            .and(self.for_current_device(StateEvent::TouchpadChanged))
+            .and(self.for_current_device(StateEvent::DpiChanged))
+            .and(self.for_current_device(StateEvent::SmartShiftChanged));
+        Ok((applied, events))
+    }
+
+    /// Reload in-memory `ConfigState`, locale, projections, and the background
+    /// agent right after [`openlogi_core::system_backup::restore_system_backup`]
+    /// replaces `config.toml` and user assets on disk.
+    pub fn reload_after_backup_restore(&mut self) -> Result<StateEvents, String> {
+        let Ok(events) = self.reconcile_external_config() else {
+            return Err(rust_i18n::t!("presets.save_config_failed").into_owned());
+        };
+        openlogi_core::locale::reload_external_catalogs();
+        openlogi_core::locale::activate(self.config.app_settings.language.as_deref());
+        if self.config.should_reload_agent() {
+            self.send_ipc(crate::services::ipc::LoadConfig);
+        }
+        self.refresh_smart_action_status();
+        Ok(events
+            .and(StateEvent::LanguageChanged)
+            .and(StateEvent::FlowChanged)
+            .and(StateEvent::InventoryChanged))
+    }
 }
 
 const fn status_toast_icon_for_trigger(trigger: PopupTriggerKind) -> StatusToastIcon {

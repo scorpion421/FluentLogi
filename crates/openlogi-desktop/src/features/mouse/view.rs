@@ -398,7 +398,10 @@ impl MouseModelView {
         self.mode = mem::take(&mut self.mode).select_long_press_arm(arm);
     }
 
-    fn build_long_press_ms_input(window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+    fn build_long_press_ms_input(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr!("actions.hold_duration_custom_placeholder"))
         });
@@ -421,9 +424,9 @@ impl MouseModelView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ms) =
-            crate::features::keyboard::function_row::parse_hold_duration_ms(&input.read(cx).value())
-        else {
+        let Some(ms) = crate::features::keyboard::function_row::parse_hold_duration_ms(
+            &input.read(cx).value(),
+        ) else {
             return;
         };
         let Some((button, _)) = self

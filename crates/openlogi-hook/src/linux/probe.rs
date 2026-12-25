@@ -48,9 +48,9 @@ impl Probe {
                 y: f64::from(reply.root_y),
             },
             modifiers: modifiers(reply.mask),
-            mouse_button_down: reply.mask.intersects(
-                KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3,
-            ),
+            mouse_button_down: reply
+                .mask
+                .intersects(KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3),
             foreground_elevated: false,
             foreground_fullscreen: false,
             foreground_exe: None,

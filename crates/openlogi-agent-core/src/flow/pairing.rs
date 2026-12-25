@@ -883,9 +883,10 @@ impl Session {
                 if candidate.advert.record.public_key == local_key {
                     continue;
                 }
-                if let Some(existing) = merged.iter_mut().find(|c| {
-                    c.advert.record.public_key == candidate.advert.record.public_key
-                }) {
+                if let Some(existing) = merged
+                    .iter_mut()
+                    .find(|c| c.advert.record.public_key == candidate.advert.record.public_key)
+                {
                     for addr in &candidate.addresses {
                         if !existing.addresses.contains(addr) {
                             existing.addresses.push(*addr);

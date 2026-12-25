@@ -173,6 +173,21 @@ pub(super) fn actions_ring_header(cx: &mut Context<AppView>) -> impl IntoElement
         )
 }
 
+/// Top bar shown when top-level `Route::SmartActions` is active inside `AppView`.
+pub(super) fn smart_actions_header(cx: &mut Context<AppView>) -> impl IntoElement {
+    let pal = theme::palette(cx);
+    top_bar(pal)
+        .child(bar_action().ml(-px(8.)).child(back_button(cx)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_heading()
+                .child(tr!("smart_actions.title")),
+        )
+}
+
 pub(super) fn main_window_title(
     show_device: bool,
     show_settings: bool,

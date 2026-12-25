@@ -65,7 +65,9 @@ pub enum FlowConfigError {
     )]
     InvalidPeerName(String),
     /// A peer MAC address is malformed or not a valid unicast hardware address.
-    #[error("invalid Flow peer MAC address {0:?}: expected 6 hex octets such as \"aa:bb:cc:dd:ee:ff\"")]
+    #[error(
+        "invalid Flow peer MAC address {0:?}: expected 6 hex octets such as \"aa:bb:cc:dd:ee:ff\""
+    )]
     InvalidMacAddress(String),
     /// Corner deadzone exceeds [`MAX_CORNER_DEADZONE_PX`].
     #[error("corner deadzone {0} px exceeds maximum {MAX_CORNER_DEADZONE_PX} px")]

@@ -415,10 +415,15 @@ fn this_tile(
             .child(tr!("flow.this_computer")),
     );
 
-    tile_frame("flow-tile-self".into(), tr!("flow.this_computer"), None, pal)
-        .selected(selected)
-        .on_click(cx.listener(|this, _, _, cx| this.select(FlowHost::This, cx)))
-        .child(monitor)
+    tile_frame(
+        "flow-tile-self".into(),
+        tr!("flow.this_computer"),
+        None,
+        pal,
+    )
+    .selected(selected)
+    .on_click(cx.listener(|this, _, _, cx| this.select(FlowHost::This, cx)))
+    .child(monitor)
 }
 
 fn peer_tile(

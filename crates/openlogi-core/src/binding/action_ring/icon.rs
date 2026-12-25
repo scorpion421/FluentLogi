@@ -347,6 +347,7 @@ macro_rules! derive_action_icon {
                     Action::CustomShortcut(_)
                     | Action::TypeText(_)
                     | Action::Workflow(_)
+                    | Action::RunSmartAction(_)
                     | Action::HoldShortcut(_)
                     | Action::TapKeyHoldingModifiers(_)
                     | Action::HoldModifier(_) => Self::Keyboard,

@@ -9,7 +9,9 @@
 
 mod capture;
 mod capture_restore;
+pub mod crown;
 pub mod gesture;
 pub mod host_switch;
 pub mod keyboard;
 pub mod restore;
+pub mod touchpad;

@@ -168,6 +168,46 @@ pub enum ActionRequest {
     FlowNextPeer,
     /// Switch devices and focus to the named Flow computer ([`Action::FlowSwitchPeer`]).
     FlowSwitchPeer(String),
+    /// Trigger a named library Smart Action ([`Action::RunSmartAction`]).
+    RunSmartAction {
+        /// Stable Smart Action ID in `Config.smart_actions`.
+        id: String,
+        /// Optional firing device key for relative `DeviceWorkflowOp` targets.
+        device_key: Option<String>,
+    },
+    /// Physical button or key bound to [`Action::RunSmartAction`] released (stops `WhileHeld`).
+    SmartActionReleased {
+        /// Stable Smart Action ID whose physical trigger ended.
+        id: String,
+    },
+    /// Execute an inline [`Action::Workflow`] containing sequences or hardware controls.
+    RunInlineWorkflow {
+        /// Steps to execute asynchronously with panic cancellation support.
+        steps: Vec<openlogi_core::binding::WorkflowStep>,
+        /// Optional firing device key.
+        device_key: Option<String>,
+    },
+    /// Execute one hardware [`openlogi_core::config::DeviceWorkflowOp`] from [`crate::macro_runner::MacroRunner`].
+    DeviceWorkflowControl {
+        /// Optional target or source device key.
+        device_key: Option<String>,
+        /// Hardware or Flow operation to execute.
+        operation: openlogi_core::config::DeviceWorkflowOp,
+    },
+    /// Diverted `0x4600 Crown` rotary, press, or tap event.
+    CrownInput {
+        /// Config key of the Crown device.
+        device_key: String,
+        /// Semantic rotary or tap event.
+        event: openlogi_hid::CrownCapturedEvent,
+    },
+    /// Diverted `0x6501` touchpad multi-finger swipe or 3-finger tap.
+    TouchpadGesture {
+        /// Config key of the Touchpad device.
+        device_key: String,
+        /// Committed multi-finger gesture direction.
+        direction: openlogi_core::binding::GestureDirection,
+    },
 }
 
 /// Application identity captured with a physical press and retained through
@@ -357,6 +397,25 @@ fn agent_request(action: &Action, device_key: Option<&str>) -> Option<ActionRequ
         Action::FlowToggle => Some(ActionRequest::FlowToggle),
         Action::FlowNextPeer => Some(ActionRequest::FlowNextPeer),
         Action::FlowSwitchPeer(peer) => Some(ActionRequest::FlowSwitchPeer(peer.clone())),
+        Action::RunSmartAction(id) => Some(ActionRequest::RunSmartAction {
+            id: id.clone(),
+            device_key,
+        }),
+        Action::Workflow(steps)
+            if steps.iter().any(|s| {
+                matches!(
+                    s,
+                    openlogi_core::binding::WorkflowStep::DeviceControl { .. }
+                        | openlogi_core::binding::WorkflowStep::InputSequence { .. }
+                        | openlogi_core::binding::WorkflowStep::SystemAction(_)
+                )
+            }) =>
+        {
+            Some(ActionRequest::RunInlineWorkflow {
+                steps: steps.clone(),
+                device_key,
+            })
+        }
         _ => action
             .easy_switch_host()
             .map(|slot| ActionRequest::SwitchHost { device_key, slot }),
@@ -847,6 +906,9 @@ struct ButtonEventHandler {
     /// can choose a slot; a ring a gesture or a long press opened stays open
     /// past the release that follows it.
     ring_triggers: HashSet<PressToken>,
+    /// Presses that launched a Smart Action, so releasing or canceling a press
+    /// stops any `WhileHeld` repetition immediately.
+    smart_action_holds: HashMap<PressToken, String>,
 }
 
 impl ButtonEventHandler {
@@ -856,6 +918,7 @@ impl ButtonEventHandler {
             held: HeldShortcuts::default(),
             held_dpi: HeldDpiShifts::default(),
             ring_triggers: HashSet::new(),
+            smart_action_holds: HashMap::new(),
         }
     }
 
@@ -869,6 +932,10 @@ impl ButtonEventHandler {
                     if matches!(action, Action::ShowActionsRing) {
                         self.ring_triggers.insert(press.token().clone());
                     }
+                    if let Action::RunSmartAction(id) = action {
+                        self.smart_action_holds
+                            .insert(press.token().clone(), id.clone());
+                    }
                     self.start_action(press.token(), action, press.device_key(), press.target());
                 }
             }
@@ -881,6 +948,12 @@ impl ButtonEventHandler {
             ButtonRuntimeEvent::Ended { press, reason } => {
                 self.held.end(press.token());
                 self.held_dpi.end(&self.executor, press.token());
+                if let Some(id) = self.smart_action_holds.remove(press.token()) {
+                    let _ = self
+                        .executor
+                        .requests
+                        .send(ActionRequest::SmartActionReleased { id });
+                }
                 // A canceled press may never have been let go, so it chooses
                 // nothing and the ring stays open for the pointer.
                 if self.ring_triggers.remove(press.token())

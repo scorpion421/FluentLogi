@@ -21,6 +21,7 @@ use crate::channel::route::{DeviceRoute, open_route_channel};
 
 mod backlight;
 mod button_spy;
+pub(crate) mod crown;
 mod diagnostics;
 mod disable_keys;
 mod dpi;
@@ -44,10 +45,14 @@ mod report_rate;
 mod sidetone;
 mod smartshift;
 mod telemetry;
+pub(crate) mod touchpad;
 mod unit_id;
 
 pub use backlight::{get_backlight, get_backlight_on, update_backlight, update_backlight_on};
 pub use button_spy::{ButtonSpyError, ButtonSpyWatch, watch_button_spy};
+pub use crown::{
+    get_crown_state, get_crown_state_on, set_crown_tactile_mode, set_crown_tactile_mode_on,
+};
 pub use diagnostics::{
     FeatureEntry, FirmwareEntity, FirmwareEntityInfo, RAW_BATTERY_FEATURES, RAW_FEATURE_PARAMS,
     RawFeatureAnswers, RawFeatureCall, RawFeatureReply, ReprogControlEntry, dump_features,
@@ -128,6 +133,9 @@ pub use smartshift::{
     toggle_smartshift_status_on,
 };
 pub use telemetry::{HarvestedHardwareStats, harvest_hardware_telemetry_on};
+pub use touchpad::{
+    get_touchpad_state, get_touchpad_state_on, set_touchpad_config, set_touchpad_config_on,
+};
 pub use unit_id::get_unit_id_on;
 
 // commands_for_light_settings operates purely on openlogi_core config/device

@@ -368,6 +368,9 @@ pub enum Action {
     FlowSwitchPeer(String),
     /// Return from a nested Actions Ring sub-ring directly to the root Main Ring.
     OpenMainRing,
+    /// Run a named reusable Smart Action from [`crate::config::Config::smart_actions`].
+    /// Appended last - variant order is wire format.
+    RunSmartAction(String),
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -411,6 +414,32 @@ pub enum WorkflowStep {
     ClickMouse(MouseButton),
     /// Open an application, folder, filesystem path, or URL.
     OpenApplication(ApplicationTarget),
+    /// Replay a recorded key/mouse down-up timeline with configurable timing.
+    /// Appended last - variant order is wire format.
+    InputSequence {
+        /// Ordered down/up edges and recorded pauses.
+        events: Vec<crate::smart_actions::SequenceEvent>,
+        /// How pauses between events are replayed.
+        timing: crate::smart_actions::SequenceTiming,
+    },
+    /// Open a validated `https://`, `http://`, or `mailto:` URL in the system handler.
+    OpenUrl(String),
+    /// Focus, launch, snap, minimize, maximize, or close an application window.
+    WindowManagement {
+        /// Optional application selector (`exe:<name>` or `app:<alias>`); `None` targets the active window.
+        target_app: Option<String>,
+        /// Window operation to perform.
+        operation: crate::smart_actions::WindowManagementOp,
+    },
+    /// Execute a built-in system, media, microphone, or capture action inside a Smart Action.
+    SystemAction(Box<Action>),
+    /// Execute a native Logitech hardware or Flow operation inside a Smart Action.
+    DeviceControl {
+        /// Optional target device config key (`None` targets the firing or active device).
+        device_key: Option<String>,
+        /// Hardware or Flow operation to execute.
+        operation: crate::smart_actions::DeviceWorkflowOp,
+    },
 }
 
 /// X-macro table of every payload-free [`Action`] variant.
@@ -569,6 +598,7 @@ macro_rules! derive_action_core {
                     Action::ModifiedClick(spec) => spec.rendered_label(),
                     Action::OpenSubRing(id) => format!("Sub-Ring: {id}"),
                     Action::FlowSwitchPeer(peer) => format!("Flow: Switch to {peer}"),
+                    Action::RunSmartAction(id) => format!("Smart Action: {id}"),
                 }
             }
 
@@ -593,7 +623,8 @@ macro_rules! derive_action_core {
                     | Action::HoldModifier(_)
                     | Action::ModifiedClick(_)
                     | Action::OpenSubRing(_)
-                    | Action::FlowSwitchPeer(_) => None,
+                    | Action::FlowSwitchPeer(_)
+                    | Action::RunSmartAction(_) => None,
                 }
             }
 
@@ -622,6 +653,7 @@ macro_rules! derive_action_core {
                     | Action::RunAppleScript(_)
                     | Action::RunShellCommand(_)
                     | Action::Workflow(_)
+                    | Action::RunSmartAction(_)
                     | Action::HoldShortcut(_)
                     | Action::TapKeyHoldingModifiers(_)
                     | Action::HoldModifier(_) => Category::Editing,

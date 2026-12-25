@@ -29,6 +29,7 @@ use crate::features::action_ring::ActionRingPanel;
 use crate::features::audio::{AUDIO_ICON, AudioPanel};
 use crate::features::camera::controls::{CameraControlsPanel, CameraPanelPart};
 use crate::features::camera::preview::{CameraPreview, PREVIEW_W};
+use crate::features::crown::CrownPanel;
 use crate::features::keyboard::disable_keys::DisableKeysPanel;
 use crate::features::keyboard::function_row::FunctionRowView;
 use crate::features::lighting::keyboard_rgb::LightingPanel;
@@ -43,6 +44,7 @@ use crate::features::pointer::smartshift::SmartShiftPanel;
 use crate::features::profiles::{
     AppCatalogPicker, ProfileIconCache, action_ring_profile_scope_bar, button_profile_scope_bar,
 };
+use crate::features::touchpad::TouchpadPanel;
 use crate::state::{
     AppState, BindingLayer, DeviceRecord, Load, SmoothWheelMomentumPrompt, StateEvents,
 };
@@ -112,6 +114,8 @@ pub(super) struct DetailPanels<'a> {
     pub mouse_model: &'a gpui::Entity<MouseModelView>,
     pub action_ring: &'a gpui::Entity<ActionRingPanel>,
     pub keyboard_model: &'a gpui::Entity<FunctionRowView>,
+    pub crown_panel: &'a gpui::Entity<CrownPanel>,
+    pub touchpad_panel: &'a gpui::Entity<TouchpadPanel>,
     pub backlight_panel: &'a gpui::Entity<backlight::BacklightPanel>,
     pub disable_keys_panel: &'a gpui::Entity<DisableKeysPanel>,
     pub dpi_panel: &'a gpui::Entity<DpiPanel>,
@@ -151,6 +155,18 @@ pub(super) fn detail_content(
         DetailTab::Keys => {
             keys_tab(panels.keyboard_model, profile_icons, app_catalog, cx).into_any_element()
         }
+        DetailTab::Crown => tab_body(
+            DetailTab::Crown,
+            ContentWidth::Medium,
+            panels.crown_panel.clone(),
+        )
+        .into_any_element(),
+        DetailTab::Touchpad => tab_body(
+            DetailTab::Touchpad,
+            ContentWidth::Medium,
+            panels.touchpad_panel.clone(),
+        )
+        .into_any_element(),
         DetailTab::Pointer => pointer_tab(
             panels.dpi_panel,
             panels.smartshift_panel,
@@ -171,12 +187,9 @@ pub(super) fn detail_content(
         .into_any_element(),
         DetailTab::Light => light_tab(panels.light_panel, cx).into_any_element(),
         DetailTab::Audio => audio_tab(panels.audio_panel).into_any_element(),
-        DetailTab::Device => device_tab(
-            panels.backlight_panel,
-            panels.disable_keys_panel,
-            cx,
-        )
-        .into_any_element(),
+        DetailTab::Device => {
+            device_tab(panels.backlight_panel, panels.disable_keys_panel, cx).into_any_element()
+        }
     };
     let safe_mode_banner = crate::ui::safety::panic_safe_mode_banner(pal, cx);
     let navigation = detail_navigation(tabs, active, cx);
@@ -290,6 +303,8 @@ fn detail_tab_icon(tab: DetailTab) -> &'static str {
         DetailTab::Buttons => "action-icons/mouse-pointer-click.svg",
         DetailTab::ActionsRing => openlogi_ui::action_icons::ACTIONS_RING_ICON,
         DetailTab::Keys => "action-icons/keyboard.svg",
+        DetailTab::Crown => openlogi_ui::action_icons::CROWN_ICON,
+        DetailTab::Touchpad => openlogi_ui::action_icons::TOUCHPAD_ICON,
         DetailTab::Pointer => "action-icons/gauge.svg",
         DetailTab::Lighting | DetailTab::Light => "action-icons/palette.svg",
         DetailTab::Camera => "action-icons/camera.svg",

@@ -117,6 +117,21 @@ pub struct CrownUpdate {
     pub speed: i16,
 }
 
+impl Default for CrownUpdate {
+    fn default() -> Self {
+        Self {
+            rotation_state: RotationState::Inactive,
+            relative_slot_rotation: 0,
+            relative_ratchet_rotation: 0,
+            proximity: ActivityState::Inactive,
+            touch: ActivityState::Inactive,
+            gesture: CrownGesture::None,
+            button: ButtonState::Inactive,
+            speed: 0,
+        }
+    }
+}
+
 /// Decodes the `0x4600` event payload by its sub-id.
 pub(super) fn decode_event(sub_id: u8, payload: &[u8; 16]) -> Option<CrownEvent> {
     match sub_id {

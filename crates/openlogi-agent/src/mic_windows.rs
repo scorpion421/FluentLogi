@@ -240,16 +240,15 @@ fn open_default_render_volume() -> Result<Option<ComPtr>, String> {
     }
     let enumerator = ComPtr(enumerator_raw);
 
-    let device = if let Ok(Some(dev)) =
-        get_default_endpoint_device(&enumerator, E_RENDER, E_MULTIMEDIA)
-    {
-        dev
-    } else {
-        let Some(dev) = get_default_endpoint_device(&enumerator, E_RENDER, E_CONSOLE)? else {
-            return Ok(None);
+    let device =
+        if let Ok(Some(dev)) = get_default_endpoint_device(&enumerator, E_RENDER, E_MULTIMEDIA) {
+            dev
+        } else {
+            let Some(dev) = get_default_endpoint_device(&enumerator, E_RENDER, E_CONSOLE)? else {
+                return Ok(None);
+            };
+            dev
         };
-        dev
-    };
 
     let mut volume_raw: *mut c_void = ptr::null_mut();
     // SAFETY: `IMMDevice::Activate` is vtable slot 3 on `IMMDevice`.
@@ -276,10 +275,10 @@ fn get_master_volume_scalar(volume: &ComPtr) -> Result<f32, String> {
     let mut level: f32 = 0.0;
     // SAFETY: `IAudioEndpointVolume::GetMasterVolumeLevelScalar` is vtable slot 9.
     let hr = unsafe {
-        let get_scalar: GetMasterVolumeLevelScalarFn =
-            std::mem::transmute::<*const c_void, GetMasterVolumeLevelScalarFn>(
-                volume.vtable_entry(9),
-            );
+        let get_scalar: GetMasterVolumeLevelScalarFn = std::mem::transmute::<
+            *const c_void,
+            GetMasterVolumeLevelScalarFn,
+        >(volume.vtable_entry(9));
         get_scalar(volume.as_ptr(), &raw mut level)
     };
     if hr < 0 {

@@ -300,6 +300,7 @@ impl Runtime {
                 cx.update(|cx| {
                     if let Some(state) = AppState::try_read(cx) {
                         state.refresh_action_ring_hotkey_conflict();
+                        state.refresh_smart_action_status();
                     }
                 });
             }
@@ -351,6 +352,7 @@ impl Runtime {
                     apply_saved_config_reload(context, result, cx);
                     if let Some(state) = AppState::try_read(cx) {
                         state.refresh_action_ring_hotkey_conflict();
+                        state.refresh_smart_action_status();
                     }
                 });
             }
@@ -466,6 +468,30 @@ impl Runtime {
                     AppState::apply(cx, |state| {
                         state.apply_action_ring_hotkey_conflict(conflict)
                     });
+                });
+            }
+            ipc::GuiUpdate::CrownWritten { key, route, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| state.apply_crown_written(&key, &route, &result));
+                });
+            }
+            ipc::GuiUpdate::TouchpadWritten { key, route, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_touchpad_written(&key, &route, &result)
+                    });
+                });
+            }
+            ipc::GuiUpdate::SmartActionRunChanged => {
+                cx.update(|cx| {
+                    if let Some(state) = AppState::try_read(cx) {
+                        state.refresh_smart_action_status();
+                    }
+                });
+            }
+            ipc::GuiUpdate::SmartActionStatusLoaded(status) => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| state.apply_smart_action_status(status));
                 });
             }
         }

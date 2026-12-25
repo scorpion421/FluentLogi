@@ -2,9 +2,9 @@
 //! that points the device layer at it.
 //!
 //! Everything that knows HID++ lives in `openlogi-device` and is handed a
-//! backend. This crate is the backend — enumeration and opening through
+//! backend. This crate is the backend - enumeration and opening through
 //! `async-hid`, the Windows composite channel, macOS Input Monitoring, the
-//! on-disk probe cache — plus [`host`], which supplies it to the entry points
+//! on-disk probe cache - plus [`host`], which supplies it to the entry points
 //! so a caller who simply means "this machine" need not say so.
 //!
 //! The device layer's own types are re-exported unchanged, so a consumer
@@ -33,12 +33,13 @@ pub use hidpp::feature::device_information::DeviceEntityType;
 pub use host::{
     apply_litra, channel_pool, dump_features, dump_firmware_entities, dump_reprog_controls,
     enumerate, enumerate_hid_only, enumerate_standalone, factory_reset_hardware, get_backlight,
-    get_dpi, get_dpi_info, get_onboard, get_pointer_scaling, get_scroll_wheel_mode, get_sidetone,
-    get_smartshift_status, list_pairing_receivers, play_haptic, raw_feature_calls,
-    read_battery_raw, read_litra_state, sanitize_orphaned_diversions, set_dpi, set_fn_lock,
-    set_keyboard_color, set_keyboard_color_with, set_pointer_scaling, set_scroll_inversion,
-    set_scroll_resolution, set_scroll_wheel_mode, set_sidetone, set_smartshift,
-    set_smartshift_sensitivity, set_smartshift_torque, toggle_smartshift, update_backlight,
+    get_crown_state, get_dpi, get_dpi_info, get_onboard, get_pointer_scaling,
+    get_scroll_wheel_mode, get_sidetone, get_smartshift_status, get_touchpad_state,
+    list_pairing_receivers, play_haptic, raw_feature_calls, read_battery_raw, read_litra_state,
+    sanitize_orphaned_diversions, set_crown_tactile_mode, set_dpi, set_fn_lock, set_keyboard_color,
+    set_keyboard_color_with, set_pointer_scaling, set_scroll_inversion, set_scroll_resolution,
+    set_scroll_wheel_mode, set_sidetone, set_smartshift, set_smartshift_sensitivity,
+    set_smartshift_torque, set_touchpad_config, toggle_smartshift, update_backlight,
     walk_per_key_zones, watch_button_spy, watch_hotplug, watch_litra,
 };
 pub use lighting::{set_keyboard_color_on, set_keyboard_color_with_on};

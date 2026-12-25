@@ -1,4 +1,4 @@
-//! HID++ read/write error vocabulary — pure data, no I/O.
+//! HID++ read/write error vocabulary - pure data, no I/O.
 //!
 //! The conversions from `hidpp`/`async_hid` error types into [`WriteError`]
 //! live in `openlogi_hid::write::error`, which this crate must never depend
@@ -16,7 +16,7 @@ use super::report_rate::ReportRate;
 /// Serializable + Clone so it can cross the agent↔GUI IPC unchanged: the GUI
 /// classifies a device read/write error as permanent (FeatureUnsupported /
 /// EmptyDpiList) vs transient, so the discriminating variant must survive the
-/// wire — stringifying it would collapse every case to "transient" and a device
+/// wire - stringifying it would collapse every case to "transient" and a device
 /// that genuinely lacks a feature would be re-probed forever. Variant order is
 /// therefore wire format: changes require a `PROTOCOL_VERSION` bump (guarded
 /// by `openlogi-ipc/tests/wire_format.rs`).
@@ -138,7 +138,7 @@ pub enum WriteError {
         requested: ReportRate,
     },
     /// The device acknowledged a report-rate write but reads back a
-    /// different rate — for instance a gaming mouse whose onboard profile
+    /// different rate - for instance a gaming mouse whose onboard profile
     /// owns the rate.
     #[error("device reports {actual} Hz after a write of {requested} Hz")]
     ReportRateNotApplied {
@@ -147,7 +147,7 @@ pub enum WriteError {
         /// The rate the device reports afterwards.
         actual: ReportRate,
     },
-    /// A backlight change the keyboard does not offer — a level beyond its
+    /// A backlight change the keyboard does not offer - a level beyond its
     /// level count, or a mode, level or battery-saving control its `0x1982`
     /// capability bits leave out.
     ///
@@ -261,7 +261,7 @@ pub enum WriteError {
     /// A switch to an Easy-Switch slot beyond the channels the device's
     /// `0x1814 ChangeHost` reports.
     ///
-    /// Nothing was written. Appended last — variant order is wire format.
+    /// Nothing was written. Appended last - variant order is wire format.
     #[error(
         "Easy-Switch channel {} is beyond the device's {host_count} channels",
         u16::from(*slot) + 1
@@ -331,61 +331,61 @@ pub enum HidppOperation {
     WriteBacklight,
     /// Write keyboard Fn-lock (fn inversion).
     WriteFnLock,
-    /// Write a standalone-light command. Appended last — variant order is wire format.
+    /// Write a standalone-light command. Appended last - variant order is wire format.
     Light,
-    /// Play one haptic waveform. Appended last — variant order is wire format.
+    /// Play one haptic waveform. Appended last - variant order is wire format.
     PlayHaptic,
-    /// Read keyboard Fn-lock (fn inversion). Appended last — variant order is
+    /// Read keyboard Fn-lock (fn inversion). Appended last - variant order is
     /// wire format.
     ReadFnLock,
-    /// Read the `0x2205` pointer-motion scaling. Appended last — variant order
+    /// Read the `0x2205` pointer-motion scaling. Appended last - variant order
     /// is wire format.
     ReadPointerScaling,
-    /// Write the `0x2205` pointer-motion scaling. Appended last — variant order
+    /// Write the `0x2205` pointer-motion scaling. Appended last - variant order
     /// is wire format.
     WritePointerScaling,
     /// Keep a keyboard's `0x4531` platform on the host OS: read the platform
     /// table and the current host's platform, and write it when it differs.
-    /// Appended last — variant order is wire format.
+    /// Appended last - variant order is wire format.
     WriteOsLayout,
     /// Read the `0x8060` / `0x8061` report rate and the rates the device
-    /// lists. Appended last — variant order is wire format.
+    /// lists. Appended last - variant order is wire format.
     ReadReportRate,
-    /// Write the `0x8060` / `0x8061` report rate. Appended last — variant
+    /// Write the `0x8060` / `0x8061` report rate. Appended last - variant
     /// order is wire format.
     WriteReportRate,
     /// Read the `0x1815` Easy-Switch host slots, their names and OS.
-    /// Appended last — variant order is wire format.
+    /// Appended last - variant order is wire format.
     ReadHosts,
-    /// Write an Easy-Switch slot's `0x1815` host name. Appended last —
+    /// Write an Easy-Switch slot's `0x1815` host name. Appended last -
     /// variant order is wire format.
     RenameHost,
-    /// Light or darken the `0x1300` DPI LED. Appended last — variant order
+    /// Light or darken the `0x1300` DPI LED. Appended last - variant order
     /// is wire format.
     WriteLed,
-    /// Read the `0x19c0` press force and its range. Appended last — variant
+    /// Read the `0x19c0` press force and its range. Appended last - variant
     /// order is wire format.
     ReadForceSensing,
-    /// Write the `0x19c0` press force. Appended last — variant order is wire
+    /// Write the `0x19c0` press force. Appended last - variant order is wire
     /// format.
     WriteForceSensing,
     /// Read HID++ `0x4521` capabilities/current disabled-key mask. Appended
-    /// after the `0x19c0` operations — variant order is wire format.
+    /// after the `0x19c0` operations - variant order is wire format.
     ReadDisableKeys,
     /// Write and verify HID++ `0x4521` disabled-key mask. Appended after
-    /// `ReadDisableKeys` — variant order is wire format.
+    /// `ReadDisableKeys` - variant order is wire format.
     WriteDisableKeys,
-    /// Read onboard memory. Appended after `WriteDisableKeys` — variant order
+    /// Read onboard memory. Appended after `WriteDisableKeys` - variant order
     /// is wire format.
     ReadOnboard,
     /// Write an image to a keypad's LCD key over the vendor image report.
-    /// Appended last — variant order is wire format.
+    /// Appended last - variant order is wire format.
     WriteKeyImage,
     /// Switch a device to another Easy-Switch host through `0x1814
-    /// ChangeHost`. Appended after `WriteKeyImage` — variant order is wire
+    /// ChangeHost`. Appended after `WriteKeyImage` - variant order is wire
     /// format.
     ChangeHost,
-    /// Read the `0x8300` sidetone level. Appended after `ChangeHost` —
+    /// Read the `0x8300` sidetone level. Appended after `ChangeHost` -
     /// variant order is wire format.
     ReadSidetone,
     /// Write the `0x8300` sidetone level. Appended last - variant order is
@@ -404,6 +404,18 @@ pub enum HidppOperation {
     /// Write or clear `0x4522 DisableKeysByUsage` key locks. Appended last -
     /// variant order is wire format.
     SetDisableKeysByUsage,
+    /// Read `0x4600 Crown` capabilities and current tactile/divert mode.
+    /// Appended last - variant order is wire format.
+    ReadCrown,
+    /// Write `0x4600 Crown` tactile/divert mode. Appended last - variant order
+    /// is wire format.
+    WriteCrown,
+    /// Read `0x6501 Gestures2` / `0x6100` touchpad capabilities and enable bits.
+    /// Appended last - variant order is wire format.
+    ReadTouchpad,
+    /// Write `0x6501 Gestures2` touchpad enable/divert bits. Appended last -
+    /// variant order is wire format.
+    WriteTouchpad,
 }
 
 /// HID++ feature error kind in a serializable wire-safe form.

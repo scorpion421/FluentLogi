@@ -83,6 +83,12 @@ pub(crate) enum StateEvent {
     DisableKeysChanged(DeviceKey),
     /// The onboard-memory read changed.
     OnboardChanged(DeviceKey),
+    /// The device's `0x4600 Crown` read or configuration changed.
+    CrownChanged(DeviceKey),
+    /// The device's `0x6501` / `0x6100 Touchpad` read or configuration changed.
+    TouchpadChanged(DeviceKey),
+    /// The Smart Actions 2.0 library, running status, or hotkey conflict map changed.
+    SmartActionsChanged,
     /// Device or standalone-light settings changed.
     LightingChanged(DeviceKey),
     /// Camera settings or activity changed.
@@ -126,6 +132,8 @@ impl StateEvent {
             | Self::HardwareTelemetryChanged(key)
             | Self::DisableKeysChanged(key)
             | Self::OnboardChanged(key)
+            | Self::CrownChanged(key)
+            | Self::TouchpadChanged(key)
             | Self::LightingChanged(key)
             | Self::DeviceConfigChanged(key) => Some(key),
             Self::AgentChanged
@@ -134,6 +142,7 @@ impl StateEvent {
             | Self::InventoryChanged
             | Self::DeviceRemovalFailed { .. }
             | Self::StalePairingRemovalFailed { .. }
+            | Self::SmartActionsChanged
             | Self::CameraChanged
             | Self::CameraPermissionChanged
             | Self::SettingsChanged
@@ -306,6 +315,9 @@ impl AppState {
             | StateEvent::HardwareTelemetryChanged(_)
             | StateEvent::DisableKeysChanged(_)
             | StateEvent::OnboardChanged(_)
+            | StateEvent::CrownChanged(_)
+            | StateEvent::TouchpadChanged(_)
+            | StateEvent::SmartActionsChanged
             | StateEvent::LightingChanged(_)
             | StateEvent::CameraChanged
             | StateEvent::CameraPermissionChanged

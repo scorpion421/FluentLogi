@@ -4528,31 +4528,21 @@ fn long_press_mode_section(
                                         .child(format!("{current_ms} ms")),
                                 ),
                         )
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .min_w_0()
-                                .flex_wrap()
-                                .gap_1()
-                                .children(LONG_PRESS_PRESET_THRESHOLDS_MS.into_iter().map(|ms| {
-                                    let short_c = short_action.clone();
-                                    let long_c = long_action.clone();
-                                    Pill::new(("key-lp-ms", usize::from(ms)), format!("{ms} ms"))
-                                        .selected(current_ms == ms)
-                                        .on_click(move |_, _, cx| {
-                                            let s = short_c.clone();
-                                            let l = long_c.clone();
-                                            AppState::apply(cx, move |state| {
-                                                state.commit_long_press_binding(
-                                                    button,
-                                                    s,
-                                                    l,
-                                                    Some(ms),
-                                                )
-                                            });
-                                        })
-                                })),
-                        )
+                        .child(h_flex().w_full().min_w_0().flex_wrap().gap_1().children(
+                            LONG_PRESS_PRESET_THRESHOLDS_MS.into_iter().map(|ms| {
+                                let short_c = short_action.clone();
+                                let long_c = long_action.clone();
+                                Pill::new(("key-lp-ms", usize::from(ms)), format!("{ms} ms"))
+                                    .selected(current_ms == ms)
+                                    .on_click(move |_, _, cx| {
+                                        let s = short_c.clone();
+                                        let l = long_c.clone();
+                                        AppState::apply(cx, move |state| {
+                                            state.commit_long_press_binding(button, s, l, Some(ms))
+                                        });
+                                    })
+                            }),
+                        ))
                         .when_some(custom_ms_input, |col, input| {
                             let input_for_apply = input.clone();
                             let short_for_apply = short_action.clone();

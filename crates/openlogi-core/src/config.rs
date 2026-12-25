@@ -39,6 +39,13 @@ mod wheel_hold;
 #[cfg(feature = "fs")]
 mod tests;
 
+pub use crate::device::{BatteryAlertSettings, BatteryReminderInterval};
+pub use crate::smart_actions::{
+    AppLifecycleEvent, BacklightEffectPreset, DeviceWorkflowOp, SMART_ACTION_BUNDLE_VERSION,
+    SequenceEvent, SequenceModifier, SequenceTiming, SmartAction, SmartActionBundle,
+    SmartActionBundleError, SmartActionCategory, SmartActionRepeatMode, SmartActionTrigger,
+    WindowManagementOp, builtin_smart_action_templates, sanitize_smart_action_id,
+};
 pub use device::{DeviceConfig, DeviceIdentity, DisableKey, LinkConfig, LinkOverrides};
 #[cfg(feature = "fs")]
 pub use edit::{ConfigEdit, DeviceEdit, DeviceEditError, DeviceSetting};
@@ -93,6 +100,11 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// The schema version the current build produces. Bumped whenever the
 /// persisted shape or enum vocabulary changes; readers inspect this value
 /// before consuming the rest of the file.
+///
+/// v14 adds the reusable top-level `smart_actions` library (buttonless global
+/// hotkeys, application lifecycle triggers, live input sequences, repeat modes,
+/// and hardware/window workflow steps), configurable `battery_alerts` thresholds,
+/// and per-device `crown` (`0x4600`) and `touchpad` (`0x6501` / `0x6100`) tables.
 ///
 /// v13 adds the top-level shared `[action_ring]` table (including global
 /// keyboard shortcut, 2-way analog slot adjusters, multi-level sub-rings, and
@@ -168,7 +180,7 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// next save; [`Config::load_from_path`] accepts supported versions `1` through
 /// [`SCHEMA_VERSION`] so an invalid or forward file fails loudly instead of
 /// silently losing bindings.
-pub const SCHEMA_VERSION: u32 = 13;
+pub const SCHEMA_VERSION: u32 = 14;
 
 /// Top-level config document.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -193,6 +205,9 @@ pub struct Config {
     /// sub-rings, and per-application ring layouts.
     #[serde(default, skip_serializing_if = "ActionRingConfig::is_default")]
     pub action_ring: ActionRingConfig,
+    /// Reusable named Smart Actions 2.0 library, keyed by stable Smart Action ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub smart_actions: BTreeMap<String, crate::smart_actions::SmartAction>,
     /// When set (see [`Self::ephemeral`]), [`Self::save_atomic`] is a no-op:
     /// this config never writes the on-disk file. Never true for a loaded or
     /// default-constructed config.
@@ -232,6 +247,7 @@ impl Default for Config {
             selected_device: None,
             flow: FlowConfig::default(),
             action_ring: ActionRingConfig::default(),
+            smart_actions: BTreeMap::new(),
             devices: BTreeMap::new(),
             ephemeral: false,
             keyboard: KeyboardConfig::default(),

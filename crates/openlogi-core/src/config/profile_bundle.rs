@@ -11,7 +11,8 @@ use super::button_map::{deserialize_button_map, deserialize_button_maps_by_app};
 use super::{Config, SmartShift};
 use crate::app::{AppAlias, AppAliasName, AppAliases};
 use crate::binding::{Action, ActionRingLayout, Binding, ButtonId};
-use crate::hid::Dpi;
+use crate::hid::{CrownConfig, Dpi, TouchpadConfig};
+use crate::smart_actions::SmartAction;
 
 /// Current schema version for exported [`ProfileBundle`] documents.
 pub const PROFILE_BUNDLE_VERSION: u32 = 1;
@@ -81,6 +82,12 @@ pub struct DeviceProfileBundle {
     /// Per-application SmartShift wheel overrides.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_app_smartshift: BTreeMap<String, SmartShift>,
+    /// Rotary Crown configuration when customized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crown: Option<CrownConfig>,
+    /// Touchpad gesture configuration when customized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub touchpad: Option<TouchpadConfig>,
 }
 
 impl DeviceProfileBundle {
@@ -95,6 +102,8 @@ impl DeviceProfileBundle {
             && self.per_app_rings.is_empty()
             && self.per_app_dpi.is_empty()
             && self.per_app_smartshift.is_empty()
+            && self.crown.is_none()
+            && self.touchpad.is_none()
     }
 }
 
@@ -139,6 +148,9 @@ pub struct ProfileBundle {
     /// Shared cross-device Actions Ring layouts when customized.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_ring: Option<SharedRingBundle>,
+    /// Reusable Smart Actions included in a full profile export.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub smart_actions: BTreeMap<String, SmartAction>,
     /// Exported per-device profile slices keyed by device config key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub devices: BTreeMap<String, DeviceProfileBundle>,
@@ -151,6 +163,7 @@ impl Default for ProfileBundle {
             app_filter: None,
             apps: AppAliases::default(),
             shared_ring: None,
+            smart_actions: BTreeMap::new(),
             devices: BTreeMap::new(),
         }
     }
@@ -205,6 +218,10 @@ impl Config {
     /// key (`Some(app_key)`) or to all profiles, device bindings, and Actions
     /// Rings (`None`).
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exports per-app or full profile bundle including device overrides, rings, Smart Actions, and Crown/Touchpad settings in one pass"
+    )]
     pub fn export_profile_bundle(&self, app_filter: Option<&str>) -> ProfileBundle {
         let apps = match app_filter {
             Some(key) => self
@@ -253,6 +270,8 @@ impl Config {
                     per_app_rings,
                     per_app_dpi,
                     per_app_smartshift,
+                    crown: None,
+                    touchpad: None,
                 }
             } else {
                 let default_ring = (device.action_ring.default != ActionRingLayout::default())
@@ -266,6 +285,8 @@ impl Config {
                     per_app_rings: device.action_ring.per_app.clone(),
                     per_app_dpi: device.per_app_dpi.clone(),
                     per_app_smartshift: device.per_app_smartshift.clone(),
+                    crown: device.crown.clone(),
+                    touchpad: device.touchpad.clone(),
                 }
             };
             if !slice.is_empty() {
@@ -300,11 +321,18 @@ impl Config {
         };
         let shared_ring = (!shared_slice.is_empty()).then_some(shared_slice);
 
+        let smart_actions = if app_filter.is_none() {
+            self.smart_actions.clone()
+        } else {
+            BTreeMap::new()
+        };
+
         ProfileBundle {
             bundle_version: PROFILE_BUNDLE_VERSION,
             app_filter: app_filter.map(str::to_owned),
             apps,
             shared_ring,
+            smart_actions,
             devices,
         }
     }
@@ -333,6 +361,13 @@ impl Config {
 
         if let Some(shared) = &bundle.shared_ring {
             imported += self.import_shared_ring_bundle(shared, overwrite);
+        }
+
+        for (id, smart_action) in &bundle.smart_actions {
+            if overwrite || !self.smart_actions.contains_key(id) {
+                self.smart_actions.insert(id.clone(), smart_action.clone());
+                imported += 1;
+            }
         }
 
         for (device_key, slice) in &bundle.devices {
@@ -448,6 +483,18 @@ impl Config {
                 device.per_app_smartshift.insert(app_key.clone(), ss);
                 imported += 1;
             }
+        }
+        if let Some(crown) = &slice.crown
+            && (overwrite || device.crown.is_none())
+        {
+            device.crown = Some(crown.clone());
+            imported += 1;
+        }
+        if let Some(touchpad) = &slice.touchpad
+            && (overwrite || device.touchpad.is_none())
+        {
+            device.touchpad = Some(touchpad.clone());
+            imported += 1;
         }
 
         imported

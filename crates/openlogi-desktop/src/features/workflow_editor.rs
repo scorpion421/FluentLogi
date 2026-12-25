@@ -18,7 +18,8 @@ use gpui_kit::component::{
     input::InputState,
     v_flex,
 };
-use openlogi_core::binding::{ApplicationTarget, KeyCombo, MouseButton, WorkflowStep};
+use openlogi_core::binding::{Action, ApplicationTarget, KeyCombo, MouseButton, WorkflowStep};
+use openlogi_core::config::{DeviceWorkflowOp, SequenceEvent, SequenceTiming, WindowManagementOp};
 
 use crate::ui::components::{Pill, control_button, control_input};
 use crate::ui::theme::{self, FocusRingStyle as _, Palette, PressableStyle as _, Typography as _};
@@ -38,16 +39,25 @@ pub(crate) enum WorkflowStepKind {
     ClickMouse,
     Delay,
     OpenApplication,
+    OpenUrl,
+    WindowManagement,
+    SystemAction,
+    DeviceControl,
     RunShellCommand,
+    InputSequence,
 }
 
 impl WorkflowStepKind {
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::PressKey,
         Self::TypeText,
         Self::ClickMouse,
         Self::Delay,
         Self::OpenApplication,
+        Self::OpenUrl,
+        Self::WindowManagement,
+        Self::SystemAction,
+        Self::DeviceControl,
         Self::RunShellCommand,
     ];
 
@@ -58,7 +68,12 @@ impl WorkflowStepKind {
             Self::ClickMouse => tr!("actions.click_mouse"),
             Self::Delay => tr!("actions.workflow_step_delay"),
             Self::OpenApplication => tr!("actions.workflow_step_open_app"),
+            Self::OpenUrl => tr!("actions.workflow_step_open_url"),
+            Self::WindowManagement => tr!("actions.workflow_step_window"),
+            Self::SystemAction => tr!("actions.workflow_step_system"),
+            Self::DeviceControl => tr!("actions.workflow_step_device"),
             Self::RunShellCommand => tr!("actions.workflow_step_shell"),
+            Self::InputSequence => tr!("actions.workflow_step_input_sequence"),
         }
     }
 
@@ -66,9 +81,14 @@ impl WorkflowStepKind {
         match self {
             Self::PressKey => crate::features::binding_editor::shortcut_placeholder(),
             Self::TypeText => tr!("actions.type_text_placeholder"),
-            Self::ClickMouse => SharedString::new_static(""),
+            Self::ClickMouse | Self::SystemAction | Self::InputSequence => {
+                SharedString::new_static("")
+            }
             Self::Delay => SharedString::new_static("100"),
             Self::OpenApplication => tr!("action_ring.application_folder_path_or_url"),
+            Self::OpenUrl => SharedString::new_static("https://example.com"),
+            Self::WindowManagement => tr!("smart_actions.app_placeholder"),
+            Self::DeviceControl => SharedString::new_static("1600"),
             Self::RunShellCommand => SharedString::new_static("echo hello"),
         }
     }
@@ -80,6 +100,11 @@ impl WorkflowStepKind {
             WorkflowStep::ClickMouse(_) => Self::ClickMouse,
             WorkflowStep::Delay { .. } => Self::Delay,
             WorkflowStep::OpenApplication(_) => Self::OpenApplication,
+            WorkflowStep::OpenUrl(_) => Self::OpenUrl,
+            WorkflowStep::WindowManagement { .. } => Self::WindowManagement,
+            WorkflowStep::SystemAction(_) => Self::SystemAction,
+            WorkflowStep::DeviceControl { .. } => Self::DeviceControl,
+            WorkflowStep::InputSequence { .. } => Self::InputSequence,
             WorkflowStep::RunShellCommand(_) | WorkflowStep::RunAppleScript(_) => {
                 Self::RunShellCommand
             }
@@ -113,6 +138,10 @@ pub(crate) struct WorkflowDraft {
     pub kind: WorkflowStepKind,
     pub mouse_button: MouseButton,
     pub delay_ms: u64,
+    pub window_op: WindowManagementOp,
+    pub system_action: Action,
+    pub device_op: DeviceWorkflowOp,
+    pub preserved_sequence: Option<(Vec<SequenceEvent>, SequenceTiming)>,
     pub editing_index: Option<usize>,
     pub invalid: bool,
     pub is_applescript: bool,
@@ -124,6 +153,10 @@ impl Default for WorkflowDraft {
             kind: WorkflowStepKind::PressKey,
             mouse_button: MouseButton::Left,
             delay_ms: 100,
+            window_op: WindowManagementOp::BringToForegroundOrLaunch,
+            system_action: Action::ToggleMicMute,
+            device_op: DeviceWorkflowOp::ToggleSmartShift,
+            preserved_sequence: None,
             editing_index: None,
             invalid: false,
             is_applescript: false,
@@ -139,11 +172,13 @@ impl WorkflowDraft {
         self.invalid = false;
         self.is_applescript = matches!(step, WorkflowStep::RunAppleScript(_));
         self.kind = WorkflowStepKind::from_step(step);
+        self.preserved_sequence = None;
         match step {
             WorkflowStep::PressKey(combo) => combo.rendered_label(),
             WorkflowStep::TypeText(text)
             | WorkflowStep::RunShellCommand(text)
-            | WorkflowStep::RunAppleScript(text) => text.clone(),
+            | WorkflowStep::RunAppleScript(text)
+            | WorkflowStep::OpenUrl(text) => text.clone(),
             WorkflowStep::ClickMouse(button) => {
                 self.mouse_button = *button;
                 String::new()
@@ -153,6 +188,31 @@ impl WorkflowDraft {
                 millis.to_string()
             }
             WorkflowStep::OpenApplication(target) => target.path().to_owned(),
+            WorkflowStep::WindowManagement {
+                target_app,
+                operation,
+            } => {
+                self.window_op = *operation;
+                target_app.clone().unwrap_or_default()
+            }
+            WorkflowStep::SystemAction(action) => {
+                self.system_action = (**action).clone();
+                String::new()
+            }
+            WorkflowStep::DeviceControl { operation, .. } => {
+                self.device_op = operation.clone();
+                match operation {
+                    DeviceWorkflowOp::SetDpi { dpi } => dpi.to_string(),
+                    DeviceWorkflowOp::SetBacklightLevel { level } => level.to_string(),
+                    DeviceWorkflowOp::SwitchEasySwitchChannel { channel } => channel.to_string(),
+                    DeviceWorkflowOp::FlowSwitchPeer { peer } => peer.clone(),
+                    _ => String::new(),
+                }
+            }
+            WorkflowStep::InputSequence { events, timing } => {
+                self.preserved_sequence = Some((events.clone(), *timing));
+                String::new()
+            }
         }
     }
 
@@ -161,9 +221,14 @@ impl WorkflowDraft {
         self.editing_index = None;
         self.invalid = false;
         self.is_applescript = false;
+        self.preserved_sequence = None;
     }
 
     /// Parse the current draft + `raw_input` into a validated [`WorkflowStep`].
+    #[expect(
+        clippy::too_many_lines,
+        reason = "parses and validates user input across all nine WorkflowStepKind variants"
+    )]
     #[must_use]
     pub(crate) fn build_step(&self, raw_input: &str) -> Option<WorkflowStep> {
         match self.kind {
@@ -190,6 +255,76 @@ impl WorkflowDraft {
             WorkflowStepKind::OpenApplication => ApplicationTarget::new(raw_input.to_owned(), "")
                 .ok()
                 .map(WorkflowStep::OpenApplication),
+            WorkflowStepKind::OpenUrl => {
+                let url = raw_input.trim();
+                let valid = url.starts_with("https://")
+                    || url.starts_with("http://")
+                    || url.starts_with("mailto:");
+                (valid && url.len() > 7).then(|| WorkflowStep::OpenUrl(url.to_owned()))
+            }
+            WorkflowStepKind::WindowManagement => {
+                let app = raw_input.trim();
+                Some(WorkflowStep::WindowManagement {
+                    target_app: (!app.is_empty()).then(|| app.to_owned()),
+                    operation: self.window_op,
+                })
+            }
+            WorkflowStepKind::SystemAction => Some(WorkflowStep::SystemAction(Box::new(
+                self.system_action.clone(),
+            ))),
+            WorkflowStepKind::DeviceControl => {
+                let trimmed = raw_input.trim();
+                let operation = match &self.device_op {
+                    DeviceWorkflowOp::SetDpi { dpi } => {
+                        let parsed = if trimmed.is_empty() {
+                            *dpi
+                        } else {
+                            trimmed.parse::<u16>().ok()?
+                        };
+                        (200..=32_000).contains(&parsed).then_some(())?;
+                        DeviceWorkflowOp::SetDpi { dpi: parsed }
+                    }
+                    DeviceWorkflowOp::SetBacklightLevel { level } => {
+                        let parsed = if trimmed.is_empty() {
+                            *level
+                        } else {
+                            trimmed.parse::<u8>().ok()?
+                        };
+                        DeviceWorkflowOp::SetBacklightLevel {
+                            level: parsed.min(16),
+                        }
+                    }
+                    DeviceWorkflowOp::SwitchEasySwitchChannel { channel } => {
+                        let parsed = if trimmed.is_empty() {
+                            *channel
+                        } else {
+                            trimmed.parse::<u8>().ok()?
+                        };
+                        (1..=3).contains(&parsed).then_some(())?;
+                        DeviceWorkflowOp::SwitchEasySwitchChannel { channel: parsed }
+                    }
+                    DeviceWorkflowOp::FlowSwitchPeer { peer } => {
+                        let next_peer = if trimmed.is_empty() {
+                            peer.trim()
+                        } else {
+                            trimmed
+                        };
+                        (!next_peer.is_empty()).then_some(())?;
+                        DeviceWorkflowOp::FlowSwitchPeer {
+                            peer: next_peer.to_owned(),
+                        }
+                    }
+                    other => other.clone(),
+                };
+                Some(WorkflowStep::DeviceControl {
+                    device_key: None,
+                    operation,
+                })
+            }
+            WorkflowStepKind::InputSequence => {
+                let (events, timing) = self.preserved_sequence.clone()?;
+                (!events.is_empty()).then_some(WorkflowStep::InputSequence { events, timing })
+            }
             WorkflowStepKind::RunShellCommand => (!raw_input.trim().is_empty()).then(|| {
                 if self.is_applescript {
                     WorkflowStep::RunAppleScript(raw_input.to_owned())
@@ -321,6 +456,48 @@ pub(crate) fn step_presentation(step: &WorkflowStep) -> (SharedString, &'static 
             } else {
                 script.clone()
             },
+        ),
+        WorkflowStep::InputSequence { events, timing } => {
+            let mode = match timing {
+                SequenceTiming::Recorded => "recorded",
+                SequenceTiming::FixedDelay { .. } => "fixed",
+                SequenceTiming::Instant => "instant",
+            };
+            (
+                tr!("actions.workflow_step_input_sequence"),
+                "action-icons/keyboard.svg",
+                format!("{} events ({mode})", events.len()),
+            )
+        }
+        WorkflowStep::OpenUrl(url) => (
+            tr!("actions.workflow_step_open_url"),
+            "action-icons/globe.svg",
+            url.clone(),
+        ),
+        WorkflowStep::WindowManagement {
+            target_app,
+            operation,
+        } => {
+            let op_label = operation.label();
+            let summary = match target_app {
+                Some(app) if !app.trim().is_empty() => format!("{op_label} ({app})"),
+                _ => op_label.to_owned(),
+            };
+            (
+                tr!("actions.workflow_step_window"),
+                "action-icons/monitor.svg",
+                summary,
+            )
+        }
+        WorkflowStep::SystemAction(action) => (
+            tr!("actions.workflow_step_system"),
+            crate::features::binding_editor::action_icon_path(action),
+            crate::ui::action::localized_action_label(action).to_string(),
+        ),
+        WorkflowStep::DeviceControl { operation, .. } => (
+            tr!("actions.workflow_step_device"),
+            "action-icons/gauge.svg",
+            operation.summary(),
         ),
     }
 }
@@ -523,11 +700,24 @@ pub(crate) fn render_workflow_editor(
         WorkflowStepKind::PressKey
         | WorkflowStepKind::TypeText
         | WorkflowStepKind::OpenApplication
+        | WorkflowStepKind::OpenUrl
+        | WorkflowStepKind::WindowManagement
+        | WorkflowStepKind::DeviceControl
         | WorkflowStepKind::RunShellCommand => div()
             .w_full()
             .min_w_0()
             .debug_selector(move || format!("{id_prefix}-step-input"))
             .child(control_input(input).cleanable(true))
+            .into_any_element(),
+        WorkflowStepKind::SystemAction | WorkflowStepKind::InputSequence => div()
+            .w_full()
+            .text_caption()
+            .text_color(pal.text_muted)
+            .child(if draft.kind == WorkflowStepKind::SystemAction {
+                crate::ui::action::localized_action_label(&draft.system_action)
+            } else {
+                tr!("actions.workflow_step_input_sequence")
+            })
             .into_any_element(),
     };
 
@@ -616,6 +806,28 @@ pub(crate) fn render_workflow_editor(
                             .ghost()
                             .label(tr!("common.cancel"))
                             .on_click(move |_, window, cx| (cancel)(window, cx)),
+                    )
+                })
+                .when(step_count > 0, |row| {
+                    let promote_steps = steps.to_vec();
+                    row.child(
+                        control_button(SharedString::from(format!(
+                            "{id_prefix}-wf-save-to-library"
+                        )))
+                        .debug_selector(move || format!("{id_prefix}-wf-save-to-library"))
+                        .outline()
+                        .label(tr!("actions.save_to_smart_actions"))
+                        .on_click(move |_, _, cx| {
+                            let steps_copy = promote_steps.clone();
+                            crate::state::AppState::apply(cx, |state| {
+                                state
+                                    .commit_save_workflow_as_smart_action(
+                                        "Saved workflow",
+                                        steps_copy,
+                                    )
+                                    .1
+                            });
+                        }),
                     )
                 })
                 .child(

@@ -316,37 +316,36 @@ impl ClipboardSnapshot {
         offset: u64,
         allow_files: bool,
     ) -> Result<(u64, Vec<u8>), ClipboardError> {
-        let bytes: Vec<u8> =
-            match mime {
-                MIME_TEXT_UTF8 => self
-                    .text
-                    .as_ref()
-                    .map(|t| t.as_bytes().to_vec())
-                    .ok_or_else(|| {
-                        ClipboardError::InvalidFormat("text format unavailable".into())
-                    })?,
-                MIME_TEXT_HTML => self
-                    .html
-                    .as_ref()
-                    .map(|h| h.as_bytes().to_vec())
-                    .ok_or_else(|| {
-                        ClipboardError::InvalidFormat("HTML format unavailable".into())
-                    })?,
-                MIME_IMAGE_PNG => self.image_png.as_ref().map(|b| b.to_vec()).ok_or_else(|| {
-                    ClipboardError::InvalidFormat("PNG format unavailable".into())
-                })?,
-                MIME_IMAGE_BMP => self.image_bmp.as_ref().map(|b| b.to_vec()).ok_or_else(|| {
-                    ClipboardError::InvalidFormat("BMP format unavailable".into())
-                })?,
-                MIME_FILE_LIST if allow_files && !self.files.is_empty() => self
-                    .encoded_file_list()
-                    .map_err(|e| ClipboardError::InvalidFormat(e.to_string()))?,
-                other => {
-                    return Err(ClipboardError::InvalidFormat(format!(
-                        "unsupported or unannounced clipboard MIME {other:?}"
-                    )));
-                }
-            };
+        let bytes: Vec<u8> = match mime {
+            MIME_TEXT_UTF8 => self
+                .text
+                .as_ref()
+                .map(|t| t.as_bytes().to_vec())
+                .ok_or_else(|| ClipboardError::InvalidFormat("text format unavailable".into()))?,
+            MIME_TEXT_HTML => self
+                .html
+                .as_ref()
+                .map(|h| h.as_bytes().to_vec())
+                .ok_or_else(|| ClipboardError::InvalidFormat("HTML format unavailable".into()))?,
+            MIME_IMAGE_PNG => self
+                .image_png
+                .as_ref()
+                .map(|b| b.to_vec())
+                .ok_or_else(|| ClipboardError::InvalidFormat("PNG format unavailable".into()))?,
+            MIME_IMAGE_BMP => self
+                .image_bmp
+                .as_ref()
+                .map(|b| b.to_vec())
+                .ok_or_else(|| ClipboardError::InvalidFormat("BMP format unavailable".into()))?,
+            MIME_FILE_LIST if allow_files && !self.files.is_empty() => self
+                .encoded_file_list()
+                .map_err(|e| ClipboardError::InvalidFormat(e.to_string()))?,
+            other => {
+                return Err(ClipboardError::InvalidFormat(format!(
+                    "unsupported or unannounced clipboard MIME {other:?}"
+                )));
+            }
+        };
         let total = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         if total > MAX_CLIPBOARD_BYTES {
             return Err(ClipboardError::TooLarge {
@@ -841,7 +840,10 @@ pub fn stage_remote_files_with_limit(
     }
 }
 
-fn materialize_remote_file(file: &RemoteClipboardFile, target: &Path) -> Result<(), ClipboardError> {
+fn materialize_remote_file(
+    file: &RemoteClipboardFile,
+    target: &Path,
+) -> Result<(), ClipboardError> {
     if let Some((ref src_path, expected_len)) = file.disk_backing {
         if target.exists() {
             return Err(ClipboardError::Io(std::io::Error::new(
@@ -1217,10 +1219,8 @@ pub fn decode_cf_html(bytes: &[u8]) -> Option<String> {
         rest[..line_end].trim().parse::<usize>().ok()
     };
 
-    if let (Some(start), Some(end)) = (
-        parse_offset("StartFragment:"),
-        parse_offset("EndFragment:"),
-    ) && start < end
+    if let (Some(start), Some(end)) = (parse_offset("StartFragment:"), parse_offset("EndFragment:"))
+        && start < end
         && end <= trimmed.len()
         && let Ok(fragment) = std::str::from_utf8(&trimmed[start..end])
     {

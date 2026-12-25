@@ -3,9 +3,9 @@
 //! Every process start walks the same ladder, and each state is a type:
 //!
 //! ```text
-//! startup::bootstrap ──► Booted ──gate──► Wanted ──arm──► Armed ──► Running ──► exit
-//!         │                 │                                         │
-//!         └─ init failed    └─ dormant start nobody wanted            └─ signal / process request
+//! startup::bootstrap --> Booted --gate--> Wanted --arm--> Armed --> Running --> exit
+//!         |                 |                                         |
+//!         +- init failed    +- dormant start nobody wanted            +- signal / process request
 //! ```
 //!
 //! The moves are the type protection for these lifecycle contracts: the
@@ -449,9 +449,11 @@ impl Armed {
                         running.set_mic_mute(muted).await;
                     }
                     ActionRequest::PanicResetAll => {
+                        let _ = running.server.macro_runner.stop_all();
                         let _ = running.server.trigger_panic_reset_all().await;
                     }
                     ActionRequest::ReleaseAllHeldInputs => {
+                        let _ = running.server.macro_runner.stop_all();
                         running.inputs.dispatcher.cancel_all_buttons();
                     }
                     ActionRequest::FlowToggle => {
@@ -462,6 +464,34 @@ impl Armed {
                     }
                     ActionRequest::FlowSwitchPeer(peer) => {
                         running.flow_switch_peer(peer).await;
+                    }
+                    ActionRequest::RunSmartAction { id, device_key } => {
+                        running.server.trigger_smart_action(&id, device_key).await;
+                    }
+                    ActionRequest::SmartActionReleased { id } => {
+                        let _ = running.server.macro_runner.trigger_release(&id);
+                    }
+                    ActionRequest::RunInlineWorkflow { steps, device_key } => {
+                        running.server.run_inline_workflow(steps, device_key);
+                    }
+                    ActionRequest::DeviceWorkflowControl {
+                        device_key,
+                        operation,
+                    } => {
+                        running
+                            .execute_device_workflow_op(device_key.as_deref(), operation)
+                            .await;
+                    }
+                    ActionRequest::CrownInput { device_key, event } => {
+                        running.handle_crown_input(&device_key, event).await;
+                    }
+                    ActionRequest::TouchpadGesture {
+                        device_key,
+                        direction,
+                    } => {
+                        running
+                            .handle_touchpad_gesture(&device_key, direction)
+                            .await;
                     }
                 },
                 Ok(()) = ring.changed() => {
@@ -663,8 +693,8 @@ impl Running {
     /// Toggle `[flow].enabled` in `config.toml`, reload live state, and flash
     /// a floating status popup.
     async fn toggle_flow(&self) {
-        let edit_result =
-            tokio::task::spawn_blocking(move || -> Result<(bool, openlogi_core::config::AppSettings), String> {
+        let edit_result = tokio::task::spawn_blocking(
+            move || -> Result<(bool, openlogi_core::config::AppSettings), String> {
                 let path = openlogi_core::paths::config_path().map_err(|e| e.to_string())?;
                 let mut edit = ConfigEdit::load(&path).map_err(|e| e.to_string())?;
                 let next = !edit.config().flow.enabled;
@@ -672,8 +702,9 @@ impl Running {
                 let settings = edit.config().app_settings.clone();
                 edit.commit().map_err(|e| e.to_string())?;
                 Ok((next, settings))
-            })
-            .await;
+            },
+        )
+        .await;
 
         match edit_result {
             Ok(Ok((enabled, settings))) => {
@@ -730,6 +761,191 @@ impl Running {
         match self.shared.flow.switch_to_peer(peer_name.clone()).await {
             Ok(()) => info!(peer = %peer_name, "Flow action switched to peer"),
             Err(error) => warn!(peer = %peer_name, %error, "Flow switch-to-peer action refused"),
+        }
+    }
+
+    async fn execute_device_workflow_op(
+        &self,
+        device_key: Option<&str>,
+        operation: openlogi_core::config::DeviceWorkflowOp,
+    ) {
+        use openlogi_core::config::DeviceWorkflowOp;
+
+        match operation {
+            DeviceWorkflowOp::SetDpi { dpi } => {
+                let target = self
+                    .orchestrator
+                    .lock()
+                    .await
+                    .resolve_mouse_dpi_target(device_key);
+                if let Some((_key, route)) = target {
+                    let desired = openlogi_hid::Dpi::new(dpi.clamp(200, 32_000));
+                    let next = match self.shared.read_dpi(&route).await {
+                        Ok(info) => info.capabilities.nearest(desired),
+                        Err(_) => desired,
+                    };
+                    if self.shared.set_dpi(&route, next).await.is_ok() {
+                        self.orchestrator
+                            .lock()
+                            .await
+                            .announce_dpi_changed(&route, next.into_inner());
+                    }
+                }
+            }
+            DeviceWorkflowOp::CycleDpiPresets => {
+                self.inputs
+                    .dispatcher
+                    .dispatch(&openlogi_core::binding::Action::CycleDpiPresets, device_key);
+            }
+            DeviceWorkflowOp::SetSmartShiftMode { mode } => {
+                let route = self
+                    .orchestrator
+                    .lock()
+                    .await
+                    .resolve_smartshift_target(device_key);
+                if let Some(route) = route
+                    && let Ok(mut current) = self.shared.read_smartshift(&route).await
+                {
+                    let want = openlogi_hid::SmartShiftMode::from(mode);
+                    if current.mode != want {
+                        current.mode = want;
+                        if self.shared.set_smartshift(&route, current).await.is_ok() {
+                            self.orchestrator.lock().await.announce_wheel_mode(
+                                &route,
+                                Some(want == openlogi_hid::SmartShiftMode::Ratchet),
+                            );
+                        }
+                    }
+                }
+            }
+            DeviceWorkflowOp::ToggleSmartShift => {
+                self.toggle_smartshift_for_action(device_key).await;
+            }
+            DeviceWorkflowOp::SetSmoothScrolling { enabled } => {
+                let current_on = {
+                    let orch = self.orchestrator.lock().await;
+                    orch.is_smooth_scroll_enabled()
+                };
+                if current_on != enabled {
+                    self.toggle_smooth_scroll().await;
+                }
+            }
+            DeviceWorkflowOp::ToggleSmoothScrolling => {
+                self.toggle_smooth_scroll().await;
+            }
+            DeviceWorkflowOp::SetBacklightLevel { level } => {
+                self.orchestrator
+                    .lock()
+                    .await
+                    .set_backlight_level_for_action(device_key, level);
+            }
+            DeviceWorkflowOp::SetBacklightEffect { effect } => {
+                self.orchestrator
+                    .lock()
+                    .await
+                    .set_backlight_effect_for_action(device_key, effect);
+            }
+            DeviceWorkflowOp::CycleBacklightEffect => {
+                self.orchestrator
+                    .lock()
+                    .await
+                    .cycle_backlight_effect_for_action(device_key);
+            }
+            DeviceWorkflowOp::PlayHapticWaveform { waveform } => {
+                self.orchestrator
+                    .lock()
+                    .await
+                    .play_haptic_for_action(device_key, waveform);
+            }
+            DeviceWorkflowOp::SwitchEasySwitchChannel { channel } => {
+                let slot = channel.clamp(1, 3) - 1;
+                self.orchestrator
+                    .lock()
+                    .await
+                    .switch_host_for_action(device_key, slot);
+            }
+            DeviceWorkflowOp::FlowSwitchPeer { peer } => {
+                self.flow_switch_peer(peer).await;
+            }
+        }
+    }
+
+    async fn handle_crown_input(&self, device_key: &str, event: openlogi_hid::CrownCapturedEvent) {
+        use openlogi_hid::CrownCapturedEvent;
+
+        let crown = self
+            .orchestrator
+            .lock()
+            .await
+            .effective_crown_for(device_key);
+        match event {
+            CrownCapturedEvent::Rotate { steps, pressed } => {
+                if !pressed
+                    && crown.adjust_open_actions_ring
+                    && let Some((session_id, outcome)) =
+                        self.inputs.ring.adjust_hovered(i32::from(steps))
+                {
+                    self.server
+                        .apply_ring_adjust_outcome(session_id, outcome)
+                        .await;
+                    return;
+                }
+                let chosen = if pressed {
+                    crown.press_turn_adjust.or(crown.turn_adjust)
+                } else {
+                    crown.turn_adjust
+                };
+                if let Some(spec) = chosen {
+                    self.server
+                        .apply_standalone_two_way_spec(&spec, Some(device_key), i32::from(steps))
+                        .await;
+                }
+            }
+            CrownCapturedEvent::ShortPress => {
+                if crown.short_press != openlogi_core::binding::Action::None {
+                    self.inputs
+                        .dispatcher
+                        .dispatch(&crown.short_press, Some(device_key));
+                }
+            }
+            CrownCapturedEvent::LongPress => {
+                if crown.long_press != openlogi_core::binding::Action::None {
+                    self.inputs
+                        .dispatcher
+                        .dispatch(&crown.long_press, Some(device_key));
+                }
+            }
+            CrownCapturedEvent::Tap => {
+                if crown.tap != openlogi_core::binding::Action::None {
+                    self.inputs
+                        .dispatcher
+                        .dispatch(&crown.tap, Some(device_key));
+                }
+            }
+            CrownCapturedEvent::DoubleTap => {
+                if crown.double_tap != openlogi_core::binding::Action::None {
+                    self.inputs
+                        .dispatcher
+                        .dispatch(&crown.double_tap, Some(device_key));
+                }
+            }
+        }
+    }
+
+    async fn handle_touchpad_gesture(
+        &self,
+        device_key: &str,
+        direction: openlogi_core::binding::GestureDirection,
+    ) {
+        let tp = self
+            .orchestrator
+            .lock()
+            .await
+            .effective_touchpad_for(device_key);
+        if let Some(action) = tp.three_finger_gestures.get(&direction)
+            && *action != openlogi_core::binding::Action::None
+        {
+            self.inputs.dispatcher.dispatch(action, Some(device_key));
         }
     }
 
@@ -948,8 +1164,17 @@ impl Running {
     /// Publish one foreground-app change and cancel button lifecycles whose
     /// bindings were resolved against the previous app profile.
     async fn apply_foreground(&self, app: ForegroundUpdate) {
-        if self.orchestrator.lock().await.set_current_app(app) {
+        let (cancel, due_macros) = {
+            let mut orch = self.orchestrator.lock().await;
+            let cancel = orch.set_current_app(app);
+            let due = orch.take_due_app_smart_actions(is_process_running_hint);
+            (cancel, due)
+        };
+        if cancel {
             self.inputs.dispatcher.cancel_all_buttons();
+        }
+        for action in due_macros {
+            self.server.spawn_smart_action(action, None);
         }
     }
 
@@ -1199,6 +1424,7 @@ impl Running {
         reason: &str,
         tray_guard: Option<tokio::sync::oneshot::Sender<()>>,
     ) -> ! {
+        let _ = self.server.macro_runner.stop_all();
         // Flow holds receiver leases and device I/O, so it stops first.
         self.shared.flow.shutdown().await;
         self.ring_haptics.finish().await;
@@ -1240,6 +1466,23 @@ fn prompt_missing_accessibility(capture_mouse_events: bool) {
     if capture_mouse_events && !Hook::has_accessibility() {
         Hook::prompt_accessibility();
     }
+}
+
+fn is_process_running_hint(prev_id: &str) -> bool {
+    use sysinfo::{ProcessesToUpdate, System};
+    let needle = prev_id.strip_prefix("exe:").unwrap_or(prev_id);
+    let base = needle.rsplit('\\').next().unwrap_or(needle);
+    if base.is_empty() {
+        return false;
+    }
+    let stem = base.strip_suffix(".exe").unwrap_or(base);
+    let mut system = System::new();
+    system.refresh_processes(ProcessesToUpdate::All, true);
+    system.processes().values().any(|p| {
+        let name = p.name().to_string_lossy().to_ascii_lowercase();
+        let p_stem = name.strip_suffix(".exe").unwrap_or(&name);
+        name == base || p_stem == stem
+    })
 }
 
 /// Request Input Monitoring before starting the HID inventory on macOS.

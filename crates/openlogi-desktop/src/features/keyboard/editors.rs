@@ -264,12 +264,7 @@ fn unavailable_editor_shell(
     view: &Entity<FunctionRowView>,
     pal: Palette,
 ) -> gpui::Div {
-    docked_editor_shell(
-        tr!("keyboard.editor_unavailable"),
-        key_name,
-        view,
-        pal,
-    )
+    docked_editor_shell(tr!("keyboard.editor_unavailable"), key_name, view, pal)
 }
 
 /// Render the editor view for `editor`, replacing the inspector's action list.

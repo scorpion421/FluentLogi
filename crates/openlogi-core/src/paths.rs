@@ -45,6 +45,9 @@ pub const LOCALES_DIR_NAME: &str = "locales";
 /// Subdirectory holding daily rolling diagnostic log files (`agent`, `desktop`,
 /// and `overlay`), separated between portable and installed distributions.
 pub const LOGS_DIR_NAME: &str = "logs";
+/// Subdirectory holding offline `.fluentlogi-backup.zip` system archives and
+/// automatic rollback snapshots, separated between portable and installed distributions.
+pub const BACKUPS_DIR_NAME: &str = "backups";
 /// Subdirectory under [`data_dir`] holding user-supplied hardware images and
 /// visual layout overrides. Deliberately separated from `data_dir()/assets`
 /// so clearing the downloaded Logitech asset cache never deletes user files.
@@ -525,6 +528,30 @@ pub fn logs_dir() -> Result<PathBuf, PathsError> {
     }
 }
 
+/// Directory for full offline system backup archives and automatic rollback
+/// snapshots (`auto-<reason>-<utc>.fluentlogi-backup.zip`), strictly separated
+/// between portable and installed distributions:
+///
+/// - Portable mode: `<portable_root>\backups` (100% self-contained inside the
+///   portable directory).
+/// - Windows (installed): `%APPDATA%\FluentLogi\backups`.
+/// - Unix: `<data_dir>/backups`.
+pub fn backups_dir() -> Result<PathBuf, PathsError> {
+    if Profile::current() == Profile::Production
+        && let Some(root) = portable_root()
+    {
+        return Ok(root.join(BACKUPS_DIR_NAME));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Ok(windows_appdata_root(Profile::current())?.join(BACKUPS_DIR_NAME))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(data_dir()?.join(BACKUPS_DIR_NAME))
+    }
+}
+
 /// Directory for runtime sockets - the background agent's IPC endpoint.
 pub fn runtime_dir() -> Result<PathBuf, PathsError> {
     runtime_dir_for(Profile::current())
@@ -759,9 +786,6 @@ mod portable_tests {
         assert_eq!(resolve_custom_icon_path("   "), None);
         assert_eq!(resolve_custom_icon_path("../secret.svg"), None);
         let abs = std::env::temp_dir().join("ring-icon.png");
-        assert_eq!(
-            resolve_custom_icon_path(&abs.to_string_lossy()),
-            Some(abs)
-        );
+        assert_eq!(resolve_custom_icon_path(&abs.to_string_lossy()), Some(abs));
     }
 }

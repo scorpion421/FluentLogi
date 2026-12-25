@@ -5,11 +5,12 @@ mod inject;
 pub mod uinput;
 
 pub use inject::{
-    DesktopSwitch, HeldChord, HeldMouseButton, SYNTHETIC_EVENT_USER_DATA, SmoothScrollPhase,
-    ax_navigate_browser, cancel_local_drag, execute, flush_media, inject_raw_scancode,
+    ActiveSequenceGuard, DesktopSwitch, HeldChord, HeldMouseButton, SYNTHETIC_EVENT_USER_DATA,
+    SequenceHeldEdge, SmoothScrollPhase, ax_navigate_browser, cancel_local_drag, execute,
+    execute_workflow_step_cancellable, flush_media, inject_raw_scancode,
     is_input_desktop_accessible, natural_scrolling, post_phased_scroll, post_scroll,
     post_smooth_scroll, post_wheel_delta, press_hold, press_hold_modifier, press_mouse_hold,
-    reset_scroll_quantizer, set_desktop_switch,
+    replay_input_sequence_with, reset_scroll_quantizer, set_desktop_switch,
 };
 
 #[cfg(target_os = "linux")]

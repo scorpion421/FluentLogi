@@ -534,9 +534,10 @@ mod tests {
         .unwrap();
         assert_eq!(override_written.len(), 1);
         assert!(!out.join("channels/stable/latest.json").exists());
-        let beta_override: WindowsManifest =
-            serde_json::from_str(&fs_err::read_to_string(out.join("channels/beta/latest.json")).unwrap())
-                .unwrap();
+        let beta_override: WindowsManifest = serde_json::from_str(
+            &fs_err::read_to_string(out.join("channels/beta/latest.json")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(beta_override.version, "0.12.9");
         assert_eq!(beta_override.channel, "beta");
     }

@@ -18,14 +18,16 @@ use std::future::Future;
 
 use openlogi_core::config::{ConfigRevision, FlowPeerName, Lighting};
 use openlogi_core::hid::{
-    BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, HardwareResetReport, HardwareTelemetry,
-    LightCommand, OnboardState, PersistentRemapSummary, PointerSpeed, ReceiverSelector, ReportRate,
-    ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
+    BacklightChange, BacklightState, CrownState, CrownTactileMode, DeviceRoute, DisableKeysMask,
+    DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, FnLockState, ForceSensingInfo,
+    HardwareResetReport, HardwareTelemetry, LightCommand, OnboardState, PersistentRemapSummary,
+    PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
+    TouchpadConfig, TouchpadState, WriteError,
 };
 use openlogi_ipc::{
     AgentClient, ChosenLight, ConfigReloadError, FlowPairTarget, FlowPairingCommandError,
-    PairingCommandError, PairingFailure, SavedConfig, SavedConfigVerdict, StatusToastPayload,
+    PairingCommandError, PairingFailure, SavedConfig, SavedConfigVerdict, SmartActionRuntimeStatus,
+    StatusToastPayload,
 };
 use tarpc::client::RpcError;
 use tarpc::context;
@@ -1447,9 +1449,7 @@ impl Request for QueryActionRingHotkeyConflict {
     type Answer = Option<String>;
 
     async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
-        client
-            .action_ring_hotkey_conflict(context::current())
-            .await
+        client.action_ring_hotkey_conflict(context::current()).await
     }
 
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
@@ -1457,6 +1457,168 @@ impl Request for QueryActionRingHotkeyConflict {
             let _ = updates.send(GuiUpdate::ActionRingHotkeyConflict(conflict));
         }
     }
+}
+
+/// Read a device's `0x4600 Crown` capabilities and live mode; answers over `reply`.
+pub struct ReadCrown {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<CrownState, WriteError>>,
+}
+
+impl Request for ReadCrown {
+    type Answer = Result<CrownState, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_crown(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Switch a device's `0x4600 Crown` tactile mode live (`Ratchet` vs `FreeSpin`).
+pub struct SetCrownMode {
+    pub key: DeviceKey,
+    pub route: DeviceRoute,
+    pub mode: CrownTactileMode,
+}
+
+impl Request for SetCrownMode {
+    type Answer = Result<CrownState, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_crown_mode(context::current(), self.route.clone(), self.mode)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::CrownWritten {
+            key: self.key,
+            route: self.route,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Read a device's `0x6501` / `0x6100 Touchpad` capabilities and enable flags; answers over `reply`.
+pub struct ReadTouchpad {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<TouchpadState, WriteError>>,
+}
+
+impl Request for ReadTouchpad {
+    type Answer = Result<TouchpadState, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_touchpad(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Apply `0x6501` Touchpad enable flags live to `route`.
+pub struct SetTouchpad {
+    pub key: DeviceKey,
+    pub route: DeviceRoute,
+    pub config: TouchpadConfig,
+}
+
+impl Request for SetTouchpad {
+    type Answer = Result<TouchpadState, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_touchpad(context::current(), self.route.clone(), self.config.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::TouchpadWritten {
+            key: self.key,
+            route: self.route,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Trigger a library Smart Action by `id` (`"Test run"`).
+pub struct RunSmartAction {
+    pub id: String,
+}
+
+impl Request for RunSmartAction {
+    type Answer = Result<(), String>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .run_smart_action(context::current(), self.id.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        if let Ok(Err(error)) = outcome {
+            warn!(%error, id = %self.id, "agent refused RunSmartAction");
+        }
+        let _ = updates.send(GuiUpdate::SmartActionRunChanged);
+    }
+}
+
+/// Stop all currently executing Smart Actions (`"Stop active"`).
+pub struct StopSmartActions;
+
+impl Request for StopSmartActions {
+    type Answer = u32;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client.stop_smart_actions(context::current()).await
+    }
+
+    fn deliver(self, _outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::SmartActionRunChanged);
+    }
+}
+
+/// Query running Smart Action IDs and any `RegisterHotKey` shortcut conflicts.
+pub struct QuerySmartActionStatus;
+
+impl Request for QuerySmartActionStatus {
+    type Answer = SmartActionRuntimeStatus;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client.smart_action_status(context::current()).await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        if let Ok(status) = outcome {
+            let _ = updates.send(GuiUpdate::SmartActionStatusLoaded(status));
+        }
+    }
+}
+
+/// Preview a low, critical, or fully-charged battery notice card on screen.
+pub struct PreviewBatteryNotice {
+    pub critical: bool,
+    pub charged: bool,
+}
+
+impl Request for PreviewBatteryNotice {
+    type Answer = ();
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .preview_battery_notice(context::current(), self.critical, self.charged)
+            .await
+    }
+
+    fn deliver(self, _outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {}
 }
 
 /// The message from the GPUI thread to the client thread: one variant per
@@ -1550,6 +1712,14 @@ commands! {
     ResetPersistentRemaps,
     OpenActionsRingPreview,
     QueryActionRingHotkeyConflict,
+    ReadCrown,
+    SetCrownMode,
+    ReadTouchpad,
+    SetTouchpad,
+    RunSmartAction,
+    StopSmartActions,
+    QuerySmartActionStatus,
+    PreviewBatteryNotice,
     #[cfg(all(target_os = "macos", debug_assertions))]
     PollEventMonitor,
 }

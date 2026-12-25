@@ -276,6 +276,15 @@ pub struct Capabilities {
     /// Appended: crosses the IPC and the persisted identity.
     #[serde(default)]
     pub disable_keys_by_usage: bool,
+    /// Rotary Crown dial (`Logitech Craft` and creative dial hardware) - HID++
+    /// `0x4600 Crown`. Appended: crosses the IPC and the persisted identity.
+    #[serde(default)]
+    pub crown: bool,
+    /// Integrated or standalone multi-touch trackpad surface - HID++ `0x6100
+    /// TouchpadRawXy` or `0x6501 Gestures2` touchpad gesture descriptors.
+    /// Appended: crosses the IPC and the persisted identity.
+    #[serde(default)]
+    pub touchpad: bool,
 }
 
 impl Capabilities {
@@ -353,6 +362,8 @@ impl Capabilities {
             button_analytics: false,
             persistent_remap: ids.contains(&0x1c00),
             disable_keys_by_usage: ids.contains(&0x4522),
+            crown: ids.contains(&0x4600),
+            touchpad: ids.contains(&0x6100),
         }
     }
 
@@ -377,6 +388,10 @@ impl Capabilities {
             // - keep its Keys panel configurable before the first probe.
             DeviceKind::Numpad => Self {
                 buttons: true,
+                ..Self::default()
+            },
+            DeviceKind::Touchpad => Self {
+                touchpad: true,
                 ..Self::default()
             },
             _ => Self::default(),
@@ -457,7 +472,8 @@ const CRITICAL_BATTERY_PERCENT: u8 = 10;
 
 /// How urgently a battery reading needs the user's attention. See
 /// [`BatteryInfo::attention`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum BatteryAttention {
     /// Low: worth a warning tone and a one-time notice.
     Low,
@@ -465,27 +481,166 @@ pub enum BatteryAttention {
     Critical,
 }
 
+/// How frequently a low or critical battery warning repeats while discharging.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BatteryReminderInterval {
+    /// Announce once when crossing low, and once again if crossing critical.
+    #[default]
+    OncePerDischarge,
+    /// Re-announce at most once every 12 hours while still discharging below threshold.
+    Every12Hours,
+    /// Re-announce at most once every 24 hours (matching Logi Options+ `86400 s`).
+    Every24Hours,
+}
+
+impl BatteryReminderInterval {
+    /// All selectable reminder intervals in Settings order.
+    pub const ALL: [Self; 3] = [
+        Self::OncePerDischarge,
+        Self::Every12Hours,
+        Self::Every24Hours,
+    ];
+
+    /// Optional repeat duration in seconds (`None` for once-per-tier).
+    #[must_use]
+    pub const fn repeat_seconds(self) -> Option<u64> {
+        match self {
+            Self::OncePerDischarge => None,
+            Self::Every12Hours => Some(12 * 3600),
+            Self::Every24Hours => Some(24 * 3600),
+        }
+    }
+}
+
+/// User-configurable thresholds and preferences for proactive battery alerts.
+///
+/// Kept inside `device.rs` so `BatteryInfo` remains the single workspace owner
+/// of all battery-percentage and coarse-level comparisons (`core-battery-attention-owner`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BatteryAlertSettings {
+    /// Percentage at or below which a discharging device enters [`BatteryAttention::Low`]
+    /// (`10..=40`, default `20`; Logi Options+ preset is `15`).
+    pub low_threshold_percent: u8,
+    /// Percentage at or below which a discharging device escalates to
+    /// [`BatteryAttention::Critical`] (`2..=20`, default `10`; Logi Options+ preset is `5`).
+    pub critical_threshold_percent: u8,
+    /// Optional reminder cadence while a device remains low or critical.
+    pub repeat_reminder: BatteryReminderInterval,
+    /// Post a one-time notice when a charging device reaches `Full` (`100%`).
+    pub notify_when_charged: bool,
+}
+
+impl BatteryAlertSettings {
+    /// Minimum selectable low-battery warning percentage.
+    pub const MIN_LOW_PERCENT: u8 = 10;
+    /// Maximum selectable low-battery warning percentage.
+    pub const MAX_LOW_PERCENT: u8 = 40;
+    /// Default low-battery warning percentage.
+    pub const DEFAULT_LOW_PERCENT: u8 = LOW_BATTERY_PERCENT;
+
+    /// Minimum selectable critical-battery warning percentage.
+    pub const MIN_CRITICAL_PERCENT: u8 = 2;
+    /// Maximum selectable critical-battery warning percentage.
+    pub const MAX_CRITICAL_PERCENT: u8 = 20;
+    /// Default critical-battery warning percentage.
+    pub const DEFAULT_CRITICAL_PERCENT: u8 = CRITICAL_BATTERY_PERCENT;
+
+    /// Logi Options+ threshold preset (`15%` low / `5%` critical).
+    #[must_use]
+    pub const fn options_plus_preset() -> Self {
+        Self {
+            low_threshold_percent: 15,
+            critical_threshold_percent: 5,
+            repeat_reminder: BatteryReminderInterval::Every24Hours,
+            notify_when_charged: false,
+        }
+    }
+
+    /// Whether every field equals [`Self::default`].
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Return a clamped copy guaranteeing `critical_threshold_percent < low_threshold_percent`.
+    #[must_use]
+    pub const fn resolved(self) -> Self {
+        let low = if self.low_threshold_percent < Self::MIN_LOW_PERCENT {
+            Self::MIN_LOW_PERCENT
+        } else if self.low_threshold_percent > Self::MAX_LOW_PERCENT {
+            Self::MAX_LOW_PERCENT
+        } else {
+            self.low_threshold_percent
+        };
+        let max_crit = if low.saturating_sub(1) < Self::MAX_CRITICAL_PERCENT {
+            low.saturating_sub(1)
+        } else {
+            Self::MAX_CRITICAL_PERCENT
+        };
+        let critical = if self.critical_threshold_percent < Self::MIN_CRITICAL_PERCENT {
+            Self::MIN_CRITICAL_PERCENT
+        } else if self.critical_threshold_percent > max_crit {
+            max_crit
+        } else {
+            self.critical_threshold_percent
+        };
+        Self {
+            low_threshold_percent: low,
+            critical_threshold_percent: critical,
+            repeat_reminder: self.repeat_reminder,
+            notify_when_charged: self.notify_when_charged,
+        }
+    }
+
+    /// Hysteresis percentage (`low + 10%`, capped at `95%`) at or above which a
+    /// previously warned device resets its discharge alert latch.
+    #[must_use]
+    pub const fn recharged_threshold_percent(self) -> u8 {
+        let resolved = self.resolved();
+        let target = resolved.low_threshold_percent.saturating_add(10);
+        if target > 95 { 95 } else { target }
+    }
+}
+
+impl Default for BatteryAlertSettings {
+    fn default() -> Self {
+        Self {
+            low_threshold_percent: Self::DEFAULT_LOW_PERCENT,
+            critical_threshold_percent: Self::DEFAULT_CRITICAL_PERCENT,
+            repeat_reminder: BatteryReminderInterval::OncePerDischarge,
+            notify_when_charged: false,
+        }
+    }
+}
+
 impl BatteryInfo {
-    /// How urgently this reading needs the user's attention, or `None` when it
-    /// does not: a discharging battery at 20% or less is low and at 10% or
-    /// less critical. On a device that reports no percentage, the firmware's
-    /// low and critical levels stand in.
-    ///
-    /// Every battery cue asks this one rule: the settings app's warning tone
-    /// and caption, the agent's low-battery notice, and the menu bar.
+    /// How urgently this reading needs the user's attention under default
+    /// thresholds (`20%` low, `10%` critical), or `None` when it does not.
     #[must_use]
     pub fn attention(&self) -> Option<BatteryAttention> {
+        self.attention_with_settings(&BatteryAlertSettings::default())
+    }
+
+    /// How urgently this reading needs the user's attention under `settings`.
+    #[must_use]
+    pub fn attention_with_settings(
+        &self,
+        settings: &BatteryAlertSettings,
+    ) -> Option<BatteryAttention> {
         if matches!(
             self.status,
             BatteryStatus::Charging | BatteryStatus::ChargingSlow | BatteryStatus::Full
         ) {
             return None;
         }
+        let resolved = settings.resolved();
         match (self.percentage, self.level) {
-            (Some(percentage), _) if percentage <= CRITICAL_BATTERY_PERCENT => {
+            (Some(percentage), _) if percentage <= resolved.critical_threshold_percent => {
                 Some(BatteryAttention::Critical)
             }
-            (Some(percentage), _) if percentage <= LOW_BATTERY_PERCENT => {
+            (Some(percentage), _) if percentage <= resolved.low_threshold_percent => {
                 Some(BatteryAttention::Low)
             }
             (None, BatteryLevel::Critical) => Some(BatteryAttention::Critical),
@@ -494,11 +649,61 @@ impl BatteryInfo {
         }
     }
 
-    /// Whether this reading should draw the user's attention at all - see
-    /// [`Self::attention`].
+    /// Whether this reading should draw the user's attention under default thresholds.
     #[must_use]
     pub fn needs_attention(&self) -> bool {
         self.attention().is_some()
+    }
+
+    /// Whether this reading should draw the user's attention under `settings`.
+    #[must_use]
+    pub fn needs_attention_with_settings(&self, settings: &BatteryAlertSettings) -> bool {
+        self.attention_with_settings(settings).is_some()
+    }
+
+    /// Whether this reading indicates the battery has recharged enough to clear
+    /// a previous low/critical discharge latch under `settings`.
+    #[must_use]
+    pub fn has_recharged_with_settings(&self, settings: &BatteryAlertSettings) -> bool {
+        if matches!(
+            self.status,
+            BatteryStatus::Charging | BatteryStatus::ChargingSlow | BatteryStatus::Full
+        ) {
+            return true;
+        }
+        let reset_pct = settings.recharged_threshold_percent();
+        match (self.percentage, self.level) {
+            (Some(percentage), _) => percentage >= reset_pct,
+            (None, BatteryLevel::Good | BatteryLevel::Full) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether the device is actively charging on external power right now.
+    #[must_use]
+    pub const fn is_charging_in_progress(&self) -> bool {
+        matches!(
+            self.status,
+            BatteryStatus::Charging | BatteryStatus::ChargingSlow
+        )
+    }
+
+    /// Whether the device has completed charging (`BatteryStatus::Full`, or
+    /// `100%` while not discharging).
+    #[must_use]
+    pub fn is_fully_charged(&self) -> bool {
+        matches!(self.status, BatteryStatus::Full)
+            || (!matches!(
+                self.status,
+                BatteryStatus::Discharging | BatteryStatus::Error
+            ) && self.percentage.is_some_and(|pct| pct >= 100))
+    }
+
+    /// Whether the device just finished an active charging session (`was_charging`
+    /// and now reports full charge).
+    #[must_use]
+    pub fn is_fully_charged_after_charging(&self, was_charging: bool) -> bool {
+        was_charging && self.is_fully_charged()
     }
 }
 
@@ -1002,6 +1207,8 @@ mod tests {
                     button_analytics: false,
                     persistent_remap: false,
                     disable_keys_by_usage: false,
+                    crown: false,
+                    touchpad: false,
                 }),
                 settings_revision: 0,
                 hidpp10: false,
@@ -1143,6 +1350,8 @@ mod tests {
                 button_analytics: false,
                 persistent_remap: false,
                 disable_keys_by_usage: false,
+                crown: false,
+                touchpad: false,
             }
         );
         assert!(!Capabilities::from_feature_ids(&[0x0003, 0x1b04]).thumbwheel);
@@ -1182,6 +1391,8 @@ mod tests {
                 button_analytics: false,
                 persistent_remap: false,
                 disable_keys_by_usage: false,
+                crown: false,
+                touchpad: false,
             }
         );
         // A G713: the gaming-key features and onboard profiles, no

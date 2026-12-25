@@ -278,8 +278,7 @@ impl ReceiverKeyState {
     /// Release all held keys across all peers.
     pub(crate) fn flush_all(&mut self, mut inject: impl FnMut(u16, bool, bool, u16)) -> usize {
         self.last_seq_by_peer.clear();
-        let all: Vec<((u16, bool), u16)> =
-            self.held.iter().map(|(k, (vk, _))| (*k, *vk)).collect();
+        let all: Vec<((u16, bool), u16)> = self.held.iter().map(|(k, (vk, _))| (*k, *vk)).collect();
         self.held.clear();
         for &(key_id, vk_code) in all.iter().rev() {
             inject(key_id.0, key_id.1, false, vk_code);

@@ -32,8 +32,8 @@ pub(super) use gpui_kit::component::{
 pub(super) use gpui_updater::{UpdateStatus, Updater};
 pub(super) use openlogi_core::brand::{HELP_URL, RELEASES_URL, REPO_URL};
 pub(super) use openlogi_core::config::{
-    Appearance, AssetSourcePreference, HudOverlaySettings, LogLevel, ThumbwheelSensitivity,
-    UiScale, VerticalScrollSensitivity,
+    Appearance, AssetSourcePreference, BatteryAlertSettings, HudOverlaySettings, LogLevel,
+    ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity,
 };
 
 use crate::features::pointer::momentum::{MomentumPanel, MomentumScope};
@@ -53,6 +53,7 @@ use crate::windows::{self, AuxWindow};
 mod about;
 mod appearance;
 mod assets;
+mod backup_migration;
 mod developer;
 // Event-tap enumeration is a macOS (`CGEventTap`) concept; the Diagnostics page
 // that surfaces it is macOS-only.
@@ -221,10 +222,14 @@ pub struct SettingsView {
     hud_margin: CommitSlider<u16>,
     hud_duration_tenths: CommitSlider<u8>,
     hud_duration_input: Entity<InputState>,
+    battery_low_slider: CommitSlider<u8>,
+    battery_critical_slider: CommitSlider<u8>,
     /// The General page's momentum-scrolling card: the app-wide default.
     momentum_panel: Entity<MomentumPanel>,
     /// The General page's selective per-application smooth-scrolling editor.
     smooth_policy_panel: Entity<SmoothPolicyEditor>,
+    /// The General page's offline full-system backup and Logi Options+ importer.
+    backup_migration_panel: Entity<backup_migration::SystemBackupMigrationEditor>,
     /// The Popups page's Advanced Mode custom popup rules editor.
     custom_popup_editor: Entity<hud_popups::CustomPopupRulesEditor>,
     /// The Tray menu page's interactive mouseover tooltip customizer.
@@ -314,6 +319,10 @@ impl SettingsView {
         self.initial_page
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "constructs all child settings editors, sliders, and global observers for SettingsView"
+    )]
     fn build(
         initial_page: SettingsPage,
         inline: bool,
@@ -347,9 +356,13 @@ impl SettingsView {
         let hud_margin = Self::hud_margin_slider(cx);
         let hud_duration_tenths = Self::hud_duration_slider(cx);
         let hud_duration_input = Self::build_hud_duration_input(window, cx);
+        let battery_low_slider = Self::battery_low_slider(cx);
+        let battery_critical_slider = Self::battery_critical_slider(cx);
         let momentum_panel = cx.new(|cx| MomentumPanel::new(MomentumScope::General, cx));
         let smooth_policy_panel =
             cx.new(|cx| SmoothPolicyEditor::new(SmoothPolicyScope::General, icons, window, cx));
+        let backup_migration_panel =
+            cx.new(|cx| backup_migration::SystemBackupMigrationEditor::new(window, cx));
         let custom_popup_editor = cx.new(|cx| hud_popups::CustomPopupRulesEditor::new(window, cx));
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let tray_tooltip_editor = cx.new(|cx| tray_tooltip::TrayTooltipEditor::new(window, cx));
@@ -394,8 +407,11 @@ impl SettingsView {
             hud_margin,
             hud_duration_tenths,
             hud_duration_input,
+            battery_low_slider,
+            battery_critical_slider,
             momentum_panel,
             smooth_policy_panel,
+            backup_migration_panel,
             custom_popup_editor,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             tray_tooltip_editor,
@@ -774,8 +790,11 @@ impl SettingsView {
                         });
                     hud.duration_ms = ms;
                     AppState::apply(cx, |state| state.commit_hud_overlay(hud));
-                    this.hud_duration_tenths
-                        .seat(hud_popups::duration_ms_to_tenths(ms), window, cx);
+                    this.hud_duration_tenths.seat(
+                        hud_popups::duration_ms_to_tenths(ms),
+                        window,
+                        cx,
+                    );
                     input.update(cx, |state, cx| {
                         state.set_value(ms.to_string(), window, cx);
                     });
@@ -1150,10 +1169,11 @@ impl SettingsView {
         // these independently owned sliders so neither can keep presenting the
         // rejected value after that rollback.
         if let Some(settings) = AppState::try_read(cx).map(AppState::app_settings) {
-            let (vertical_scroll, thumbwheel, hud) = (
+            let (vertical_scroll, thumbwheel, hud, bat) = (
                 settings.vertical_scroll_sensitivity,
                 settings.thumbwheel_sensitivity,
                 settings.hud_overlay.resolved(),
+                settings.battery_alerts.resolved(),
             );
             let duration_tenths = hud_popups::duration_ms_to_tenths(hud.duration_ms);
             self.vertical_scroll_sensitivity
@@ -1162,7 +1182,67 @@ impl SettingsView {
             self.hud_opacity.sync(hud.opacity_percent, window, cx);
             self.hud_margin.sync(hud.margin_px, window, cx);
             self.hud_duration_tenths.sync(duration_tenths, window, cx);
+            self.battery_low_slider
+                .sync(bat.low_threshold_percent, window, cx);
+            self.battery_critical_slider
+                .sync(bat.critical_threshold_percent, window, cx);
         }
+    }
+
+    fn battery_low_slider(cx: &mut Context<Self>) -> CommitSlider<u8> {
+        let current =
+            AppState::try_read(cx).map_or(BatteryAlertSettings::DEFAULT_LOW_PERCENT, |state| {
+                state
+                    .app_settings()
+                    .battery_alerts
+                    .resolved()
+                    .low_threshold_percent
+            });
+        CommitSlider::new(
+            SliderRange::new(
+                BatteryAlertSettings::MIN_LOW_PERCENT,
+                BatteryAlertSettings::MAX_LOW_PERCENT,
+            ),
+            current,
+            cx,
+            |_, low_pct, cx| {
+                let mut alerts = AppState::try_read(cx)
+                    .map_or_else(BatteryAlertSettings::default, |s| {
+                        s.app_settings().battery_alerts.resolved()
+                    });
+                alerts.low_threshold_percent = low_pct;
+                AppState::apply(cx, |state| state.commit_battery_alerts(alerts));
+            },
+        )
+    }
+
+    fn battery_critical_slider(cx: &mut Context<Self>) -> CommitSlider<u8> {
+        let current = AppState::try_read(cx).map_or(
+            BatteryAlertSettings::DEFAULT_CRITICAL_PERCENT,
+            |state| {
+                state
+                    .app_settings()
+                    .battery_alerts
+                    .resolved()
+                    .critical_threshold_percent
+            },
+        );
+        CommitSlider::new(
+            SliderRange::new(
+                BatteryAlertSettings::MIN_CRITICAL_PERCENT,
+                BatteryAlertSettings::MAX_CRITICAL_PERCENT,
+            ),
+            current,
+            cx,
+            |_, crit_pct, cx| {
+                let mut alerts = AppState::try_read(cx)
+                    .map_or_else(BatteryAlertSettings::default, |s| {
+                        s.app_settings().battery_alerts.resolved()
+                    });
+                alerts.critical_threshold_percent = crit_pct;
+                AppState::apply(cx, |state| state.commit_battery_alerts(alerts));
+            },
+        )
     }
 
     fn build_settings_shell(&self, window: &Window, cx: &Context<Self>) -> Settings {
@@ -1192,6 +1272,7 @@ impl SettingsView {
                     json_format: self.profile_io_json,
                     overwrite: self.profile_io_overwrite,
                     banner: self.profile_banner.clone(),
+                    backup_migration: self.backup_migration_panel.clone(),
                 },
                 self.registration_status,
                 #[cfg(target_os = "windows")]
@@ -1204,6 +1285,8 @@ impl SettingsView {
                     margin: self.hud_margin.slider().clone(),
                     duration_tenths: self.hud_duration_tenths.slider().clone(),
                     duration_input: self.hud_duration_input.clone(),
+                    battery_low: self.battery_low_slider.slider().clone(),
+                    battery_critical: self.battery_critical_slider.slider().clone(),
                 },
             ));
         #[cfg(any(target_os = "macos", target_os = "windows"))]

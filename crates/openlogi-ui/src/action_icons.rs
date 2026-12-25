@@ -56,6 +56,7 @@ const ACTION_ICONS: &[(&str, &[u8])] = &[
     ("action-icons/circle-dot.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/circle-dot.svg"))),
     ("action-icons/clipboard-paste.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/clipboard-paste.svg"))),
     ("action-icons/copy.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/copy.svg"))),
+    ("action-icons/crown.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/crown.svg"))),
     ("action-icons/dot.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/dot.svg"))),
     ("action-icons/file.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/file.svg"))),
     ("action-icons/folder.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/folder.svg"))),
@@ -89,6 +90,7 @@ const ACTION_ICONS: &[(&str, &[u8])] = &[
     ("action-icons/settings.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/settings.svg"))),
     ("action-icons/skip-back.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/skip-back.svg"))),
     ("action-icons/skip-forward.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/skip-forward.svg"))),
+    ("action-icons/smart-actions.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/smart-actions.svg"))),
     ("action-icons/square-1.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/square-1.svg"))),
     ("action-icons/square-2.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/square-2.svg"))),
     ("action-icons/square-3.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/square-3.svg"))),
@@ -98,6 +100,7 @@ const ACTION_ICONS: &[(&str, &[u8])] = &[
     ("action-icons/square-terminal.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/square-terminal.svg"))),
     ("action-icons/square-x.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/square-x.svg"))),
     ("action-icons/terminal.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/terminal.svg"))),
+    ("action-icons/touchpad.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/touchpad.svg"))),
     ("action-icons/star.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/star.svg"))),
     ("action-icons/undo-2.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/undo-2.svg"))),
     ("action-icons/unifying.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/unifying.svg"))),
@@ -116,6 +119,15 @@ pub const RING_CANCEL_ICON: &str = "action-icons/x.svg";
 
 /// The 8-bubble radial Actions Ring glyph used in navigation rails and action menus.
 pub const ACTIONS_RING_ICON: &str = "action-icons/actions-ring.svg";
+
+/// The Smart Actions Studio workflow glyph used in navigation rails and action menus.
+pub const SMART_ACTIONS_ICON: &str = "action-icons/smart-actions.svg";
+
+/// The rotary Crown (`0x4600`) glyph used on the Crown device tab.
+pub const CROWN_ICON: &str = "action-icons/crown.svg";
+
+/// The Touchpad (`0x6501` / `0x6100`) glyph used on the Touchpad device tab and device list.
+pub const TOUCHPAD_ICON: &str = "action-icons/touchpad.svg";
 
 /// The glyph on the overlay's low-battery notice.
 pub const LOW_BATTERY_ICON: &str = "action-icons/battery-low.svg";

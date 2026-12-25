@@ -216,7 +216,11 @@ pub struct ChannelManifestSource {
 impl ChannelManifestSource {
     /// Build a live channel-aware manifest source for Windows portable copies.
     #[must_use]
-    pub fn portable_zip(base_url: impl Into<String>, atom: ChannelAtom, arch: &'static str) -> Self {
+    pub fn portable_zip(
+        base_url: impl Into<String>,
+        atom: ChannelAtom,
+        arch: &'static str,
+    ) -> Self {
         Self {
             base_url: base_url.into(),
             atom,
@@ -2037,11 +2041,23 @@ mod tests {
     #[test]
     fn protected_portable_paths_preserve_config_data_state_and_logs() {
         assert!(is_protected_user_data_rel_path(Path::new("config.toml")));
-        assert!(is_protected_user_data_rel_path(Path::new(r"data\custom_hardware\mx\layout.toml")));
-        assert!(is_protected_user_data_rel_path(Path::new(r"state\agent.sock")));
-        assert!(is_protected_user_data_rel_path(Path::new(r"logs\agent.2026-12-25.log")));
-        assert!(is_protected_user_data_rel_path(Path::new(r"LOGS\desktop.2026-12-25.log")));
-        assert!(!is_protected_user_data_rel_path(Path::new("FluentLogi.exe")));
-        assert!(!is_protected_user_data_rel_path(Path::new(r"locales\de.toml")));
+        assert!(is_protected_user_data_rel_path(Path::new(
+            r"data\custom_hardware\mx\layout.toml"
+        )));
+        assert!(is_protected_user_data_rel_path(Path::new(
+            r"state\agent.sock"
+        )));
+        assert!(is_protected_user_data_rel_path(Path::new(
+            r"logs\agent.2026-12-25.log"
+        )));
+        assert!(is_protected_user_data_rel_path(Path::new(
+            r"LOGS\desktop.2026-12-25.log"
+        )));
+        assert!(!is_protected_user_data_rel_path(Path::new(
+            "FluentLogi.exe"
+        )));
+        assert!(!is_protected_user_data_rel_path(Path::new(
+            r"locales\de.toml"
+        )));
     }
 }

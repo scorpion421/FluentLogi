@@ -388,6 +388,8 @@ fn mouse_identity(name: &str) -> DeviceIdentity {
             button_analytics: false,
             persistent_remap: false,
             disable_keys_by_usage: false,
+            crown: false,
+            touchpad: false,
         },
         light_capabilities: None,
         model_info: None,
@@ -941,7 +943,10 @@ fn physical_layout_persists_through_offline_and_transient_adoption() {
     // Offline record restores physical_layout from persisted DeviceIdentity.
     let saved_id = config.device_identity(&list[0].config_key).unwrap();
     let offline = offline_record(&list[0].config_key, saved_id, &resolver);
-    assert_eq!(offline.physical_layout, Some(PhysicalKeyboardLayout::German));
+    assert_eq!(
+        offline.physical_layout,
+        Some(PhysicalKeyboardLayout::German)
+    );
 
     // Live record with transient None falls back to known persisted layout.
     inv.paired[0].physical_layout = None;

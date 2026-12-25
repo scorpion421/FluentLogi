@@ -28,8 +28,7 @@ use openlogi_core::binding::Action;
 use openlogi_core::brand::{self, DeeplinkCommand};
 use openlogi_core::config::{
     Appearance, Config, ConfigEdit, FlowPeerName, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift,
-    SmoothWheelMode, TrayLeftClickAction, TrayMenuItemKind, TrayTooltipConfig,
-    TrayTooltipItemKind,
+    SmoothWheelMode, TrayLeftClickAction, TrayMenuItemKind, TrayTooltipConfig, TrayTooltipItemKind,
 };
 use openlogi_core::device::DeviceKind;
 use openlogi_core::diagnostics::ConnectionKind;
@@ -1126,9 +1125,10 @@ fn build_flow_submenu(
 ) -> TrayFlyoutNode {
     let flow_on = snapshot.map_or(config.flow.enabled, |snap| snap.flow.enabled);
     let badge = if flow_on {
-        model
-            .and_then(|m| m.flow.as_ref())
-            .map_or_else(|| t!("tray.state_on").into_owned(), crate::tray_model::FlowRow::detail)
+        model.and_then(|m| m.flow.as_ref()).map_or_else(
+            || t!("tray.state_on").into_owned(),
+            crate::tray_model::FlowRow::detail,
+        )
     } else {
         t!("tray.state_off").into_owned()
     };
@@ -2091,9 +2091,7 @@ fn execute_tray_action_headless(action: TrayAction) {
         TrayAction::OpenFlowReceiveFolder => {
             let custom = current_config().flow.receive_directory.clone();
             let open_dir = move || {
-                if let Ok(dir) =
-                    openlogi_core::paths::resolve_flow_receive_dir(custom.as_deref())
-                {
+                if let Ok(dir) = openlogi_core::paths::resolve_flow_receive_dir(custom.as_deref()) {
                     let _ = std::fs::create_dir_all(&dir);
                     if let Err(error) = opener::open(&dir) {
                         warn!(path = %dir.display(), %error, "tray could not open Flow receive folder");
@@ -3037,7 +3035,9 @@ mod tests {
 
     #[test]
     fn flow_status_tray_item_builds_submenu_with_toggle_switch_wol_and_folder() {
-        use openlogi_core::config::{FlowConfig, FlowConfigParts, FlowPeer, FlowPeerName, FlowPublicKey};
+        use openlogi_core::config::{
+            FlowConfig, FlowConfigParts, FlowPeer, FlowPeerName, FlowPublicKey,
+        };
         use openlogi_ipc::{FlowLinkState, FlowPeerStatus, FlowStatus};
 
         rust_i18n::set_locale("en");
@@ -3096,9 +3096,11 @@ mod tests {
         };
         assert_eq!(badge.as_deref(), Some("KVM -> Work PC"));
         assert!(actions.contains(&TrayAction::DispatchAction(Action::FlowToggle)));
-        assert!(actions.contains(&TrayAction::DispatchAction(Action::FlowSwitchPeer(
-            "Work PC".to_owned()
-        ))));
+        assert!(
+            actions.contains(&TrayAction::DispatchAction(Action::FlowSwitchPeer(
+                "Work PC".to_owned()
+            )))
+        );
         assert!(actions.contains(&TrayAction::WakeFlowPeer(lab_name)));
         assert!(actions.contains(&TrayAction::OpenFlowReceiveFolder));
         assert!(actions.contains(&TrayAction::OpenGui(DeeplinkCommand::OpenFlow)));

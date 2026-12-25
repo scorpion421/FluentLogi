@@ -1801,6 +1801,81 @@ impl Agent for MockAgent {
     async fn action_ring_hotkey_conflict(self, _: Context) -> Option<String> {
         None
     }
+
+    async fn read_crown(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::CrownState, WriteError> {
+        Ok(openlogi_core::hid::CrownState {
+            tactile_mode: openlogi_core::hid::CrownTactileMode::Ratchet,
+            supports_ratchet_control: true,
+            supports_touch_tap: true,
+            supports_proximity: true,
+            supports_press: true,
+        })
+    }
+
+    async fn set_crown_mode(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        mode: openlogi_core::hid::CrownTactileMode,
+    ) -> Result<openlogi_core::hid::CrownState, WriteError> {
+        Ok(openlogi_core::hid::CrownState {
+            tactile_mode: mode,
+            supports_ratchet_control: true,
+            supports_touch_tap: true,
+            supports_proximity: true,
+            supports_press: true,
+        })
+    }
+
+    async fn read_touchpad(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::TouchpadState, WriteError> {
+        Ok(openlogi_core::hid::TouchpadState::default())
+    }
+
+    async fn set_touchpad(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        config: openlogi_core::hid::TouchpadConfig,
+    ) -> Result<openlogi_core::hid::TouchpadState, WriteError> {
+        Ok(openlogi_core::hid::TouchpadState {
+            support: openlogi_core::hid::TouchpadGestureSupport {
+                tap_to_click: true,
+                natural_scroll: true,
+                vertical_scroll: true,
+                horizontal_scroll: true,
+                pinch_to_zoom: true,
+                multifinger_gestures: true,
+                raw_xy: false,
+            },
+            tap_to_click: config.tap_to_click,
+            natural_scroll: config.natural_scroll,
+            vertical_scroll: config.vertical_scroll,
+            horizontal_scroll: config.horizontal_scroll,
+            pinch_to_zoom: config.pinch_to_zoom,
+        })
+    }
+
+    async fn run_smart_action(self, _: Context, _id: String) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn stop_smart_actions(self, _: Context) -> u32 {
+        0
+    }
+
+    async fn smart_action_status(self, _: Context) -> openlogi_ipc::SmartActionRuntimeStatus {
+        openlogi_ipc::SmartActionRuntimeStatus::default()
+    }
+
+    async fn preview_battery_notice(self, _: Context, _critical: bool, _charged: bool) {}
 }
 
 #[cfg(test)]

@@ -269,6 +269,8 @@ pub struct SharedHandles {
     reaching: Option<[u8; 4]>,
     /// Local hardware odometer and microswitch telemetry store.
     pub telemetry: crate::telemetry::HardwareTelemetryStore,
+    /// Active Crown (`0x4600`) and Touchpad (`0x6501` / `0x6100`) runtime specs.
+    pub crown_touchpad_specs: crate::watchers::crown_touchpad::SharedCrownTouchpadSpecs,
 }
 
 impl SharedHandles {
@@ -988,6 +990,8 @@ pub struct Orchestrator {
     key_display_specs_tx: watch::Sender<Arc<Vec<KeyDisplaySpec>>>,
     host_switch_links_tx: watch::Sender<Arc<Vec<HostSwitchLink>>>,
     watched_lights_tx: watch::Sender<Arc<Vec<WatchedLight>>>,
+    crown_touchpad_specs_tx:
+        watch::Sender<Arc<Vec<crate::watchers::crown_touchpad::CrownTouchpadSpec>>>,
     shared: SharedHandles,
     /// The state the GUI observes. Every mutator below that changes one of its
     /// facts republishes here, so the cell cannot go stale behind a new code
@@ -995,6 +999,10 @@ pub struct Orchestrator {
     observable: Arc<ObservableState>,
     /// Which devices' low batteries have been announced.
     low_battery: LowBatteryWatch,
+    /// Buttonless foreground-application lifecycle trigger tracker.
+    app_triggers: crate::app_triggers::AppTriggerTracker,
+    /// Last foreground app ID evaluated by `app_triggers`.
+    last_trigger_app: Option<String>,
 }
 
 /// See [`Orchestrator::inventory`] (the field) - the agent-side superset of
@@ -1125,6 +1133,7 @@ impl Orchestrator {
         let (key_display_specs_tx, key_display_specs) = watch::channel(Arc::new(Vec::new()));
         let (host_switch_links_tx, host_switch_links) = watch::channel(Arc::new(Vec::new()));
         let (watched_lights_tx, watched_lights) = watch::channel(Arc::new(Vec::new()));
+        let (crown_touchpad_specs_tx, crown_touchpad_specs) = watch::channel(Arc::new(Vec::new()));
         openlogi_inject::set_desktop_switch(desktop_switch(&config.app_settings));
         let receiver_access = ReceiverAccess::default();
         let flow = FlowController::new(
@@ -1171,6 +1180,7 @@ impl Orchestrator {
             inventory_refresh: Arc::new(RwLock::new(None)),
             reaching: None,
             telemetry: crate::telemetry::HardwareTelemetryStore::in_memory(),
+            crown_touchpad_specs,
         };
         let orch = Self {
             config,
@@ -1214,9 +1224,12 @@ impl Orchestrator {
             key_display_specs_tx,
             host_switch_links_tx,
             watched_lights_tx,
+            crown_touchpad_specs_tx,
             shared,
             observable,
             low_battery: LowBatteryWatch::default(),
+            app_triggers: crate::app_triggers::AppTriggerTracker::default(),
+            last_trigger_app: None,
         };
         orch.rebuild();
         orch.observable
@@ -1855,7 +1868,155 @@ impl Orchestrator {
         publish_arc_if_changed(&self.watched_lights_tx, self.watched_lights());
         self.publish_lights();
         publish_arc_if_changed(&self.key_display_specs_tx, self.key_display_specs_for());
+        publish_arc_if_changed(
+            &self.crown_touchpad_specs_tx,
+            self.crown_touchpad_specs_for(),
+        );
         self.publish_flow();
+    }
+
+    fn crown_touchpad_specs_for(&self) -> Vec<crate::watchers::crown_touchpad::CrownTouchpadSpec> {
+        if self.panic_safe_mode {
+            return Vec::new();
+        }
+        self.devices
+            .iter()
+            .filter(|dev| dev.online && self.config.device_enabled(&dev.config_key))
+            .filter_map(|dev| {
+                let route = dev.route.clone()?;
+                if self.sanitizing_routes.contains(&route) {
+                    return None;
+                }
+                let caps = dev.capabilities?;
+                if !caps.crown && !caps.touchpad {
+                    return None;
+                }
+                Some(crate::watchers::crown_touchpad::CrownTouchpadSpec {
+                    config_key: dev.config_key.clone(),
+                    route,
+                    crown: caps
+                        .crown
+                        .then(|| self.effective_crown_for(&dev.config_key)),
+                    touchpad: caps
+                        .touchpad
+                        .then(|| self.effective_touchpad_for(&dev.config_key)),
+                })
+            })
+            .collect()
+    }
+
+    /// Resolve the active [`openlogi_core::hid::CrownConfig`] for `device_key`,
+    /// overlaying any matching `per_app` rotary overrides for the frontmost app.
+    #[must_use]
+    pub fn effective_crown_for(&self, device_key: &str) -> openlogi_core::hid::CrownConfig {
+        let mut base = self
+            .config
+            .devices
+            .get(device_key)
+            .and_then(|d| d.crown.clone())
+            .unwrap_or_default();
+        if let Some(app_id) = self.current_app.as_deref()
+            && let Some(ovr) =
+                openlogi_core::app::overlay_for(&base.per_app, &self.config.apps, app_id).cloned()
+        {
+            if let Some(mode) = ovr.tactile_mode {
+                base.tactile_mode = mode;
+            }
+            if ovr.turn_adjust.is_some() {
+                base.turn_adjust = ovr.turn_adjust;
+            }
+            if ovr.press_turn_adjust.is_some() {
+                base.press_turn_adjust = ovr.press_turn_adjust;
+            }
+            if let Some(short) = ovr.short_press {
+                base.short_press = short;
+            }
+        }
+        base
+    }
+
+    /// Resolve the clamped [`openlogi_core::hid::TouchpadConfig`] for `device_key`.
+    #[must_use]
+    pub fn effective_touchpad_for(&self, device_key: &str) -> openlogi_core::hid::TouchpadConfig {
+        self.config
+            .devices
+            .get(device_key)
+            .and_then(|d| d.touchpad.clone())
+            .unwrap_or_default()
+            .clamped()
+    }
+
+    /// Look up a configured library Smart Action by `id`.
+    #[must_use]
+    pub fn smart_action(&self, id: &str) -> Option<openlogi_core::config::SmartAction> {
+        self.config.smart_actions.get(id).cloned()
+    }
+
+    /// Whether global smooth scrolling is currently active (`Selective`).
+    #[must_use]
+    pub fn is_smooth_scroll_enabled(&self) -> bool {
+        self.config
+            .app_settings
+            .effective_smooth_scroll_policy()
+            .mode
+            == openlogi_core::config::SmoothWheelMode::Selective
+    }
+
+    /// Current UI language override and clamped [`openlogi_core::config::BatteryAlertSettings`]
+    /// for live battery-alert previews.
+    #[must_use]
+    pub fn battery_preview_context(
+        &self,
+    ) -> (Option<String>, openlogi_core::config::BatteryAlertSettings) {
+        (
+            self.config.app_settings.language.clone(),
+            self.config.app_settings.battery_alerts.resolved(),
+        )
+    }
+
+    /// Collect all enabled buttonless Smart Action global hotkeys `(id, combo)`.
+    #[must_use]
+    pub fn active_smart_action_hotkeys(&self) -> Vec<(String, openlogi_core::binding::KeyCombo)> {
+        let mut out = Vec::new();
+        for (id, action) in &self.config.smart_actions {
+            if !action.enabled || action.steps.is_empty() {
+                continue;
+            }
+            for trig in &action.triggers {
+                if let openlogi_core::config::SmartActionTrigger::GlobalHotkey { shortcut } = trig {
+                    out.push((id.clone(), shortcut.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    /// Evaluate foreground-app Smart Action triggers (`Launched`, `Focused`,
+    /// `Closed`) after [`Self::set_current_app`].
+    pub fn take_due_app_smart_actions<F>(
+        &mut self,
+        is_app_running: F,
+    ) -> Vec<openlogi_core::config::SmartAction>
+    where
+        F: Fn(&str) -> bool,
+    {
+        if self.panic_safe_mode {
+            self.last_trigger_app.clone_from(&self.current_app);
+            return Vec::new();
+        }
+        let prev = self.last_trigger_app.clone();
+        let curr = self.current_app.clone();
+        self.last_trigger_app.clone_from(&curr);
+        let ids = self.app_triggers.on_foreground_transition(
+            prev.as_deref(),
+            curr.as_deref(),
+            &self.config,
+            is_app_running,
+            std::time::Instant::now(),
+        );
+        ids.into_iter()
+            .filter_map(|id| self.config.smart_actions.get(&id).cloned())
+            .collect()
     }
 
     /// What each online, enabled keypad's LCD keys should show: the glyph of
@@ -1894,7 +2055,9 @@ impl Orchestrator {
     /// Hand Flow its configuration and the devices it may move. Both
     /// updates are no-ops when nothing changed.
     fn publish_flow(&self) {
-        self.shared.flow.update_app_settings(&self.config.app_settings);
+        self.shared
+            .flow
+            .update_app_settings(&self.config.app_settings);
         self.shared.flow.update_config(&self.config.flow);
         self.shared.flow.update_devices(
             self.devices
@@ -2582,6 +2745,112 @@ impl Orchestrator {
             });
     }
 
+    /// Set the firing or active keyboard's `0x1982` backlight brightness level
+    /// directly from a Smart Action [`openlogi_core::config::DeviceWorkflowOp`].
+    pub fn set_backlight_level_for_action(&self, device_key: Option<&str>, level: u8) {
+        let Some((key, route)) = self.resolve_keyboard_target(device_key, |caps| caps.backlight)
+        else {
+            return;
+        };
+        let dev_name = self.display_name_for_key(&key);
+        let observable = Arc::clone(&self.observable);
+        let app_settings = self.config.app_settings.clone();
+        self.shared
+            .device(&route)
+            .detach("set backlight level", move |channel| async move {
+                let state = openlogi_hid::get_backlight_on(&channel).await?;
+                let max_level = state.nb_levels.saturating_sub(1);
+                let clamped = level.min(max_level);
+                let updated =
+                    openlogi_hid::update_backlight_on(&channel, BacklightChange::Level(clamped))
+                        .await?;
+                let out_max = updated.nb_levels.saturating_sub(1);
+                let state_word = if updated.enabled && updated.current_level > 0 {
+                    "On"
+                } else {
+                    "Off"
+                };
+                let signal = PopupSignalContext {
+                    trigger: PopupTriggerKind::BacklightChanged,
+                    active: Some(updated.enabled && updated.current_level > 0),
+                    state_label: state_word.into(),
+                    device: Some(dev_name.clone()),
+                    app: None,
+                    value: Some(format!("{}/{}", updated.current_level, out_max)),
+                    default_title: format!("Backlight: {}/{}", updated.current_level, out_max),
+                    subtitle: Some(dev_name),
+                };
+                let _ = observable.status_toast().announce_signal(
+                    &app_settings,
+                    &signal,
+                    StatusToastIcon::Backlight,
+                    app_settings.popup_events.backlight,
+                );
+                Ok(())
+            });
+    }
+
+    /// Set the firing or active keyboard's `0x1982` backlight effect preset
+    /// directly from a Smart Action [`openlogi_core::config::DeviceWorkflowOp`].
+    pub fn set_backlight_effect_for_action(
+        &self,
+        device_key: Option<&str>,
+        preset: openlogi_core::config::BacklightEffectPreset,
+    ) {
+        let Some((_key, route)) = self.resolve_keyboard_target(device_key, |caps| caps.backlight)
+        else {
+            return;
+        };
+        let target = match preset {
+            openlogi_core::config::BacklightEffectPreset::Static => BacklightEffect::Static,
+            openlogi_core::config::BacklightEffectPreset::Breathing => BacklightEffect::Breathing,
+            openlogi_core::config::BacklightEffectPreset::Contrast => BacklightEffect::Contrast,
+            openlogi_core::config::BacklightEffectPreset::Reaction => BacklightEffect::Reaction,
+            openlogi_core::config::BacklightEffectPreset::Random => BacklightEffect::Random,
+            openlogi_core::config::BacklightEffectPreset::Waves => BacklightEffect::Waves,
+        };
+        self.shared
+            .device(&route)
+            .detach("set backlight effect", move |channel| async move {
+                let _ =
+                    openlogi_hid::update_backlight_on(&channel, BacklightChange::Effect(target))
+                        .await?;
+                Ok(())
+            });
+    }
+
+    /// Play a `0x19b0` haptic waveform on the firing or active haptic-capable
+    /// device from a Smart Action [`openlogi_core::config::DeviceWorkflowOp`].
+    pub fn play_haptic_for_action(&self, device_key: Option<&str>, waveform_id: u8) {
+        let target_route = device_key
+            .and_then(|k| {
+                self.devices.iter().find(|d| {
+                    d.online
+                        && d.config_key == k
+                        && d.capabilities.is_some_and(|c| c.haptic_feedback)
+                })
+            })
+            .or_else(|| {
+                self.devices.iter().find(|d| {
+                    d.online
+                        && self.config.device_enabled(&d.config_key)
+                        && d.capabilities.is_some_and(|c| c.haptic_feedback)
+                })
+            })
+            .and_then(|d| d.route.clone());
+        let Some(route) = target_route else {
+            return;
+        };
+        let waveform = openlogi_hid::HapticWaveform::try_from(waveform_id)
+            .unwrap_or(openlogi_hid::HapticWaveform::DampStateChange);
+        self.shared
+            .device(&route)
+            .detach("play smart action haptic", move |channel| async move {
+                openlogi_hid::play_haptic_on(&channel, waveform).await?;
+                Ok(())
+            });
+    }
+
     /// Step the firing or active keyboard's `0x1982` backlight brightness level
     /// up or down in the background and flash a status toast when applied.
     pub fn step_backlight_level_for_action(&self, device_key: Option<&str>, up: bool) {
@@ -2847,7 +3116,11 @@ impl Orchestrator {
             .devices
             .iter()
             .find(|d| d.online && d.route.as_ref() == Some(route))
-            .or_else(|| self.devices.iter().find(|d| d.route.as_ref() == Some(route)))?;
+            .or_else(|| {
+                self.devices
+                    .iter()
+                    .find(|d| d.route.as_ref() == Some(route))
+            })?;
         let stable = stable_id(dev);
         self.reapply_followup.remove(&stable);
         let identity = dev
@@ -3009,6 +3282,10 @@ impl Orchestrator {
     /// come to need attention, as [`LowBatteryWatch::take_reading`] decides
     /// under the user's settings. An offline device's reading is only its last
     /// known one, and says nothing new.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "evaluates low, critical, and full-charge battery transitions and custom popup rules per online device"
+    )]
     fn announce_low_batteries(&mut self, devices: &[AgentDevice]) {
         for device in devices.iter().filter(|device| device.online) {
             let Some(battery) = device.battery.as_ref() else {
@@ -3031,9 +3308,12 @@ impl Orchestrator {
             let device_name = name
                 .clone()
                 .unwrap_or_else(|| self.display_name_for_agent_device(device));
+            let alerts = self.config.app_settings.battery_alerts.resolved();
+            let is_critical = battery.attention_with_settings(&alerts)
+                == Some(openlogi_core::device::BatteryAttention::Critical);
             let battery_value = battery.percentage.map_or_else(
                 || {
-                    if battery.level == openlogi_core::device::BatteryLevel::Critical {
+                    if is_critical {
                         "Critical".to_string()
                     } else {
                         "Low".to_string()
@@ -3041,7 +3321,7 @@ impl Orchestrator {
                 },
                 |pct| format!("{pct}%"),
             );
-            let signal = PopupSignalContext {
+            let probe_signal = PopupSignalContext {
                 trigger: PopupTriggerKind::BatteryStateChanged,
                 active: Some(true),
                 state_label: battery_value.clone(),
@@ -3058,26 +3338,64 @@ impl Orchestrator {
                     .hud_custom_rules
                     .iter()
                     .any(|rule| {
-                        rule.evaluate(&signal, self.config.app_settings.hud_overlay.duration_ms)
-                            .is_some()
+                        rule.evaluate(
+                            &probe_signal,
+                            self.config.app_settings.hud_overlay.duration_ms,
+                        )
+                        .is_some()
                     });
-            let should_announce =
+            let event =
                 if !self.config.app_settings.low_battery_notifications && matches_custom_rule {
                     let mut rule_settings = self.config.app_settings.clone();
                     rule_settings.low_battery_notifications = true;
-                    self.low_battery
-                        .take_reading(&rule_settings, &device.config_key, battery)
+                    self.low_battery.evaluate_reading(
+                        &rule_settings,
+                        &device.config_key,
+                        battery,
+                        tokio::time::Instant::now(),
+                    )
                 } else {
-                    self.low_battery.take_reading(
+                    self.low_battery.evaluate_reading(
                         &self.config.app_settings,
                         &device.config_key,
                         battery,
+                        tokio::time::Instant::now(),
                     )
                 };
-            if !should_announce {
+            let Some(event) = event else {
                 continue;
-            }
-            info!(device = %device.config_key, ?battery, "announcing a low battery");
+            };
+            let (headline, notice_kind) = match event {
+                crate::notices::BatteryNoticeEvent::Low => (
+                    format!("{device_name}: Low battery ({battery_value})"),
+                    NoticeKind::LowBattery {
+                        name,
+                        kind: device.kind,
+                        battery: battery.clone(),
+                    },
+                ),
+                crate::notices::BatteryNoticeEvent::Critical => (
+                    format!("{device_name}: Critical battery ({battery_value})"),
+                    NoticeKind::LowBattery {
+                        name,
+                        kind: device.kind,
+                        battery: battery.clone(),
+                    },
+                ),
+                crate::notices::BatteryNoticeEvent::Charged => (
+                    format!("{device_name}: Battery fully charged ({battery_value})"),
+                    NoticeKind::BatteryCharged {
+                        name,
+                        kind: device.kind,
+                        battery: battery.clone(),
+                    },
+                ),
+            };
+            let signal = PopupSignalContext {
+                default_title: headline,
+                ..probe_signal
+            };
+            info!(device = %device.config_key, ?battery, ?event, "announcing battery alert");
             if self.observable.status_toast().announce_signal(
                 &self.config.app_settings,
                 &signal,
@@ -3086,14 +3404,9 @@ impl Orchestrator {
             ) {
                 continue;
             }
-            self.observable.notices().post(
-                NoticeKind::LowBattery {
-                    name,
-                    kind: device.kind,
-                    battery: battery.clone(),
-                },
-                self.config.app_settings.language.clone(),
-            );
+            self.observable
+                .notices()
+                .post(notice_kind, self.config.app_settings.language.clone());
         }
     }
 

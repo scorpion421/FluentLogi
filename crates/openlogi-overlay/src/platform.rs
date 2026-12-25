@@ -9,10 +9,10 @@ mod windows;
 
 #[cfg(not(target_os = "windows"))]
 pub(crate) use placement::{NoticePlacement, RingPlacement, TrayPlacement};
-#[cfg(target_os = "windows")]
-pub(crate) use windows::{NoticePlacement, RingPlacement, TrayPlacement};
 #[cfg(all(target_os = "windows", not(test)))]
 pub(crate) use windows::RingClickAwayDetector;
+#[cfg(target_os = "windows")]
+pub(crate) use windows::{NoticePlacement, RingPlacement, TrayPlacement};
 
 #[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicBool, Ordering};

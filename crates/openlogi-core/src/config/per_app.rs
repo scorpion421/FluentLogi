@@ -314,7 +314,10 @@ mod tests {
         //    while leaving the device-wide fallback untouched.
         cfg.set_per_app_smartshift(dev, "exe:excel.exe", Some(ratchet));
         cfg.persist_toggled_smartshift(dev, route, Some(r"C:\Office\EXCEL.EXE"), free);
-        assert_eq!(cfg.per_app_smartshift_override(dev, "exe:excel.exe"), Some(free));
+        assert_eq!(
+            cfg.per_app_smartshift_override(dev, "exe:excel.exe"),
+            Some(free)
+        );
 
         // 3. Per-link SmartShift override (when no per-app override matches):
         //    updates the link override so reconnects on that link keep free-spin.

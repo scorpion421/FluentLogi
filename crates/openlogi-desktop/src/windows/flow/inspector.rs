@@ -186,9 +186,7 @@ fn edge_guards_card(
                         .icon(IconName::Close)
                         .debug_selector(move || selector.clone())
                         .on_click(move |_, _, cx| {
-                            AppState::apply(cx, |state| {
-                                state.commit_flow_remove_excluded_app(idx)
-                            });
+                            AppState::apply(cx, |state| state.commit_flow_remove_excluded_app(idx));
                         }),
                 )
         })
@@ -231,7 +229,9 @@ fn edge_guards_card(
             false,
             pal,
             |enabled, cx| {
-                AppState::apply(cx, |state| state.commit_flow_fullscreen_suppression(enabled));
+                AppState::apply(cx, |state| {
+                    state.commit_flow_fullscreen_suppression(enabled)
+                });
             },
         ))
         .child(
@@ -548,9 +548,7 @@ fn network_reset_card(
                                     .debug_selector(|| "flow-reset-keep-peers".into())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.reset_armed = false;
-                                        AppState::apply(cx, |state| {
-                                            state.commit_flow_reset(false)
-                                        });
+                                        AppState::apply(cx, |state| state.commit_flow_reset(false));
                                         cx.notify();
                                     })),
                             )
@@ -610,9 +608,8 @@ fn peer_section(
         meta_parts.push(os.to_owned());
     }
     if peer.displays.len() >= 2 {
-        meta_parts.push(
-            tr!("flow.displays_count", count => peer.displays.len().to_string()).to_string(),
-        );
+        meta_parts
+            .push(tr!("flow.displays_count", count => peer.displays.len().to_string()).to_string());
     }
     let meta_line = (!meta_parts.is_empty()).then(|| SharedString::from(meta_parts.join(" · ")));
 
@@ -671,9 +668,7 @@ fn peer_section(
                                 .debug_selector(|| "flow-peer-switch-now".into())
                                 .on_click(move |_, _, cx| {
                                     let target = peer_for_switch.clone();
-                                    AppState::apply(cx, |state| {
-                                        state.switch_flow_to_peer(&target)
-                                    });
+                                    AppState::apply(cx, |state| state.switch_flow_to_peer(&target));
                                 }),
                         )
                         .child(

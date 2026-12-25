@@ -13,7 +13,9 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, Selectable as _, button::Button, h_flex,
+    Disableable as _, Icon, IconName, Selectable as _,
+    button::Button,
+    h_flex,
     input::{InputEvent, InputState},
     v_flex,
 };
@@ -281,7 +283,9 @@ impl BacklightPanel {
                 }),
         );
 
-        let has_hands_in = state.controls.contains(BacklightControls::HANDS_IN_DURATION);
+        let has_hands_in = state
+            .controls
+            .contains(BacklightControls::HANDS_IN_DURATION);
         let hands_out_title = if has_hands_in {
             tr!("backlight.hands_out_duration")
         } else {
@@ -703,9 +707,9 @@ impl Render for BacklightPanel {
 
         let pal = theme::palette(cx);
         let body: AnyElement = match load {
-            BacklightLoad::Ready(state) => self
-                .render_rows(*state, steps, pal, cx)
-                .into_any_element(),
+            BacklightLoad::Ready(state) => {
+                self.render_rows(*state, steps, pal, cx).into_any_element()
+            }
             BacklightLoad::Unknown | BacklightLoad::Loading if !reachable => {
                 return div().into_any_element();
             }
@@ -963,7 +967,10 @@ pub(super) fn duration_label(seconds: u16) -> SharedString {
 /// they are not one of the steps this row is showing.
 #[cfg(test)]
 fn duration_caption(state: BacklightState, steps: DurationSteps) -> SharedString {
-    let default_desc = if state.controls.contains(BacklightControls::HANDS_IN_DURATION) {
+    let default_desc = if state
+        .controls
+        .contains(BacklightControls::HANDS_IN_DURATION)
+    {
         tr!("backlight.hands_out_description")
     } else {
         tr!("device.backlight_duration_description")

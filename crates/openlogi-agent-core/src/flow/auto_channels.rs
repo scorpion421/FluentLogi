@@ -83,9 +83,9 @@ pub(crate) fn merge_auto_detected_channels(
                 continue;
             };
             // Never assign the same Easy-Switch channel to two distinct peers.
-            let taken_by_other = peer_map
-                .iter()
-                .any(|(other_peer, other_slot)| *other_peer != configured_peer.name && *other_slot == valid_slot);
+            let taken_by_other = peer_map.iter().any(|(other_peer, other_slot)| {
+                *other_peer != configured_peer.name && *other_slot == valid_slot
+            });
             if taken_by_other {
                 continue;
             }
@@ -162,10 +162,9 @@ fn detect_peer_slot_for_device(
                 .filter(|slot| {
                     slot.index != probed.current_host
                         && (slot.paired || slot.name.is_some())
-                        && slot
-                            .name
-                            .as_deref()
-                            .is_some_and(|stored| slot_name_matches(stored, target_name, slot.name_max_len))
+                        && slot.name.as_deref().is_some_and(|stored| {
+                            slot_name_matches(stored, target_name, slot.name_max_len)
+                        })
                 })
                 .map(|slot| slot.index)
                 .collect();
@@ -180,7 +179,9 @@ fn detect_peer_slot_for_device(
             let other_paired: Vec<u8> = probed
                 .slots
                 .iter()
-                .filter(|slot| slot.index != probed.current_host && (slot.paired || slot.name.is_some()))
+                .filter(|slot| {
+                    slot.index != probed.current_host && (slot.paired || slot.name.is_some())
+                })
                 .map(|slot| slot.index)
                 .collect();
             if other_paired.len() == 1 {
@@ -343,18 +344,19 @@ pub(crate) fn apply_incoming_layout_sync(
     }
 
     let mut parts = flow.clone().into_parts();
-    let host_for_bytes = |bytes: &[u8], peers: &[openlogi_core::config::FlowPeer]| -> Option<String> {
-        let arr: [u8; 32] = bytes.try_into().ok()?;
-        let pk = FlowPublicKey::from_bytes(arr);
-        if pk == local_public_key {
-            Some(SELF_CHANNEL.to_owned())
-        } else {
-            peers
-                .iter()
-                .find(|p| p.public_key == pk)
-                .map(|p| p.name.as_str().to_owned())
-        }
-    };
+    let host_for_bytes =
+        |bytes: &[u8], peers: &[openlogi_core::config::FlowPeer]| -> Option<String> {
+            let arr: [u8; 32] = bytes.try_into().ok()?;
+            let pk = FlowPublicKey::from_bytes(arr);
+            if pk == local_public_key {
+                Some(SELF_CHANNEL.to_owned())
+            } else {
+                peers
+                    .iter()
+                    .find(|p| p.public_key == pk)
+                    .map(|p| p.name.as_str().to_owned())
+            }
+        };
 
     if !sync.nodes.is_empty() {
         let mut translated_nodes = Vec::new();

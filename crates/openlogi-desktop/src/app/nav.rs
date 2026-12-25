@@ -31,9 +31,12 @@ pub(super) fn navigation_rail(
     let pal = theme::palette(cx);
     let devices_active = matches!(route, Route::Home);
     let actions_ring_active = matches!(route, Route::ActionsRing);
+    let smart_actions_active = matches!(route, Route::SmartActions);
     let receivers_active = matches!(
         route,
-        Route::Settings { page: SettingsPage::Receivers }
+        Route::Settings {
+            page: SettingsPage::Receivers
+        }
     );
     let settings_active = matches!(
         route,
@@ -91,6 +94,15 @@ pub(super) fn navigation_rail(
                     None,
                     pal,
                     cx.listener(|this, _, _, cx| this.open_actions_ring(cx)),
+                ))
+                .child(nav_item(
+                    "nav-smart-actions",
+                    Icon::empty().path(openlogi_ui::action_icons::SMART_ACTIONS_ICON),
+                    tr!("smart_actions.title"),
+                    smart_actions_active,
+                    None,
+                    pal,
+                    cx.listener(|this, _, _, cx| this.open_smart_actions(cx)),
                 ))
                 .child(nav_item(
                     "nav-flow",
@@ -329,9 +341,8 @@ fn accent_pill(selector: &'static str, active: bool, pal: Palette) -> gpui::Div 
 
 fn device_kind_icon(kind: DeviceKind) -> Icon {
     match kind {
-        DeviceKind::Mouse | DeviceKind::Trackball | DeviceKind::Touchpad => {
-            Icon::empty().path("action-icons/mouse.svg")
-        }
+        DeviceKind::Mouse | DeviceKind::Trackball => Icon::empty().path("action-icons/mouse.svg"),
+        DeviceKind::Touchpad => Icon::empty().path(openlogi_ui::action_icons::TOUCHPAD_ICON),
         DeviceKind::Keyboard | DeviceKind::Numpad => {
             Icon::empty().path("action-icons/keyboard.svg")
         }

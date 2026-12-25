@@ -662,10 +662,9 @@ impl RingView {
         self.dwell_task = None;
         self.touch();
         let session_id = self.invocation.session_id;
-        let _ = self.commands.send(OverlayCommand::Hover {
-            session_id,
-            slot,
-        });
+        let _ = self
+            .commands
+            .send(OverlayCommand::Hover { session_id, slot });
         if let Some(target_slot) = slot
             && self.invocation.folder_dwell_ms > 0
             && self
@@ -740,7 +739,9 @@ impl RingView {
         let session_id = self.invocation.session_id;
         self.touch();
         if force_close_all {
-            let _ = self.commands.send(OverlayCommand::DismissAll { session_id });
+            let _ = self
+                .commands
+                .send(OverlayCommand::DismissAll { session_id });
             session::dismiss_from_window(cx, window, session_id);
         } else if self.in_sub_ring() {
             let _ = self.commands.send(OverlayCommand::Cancel { session_id });
@@ -933,7 +934,11 @@ impl RingView {
         let is_adjustable = presentation.adjust_label.is_some();
         let is_toggled_on = presentation.toggled_on == Some(true);
         let idle_border = if is_toggled_on {
-            Some(color::accent_at_lightness(if colors.dark { 0.68 } else { 0.46 }))
+            Some(color::accent_at_lightness(if colors.dark {
+                0.68
+            } else {
+                0.46
+            }))
         } else {
             presentation
                 .accent
@@ -1008,9 +1013,7 @@ impl RingView {
                 .when(show_number, |slot_div| {
                     slot_div.child(
                         fluent::apply_overlay_font(div())
-                            .debug_selector(move || {
-                                format!("ring-slot-num-badge-{}", slot.index())
-                            })
+                            .debug_selector(move || format!("ring-slot-num-badge-{}", slot.index()))
                             .absolute()
                             .left(px(1.0))
                             .top(px(1.0))
@@ -1084,8 +1087,10 @@ impl RingView {
                 .drag_adjust
                 .is_some_and(|d| d.slot == slot && d.scrubbing)
                 || self.keyboard_adjust_mode;
-            let composed = match (&presentation.status_value, presentation.adjust_label.as_deref())
-            {
+            let composed = match (
+                &presentation.status_value,
+                presentation.adjust_label.as_deref(),
+            ) {
                 (Some(status), Some(_)) => format!("{base_label}  < {status} >"),
                 (Some(status), None) => format!("{base_label} ({status})"),
                 (None, Some(adj_key)) => {
@@ -1699,9 +1704,8 @@ pub(crate) fn spawn_session_monitors(
                 break;
             };
             if timeout_secs > 0 {
-                let limit = Duration::from_secs(u64::from(
-                    timeout_secs.max(MIN_RING_TIMEOUT_SECONDS),
-                ));
+                let limit =
+                    Duration::from_secs(u64::from(timeout_secs.max(MIN_RING_TIMEOUT_SECONDS)));
                 if idle >= limit {
                     if cx.update(|cx| session::close_ring_windows(cx, session_id)) {
                         let _ = timeout_commands.send(OverlayCommand::DismissAll { session_id });
@@ -2399,7 +2403,10 @@ mod tests {
             Modifiers::default(),
         );
         cx.run_until_parked();
-        assert!(!cx.windows().is_empty(), "scrubbing must keep the ring open");
+        assert!(
+            !cx.windows().is_empty(),
+            "scrubbing must keep the ring open"
+        );
 
         let mut adjustments = Vec::new();
         while let Ok(cmd) = sent.try_recv() {
@@ -2412,6 +2419,9 @@ mod tests {
             "expected keyboard +1 step in {adjustments:?}"
         );
         let total_steps: i32 = adjustments.iter().map(|(_, s)| *s).sum();
-        assert_eq!(total_steps, 3, "expected +1 key and +2 drag steps: {adjustments:?}");
+        assert_eq!(
+            total_steps, 3,
+            "expected +1 key and +2 drag steps: {adjustments:?}"
+        );
     }
 }

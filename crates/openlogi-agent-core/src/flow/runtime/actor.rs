@@ -9,9 +9,9 @@ use openlogi_core::config::{
     FlowTransferMode, PopupSignalContext, PopupTriggerKind,
 };
 use openlogi_flow::clipboard::{
-    ClipboardError, ClipboardProvider, ClipboardSnapshot, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_FILES,
-    MIME_FILE_LIST, MIME_IMAGE_BMP, MIME_IMAGE_PNG, MIME_OCTET_STREAM, MIME_TEXT_HTML,
-    MIME_TEXT_UTF8, RemoteClipboardFile, RemoteClipboardPayload, BulkFetchError, decode_file_list,
+    BulkFetchError, ClipboardError, ClipboardProvider, ClipboardSnapshot, MAX_CLIPBOARD_BYTES,
+    MAX_CLIPBOARD_FILES, MIME_FILE_LIST, MIME_IMAGE_BMP, MIME_IMAGE_PNG, MIME_OCTET_STREAM,
+    MIME_TEXT_HTML, MIME_TEXT_UTF8, RemoteClipboardFile, RemoteClipboardPayload, decode_file_list,
     default_staging_root, encode_bulk_frames, fetch_bulk_bytes, fetch_bulk_to_file,
     save_remote_files_to_receive_dir, stream_local_file_bulk,
 };
@@ -41,9 +41,7 @@ use crate::flow::auto_channels::{
     PeerAnnouncedSnapshot, build_outgoing_layout_sync, persist_incoming_layout_sync,
     persist_learned_peer_mac,
 };
-use crate::flow::devices::{
-    InventoryDevice, LocalDevices, OutgoingDevice, identity_for_record,
-};
+use crate::flow::devices::{InventoryDevice, LocalDevices, OutgoingDevice, identity_for_record};
 use crate::flow::edge::{ArmedSides, EdgeCrossing, EdgeSide, Velocity};
 use crate::flow::handoff::{
     ArmDecision, CancelOutcome, CompletedTransfer, IncomingLedger, entry_point,
@@ -523,8 +521,8 @@ impl Actor {
             else {
                 return;
             };
-            if let Ok(Ok(resp)) = tokio::time::timeout(NOTIFY_TIMEOUT, conn_for_info.call(req))
-                .await
+            if let Ok(Ok(resp)) =
+                tokio::time::timeout(NOTIFY_TIMEOUT, conn_for_info.call(req)).await
                 && resp.kind == FrameKind::PeerInfo
                 && let Ok(info) = resp.decode::<proto::PeerInfo>(InboundRole::Request)
             {
@@ -597,9 +595,10 @@ impl Actor {
                 let Ok(path) = openlogi_core::paths::config_path() else {
                     return;
                 };
-                if let Ok(Ok(true)) =
-                    tokio::task::spawn_blocking(move || persist_learned_peer_mac(&path, peer_pk, &mac))
-                        .await
+                if let Ok(Ok(true)) = tokio::task::spawn_blocking(move || {
+                    persist_learned_peer_mac(&path, peer_pk, &mac)
+                })
+                .await
                 {
                     saved_tx.send_modify(|n| *n = n.saturating_add(1));
                 }
@@ -676,8 +675,10 @@ impl Actor {
             if !caps.contains(&Capability::ClipboardText) {
                 continue;
             }
-            let allow_files = self.config.clipboard_files && caps.contains(&Capability::ClipboardFiles);
-            let allow_html = self.config.clipboard_html && caps.contains(&Capability::ClipboardHtml);
+            let allow_files =
+                self.config.clipboard_files && caps.contains(&Capability::ClipboardFiles);
+            let allow_html =
+                self.config.clipboard_html && caps.contains(&Capability::ClipboardHtml);
             if let Some(announce) =
                 snapshot.announce_with_capabilities(sequence, allow_files, allow_html)
             {
@@ -692,10 +693,7 @@ impl Actor {
                         save_to_receive_dir: true,
                         ..Default::default()
                     };
-                    self.send(
-                        peer.key,
-                        message_envelope(FrameKind::DragDropOffer, &offer),
-                    );
+                    self.send(peer.key, message_envelope(FrameKind::DragDropOffer, &offer));
                 }
                 self.send(
                     peer.key,
@@ -1341,8 +1339,12 @@ impl Actor {
             return;
         };
         let desktop_ok = openlogi_inject::is_input_desktop_accessible();
-        self.receiver_keys
-            .apply_event(peer_key, &event, desktop_ok, openlogi_inject::inject_raw_scancode);
+        self.receiver_keys.apply_event(
+            peer_key,
+            &event,
+            desktop_ok,
+            openlogi_inject::inject_raw_scancode,
+        );
     }
 
     fn handle_key_flush(&mut self, peer_key: PublicKey, envelope: &Envelope) {
@@ -1440,12 +1442,7 @@ impl Actor {
 
         let defer_files_above =
             (on_handoff_idle && has_file_list).then_some(ON_HANDOFF_EAGER_THRESHOLD_BYTES);
-        self.start_remote_clipboard_download(
-            idx,
-            announce,
-            matching_drag_offer,
-            defer_files_above,
-        );
+        self.start_remote_clipboard_download(idx, announce, matching_drag_offer, defer_files_above);
     }
 
     fn start_remote_clipboard_download(
@@ -1796,22 +1793,23 @@ async fn fetch_and_apply_remote_clipboard(
     }
 
     let file_count = payload.files.len();
-    let commit_outcome = tokio::task::spawn_blocking(move || -> Result<Option<PathBuf>, ClipboardError> {
-        let mut saved_inbox: Option<PathBuf> = None;
-        if save_to_receive_dir
-            && !payload.files.is_empty()
-            && let Ok(inbox) =
-                openlogi_core::paths::resolve_flow_receive_dir(receive_dir_cfg.as_deref())
-        {
-            let saved_paths =
-                save_remote_files_to_receive_dir(&inbox, &payload.files, max_file_bytes)?;
-            payload.pre_staged_drop_paths = saved_paths;
-            saved_inbox = Some(inbox);
-        }
-        clipboard.write_remote(generation, &payload)?;
-        Ok(saved_inbox)
-    })
-    .await;
+    let commit_outcome =
+        tokio::task::spawn_blocking(move || -> Result<Option<PathBuf>, ClipboardError> {
+            let mut saved_inbox: Option<PathBuf> = None;
+            if save_to_receive_dir
+                && !payload.files.is_empty()
+                && let Ok(inbox) =
+                    openlogi_core::paths::resolve_flow_receive_dir(receive_dir_cfg.as_deref())
+            {
+                let saved_paths =
+                    save_remote_files_to_receive_dir(&inbox, &payload.files, max_file_bytes)?;
+                payload.pre_staged_drop_paths = saved_paths;
+                saved_inbox = Some(inbox);
+            }
+            clipboard.write_remote(generation, &payload)?;
+            Ok(saved_inbox)
+        })
+        .await;
 
     match commit_outcome {
         Ok(Ok(saved_inbox)) => {
@@ -1931,8 +1929,7 @@ async fn download_remote_payload(
         {
             debug!(
                 sequence = announce.sequence,
-                batch_total,
-                "Flow OnHandoff mode deferred large file batch until handoff"
+                batch_total, "Flow OnHandoff mode deferred large file batch until handoff"
             );
             return (!payload.is_empty()).then_some(payload);
         }

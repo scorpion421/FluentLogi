@@ -20,6 +20,7 @@ use crate::features::action_ring::ActionRingPanel;
 use crate::features::audio::AudioPanel;
 use crate::features::camera::controls::{CameraControlsPanel, CameraPanelPart};
 use crate::features::camera::preview::CameraPreview;
+use crate::features::crown::CrownPanel;
 use crate::features::keyboard::disable_keys::DisableKeysPanel;
 use crate::features::keyboard::function_row::FunctionRowView;
 use crate::features::lighting::keyboard_rgb::LightingPanel;
@@ -29,6 +30,8 @@ use crate::features::pointer::dpi::DpiPanel;
 use crate::features::pointer::momentum::{MomentumPanel, MomentumScope};
 use crate::features::pointer::smartshift::SmartShiftPanel;
 use crate::features::profiles::{AppCatalogPicker, ProfileIconCache};
+use crate::features::smart_actions::SmartActionsPanel;
+use crate::features::touchpad::TouchpadPanel;
 use crate::services::assets::user_cache_root;
 use crate::state::{AgentLink, AppState, DeviceRecord, RemovalOrigin, StateEvent, StateEvents};
 use crate::ui::caption;
@@ -65,6 +68,8 @@ enum Route {
     Home,
     /// Shared cross-device Actions Ring Studio accessible even with zero paired devices.
     ActionsRing,
+    /// Reusable local Smart Actions 2.0 Studio accessible even with zero paired devices.
+    SmartActions,
     /// A single device's settings, identified by its user-facing record key.
     Device { record_key: String },
     /// App-wide settings rendered inline inside the main window.
@@ -87,6 +92,10 @@ enum DetailTab {
     ActionsRing,
     /// The keyboard function-row remapper with clickable F-key bubbles.
     Keys,
+    /// Rotary Crown (`0x4600`) tactile mode, 2-way rotation, and press/tap bindings.
+    Crown,
+    /// Integrated or wireless Touchpad (`0x6501` / `0x6100`) tap, scroll, zoom, and gestures.
+    Touchpad,
     /// Pointer tuning - DPI and presets.
     Pointer,
     /// RGB lighting - color, brightness, on/off.
@@ -178,6 +187,12 @@ impl DetailTab {
         if caps.haptic_panel || (buttons && can_show_mouse_model && !gaming) || shows_keys_tab {
             tabs.push(Self::ActionsRing);
         }
+        if caps.crown {
+            tabs.push(Self::Crown);
+        }
+        if caps.touchpad || matches!(record.kind, DeviceKind::Touchpad) {
+            tabs.push(Self::Touchpad);
+        }
         let has_software_scroll = openlogi_hook::SOFTWARE_SCROLL_INVERSION
             && record.capabilities.is_some()
             && matches!(record.kind, DeviceKind::Mouse | DeviceKind::Trackball);
@@ -219,7 +234,13 @@ impl DetailTab {
             // keypads) bind per-device controls per app profile; markerless
             // F-row-only keyboards bind globally.
             Self::Keys => keys_tab_edits_app_profiles(state),
-            Self::Lighting | Self::Camera | Self::Light | Self::Audio | Self::Device => false,
+            Self::Lighting
+            | Self::Camera
+            | Self::Light
+            | Self::Audio
+            | Self::Crown
+            | Self::Touchpad
+            | Self::Device => false,
         }
     }
 
@@ -228,6 +249,8 @@ impl DetailTab {
             Self::Buttons => tr!("device.buttons"),
             Self::ActionsRing => tr!("action_ring.actions_ring"),
             Self::Keys => tr!("device.keys"),
+            Self::Crown => tr!("crown.tab_label"),
+            Self::Touchpad => tr!("touchpad.tab_label"),
             Self::Pointer => tr!("device.pointer"),
             Self::Lighting | Self::Light => tr!("device.lighting"),
             Self::Camera => tr!("camera.camera"),
@@ -278,7 +301,10 @@ pub struct AppView {
     route: Route,
     mouse_model: Entity<MouseModelView>,
     action_ring_panel: Entity<ActionRingPanel>,
+    smart_actions_panel: Entity<SmartActionsPanel>,
     keyboard_model: Entity<FunctionRowView>,
+    crown_panel: Entity<CrownPanel>,
+    touchpad_panel: Entity<TouchpadPanel>,
     backlight_panel: Entity<detail::backlight::BacklightPanel>,
     disable_keys_panel: Entity<DisableKeysPanel>,
     dpi_panel: Entity<DpiPanel>,
@@ -381,7 +407,10 @@ impl AppView {
 
         let mouse_model = cx.new(|cx| MouseModelView::new(window, cx));
         let action_ring_panel = cx.new(ActionRingPanel::new);
+        let smart_actions_panel = cx.new(SmartActionsPanel::new);
         let keyboard_model = cx.new(FunctionRowView::new);
+        let crown_panel = cx.new(CrownPanel::new);
+        let touchpad_panel = cx.new(TouchpadPanel::new);
         let backlight_panel = cx.new(detail::backlight::BacklightPanel::new);
         let disable_keys_panel = cx.new(DisableKeysPanel::new);
         let dpi_panel = cx.new(DpiPanel::new);
@@ -426,7 +455,10 @@ impl AppView {
             route: Route::Home,
             mouse_model,
             action_ring_panel,
+            smart_actions_panel,
             keyboard_model,
+            crown_panel,
+            touchpad_panel,
             backlight_panel,
             disable_keys_panel,
             dpi_panel,
@@ -462,6 +494,7 @@ impl AppView {
             |key| AppState::try_read(cx).is_some_and(|state| state.is_current_device(key));
         let on_home = matches!(self.route, Route::Home);
         let on_actions_ring = matches!(self.route, Route::ActionsRing);
+        let on_smart_actions = matches!(self.route, Route::SmartActions);
         let on_device = matches!(self.route, Route::Device { .. });
         // The Secure Input bar shows only while a key binding exists, and the
         // Keys tab's own view repaints only itself.
@@ -477,7 +510,8 @@ impl AppView {
             | StateEvent::DeviceConfigChanged(_)
             | StateEvent::FlowChanged
             | StateEvent::LanguageChanged => true,
-            StateEvent::ForegroundChanged => on_device || on_actions_ring,
+            StateEvent::ForegroundChanged => on_device || on_actions_ring || on_smart_actions,
+            StateEvent::SmartActionsChanged => on_smart_actions || on_actions_ring || on_device,
             StateEvent::BindingsChanged(key) => {
                 on_actions_ring
                     || footer_tracks_bindings()
@@ -519,6 +553,8 @@ impl AppView {
             | StateEvent::PointerSpeedChanged(_)
             | StateEvent::SidetoneChanged(_)
             | StateEvent::ForceSensingChanged(_)
+            | StateEvent::CrownChanged(_)
+            | StateEvent::TouchpadChanged(_)
             | StateEvent::DeviceRemovalFailed { .. }
             | StateEvent::StalePairingRemovalFailed { .. }
             | StateEvent::CameraPermissionChanged
@@ -590,6 +626,15 @@ impl AppView {
     pub(crate) fn open_actions_ring(&mut self, cx: &mut Context<Self>) {
         AppState::apply(cx, |state| state.set_force_shared_action_ring_editor(true));
         self.route = Route::ActionsRing;
+        cx.notify();
+    }
+
+    /// Open the top-level Smart Actions 2.0 Studio.
+    pub(crate) fn open_smart_actions(&mut self, cx: &mut Context<Self>) {
+        if let Some(state) = AppState::try_read(cx) {
+            state.refresh_smart_action_status();
+        }
+        self.route = Route::SmartActions;
         cx.notify();
     }
 
@@ -882,7 +927,9 @@ impl AppView {
         // the selection fell back to another device) pop quietly back to the
         // gallery rather than render a different device under the same screen.
         let show_device = match &self.route {
-            Route::Home | Route::ActionsRing | Route::Settings { .. } => false,
+            Route::Home | Route::ActionsRing | Route::SmartActions | Route::Settings { .. } => {
+                false
+            }
             Route::Device { record_key } => AppState::try_global(cx)
                 .map(|state| state.read(cx))
                 .and_then(AppState::current_record)
@@ -892,9 +939,12 @@ impl AppView {
             self.route = Route::Home;
         }
         let show_actions_ring = matches!(self.route, Route::ActionsRing);
+        let show_smart_actions = matches!(self.route, Route::SmartActions);
 
         if show_actions_ring {
             window.set_window_title(&format!("FluentLogi - {}", tr!("action_ring.actions_ring")));
+        } else if show_smart_actions {
+            window.set_window_title(&format!("FluentLogi - {}", tr!("smart_actions.title")));
         } else {
             window.set_window_title(&widgets::main_window_title(show_device, false, cx));
         }
@@ -911,6 +961,13 @@ impl AppView {
                     cx,
                 )
                 .into_any_element(),
+            )
+        } else if show_smart_actions {
+            self.camera_preview
+                .update(cx, |preview, cx| preview.set_target(None, cx));
+            (
+                widgets::smart_actions_header(cx).into_any_element(),
+                self.smart_actions_panel.clone().into_any_element(),
             )
         } else if show_device {
             // Resolve the active section once for both the navigation rail and
@@ -949,6 +1006,8 @@ impl AppView {
                         mouse_model: &self.mouse_model,
                         action_ring: &self.action_ring_panel,
                         keyboard_model: &self.keyboard_model,
+                        crown_panel: &self.crown_panel,
+                        touchpad_panel: &self.touchpad_panel,
                         backlight_panel: &self.backlight_panel,
                         disable_keys_panel: &self.disable_keys_panel,
                         dpi_panel: &self.dpi_panel,

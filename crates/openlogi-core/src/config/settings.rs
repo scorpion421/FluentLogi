@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::binding::ButtonId;
 use crate::color::Rgb;
-use crate::device::ChangedOnLight;
+use crate::device::{BatteryAlertSettings, ChangedOnLight};
 use crate::hid::{
     LightCommand, SmartShiftAutoDisengage, SmartShiftStatus, SmartShiftThreshold, TunableTorque,
 };
@@ -719,6 +719,10 @@ pub struct AppSettings {
     /// Diagnostic log verbosity configured in Settings -> Developer.
     #[serde(default, skip_serializing_if = "is_default_log_level")]
     pub log_level: LogLevel,
+    /// Configurable low/critical battery alert thresholds, reminder frequency,
+    /// and optional full-charge notification.
+    #[serde(default, skip_serializing_if = "BatteryAlertSettings::is_default")]
+    pub battery_alerts: BatteryAlertSettings,
 }
 
 const SENSITIVITY_MIN: u8 = 1;
@@ -990,6 +994,7 @@ impl Default for AppSettings {
             developer_mode: false,
             allow_device_layout_studio: true,
             log_level: LogLevel::default(),
+            battery_alerts: BatteryAlertSettings::default(),
         }
     }
 }
@@ -1434,10 +1439,10 @@ pub enum ScrollResolution {
 }
 
 /// Scroll-wheel mode for [`SmartShift`]: free-spin or ratchet (clicky).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WheelMode {
-    /// Free-spin - the wheel rotates without détentes.
+    /// Free-spin - the wheel rotates without detents.
     Free,
     /// Ratchet (clicky) scrolling. With SmartShift enabled the firmware
     /// auto-releases into free-spin past the configured
@@ -1445,7 +1450,7 @@ pub enum WheelMode {
     Ratchet,
 }
 
-/// SmartShift auto-disengage out-of-box default (`16` ≈ 4 turn/s, per the
+/// SmartShift auto-disengage out-of-box default (`16`, approx. 4 turn/s, per the
 /// x2110 / x2111 spec). The sensitivity slider's default.
 pub const SMARTSHIFT_AUTO_DISENGAGE_DEFAULT: SmartShiftThreshold =
     match SmartShiftThreshold::try_new(16) {

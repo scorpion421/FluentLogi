@@ -23,25 +23,29 @@ use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, 
 use windows_sys::Win32::System::Shutdown::LockWorkStation;
 use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDesktop};
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, GetCurrentProcess, OpenProcessToken,
+    CREATE_NO_WINDOW, GetCurrentProcess, OpenProcess, OpenProcessToken,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE,
-    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
-    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
-    MOUSEEVENTF_XUP, MOUSEINPUT, SendInput,
+    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
+    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL,
+    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GA_ROOT, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, PostMessageW,
-    SC_MAXIMIZE, SC_MINIMIZE, SW_SHOWNORMAL, WM_SYSCOMMAND, XBUTTON1, XBUTTON2,
+    EnumWindows, GA_ROOT, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SC_MAXIMIZE, SC_MINIMIZE,
+    SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, WM_CLOSE, WM_SYSCOMMAND, XBUTTON1,
+    XBUTTON2,
 };
 
 use openlogi_core::binding::{
     Action, BareModifiers, Effect, KeyCombo, KeyboardUsage, MediaKey, ModifiedClick, Modifiers,
     MouseButton, NativeAction, Shortcut,
 };
+use openlogi_core::config::{SequenceModifier, WindowManagementOp};
 use openlogi_core::scroll::ScrollDelta;
 
 use super::{HeldKey, HeldOutput, KeyPhase, ScrollQuantizer};
@@ -777,8 +781,7 @@ struct PhysicalMonitor {
 
 type Dxva2GetCountFn = unsafe extern "system" fn(*mut c_void, *mut u32) -> i32;
 type Dxva2GetMonitorsFn = unsafe extern "system" fn(*mut c_void, u32, *mut PhysicalMonitor) -> i32;
-type Dxva2GetBrightFn =
-    unsafe extern "system" fn(*mut c_void, *mut u32, *mut u32, *mut u32) -> i32;
+type Dxva2GetBrightFn = unsafe extern "system" fn(*mut c_void, *mut u32, *mut u32, *mut u32) -> i32;
 type Dxva2SetBrightFn = unsafe extern "system" fn(*mut c_void, u32) -> i32;
 type Dxva2DestroyFn = unsafe extern "system" fn(u32, *const PhysicalMonitor) -> i32;
 
@@ -1619,6 +1622,230 @@ pub(super) fn is_input_desktop_accessible() -> bool {
     // SAFETY: `desktop` was just returned by OpenInputDesktop and is non-null.
     let _ = unsafe { CloseDesktop(desktop) };
     true
+}
+
+pub(super) fn post_sequence_key_edge(usage: KeyboardUsage, down: bool) {
+    let layout = ForegroundLayout::current();
+    if let Some(key) = Key::for_usage(usage, layout) {
+        send_inputs(&[key_input(key, !down)]);
+    }
+}
+
+pub(super) fn post_sequence_modifier_edge(modifier: SequenceModifier, down: bool) {
+    const VK_LSHIFT_CODE: u16 = 0xA0;
+    const VK_RSHIFT_CODE: u16 = 0xA1;
+    const VK_LCONTROL_CODE: u16 = 0xA2;
+    const VK_RCONTROL_CODE: u16 = 0xA3;
+    const VK_LMENU_CODE: u16 = 0xA4;
+    const VK_RMENU_CODE: u16 = 0xA5;
+
+    let vk = match modifier {
+        SequenceModifier::LeftCtrl => VK_LCONTROL_CODE,
+        SequenceModifier::LeftShift => VK_LSHIFT_CODE,
+        SequenceModifier::LeftAlt => VK_LMENU_CODE,
+        SequenceModifier::LeftSuper => VK_LWIN,
+        SequenceModifier::RightCtrl => VK_RCONTROL_CODE,
+        SequenceModifier::RightShift => VK_RSHIFT_CODE,
+        SequenceModifier::RightAlt => VK_RMENU_CODE,
+        SequenceModifier::RightSuper => VK_RWIN,
+    };
+    let layout = ForegroundLayout::current();
+    let key = Key::for_vk(vk, layout);
+    send_inputs(&[key_input(key, !down)]);
+}
+
+pub(super) fn post_sequence_mouse_edge(button: MouseButton, down: bool) {
+    post_mouse_edge(button, if down { KeyPhase::Down } else { KeyPhase::Up });
+}
+
+struct WindowSearchCtx {
+    needle_lower: String,
+    found: HWND,
+}
+
+fn hwnd_is_shell_root(hwnd: HWND) -> bool {
+    if hwnd.is_null() {
+        return true;
+    }
+    let mut class_buf = [0u16; 64];
+    // SAFETY: `class_buf` is stack-allocated with capacity 64.
+    let len = unsafe {
+        GetClassNameW(
+            hwnd,
+            class_buf.as_mut_ptr(),
+            i32::try_from(class_buf.len()).unwrap_or(64),
+        )
+    };
+    if len <= 0 {
+        return false;
+    }
+    let end = usize::try_from(len).unwrap_or(0).min(class_buf.len());
+    let name = String::from_utf16_lossy(&class_buf[..end]);
+    is_shell_desktop_or_tray_class(&name)
+}
+
+fn process_image_matches(pid: u32, needle_lower: &str) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: `PROCESS_QUERY_LIMITED_INFORMATION` is read-only and closed immediately.
+    let handle: HANDLE = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return false;
+    }
+    let mut buf = [0u16; 512];
+    let mut size = u32::try_from(buf.len()).unwrap_or(512);
+    // SAFETY: `buf` has capacity `size` UTF-16 code units.
+    let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &raw mut size) };
+    // SAFETY: `handle` is non-null from `OpenProcess`.
+    let _ = unsafe { CloseHandle(handle) };
+    if ok == 0 || size == 0 {
+        return false;
+    }
+    let len = usize::try_from(size).unwrap_or(0).min(buf.len());
+    let full_lower = String::from_utf16_lossy(&buf[..len])
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    if full_lower == needle_lower || full_lower.ends_with(&format!("\\{needle_lower}")) {
+        return true;
+    }
+    let file_name = full_lower.rsplit('\\').next().unwrap_or(&full_lower);
+    let stem = file_name.strip_suffix(".exe").unwrap_or(file_name);
+    file_name == needle_lower || stem == needle_lower
+}
+
+unsafe extern "system" fn find_window_by_process_proc(
+    hwnd: HWND,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+) -> i32 {
+    // SAFETY: `lparam` points to `WindowSearchCtx` on the stack of `find_app_window`.
+    let ctx = unsafe { &mut *(lparam as *mut WindowSearchCtx) };
+    // SAFETY: `IsWindowVisible` is a read-only HWND query.
+    if unsafe { IsWindowVisible(hwnd) } == 0 || hwnd_is_shell_root(hwnd) {
+        return 1;
+    }
+    let mut pid = 0u32;
+    // SAFETY: `GetWindowThreadProcessId` writes the owning PID of `hwnd`.
+    let _ = unsafe { GetWindowThreadProcessId(hwnd, &raw mut pid) };
+    if process_image_matches(pid, &ctx.needle_lower) {
+        ctx.found = hwnd;
+        return 0;
+    }
+    1
+}
+
+fn find_app_window(raw_target: &str) -> Option<HWND> {
+    let stripped = raw_target.trim();
+    let stripped = stripped
+        .strip_prefix("exe:")
+        .or_else(|| stripped.strip_prefix("EXE:"))
+        .unwrap_or(stripped)
+        .trim();
+    if stripped.is_empty() {
+        return None;
+    }
+    let mut ctx = WindowSearchCtx {
+        needle_lower: stripped.replace('/', "\\").to_ascii_lowercase(),
+        found: std::ptr::null_mut(),
+    };
+    // SAFETY: `EnumWindows` invokes `find_window_by_process_proc` synchronously on this thread.
+    unsafe {
+        let _ = EnumWindows(
+            Some(find_window_by_process_proc),
+            (&raw mut ctx) as windows_sys::Win32::Foundation::LPARAM,
+        );
+    }
+    (!ctx.found.is_null()).then_some(ctx.found)
+}
+
+fn active_non_shell_root_window() -> Option<HWND> {
+    // SAFETY: Standard Win32 foreground root window lookup.
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_null() {
+        return None;
+    }
+    // SAFETY: `GA_ROOT` returns the root top-level window for `fg`.
+    let root = unsafe { GetAncestor(fg, GA_ROOT) };
+    let target = if root.is_null() { fg } else { root };
+    (!hwnd_is_shell_root(target)).then_some(target)
+}
+
+pub(super) fn manage_window(target_app: Option<&str>, operation: WindowManagementOp) {
+    let explicit = target_app.map(str::trim).filter(|s| !s.is_empty());
+    let resolved_hwnd = match explicit {
+        Some(app) => find_app_window(app),
+        None => active_non_shell_root_window(),
+    };
+
+    let Some(hwnd) = resolved_hwnd else {
+        if operation == WindowManagementOp::BringToForegroundOrLaunch
+            && let Some(app) = explicit
+        {
+            let launch_arg = app
+                .strip_prefix("exe:")
+                .or_else(|| app.strip_prefix("EXE:"))
+                .unwrap_or(app);
+            if let Err(error) = opener::open(launch_arg) {
+                tracing::warn!(%error, app = launch_arg, "could not launch target application");
+            }
+        }
+        return;
+    };
+
+    let focus_hwnd = |win: HWND| {
+        // SAFETY: Restores minimized window and brings it to the foreground.
+        unsafe {
+            if IsIconic(win) != 0 {
+                let _ = ShowWindow(win, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(win);
+        }
+    };
+
+    match operation {
+        WindowManagementOp::BringToForegroundOrLaunch => {
+            focus_hwnd(hwnd);
+        }
+        WindowManagementOp::Minimize => {
+            // SAFETY: Asynchronous `WM_SYSCOMMAND` `SC_MINIMIZE` post.
+            unsafe {
+                let _ = PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE as usize, 0);
+            }
+        }
+        WindowManagementOp::Maximize => {
+            // SAFETY: Asynchronous `WM_SYSCOMMAND` `SC_MAXIMIZE` post.
+            unsafe {
+                let _ = PostMessageW(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE as usize, 0);
+            }
+        }
+        WindowManagementOp::Close => {
+            // SAFETY: Polite `WM_CLOSE` post allowing unsaved-document prompts.
+            unsafe {
+                let _ = PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
+        }
+        WindowManagementOp::SnapLeft => {
+            if explicit.is_some() {
+                focus_hwnd(hwnd);
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            post_vk(VK_LEFT, &[VK_LWIN]);
+        }
+        WindowManagementOp::SnapRight => {
+            if explicit.is_some() {
+                focus_hwnd(hwnd);
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            post_vk(VK_RIGHT, &[VK_LWIN]);
+        }
+        WindowManagementOp::MoveNextMonitor => {
+            if explicit.is_some() {
+                focus_hwnd(hwnd);
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            post_vk(VK_RIGHT, &[VK_LWIN, VK_SHIFT]);
+        }
+    }
 }
 
 #[cfg(test)]

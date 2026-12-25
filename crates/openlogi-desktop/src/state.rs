@@ -42,8 +42,9 @@ pub(crate) use inventory::DeviceRemovalKind;
 pub use light::LightCommandStatus;
 pub(crate) use load::Load;
 pub use load::{
-    BacklightLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, FnLockLoad, ForceSensingLoad,
-    OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad, TelemetryLoad,
+    BacklightLoad, CrownLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, FnLockLoad,
+    ForceSensingLoad, OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad,
+    TelemetryLoad, TouchpadLoad,
 };
 pub(crate) use receivers::{ReceiverSlot, ReceiverSlots, SlotOccupant};
 pub use scroll::SmoothWheelMomentumPrompt;
@@ -88,6 +89,7 @@ mod bindings;
 pub use bindings::BindingLayer;
 mod camera;
 mod config;
+mod crown_touchpad;
 mod device_key;
 mod device_session;
 mod device_store;
@@ -116,6 +118,7 @@ mod safety;
 mod scroll;
 mod settings;
 mod sidetone;
+mod smart_actions;
 mod smartshift;
 mod telemetry;
 
@@ -221,6 +224,10 @@ pub struct AppState {
     action_ring_hotkey_conflict: Option<String>,
     /// Window-local slot clipboard for right-click `Copy slot` / `Paste slot`.
     copied_action_ring_slot: Option<ActionRingEntry>,
+    /// Per-device active application profile key selected in `DetailTab::Crown`.
+    crown_editing_apps: BTreeMap<String, String>,
+    /// Latest running Smart Actions and `RegisterHotKey` conflict map from the agent.
+    smart_action_status: openlogi_ipc::SmartActionRuntimeStatus,
     /// DPI/SmartShift reads and the active pointer editor value.
     pointer: PointerState,
     /// Dedicated generation-fenced Disable Keys read owner.
@@ -295,6 +302,8 @@ impl AppState {
             state.load_current_easy_switch(cx);
             state.load_current_disable_keys(cx);
             state.load_current_onboard(cx);
+            state.load_current_crown(cx);
+            state.load_current_touchpad(cx);
             state.request_current_hardware_telemetry();
             state.request_current_persistent_remaps();
         });
@@ -357,6 +366,8 @@ impl AppState {
             force_shared_action_ring_editor: false,
             action_ring_hotkey_conflict: None,
             copied_action_ring_slot: None,
+            crown_editing_apps: BTreeMap::new(),
+            smart_action_status: openlogi_ipc::SmartActionRuntimeStatus::default(),
             pointer: PointerState::default(),
             lights: LightSession::default(),
             duration_steps: DurationSteps::Short,
@@ -476,17 +487,31 @@ impl AppState {
         }
         let events = events.and(self.disable_keys_config_events());
         let previous_language = self.config.app_settings.language.clone();
+        let previous_smart_actions = self.config.smart_actions.clone();
+        let previous_crown = self.current_crown_config();
+        let previous_touchpad = self.current_touchpad_config();
         if let Err(error) = self.config.refresh_feature() {
             warn!(%error, "could not reconcile externally edited configuration");
             return Err(events.and(StateEvent::SettingsChanged));
         }
         self.disable_keys_reads.external_config_refreshed();
         let language_changed = self.config.app_settings.language != previous_language;
+        let smart_actions_changed = self.config.smart_actions != previous_smart_actions;
         self.restore_config_projections();
-        let events = events
-            .and(StateEvent::SettingsChanged)
-            .and(self.for_current_device(StateEvent::BindingsChanged))
-            .and(self.for_current_device(StateEvent::DpiChanged));
+        let crown_changed = self.current_crown_config() != previous_crown;
+        let touchpad_changed = self.current_touchpad_config() != previous_touchpad;
+        let mut events = events.and(StateEvent::SettingsChanged);
+        if smart_actions_changed {
+            events = events.and(StateEvent::SmartActionsChanged);
+        }
+        events = events.and(self.for_current_device(StateEvent::BindingsChanged));
+        if crown_changed {
+            events = events.and(self.for_current_device(StateEvent::CrownChanged));
+        }
+        if touchpad_changed {
+            events = events.and(self.for_current_device(StateEvent::TouchpadChanged));
+        }
+        let events = events.and(self.for_current_device(StateEvent::DpiChanged));
         Ok(if language_changed {
             openlogi_core::locale::activate(self.config.app_settings.language.as_deref());
             StateEvents::from(StateEvent::LanguageChanged).and(events)

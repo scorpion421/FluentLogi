@@ -386,7 +386,10 @@ mod process {
             assert!(!dir.path().join("agent.2026-12-02.log").exists());
             assert!(dir.path().join("agent.2026-12-03.log").exists());
             assert!(dir.path().join("agent.2026-12-09.log").exists());
-            assert!(other.exists(), "pruning agent logs must not delete desktop logs");
+            assert!(
+                other.exists(),
+                "pruning agent logs must not delete desktop logs"
+            );
         }
     }
 }

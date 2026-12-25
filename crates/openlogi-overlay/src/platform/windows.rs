@@ -347,7 +347,10 @@ fn scale_factor(dpi: u32) -> f32 {
 /// `(left, top, right, bottom)` at `dpi`.
 #[cfg_attr(
     not(any(target_os = "windows", test)),
-    expect(dead_code, reason = "used by Windows click-away detection and cross-platform tests")
+    expect(
+        dead_code,
+        reason = "used by Windows click-away detection and cross-platform tests"
+    )
 )]
 #[must_use]
 pub(crate) fn point_outside_ring_footprint(

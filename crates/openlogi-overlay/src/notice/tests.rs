@@ -221,3 +221,49 @@ fn a_nameless_device_is_named_by_its_kind_and_a_level_only_reading_shows_no_perc
     assert_eq!(text.device, SharedString::from("Mouse"));
     assert_eq!(text.charge, None);
 }
+
+#[test]
+fn critical_and_charged_battery_cards_select_distinct_titles_and_accents() {
+    let _locale = crate::tests::LOCALE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let alerts = BatteryAlertSettings::options_plus_preset();
+
+    let crit = NoticeKind::LowBattery {
+        name: Some("MX Master 3S".into()),
+        kind: DeviceKind::Mouse,
+        battery: BatteryInfo {
+            percentage: Some(5),
+            level: BatteryLevel::Critical,
+            status: BatteryStatus::Discharging,
+        },
+    };
+    assert_eq!(
+        notice_text_with_settings(&crit, alerts),
+        NoticeText {
+            title: "Critical battery".into(),
+            device: "MX Master 3S".into(),
+            charge: Some("5%".into()),
+        }
+    );
+    assert_eq!(notice_accent_color(&crit, alerts), CRITICAL);
+
+    let full = NoticeKind::BatteryCharged {
+        name: Some("MX Mechanical".into()),
+        kind: DeviceKind::Keyboard,
+        battery: BatteryInfo {
+            percentage: Some(100),
+            level: BatteryLevel::Full,
+            status: BatteryStatus::Full,
+        },
+    };
+    assert_eq!(
+        notice_text_with_settings(&full, alerts),
+        NoticeText {
+            title: "Battery fully charged".into(),
+            device: "MX Mechanical".into(),
+            charge: Some("100%".into()),
+        }
+    );
+    assert_eq!(notice_accent_color(&full, alerts), CHARGED);
+}

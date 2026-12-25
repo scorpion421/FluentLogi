@@ -455,6 +455,7 @@ fn persisted_action_variant_names_are_stable() {
         )),
         Action::OpenSubRing("media".into()),
         Action::OpenMainRing,
+        Action::RunSmartAction("focus".into()),
         Action::FlowSwitchPeer("Work PC".into()),
         Action::DpiShift,
         Action::GShift,
@@ -534,6 +535,7 @@ fn persisted_action_variant_names_are_stable() {
         "RightClick",
         "RunAppleScript",
         "RunShellCommand",
+        "RunSmartAction",
         "Save",
         "Screenshot",
         "ScrollDown",
@@ -1126,7 +1128,10 @@ fn v060_actions_and_workflow_steps_roundtrip_and_classify() {
     let sub_ring = Action::OpenSubRing("editing".into());
     assert_eq!(sub_ring.label(), "Sub-Ring: editing");
     assert_eq!(sub_ring.category(), Category::System);
-    assert_eq!(ActionRingIcon::for_action(&sub_ring), ActionRingIcon::Folder);
+    assert_eq!(
+        ActionRingIcon::for_action(&sub_ring),
+        ActionRingIcon::Folder
+    );
     assert_eq!(sub_ring.effect(), Effect::AgentSide);
     assert_eq!(roundtrip(&sub_ring), sub_ring);
 

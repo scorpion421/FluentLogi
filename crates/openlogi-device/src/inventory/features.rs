@@ -813,6 +813,15 @@ async fn probe_extra_capabilities(
     {
         caps.thumbwheel = feature.has_thumbwheel().await.unwrap_or(false);
     }
+    // Integrated touchpad keyboards (`K400 Plus`, `K400 Pro`, `K830`, `Casa`)
+    // and standalone touchpads (`T650`) expose touchpad surface gestures in
+    // `0x6501` even when `0x6100` is absent. Strictly exclude mouse-only
+    // thumbwheel gesture `46` (`MX Master 2S`).
+    if !caps.touchpad
+        && let Some(feature) = device.get_feature::<Gestures2Feature>()
+    {
+        caps.touchpad = feature.has_touchpad_gestures().await.unwrap_or(false);
+    }
     // Logi Options+ writes a keyboard's platform only when `0x4531` lets
     // software set it, so a keyboard that does not is offered no setting.
     if caps.os_layout
@@ -1890,9 +1899,7 @@ mod tests {
         assert!(!busy.capabilities().unwrap().thumbwheel_tap);
     }
 
-    async fn keyboard_layout_probe(
-        answer: Result<u8, u8>,
-    ) -> (ProbedFeatures, Vec<Vec<u8>>) {
+    async fn keyboard_layout_probe(answer: Result<u8, u8>) -> (ProbedFeatures, Vec<Vec<u8>>) {
         let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
             let mut response = vec![0; 20];
             response[..4].copy_from_slice(&request[..4]);
@@ -1932,7 +1939,11 @@ mod tests {
         assert_eq!(german.physical_layout, Some(PhysicalKeyboardLayout::German));
         assert_eq!(calls.len(), 1, "must issue strictly one 0x4540 request");
         assert_eq!(calls[0][3] >> 4, 0, "must call read-only function_id 0");
-        assert_eq!(&calls[0][4..7], &[0, 0, 0], "getKeyboardLayout takes [0, 0, 0]");
+        assert_eq!(
+            &calls[0][4..7],
+            &[0, 0, 0],
+            "getKeyboardLayout takes [0, 0, 0]"
+        );
 
         let (unspecified, zero_calls) = keyboard_layout_probe(Ok(0x00)).await;
         assert!(unspecified.completed());
@@ -1942,7 +1953,10 @@ mod tests {
         assert_eq!(&zero_calls[0][4..7], &[0, 0, 0]);
 
         let (errored, err_calls) = keyboard_layout_probe(Err(0x07)).await;
-        assert!(errored.completed(), "0x4540 failure must never fail discovery");
+        assert!(
+            errored.completed(),
+            "0x4540 failure must never fail discovery"
+        );
         assert!(!errored.capabilities_incomplete());
         assert_eq!(errored.physical_layout, None);
         assert_eq!(err_calls.len(), 1);

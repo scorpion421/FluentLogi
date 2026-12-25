@@ -121,11 +121,7 @@ impl Config {
         if let Some(key) = device_key
             && self.uses_custom_action_ring(key)
         {
-            return &mut self
-                .devices
-                .entry(key.to_string())
-                .or_default()
-                .action_ring;
+            return &mut self.devices.entry(key.to_string()).or_default().action_ring;
         }
         &mut self.action_ring
     }

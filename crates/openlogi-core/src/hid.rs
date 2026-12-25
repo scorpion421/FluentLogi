@@ -9,6 +9,7 @@
 //! HID stack.
 
 pub mod backlight;
+pub mod crown_touchpad;
 pub mod disable_keys;
 pub mod dpi;
 pub mod easy_switch;
@@ -31,6 +32,10 @@ pub mod telemetry;
 pub use backlight::{
     BacklightChange, BacklightControls, BacklightDuration, BacklightEffect, BacklightEffects,
     BacklightMode, BacklightState, BacklightStatus,
+};
+pub use crown_touchpad::{
+    CrownAppProfile, CrownConfig, CrownState, CrownTactileMode, TouchpadConfig,
+    TouchpadGestureSupport, TouchpadState,
 };
 pub use disable_keys::{DisableKeysMask, DisableKeysState};
 pub use dpi::{Dpi, DpiCapabilities, DpiInfo};

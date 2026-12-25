@@ -26,7 +26,9 @@ pub enum MacAddressError {
     #[error("invalid MAC address {0:?}: expected 6 hex octets such as \"aa:bb:cc:dd:ee:ff\"")]
     Malformed(String),
     /// All-zero or group/multicast MAC addresses cannot identify a unicast NIC.
-    #[error("invalid unicast MAC address {0:?}: all-zero and multicast MACs are not valid NIC targets")]
+    #[error(
+        "invalid unicast MAC address {0:?}: all-zero and multicast MACs are not valid NIC targets"
+    )]
     NotUnicast(String),
 }
 
@@ -399,7 +401,10 @@ mod tests {
         assert_eq!(&pkt[..6], &[0xFF; 6]);
         for slot in 0..16 {
             let start = 6 + slot * 6;
-            assert_eq!(&pkt[start..start + 6], &[0x10, 0x20, 0x30, 0x40, 0x50, 0x60]);
+            assert_eq!(
+                &pkt[start..start + 6],
+                &[0x10, 0x20, 0x30, 0x40, 0x50, 0x60]
+            );
         }
     }
 

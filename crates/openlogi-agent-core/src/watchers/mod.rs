@@ -1,11 +1,12 @@
-//! Background watchers that observe external state — event-first HID inventory
-//! and foreground app, polled permissions, device pairing — and forward changes
+//! Background watchers that observe external state (event-first HID inventory
+//! and foreground app, polled permissions, device pairing) and forward changes
 //! over channels to a consumer (the agent's orchestrator, or the GUI).
 
 pub mod accessibility;
 pub mod camera;
 mod capture_manager;
 mod capture_session;
+pub mod crown_touchpad;
 pub mod foreground_app;
 pub mod gesture;
 pub mod host_switch;

@@ -212,11 +212,7 @@ impl ActionRingPanel {
         cx.notify();
     }
 
-    fn toggle_slot_shortcut_recording(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn toggle_slot_shortcut_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(
             self.active_recorder,
             Some((RecorderTarget::SlotShortcut, _))
@@ -312,7 +308,9 @@ impl ActionRingPanel {
         };
         self.invalid.shortcut = None;
         let slot = self.selected_slot;
-        AppState::apply(cx, |state| state.commit_action_ring_slot(slot, Some(action)));
+        AppState::apply(cx, |state| {
+            state.commit_action_ring_slot(slot, Some(action))
+        });
         cx.notify();
     }
 
@@ -341,7 +339,9 @@ impl ActionRingPanel {
         };
         self.invalid.modified_click = false;
         let slot = self.selected_slot;
-        AppState::apply(cx, |state| state.commit_action_ring_slot(slot, Some(action)));
+        AppState::apply(cx, |state| {
+            state.commit_action_ring_slot(slot, Some(action))
+        });
         cx.notify();
     }
 
@@ -443,7 +443,9 @@ impl ActionRingPanel {
             .unwrap_or_default()
             .to_owned();
         if let Some(input) = &self.custom_icon_path_input {
-            input.update(cx, |input, cx| input.set_value(current_icon_path, window, cx));
+            input.update(cx, |input, cx| {
+                input.set_value(current_icon_path, window, cx)
+            });
         }
         let current_label = entry
             .and_then(ActionRingEntry::custom_label)
@@ -459,7 +461,9 @@ impl ActionRingPanel {
             })
             .unwrap_or_default();
         if let Some(input) = &self.shortcut_input {
-            input.update(cx, |input, cx| input.set_value(current_shortcut, window, cx));
+            input.update(cx, |input, cx| {
+                input.set_value(current_shortcut, window, cx)
+            });
         }
         if let Some(input) = &self.workflow_step_input {
             input.update(cx, |input, cx| input.set_value("", window, cx));
@@ -602,7 +606,9 @@ impl ActionRingPanel {
         let Ok(action) = RingAction::new(Action::Workflow(self.workflow_steps.clone())) else {
             return;
         };
-        AppState::apply(cx, |state| state.commit_action_ring_slot(slot, Some(action)));
+        AppState::apply(cx, |state| {
+            state.commit_action_ring_slot(slot, Some(action))
+        });
         self.expanded_tool = None;
         self.workflow_draft.editing_index = None;
         cx.notify();
@@ -996,8 +1002,8 @@ impl ActionRingPanel {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let recording = self.is_recording_global_hotkey();
-        let (shortcut_label, has_shortcut, conflict, triggers) =
-            AppState::try_read(cx).map_or_else(
+        let (shortcut_label, has_shortcut, conflict, triggers) = AppState::try_read(cx)
+            .map_or_else(
                 || (None, false, None, Vec::new()),
                 |state| {
                     let shortcut = state
@@ -1522,12 +1528,7 @@ fn hold_threshold_row(
                     .items_center()
                     .gap_1p5()
                     .child(div().w(px(88.0)).child(control_input(hold_ms_input)))
-                    .child(
-                        div()
-                            .text_caption()
-                            .text_color(pal.text_muted)
-                            .child("ms"),
-                    )
+                    .child(div().text_caption().text_color(pal.text_muted).child("ms"))
                     .child(
                         Button::new("ring-hold-ms-apply")
                             .outline()

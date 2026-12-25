@@ -1,8 +1,6 @@
 //! Unified About & Updates settings page.
 
-use super::updates::{
-    render_update_status_header, update_preferences_group, update_source_group,
-};
+use super::updates::{render_update_status_header, update_preferences_group, update_source_group};
 use super::{
     ActiveTheme, App, Button, ButtonVariants, ClipboardItem, Entity, HELP_URL, Icon, IconName,
     InteractiveElement as _, ParentElement, RELEASES_URL, REPO_URL, SettingGroup, SettingItem,
