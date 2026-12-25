@@ -1,11 +1,15 @@
 # FluentLogi
 
-![Version](https://img.shields.io/badge/version-0.14.0--beta.1-0078D4?style=flat)
+![Beta](https://img.shields.io/badge/beta-0.14.0--beta.1-8764B8?style=flat)
+![Stable](https://img.shields.io/badge/stable-0.11.0-0078D4?style=flat)
 ![Tests](https://img.shields.io/badge/tests-5%2C126%20passing-107C10?style=flat)
 ![Stack](https://img.shields.io/badge/stack-Rust%201.99%20%2B%20GPUI%20%2B%20Fluent%202-B7410E?style=flat)
 ![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-5C2D91?style=flat)
 
 FluentLogi is a lightweight, local-first Windows 11 companion for Logitech HID++ mice, keyboards, receivers, Litra lights, and UVC webcams, built in Rust with GPUI and native Fluent 2 styling. Its Windows smooth-scrolling engine is modeled directly on Logitech Options+'s scroll dynamics and rewritten from scratch in pure Rust, combining authentic display-synced (`DwmFlush` VSync) high-resolution wheel smoothing with a selective four-tier per-application gate so browsers and editors scroll smoothly while games and legacy desktop apps keep crisp discrete `120` `WHEEL_DELTA` notches. FluentLogi is forked from and credits upstream [AprilNEA/OpenLogi](https://github.com/AprilNEA/OpenLogi).
+
+> [!NOTE]
+> **Active Beta branch preview (`v0.14.0-beta.1`, ahead of Stable `v0.11.0`):** You are viewing the `beta` branch, where upcoming `1.0` capabilities undergo real-hardware testing before promotion to `main` (**Stable**). Compared to Stable `v0.11.0`, the Beta channel already adds **Actions Ring Studio 2.0**, **Smart Actions 2.0** (live keystroke sequence recording and app-lifecycle triggers), complete offline `.fluentlogi-backup.zip` system backups, strictly read-only **`Logi Options+`** and discontinued classic **`Logitech Options` (`10.26.14`)** profile importers, full **`HID++ 1.0`** register and **`K750` solar light meter** support, **`DuoLink`** (`Fn` + mouse gestures on `MX-Shift`), native **`Crown`** and **`Touchpad`** device tabs, configurable two-stage **battery alerts**, and live **Stable / Beta** update channel switching in **Settings -> About**. Pre-release builds automatically save a rollback snapshot before migrating `config.toml` (`schema v15`); pick Stable `v0.11.0` on `main` if you prefer conservative production updates.
 
 ## Table of contents
 
