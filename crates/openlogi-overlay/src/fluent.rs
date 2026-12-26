@@ -242,6 +242,8 @@ mod tests {
             ("lock_key.rs", include_str!("lock_key.rs")),
             ("smooth_scroll.rs", include_str!("smooth_scroll.rs")),
             ("status_toast.rs", include_str!("status_toast.rs")),
+            ("dpi_scrub.rs", include_str!("dpi_scrub.rs")),
+            ("crown_hud.rs", include_str!("crown_hud.rs")),
             ("tray_flyout.rs", include_str!("tray_flyout.rs")),
             ("backlight.rs", include_str!("backlight.rs")),
             ("ring.rs", include_str!("ring.rs")),

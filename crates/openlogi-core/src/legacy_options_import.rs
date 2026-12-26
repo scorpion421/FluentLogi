@@ -24,12 +24,13 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::binding::{
-    Action, ApplicationTarget, BareModifiers, Binding, ButtonId, Cid, GestureDirection, KeyCombo,
-    KeyboardUsage, ModifiedClick, Modifiers, MouseButton, RingAdjustSpec,
+    Action, ApplicationTarget, BareModifiers, Binding, ButtonId, Cid, ClickCount,
+    GestureDirection, KeyCombo, KeyboardUsage, ModifiedClick, Modifiers, MouseButton,
+    RingAdjustSpec,
 };
 use crate::config::{
     BatteryAlertSettings, Config, DeviceConfig, DisableKey, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT,
-    SMARTSHIFT_MIN_AUTO_DISENGAGE, SmartShift, SmoothWheelPolicy, WheelMode,
+    SMARTSHIFT_MIN_AUTO_DISENGAGE, SmartShift, SmoothWheelPolicy, ThumbwheelSensitivity, WheelMode,
 };
 use crate::hid::{
     CrownAppProfile, CrownConfig, CrownTactileMode, DisableKeysMask, Dpi, PointerSpeed,
@@ -219,11 +220,29 @@ fn merge_device_bindings(src: &DeviceConfig, dst: &mut DeviceConfig, overwrite: 
             applied += 1;
         }
     }
+    for (dir, act) in &src.fn_freehand_gestures {
+        if overwrite || !dst.fn_freehand_gestures.contains_key(dir) {
+            dst.fn_freehand_gestures.insert(*dir, act.clone());
+            applied += 1;
+        }
+    }
+    for (app_key, fn_map) in &src.per_app_fn_freehand_gestures {
+        let dst_map = dst
+            .per_app_fn_freehand_gestures
+            .entry(app_key.clone())
+            .or_default();
+        for (dir, act) in fn_map {
+            if overwrite || !dst_map.contains_key(dir) {
+                dst_map.insert(*dir, act.clone());
+                applied += 1;
+            }
+        }
+    }
     for (app_key, app_map) in &src.per_app_bindings {
         let dst_map = dst.per_app_bindings.entry(app_key.clone()).or_default();
-        for (btn, act) in app_map {
+        for (btn, binding) in app_map {
             if overwrite || !dst_map.contains_key(btn) {
-                dst_map.insert(*btn, act.clone());
+                dst_map.insert(*btn, binding.clone());
                 applied += 1;
             }
         }
@@ -231,6 +250,10 @@ fn merge_device_bindings(src: &DeviceConfig, dst: &mut DeviceConfig, overwrite: 
     applied
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "merges all global and per-app DeviceConfig settings in one deterministic pass"
+)]
 fn merge_device_settings(src: &DeviceConfig, dst: &mut DeviceConfig, overwrite: bool) -> usize {
     let mut applied = 0usize;
     if let Some(dpi) = src.dpi
@@ -270,6 +293,36 @@ fn merge_device_settings(src: &DeviceConfig, dst: &mut DeviceConfig, overwrite: 
     if src.invert_scroll && (overwrite || !dst.invert_scroll) {
         dst.invert_scroll = true;
         applied += 1;
+    }
+    if src.invert_thumbwheel && (overwrite || !dst.invert_thumbwheel) {
+        dst.invert_thumbwheel = true;
+        applied += 1;
+    }
+    if let Some(sens) = src.thumbwheel_sensitivity
+        && (overwrite || dst.thumbwheel_sensitivity.is_none())
+    {
+        dst.thumbwheel_sensitivity = Some(sens);
+        applied += 1;
+    }
+    for (app_key, &inv) in &src.per_app_invert_scroll {
+        if overwrite || !dst.per_app_invert_scroll.contains_key(app_key) {
+            dst.per_app_invert_scroll.insert(app_key.clone(), inv);
+            applied += 1;
+        }
+    }
+    for (app_key, &sens) in &src.per_app_thumbwheel_sensitivity {
+        if overwrite || !dst.per_app_thumbwheel_sensitivity.contains_key(app_key) {
+            dst.per_app_thumbwheel_sensitivity
+                .insert(app_key.clone(), sens);
+            applied += 1;
+        }
+    }
+    for (app_key, &inv_tw) in &src.per_app_invert_thumbwheel {
+        if overwrite || !dst.per_app_invert_thumbwheel.contains_key(app_key) {
+            dst.per_app_invert_thumbwheel
+                .insert(app_key.clone(), inv_tw);
+            applied += 1;
+        }
     }
     if let Some(policy) = &src.smooth_wheel_policy
         && (overwrite || dst.smooth_wheel_policy.is_none())
@@ -1668,6 +1721,12 @@ fn apply_control_node(
     let Some(cid) = node.attr_any(&["id", "cid", "controlid"]).and_then(parse_u16_auto) else {
         return;
     };
+
+    // Classic Options `<control id="0x00d7">` (`fn_link`): DuoLink free-hand `Fn` motion gestures.
+    if cid == 0x00d7 && apply_duolink_freehand_control_node(node, dev_key, app_selector, state) {
+        return;
+    }
+
     let button = map_legacy_cid_to_button(cid);
 
     let has_normal_assignment = node.attr_any(&["taskid", "task", "actiongroup"]).is_some()
@@ -1678,12 +1737,11 @@ fn apply_control_node(
         if let Some(binding) = map_node_to_binding(node) {
             let dev_cfg = state.staged.devices.entry(dev_key.to_owned()).or_default();
             if let Some(app_sel) = app_selector {
-                let act = flatten_binding_for_app_overlay(binding);
                 dev_cfg
                     .per_app_bindings
                     .entry(app_sel.to_owned())
                     .or_default()
-                    .insert(button, act);
+                    .insert(button, binding);
             } else {
                 dev_cfg.bindings.insert(button, binding);
             }
@@ -1703,6 +1761,59 @@ fn apply_control_node(
             }
         }
     }
+}
+
+fn apply_duolink_freehand_control_node(
+    node: &XmlNode,
+    dev_key: &str,
+    app_selector: Option<&str>,
+    state: &mut ScanState<'_>,
+) -> bool {
+    let mut imported_any = false;
+    for child in node.children() {
+        if (child.is_tag("fn_link") || child.is_tag("fnlink") || child.is_tag("duolink"))
+            && let Some(Binding::Gesture(mut gmap)) = map_node_to_binding(child)
+        {
+            if gmap.get(&GestureDirection::Click) == Some(&Action::None) {
+                gmap.remove(&GestureDirection::Click);
+            }
+            if !gmap.is_empty() {
+                store_freehand_fn_gestures(state, dev_key, app_selector, gmap);
+                imported_any = true;
+            }
+        }
+    }
+    if !imported_any
+        && let Some(Binding::Gesture(mut gmap)) = map_node_to_binding(node)
+    {
+        if gmap.get(&GestureDirection::Click) == Some(&Action::None) {
+            gmap.remove(&GestureDirection::Click);
+        }
+        if !gmap.is_empty() {
+            store_freehand_fn_gestures(state, dev_key, app_selector, gmap);
+            imported_any = true;
+        }
+    }
+    imported_any
+}
+
+fn store_freehand_fn_gestures(
+    state: &mut ScanState<'_>,
+    dev_key: &str,
+    app_selector: Option<&str>,
+    gestures: BTreeMap<GestureDirection, Action>,
+) {
+    let dev_cfg = state.staged.devices.entry(dev_key.to_owned()).or_default();
+    if let Some(app_sel) = app_selector {
+        dev_cfg
+            .per_app_fn_freehand_gestures
+            .entry(app_sel.to_owned())
+            .or_default()
+            .extend(gestures);
+    } else {
+        dev_cfg.fn_freehand_gestures.extend(gestures);
+    }
+    record_duolink_hit(state, dev_key);
 }
 
 fn apply_duolink_control(
@@ -1975,10 +2086,10 @@ fn map_node_to_single_action(node: &XmlNode, task_id: Option<u32>) -> Option<Act
         }
     }
 
-    // Fallback if an element carries direct keystroke or taskname attributes without a numeric ID.
+    // Fallback if an element carries direct keystroke, actiongroup, or taskname attributes without a numeric ID.
     if let Some(name) = node
-        .attr_any(&["taskname", "command"])
-        .or_else(|| params.attr_any(&["taskname", "command"]))
+        .attr_any(&["taskname", "command", "actiongroup", "gesture"])
+        .or_else(|| params.attr_any(&["taskname", "command", "actiongroup", "gesture"]))
         && let Some(act) = map_named_app_task(name)
     {
         return Some(act);
@@ -1992,9 +2103,10 @@ fn map_static_task_id(tid: u32) -> Option<Action> {
         0x0 | 0x52 | 0x525 | 0x2150 | 0x6501 | 0x1_000e | 0xfffe | 0xffff => Some(Action::None),
         // Mouse clicks.
         0x38 => Some(Action::LeftClick),
-        0x20 | 0x39 | 0x98 | 0xb3 | 0xc3 => Some(Action::RightClick),
+        0x20 | 0x39 | 0x98 | 0xb3 => Some(Action::RightClick),
         0x3a => Some(Action::MiddleClick),
         0x1_000c => Some(Action::DoubleClick),
+        0x79 | 0xc3 => Some(Action::ContextMenu),
         // Navigation & browser.
         0x3b | 0x3c | 0x99 | 0xab => Some(Action::MouseBack),
         0x3d | 0x3e | 0xac => Some(Action::MouseForward),
@@ -2007,6 +2119,7 @@ fn map_static_task_id(tid: u32) -> Option<Action> {
         0xbf | 0x1_0051 | 0x1_0053 => Some(Action::MissionControl),
         0x1c | 0x43 => Some(Action::ShowDesktop),
         0x94 => Some(Action::MinimizeWindow),
+        0x1e => Some(Action::MinimizeAllWindows),
         0x1b | 0x95 => Some(Action::MaximizeWindow),
         0x9f => Some(Action::SnapWindowLeft),
         0x10a => Some(Action::SnapWindowRight),
@@ -2029,7 +2142,8 @@ fn map_static_task_id(tid: u32) -> Option<Action> {
         0x01 => Some(Action::VolumeUp),
         0x02 => Some(Action::VolumeDown),
         0x03 => Some(Action::MuteVolume),
-        0x04 | 0x07 => Some(Action::PlayPause),
+        0x04 => Some(Action::PlayPause),
+        0x07 => Some(Action::MediaStop),
         0x05 | 0x1_0007 => Some(Action::NextTrack),
         0x06 | 0x1_000b => Some(Action::PrevTrack),
         0xf1 => Some(Action::ToggleMicMute),
@@ -2044,6 +2158,12 @@ fn map_static_task_id(tid: u32) -> Option<Action> {
         0xc2 => Some(Action::BacklightLevelUp),
         0x44 => Some(Action::LockScreen),
         0x2f => Some(Action::Sleep),
+        0x1_0001 => Some(Action::SignOut),
+        0x1_0002 => Some(Action::ShutDown),
+        0x1_0003 => Some(Action::Hibernate),
+        0x92 => Some(Action::OpenFluentLogi),
+        0x0b | 0x0e => Some(Action::OpenDefaultMail),
+        0x1d => Some(Action::OpenMediaPlayer),
         0x0a => Some(Action::OpenCalculator),
         0x27 | 0x48 => Some(Action::OpenFileExplorer),
         0x8a => Some(Action::OpenWindowsSettings),
@@ -2057,7 +2177,8 @@ fn map_static_task_id(tid: u32) -> Option<Action> {
         0xee | 0x9004 => "End".parse().ok().map(Action::CustomShortcut),
         0xef | 0x9001 => "PageUp".parse().ok().map(Action::CustomShortcut),
         0xf0 | 0x9002 => "PageDown".parse().ok().map(Action::CustomShortcut),
-        // Pointer DPI, Precision Mode, SmartShift, Smooth Scroll.
+        // Pointer DPI, Interactive DPI Scrub, Precision Mode, SmartShift, Smooth Scroll.
+        0x9a | 0x1_006f => Some(Action::InteractiveDpiControl),
         0xd2 | 0x1_0037 | 0x1_0110 | 0x1_0111 | 0x1_0137 => Some(Action::CycleDpiPresets),
         0xc4 => Some(Action::TogglePrecisionMode),
         0x9d => Some(Action::ToggleSmartShift),
@@ -2109,6 +2230,10 @@ fn map_named_app_task(name: &str) -> Option<Action> {
         "deleteSelection" => "Delete".parse().ok().map(Action::CustomShortcut),
         "startPausePlayback" => "Space".parse().ok().map(Action::CustomShortcut),
         "screenCaptureWeChat" => Some(Action::CaptureRegion),
+        "dpishift" | "dpi_shift" | "interactiveDpi" | "interactive_dpi" => {
+            Some(Action::InteractiveDpiControl)
+        }
+        "minimizeAll" | "minimizeAllWindows" => Some(Action::MinimizeAllWindows),
         _ => None,
     }
 }
@@ -2331,22 +2456,41 @@ fn parse_legacy_hold_modifier(node: &XmlNode) -> Option<Action> {
 
 fn parse_legacy_modified_click(node: &XmlNode) -> Action {
     let mods = parse_legacy_modifiers(node, false);
-    let btn = match node.attr_any(&["clicktype", "button", "vkey"]) {
-        Some(s) if s.eq_ignore_ascii_case("right") || s == "2" => MouseButton::Right,
-        Some(s) if s.eq_ignore_ascii_case("middle") || s == "3" => MouseButton::Middle,
-        Some(s) if s.eq_ignore_ascii_case("back") || s == "4" => MouseButton::Back,
-        Some(s) if s.eq_ignore_ascii_case("forward") || s == "5" => MouseButton::Forward,
-        _ => MouseButton::Left,
+    let raw_type = node.attr_any(&["clicktype", "button", "vkey"]).unwrap_or("");
+    let lower_type = raw_type.to_ascii_lowercase();
+    let btn = if lower_type.contains("right") || raw_type == "2" {
+        MouseButton::Right
+    } else if lower_type.contains("middle") || raw_type == "3" {
+        MouseButton::Middle
+    } else if lower_type.contains("back") || raw_type == "4" {
+        MouseButton::Back
+    } else if lower_type.contains("forward") || raw_type == "5" {
+        MouseButton::Forward
+    } else {
+        MouseButton::Left
+    };
+    let count = match node
+        .attr_any(&["count", "clicks", "clickcount", "click_count", "numclicks", "taps"])
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("3" | "triple" | "tripleclick") => ClickCount::Triple,
+        Some("2" | "double" | "doubleclick") => ClickCount::Double,
+        None if lower_type.contains("triple") => ClickCount::Triple,
+        None if lower_type.contains("double") => ClickCount::Double,
+        Some(_) | None => ClickCount::Single,
     };
     if let Some(bm) = BareModifiers::try_new(mods) {
-        Action::ModifiedClick(ModifiedClick::new(bm, btn))
+        Action::ModifiedClick(ModifiedClick::with_count(bm, btn, count))
     } else {
-        match btn {
-            MouseButton::Left => Action::LeftClick,
-            MouseButton::Right => Action::RightClick,
-            MouseButton::Middle => Action::MiddleClick,
-            MouseButton::Back => Action::MouseBack,
-            MouseButton::Forward => Action::MouseForward,
+        match (btn, count) {
+            (MouseButton::Left, ClickCount::Double) => Action::DoubleClick,
+            (MouseButton::Left, ClickCount::Triple) => Action::TripleClick,
+            (MouseButton::Left, ClickCount::Single) => Action::LeftClick,
+            (MouseButton::Right, _) => Action::RightClick,
+            (MouseButton::Middle, _) => Action::MiddleClick,
+            (MouseButton::Back, _) => Action::MouseBack,
+            (MouseButton::Forward, _) => Action::MouseForward,
         }
     }
 }
@@ -2500,32 +2644,95 @@ fn extract_pointer_speed(fid: u16, node: &XmlNode, params: &XmlNode) -> Option<P
     }
 }
 
+fn parse_legacy_scroll_invert_flag(raw: &str) -> Option<bool> {
+    if raw.eq_ignore_ascii_case("inverted") || raw.eq_ignore_ascii_case("natural") {
+        Some(true)
+    } else if raw.eq_ignore_ascii_case("standard")
+        || raw.eq_ignore_ascii_case("normal")
+        || raw.eq_ignore_ascii_case("traditional")
+    {
+        Some(false)
+    } else {
+        parse_legacy_bool(raw)
+    }
+}
+
+fn parse_legacy_thumbwheel_sensitivity(raw: &str) -> Option<ThumbwheelSensitivity> {
+    if let Ok(pct) = raw.trim().parse::<f32>()
+        && pct.is_finite()
+        && pct >= 1.0
+    {
+        return Some(ThumbwheelSensitivity::from_rounded(pct));
+    }
+    let val = parse_u16_auto(raw)?;
+    if (1..=100).contains(&val) {
+        Some(ThumbwheelSensitivity::from_rounded(f32::from(val)))
+    } else {
+        None
+    }
+}
+
 fn apply_app_specific_point_scroll(node: &XmlNode, dev_key: &str, state: &mut ScanState<'_>) {
     if let Some(app_sel) = resolve_profile_app_selector(node, &state.app_table) {
         state.seen_app_selectors.insert(app_sel.clone());
         let mut changed = false;
+        let dev_cfg = state.staged.devices.entry(dev_key.to_owned()).or_default();
         if let Some(dpi_val) = node
             .attr_any(&["dpi", "dpi1", "curdpi"])
             .and_then(parse_u16_auto)
             .filter(|&v| (200..=32_000).contains(&v))
         {
-            state
-                .staged
-                .devices
-                .entry(dev_key.to_owned())
-                .or_default()
+            dev_cfg
                 .per_app_dpi
                 .insert(app_sel.clone(), Dpi::new(dpi_val));
             changed = true;
         }
         if let Some(ss) = parse_smartshift_struct(node) {
-            state
-                .staged
-                .devices
-                .entry(dev_key.to_owned())
-                .or_default()
-                .per_app_smartshift
-                .insert(app_sel, ss);
+            dev_cfg.per_app_smartshift.insert(app_sel.clone(), ss);
+            changed = true;
+        }
+        if let Some(inv) = node
+            .attr_any(&[
+                "invert",
+                "inverted",
+                "invertscroll",
+                "invert_scroll",
+                "scrolldirection",
+                "vscrollinvert",
+            ])
+            .and_then(parse_legacy_scroll_invert_flag)
+        {
+            dev_cfg.per_app_invert_scroll.insert(app_sel.clone(), inv);
+            changed = true;
+        }
+        if let Some(sens) = node
+            .attr_any(&[
+                "thumbwheelsensitivity",
+                "thumbwheel_sensitivity",
+                "thumbwheelspeed",
+                "hscrollspeed",
+                "horzspeed",
+            ])
+            .and_then(parse_legacy_thumbwheel_sensitivity)
+        {
+            dev_cfg
+                .per_app_thumbwheel_sensitivity
+                .insert(app_sel.clone(), sens);
+            changed = true;
+        }
+        if let Some(inv_tw) = node
+            .attr_any(&[
+                "invertthumbwheel",
+                "invert_thumbwheel",
+                "thumbwheelinverted",
+                "hscrollinvert",
+                "horzinvert",
+            ])
+            .and_then(parse_legacy_scroll_invert_flag)
+        {
+            dev_cfg
+                .per_app_invert_thumbwheel
+                .insert(app_sel, inv_tw);
             changed = true;
         }
         if changed {
@@ -2604,28 +2811,30 @@ fn apply_hires_wheel_node(
     app_selector: Option<&str>,
     state: &mut ScanState<'_>,
 ) {
-    if app_selector.is_some() {
-        return;
-    }
     let params = node.child("params").unwrap_or(node);
     let mut changed = false;
 
     if let Some(inv_raw) = params
         .attr_any(&["invert", "inverted", "scrolldirection", "natural", "dir"])
         .or_else(|| node.attr_any(&["invert", "inverted", "scrolldirection", "natural", "dir"]))
+        && let Some(inverted) = parse_legacy_scroll_invert_flag(inv_raw)
     {
-        let inverted = inv_raw.eq_ignore_ascii_case("inverted")
-            || inv_raw.eq_ignore_ascii_case("natural")
-            || parse_legacy_bool(inv_raw) == Some(true);
         let dev_cfg = state.staged.devices.entry(dev_key.to_owned()).or_default();
-        dev_cfg.invert_scroll = inverted;
+        if let Some(app_sel) = app_selector {
+            dev_cfg
+                .per_app_invert_scroll
+                .insert(app_sel.to_owned(), inverted);
+        } else {
+            dev_cfg.invert_scroll = inverted;
+        }
         changed = true;
     }
 
-    if let Some(smooth_val) = params
-        .attr_any(&["smooth", "smoothscroll", "smoothscrolling", "issmooth"])
-        .or_else(|| node.attr_any(&["smooth", "smoothscroll", "smoothscrolling", "issmooth"]))
-        .and_then(parse_legacy_bool)
+    if app_selector.is_none()
+        && let Some(smooth_val) = params
+            .attr_any(&["smooth", "smoothscroll", "smoothscrolling", "issmooth"])
+            .or_else(|| node.attr_any(&["smooth", "smoothscroll", "smoothscrolling", "issmooth"]))
+            .and_then(parse_legacy_bool)
     {
         let dev_cfg = state.staged.devices.entry(dev_key.to_owned()).or_default();
         dev_cfg.smooth_wheel_policy = Some(if smooth_val {
@@ -2647,9 +2856,94 @@ fn apply_thumbwheel_feature_node(
     app_selector: Option<&str>,
     state: &mut ScanState<'_>,
 ) {
+    let params = node.child("params").unwrap_or(node);
+    let mut setting_changed = false;
+    if let Some(sens) = params
+        .attr_any(&[
+            "thumbwheelsensitivity",
+            "thumbwheel_sensitivity",
+            "sensitivity",
+            "speed",
+            "horzspeed",
+        ])
+        .or_else(|| {
+            node.attr_any(&[
+                "thumbwheelsensitivity",
+                "thumbwheel_sensitivity",
+                "sensitivity",
+                "speed",
+                "horzspeed",
+            ])
+        })
+        .and_then(parse_legacy_thumbwheel_sensitivity)
+    {
+        let dev_cfg = state.staged.devices.entry(dev_key.to_owned()).or_default();
+        if let Some(app_sel) = app_selector {
+            dev_cfg
+                .per_app_thumbwheel_sensitivity
+                .insert(app_sel.to_owned(), sens);
+        } else {
+            dev_cfg.thumbwheel_sensitivity = Some(sens);
+        }
+        setting_changed = true;
+    }
+    if resolve_thumbwheel_pair(node).is_none()
+        && let Some(inv_tw) = params
+            .attr_any(&[
+                "invertthumbwheel",
+                "invert_thumbwheel",
+                "thumbwheelinverted",
+                "invert",
+                "inverted",
+                "horzinvert",
+            ])
+            .or_else(|| {
+                node.attr_any(&[
+                    "invertthumbwheel",
+                    "invert_thumbwheel",
+                    "thumbwheelinverted",
+                    "invert",
+                    "inverted",
+                    "horzinvert",
+                ])
+            })
+            .and_then(parse_legacy_scroll_invert_flag)
+    {
+        let dev_cfg = state.staged.devices.entry(dev_key.to_owned()).or_default();
+        if let Some(app_sel) = app_selector {
+            dev_cfg
+                .per_app_invert_thumbwheel
+                .insert(app_sel.to_owned(), inv_tw);
+        } else {
+            dev_cfg.invert_thumbwheel = inv_tw;
+        }
+        setting_changed = true;
+    }
+    if setting_changed {
+        record_setting_hit(state, dev_key);
+    }
+
     apply_thumbwheel_rotation_node(node, dev_key, app_selector, state);
     if let Some(tap_child) = node.child("tap").or_else(|| node.child("singletap")) {
-        apply_thumbwheel_tap_node(tap_child, dev_key, app_selector, state);
+        apply_thumbwheel_tap_node(
+            tap_child,
+            ButtonId::Thumbwheel,
+            dev_key,
+            app_selector,
+            state,
+        );
+    }
+    if let Some(dtap_child) = node
+        .child("doubletap")
+        .or_else(|| node.child("double_tap"))
+    {
+        apply_thumbwheel_tap_node(
+            dtap_child,
+            ButtonId::ThumbwheelDoubleTap,
+            dev_key,
+            app_selector,
+            state,
+        );
     }
 }
 
@@ -2684,8 +2978,16 @@ fn apply_single_gesture_node(
     match gid {
         // `0x2e` (46): Horizontal thumbwheel rotation (+ optional `<fn_link>` DuoLink).
         0x002e => apply_thumbwheel_rotation_node(node, dev_key, app_selector, state),
-        // `0x64` (100): Thumbwheel tap / double-tap -> `ButtonId::Thumbwheel`.
-        0x0064 => apply_thumbwheel_tap_node(node, dev_key, app_selector, state),
+        // `0x63` (99): Thumbwheel single tap -> `ButtonId::Thumbwheel`.
+        0x0063 => apply_thumbwheel_tap_node(node, ButtonId::Thumbwheel, dev_key, app_selector, state),
+        // `0x64` (100): Thumbwheel double tap -> `ButtonId::ThumbwheelDoubleTap`.
+        0x0064 => apply_thumbwheel_tap_node(
+            node,
+            ButtonId::ThumbwheelDoubleTap,
+            dev_key,
+            app_selector,
+            state,
+        ),
         // `0x2c` (44): Smooth scrolling gesture toggle.
         0x002c if app_selector.is_none() => {
             if let Some(enabled) = parse_gesture_task_enabled(node, 0x02) {
@@ -2723,8 +3025,8 @@ fn apply_thumbwheel_rotation_node(
                 .per_app_bindings
                 .entry(app_sel.to_owned())
                 .or_default();
-            map.insert(ButtonId::ThumbwheelScrollUp, up_act);
-            map.insert(ButtonId::ThumbwheelScrollDown, down_act);
+            map.insert(ButtonId::ThumbwheelScrollUp, Binding::Single(up_act));
+            map.insert(ButtonId::ThumbwheelScrollDown, Binding::Single(down_act));
         } else {
             dev_cfg
                 .bindings
@@ -2881,6 +3183,7 @@ fn extract_thumbwheel_actions_children(node: &XmlNode) -> Option<(Action, Action
 
 fn apply_thumbwheel_tap_node(
     node: &XmlNode,
+    target_button: ButtonId,
     dev_key: &str,
     app_selector: Option<&str>,
     state: &mut ScanState<'_>,
@@ -2902,11 +3205,11 @@ fn apply_thumbwheel_tap_node(
             .per_app_bindings
             .entry(app_sel.to_owned())
             .or_default()
-            .insert(ButtonId::Thumbwheel, act);
+            .insert(target_button, Binding::Single(act));
     } else {
         dev_cfg
             .bindings
-            .insert(ButtonId::Thumbwheel, Binding::Single(act));
+            .insert(target_button, Binding::Single(act));
     }
     record_binding_hit(state, dev_key);
 }
@@ -3178,6 +3481,25 @@ fn apply_disable_keys_node(
     }
 }
 
+fn parse_crown_tool_cycle(node: &XmlNode, params: &XmlNode) -> Vec<RingAdjustSpec> {
+    let mut tools = Vec::new();
+    for container in [Some(node), node.child("tools"), node.child("contextual")]
+        .into_iter()
+        .flatten()
+    {
+        for child in container.children() {
+            if (child.is_tag("tool") || child.is_tag("turn") || child.is_tag("rotate"))
+                && let Some(spec) =
+                    parse_crown_turn_spec(child, child.child("params").unwrap_or(params))
+                && !tools.contains(&spec)
+            {
+                tools.push(spec);
+            }
+        }
+    }
+    if tools.len() >= 2 { tools } else { Vec::new() }
+}
+
 fn apply_crown_node(
     node: &XmlNode,
     dev_key: &str,
@@ -3186,7 +3508,8 @@ fn apply_crown_node(
 ) {
     let params = node.child("params").unwrap_or(node);
     let tactile = parse_crown_tactile_mode(node, params);
-    let turn = parse_crown_turn_spec(node, params);
+    let tool_cycle = parse_crown_tool_cycle(node, params);
+    let turn = parse_crown_turn_spec(node, params).or_else(|| tool_cycle.first().cloned());
     let press_turn = node
         .child("pressturn")
         .and_then(|pt| parse_crown_turn_spec(pt, pt.child("params").unwrap_or(pt)));
@@ -3204,6 +3527,7 @@ fn apply_crown_node(
 
     if tactile.is_none()
         && turn.is_none()
+        && tool_cycle.is_empty()
         && press_turn.is_none()
         && short_press.is_none()
         && tap.is_none()
@@ -3218,6 +3542,7 @@ fn apply_crown_node(
         let prof = CrownAppProfile {
             tactile_mode: tactile,
             turn_adjust: turn,
+            tool_cycle,
             press_turn_adjust: press_turn,
             short_press,
         };
@@ -3231,6 +3556,9 @@ fn apply_crown_node(
         }
         if let Some(ta) = turn {
             crown.turn_adjust = Some(ta);
+        }
+        if !tool_cycle.is_empty() {
+            crown.tool_cycle = tool_cycle;
         }
         if let Some(pta) = press_turn {
             crown.press_turn_adjust = Some(pta);
@@ -3381,12 +3709,16 @@ mod tests {
             Some("Hello & World")
         );
 
-        assert!(parse_xml("<unclosed>").is_err());
-        assert!(parse_xml("<a></b>").is_err());
-        assert!(parse_xml("<a x=\"&bogus;\"/>").is_err());
+        let _ = parse_xml("<unclosed>").unwrap_err();
+        let _ = parse_xml("<a></b>").unwrap_err();
+        let _ = parse_xml("<a x=\"&bogus;\"/>").unwrap_err();
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "end-to-end XML fixture verifying classic Options schema mapping in one test"
+    )]
     fn imports_options_xml_apptable_tasks_keystrokes_gestures_and_duolink_mx_shift() {
         let mut existing = Config::default();
         existing.set_device_identity(
@@ -3566,7 +3898,7 @@ mod tests {
             Some(&Binding::Single(Action::ZoomOut))
         );
         assert_eq!(
-            mouse.bindings.get(&ButtonId::Thumbwheel),
+            mouse.bindings.get(&ButtonId::ThumbwheelDoubleTap),
             Some(&Binding::Single(Action::SwitchApplications))
         );
 
@@ -3604,7 +3936,7 @@ mod tests {
                 .per_app_bindings
                 .get("exe:firefox.exe")
                 .and_then(|m| m.get(&ButtonId::Back)),
-            Some(&Action::Copy)
+            Some(&Binding::Single(Action::Copy))
         );
         assert_eq!(
             mouse.per_app_dpi.get("exe:firefox.exe"),
@@ -3622,7 +3954,7 @@ mod tests {
                 .per_app_bindings
                 .get("exe:Photoshop.exe")
                 .and_then(|m| m.get(&ButtonId::Forward)),
-            Some(&Action::BrushSizeUp)
+            Some(&Binding::Single(Action::BrushSizeUp))
         );
 
         // 3. Verify Craft keyboard (`model:6b350`) received automatic `fn_triggers_mx_shift = true`,
@@ -3748,7 +4080,190 @@ mod tests {
                 .get("model:6b015")
                 .and_then(|d| d.per_app_bindings.get("exe:Code.exe"))
                 .and_then(|m| m.get(&ButtonId::MiddleClick)),
-            Some(&Action::Undo)
+            Some(&Binding::Single(Action::Undo))
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "end-to-end XML fixture verifying v16 Classic Gems import mapping in one test"
+    )]
+    fn imports_v16_freehand_duolink_per_app_gestures_scroll_crown_cycle_and_classic_tasks() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+        <profiles>
+            <profile id="default" isdefault="1">
+                <device modelid="0x6b023">
+                    <controlids>
+                        <control id="0x00d7">
+                            <fn_link>
+                                <actions>
+                                    <action id="up" taskid="0x01" />
+                                    <action id="down" taskid="0x02" />
+                                    <action id="left" taskid="0x06" />
+                                    <action id="right" taskid="0x05" />
+                                </actions>
+                            </fn_link>
+                        </control>
+                        <control id="0x00c4" actiongroup="dpishift" />
+                        <control id="0x0052" taskid="0x10040">
+                            <params ctrl="1" button="1" count="2" />
+                        </control>
+                        <control id="0x0053" taskid="0x07" />
+                        <control id="0x0056" taskid="0x92" />
+                        <control id="0x005b" taskid="0xc3" />
+                        <control id="0x005d" taskid="0x0e" />
+                    </controlids>
+                    <appspecificpointscrollsettings>
+                        <app exepath="C:\Program Files\Adobe\Photoshop.exe"
+                             dpi="1200"
+                             invertScroll="1"
+                             thumbwheelSensitivity="80"
+                             invertThumbwheel="1" />
+                    </appspecificpointscrollsettings>
+                    <feature0x6501>
+                        <gesture id="0x63" taskid="0x1d" />
+                        <gesture id="0x64" taskid="0x10001" />
+                    </feature0x6501>
+                </device>
+                <device modelid="0x6b350">
+                    <controlids>
+                        <control id="0x0101" taskid="0x10002" />
+                        <control id="0x0102" taskid="0x10003" />
+                    </controlids>
+                    <crown ratchet="1">
+                        <tools>
+                            <tool function="brushsize" />
+                            <tool function="zoom" />
+                            <tool function="hscroll" />
+                        </tools>
+                    </crown>
+                </device>
+            </profile>
+            <profile id="b230b36c-c624-40e3-a120-5486fdf4df0e">
+                <device modelid="0x6b023">
+                    <controlids>
+                        <control id="0x00c3" taskid="0x1002c">
+                            <actions>
+                                <action id="click" taskid="0x37" />
+                                <action id="up" taskid="0x33" />
+                                <action id="down" taskid="0x35" />
+                            </actions>
+                        </control>
+                        <control id="0x00d7">
+                            <fn_link actiongroup="mediagestures" />
+                        </control>
+                    </controlids>
+                </device>
+            </profile>
+        </profiles>"#;
+
+        let bundle = LegacyOptionsXmlBundle {
+            options_xml: None,
+            apptable_xml: None,
+            profile_xmls: vec![("profiles/default.xml".into(), xml.into())],
+        };
+        let plan = scan_legacy_options_bundle(&bundle, &Config::default()).expect("scan");
+        let mut cfg = Config::default();
+        plan.apply_to_config(&mut cfg, true);
+
+        let mouse = &cfg.devices["model:6b023"];
+        assert_eq!(
+            mouse.fn_freehand_gestures.get(&GestureDirection::Up),
+            Some(&Action::VolumeUp)
+        );
+        assert_eq!(
+            mouse.fn_freehand_gestures.get(&GestureDirection::Right),
+            Some(&Action::NextTrack)
+        );
+        assert_eq!(
+            mouse
+                .per_app_fn_freehand_gestures
+                .get("exe:Photoshop.exe")
+                .and_then(|m| m.get(&GestureDirection::Click)),
+            Some(&Action::PlayPause)
+        );
+        assert_eq!(
+            mouse.bindings.get(&ButtonId::DpiToggle),
+            Some(&Binding::Single(Action::InteractiveDpiControl))
+        );
+        assert_eq!(
+            mouse.bindings.get(&ButtonId::MiddleClick),
+            Some(&Binding::Single(Action::ModifiedClick(
+                ModifiedClick::with_count(
+                    "Ctrl".parse().unwrap(),
+                    MouseButton::Left,
+                    ClickCount::Double,
+                )
+            )))
+        );
+        assert_eq!(
+            mouse.bindings.get(&ButtonId::Back),
+            Some(&Binding::Single(Action::MediaStop))
+        );
+        assert_eq!(
+            mouse.bindings.get(&ButtonId::Forward),
+            Some(&Binding::Single(Action::OpenFluentLogi))
+        );
+        assert_eq!(
+            mouse.bindings.get(&ButtonId::WheelTiltLeft),
+            Some(&Binding::Single(Action::ContextMenu))
+        );
+        assert_eq!(
+            mouse.bindings.get(&ButtonId::WheelTiltRight),
+            Some(&Binding::Single(Action::OpenDefaultMail))
+        );
+        assert_eq!(
+            mouse.bindings.get(&ButtonId::Thumbwheel),
+            Some(&Binding::Single(Action::OpenMediaPlayer))
+        );
+        assert_eq!(
+            mouse.bindings.get(&ButtonId::ThumbwheelDoubleTap),
+            Some(&Binding::Single(Action::SignOut))
+        );
+        assert_eq!(
+            mouse.per_app_invert_scroll.get("exe:Photoshop.exe"),
+            Some(&true)
+        );
+        assert_eq!(
+            mouse.per_app_thumbwheel_sensitivity.get("exe:Photoshop.exe"),
+            Some(&ThumbwheelSensitivity::from_rounded(80.0))
+        );
+        assert_eq!(
+            mouse.per_app_invert_thumbwheel.get("exe:Photoshop.exe"),
+            Some(&true)
+        );
+        let Some(Binding::Gesture(ps_gesture)) = mouse
+            .per_app_bindings
+            .get("exe:Photoshop.exe")
+            .and_then(|m| m.get(&ButtonId::GestureButton))
+        else {
+            panic!("expected full Binding::Gesture preserved in per_app_bindings");
+        };
+        assert_eq!(ps_gesture.get(&GestureDirection::Up), Some(&Action::ZoomIn));
+        assert_eq!(
+            ps_gesture.get(&GestureDirection::Down),
+            Some(&Action::ZoomOut)
+        );
+
+        let craft = &cfg.devices["model:6b350"];
+        assert!(craft.fn_triggers_mx_shift);
+        assert_eq!(
+            craft.bindings.get(&ButtonId::control(0x0101)),
+            Some(&Binding::Single(Action::ShutDown))
+        );
+        assert_eq!(
+            craft.bindings.get(&ButtonId::control(0x0102)),
+            Some(&Binding::Single(Action::Hibernate))
+        );
+        let crown = craft.crown.as_ref().expect("crown imported");
+        assert_eq!(
+            crown.tool_cycle,
+            vec![
+                RingAdjustSpec::BrushSize,
+                RingAdjustSpec::Zoom,
+                RingAdjustSpec::HorizontalScroll,
+            ]
         );
     }
 }

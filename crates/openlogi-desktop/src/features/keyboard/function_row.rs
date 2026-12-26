@@ -4053,6 +4053,15 @@ impl FunctionRowView {
                 tr!("profiles.reset_to_factory_default")
             }
         });
+        let apply_all_target = match target.stored_as() {
+            StoredAs::Device(button)
+                if normal_layer && state.is_some_and(|s| s.app_profiles().next().is_some()) =>
+            {
+                let applied_count = state.and_then(|s| s.last_applied_to_all_apps_count(button));
+                Some((button, applied_count))
+            }
+            _ => None,
+        };
 
         v_flex()
             .debug_selector(|| "key-config-panel".into())
@@ -4066,6 +4075,7 @@ impl FunctionRowView {
                 &status,
                 &target,
                 reset_label,
+                apply_all_target,
                 self.action_search.as_ref(),
                 view,
                 &pal,
@@ -4083,11 +4093,16 @@ fn key_inspector_status(app: Option<&str>, overridden: bool, bound: bool) -> Sha
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "docked key header renders title, status, reset, apply-to-all-apps, and live search filter"
+)]
 fn docked_key_header(
     key_name: &SharedString,
     status: &SharedString,
     target: &KeyTarget,
     reset_label: Option<SharedString>,
+    apply_all_target: Option<(ButtonId, Option<usize>)>,
     search: Option<&Entity<InputState>>,
     view: &Entity<FunctionRowView>,
     pal: &Palette,
@@ -4096,6 +4111,7 @@ fn docked_key_header(
     let key_icon = native_key_icon(target);
     let target_for_reset = target.clone();
     let view_for_reset = view.clone();
+    let view_for_apply_all = view.clone();
     v_flex()
         .flex_shrink_0()
         .w_full()
@@ -4155,6 +4171,32 @@ fn docked_key_header(
                     }),
             )
         })
+        .when_some(apply_all_target, |header, (button, applied_count)| {
+            header
+                .child(
+                    control_button("key-inspector-apply-all-apps")
+                        .debug_selector(|| "key-inspector-apply-all-apps".into())
+                        .w_full()
+                        .outline()
+                        .label(tr!("classic_gems.apply_to_all_apps"))
+                        .on_click(move |_, _, cx| {
+                            AppState::apply(cx, |state| state.apply_binding_to_all_apps(button).1);
+                            view_for_apply_all.update(cx, |_, vcx| vcx.notify());
+                        }),
+                )
+                .when_some(applied_count, |col, count| {
+                    col.child(
+                        div()
+                            .debug_selector(|| "key-inspector-applied-all-apps".into())
+                            .text_caption()
+                            .text_color(pal.text_muted)
+                            .child(tr!(
+                                "classic_gems.applied_to_all_apps",
+                                count => count.to_string()
+                            )),
+                    )
+                })
+        })
         .when_some(search, |header, search_input| {
             header.child(
                 div().debug_selector(|| "key-panel-search".into()).child(
@@ -4208,7 +4250,7 @@ fn profile_key_panel(
             .overflow_hidden()
             .bg(pal.panel)
             .child(docked_key_header(
-                &title, &status, target, None, None, view, pal,
+                &title, &status, target, None, None, None, view, pal,
             ))
             .child(
                 v_flex()

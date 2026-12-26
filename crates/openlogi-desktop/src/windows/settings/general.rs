@@ -1,20 +1,25 @@
 //! General settings page.
 
+use std::collections::BTreeSet;
+
 #[cfg(target_os = "windows")]
 use super::ElevatedAutostartState;
 use super::{
-    App, AppState, Entity, FluentBuilder, IconName, InputState, InteractiveElement, ParentElement,
-    ProfileBanner, ProfileBannerTarget, SettingField, SettingGroup, SettingItem, SettingPage,
-    SettingsView, SharedString, Slider, SliderState, Styled, ThumbwheelSensitivity,
-    VerticalScrollSensitivity, h_flex, theme, v_flex,
+    App, AppState, Entity, FluentBuilder, Icon, IconName, InputState, InteractiveElement,
+    ParentElement, ProfileBanner, ProfileBannerTarget, SettingField, SettingGroup, SettingItem,
+    SettingPage, SettingsView, SharedString, Slider, SliderState, StatefulInteractiveElement,
+    Styled, ThumbwheelSensitivity, VerticalScrollSensitivity, div, h_flex, px, theme, v_flex,
 };
 use crate::ui::commit_slider::SliderUnit;
 use crate::ui::components::{Pill, Toggle, control_button, control_input, info_bar};
 use crate::ui::slider_row::SliderRow;
-use crate::ui::theme::Typography as _;
+use crate::ui::theme::{FocusRingStyle as _, PressableStyle as _, Typography as _};
+use gpui::{FontWeight, Role, white};
+use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
+use openlogi_core::app_discovery::DetectedInstalledApp;
 use openlogi_core::config::{MouseProfileTarget, starter_templates};
 
 use crate::features::pointer::momentum::MomentumPanel;
@@ -34,6 +39,8 @@ pub(super) struct ProfileManagementProps {
     pub(super) json_format: bool,
     pub(super) overwrite: bool,
     pub(super) banner: Option<ProfileBanner>,
+    pub(super) scanned_starter_apps: Option<Vec<DetectedInstalledApp>>,
+    pub(super) selected_starter_apps: BTreeSet<String>,
     pub(super) backup_migration: Entity<super::backup_migration::SystemBackupMigrationEditor>,
 }
 
@@ -126,7 +133,12 @@ pub(super) fn general_page(
         .banner
         .filter(|banner| banner.target == ProfileBannerTarget::Io);
     page.group(momentum_group(momentum))
-        .group(starter_templates_group(view, templates_banner))
+        .group(starter_templates_group(
+            view,
+            profiles.scanned_starter_apps,
+            profiles.selected_starter_apps,
+            templates_banner,
+        ))
         .group(profile_io_group(
             view,
             profiles.path_input,
@@ -191,13 +203,223 @@ fn localized_starter_template(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "starter templates group combines 1-click installed app scanner onboarding, category template rows, and inline status InfoBar"
+)]
 fn starter_templates_group(
     view: &Entity<SettingsView>,
+    scanned_starter_apps: Option<Vec<DetectedInstalledApp>>,
+    selected_starter_apps: BTreeSet<String>,
     banner: Option<ProfileBanner>,
 ) -> SettingGroup {
+    let scan_view = view.clone();
     let mut group = SettingGroup::new()
         .title(tr!("profiles.starter_templates"))
-        .description(tr!("presets.starter_templates_description"));
+        .description(tr!("presets.starter_templates_description"))
+        .item(
+            SettingItem::render(move |_, _, cx| {
+                let pal = theme::palette(cx);
+                let has_device = AppState::try_read(cx)
+                    .is_some_and(|state| state.target_profile_device().is_some());
+                let trigger_view = scan_view.clone();
+                let apply_view = scan_view.clone();
+                let row_view = scan_view.clone();
+                let scanned = scanned_starter_apps.clone();
+                let selected = selected_starter_apps.clone();
+
+                v_flex()
+                    .w_full()
+                    .gap_3()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_body()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_primary)
+                                    .child(tr!("classic_gems.scan_installed_apps_title")),
+                            )
+                            .child(
+                                control_button("settings-scan-installed-apps")
+                                    .debug_selector(|| "settings-scan-installed-apps".into())
+                                    .outline()
+                                    .icon(IconName::Search)
+                                    .label(tr!("classic_gems.scan_installed_apps"))
+                                    .on_click(move |_, _, cx| {
+                                        trigger_view
+                                            .update(cx, SettingsView::scan_installed_starter_apps);
+                                    }),
+                            ),
+                    )
+                    .when_some(scanned, move |col, detected| {
+                        if detected.is_empty() {
+                            return col.child(
+                                div()
+                                    .w_full()
+                                    .p_3()
+                                    .rounded(pal.control_radius)
+                                    .border_1()
+                                    .border_color(pal.border)
+                                    .bg(pal.control)
+                                    .text_caption()
+                                    .text_color(pal.text_muted)
+                                    .child(tr!("classic_gems.scan_installed_apps_empty")),
+                            );
+                        }
+
+                        let rows = detected
+                            .iter()
+                            .map(|app| {
+                                let checked = selected.contains(&app.app_key);
+                                let configured = AppState::try_read(cx).is_some_and(|state| {
+                                    state.is_starter_app_configured(&app.app_key)
+                                });
+                                let badge_label = if configured {
+                                    tr!("classic_gems.app_already_configured")
+                                } else {
+                                    tr!("classic_gems.app_new_profile")
+                                };
+                                let category_label =
+                                    localized_starter_template(app.template_id, app.template_id, "")
+                                        .0;
+                                let subtitle =
+                                    format!("{} | {} ({})", app.app_key, category_label, app.install_hint);
+                                let app_key = app.app_key.clone();
+                                let toggle_key = app.app_key.clone();
+                                let display_name = app.display_name.clone();
+                                let row_view = row_view.clone();
+
+                                BaseButton::new(SharedString::from(format!(
+                                    "settings-detected-starter-app-{app_key}"
+                                )))
+                                .debug_selector({
+                                    let app_key = app_key.clone();
+                                    move || format!("settings-detected-starter-app-{app_key}")
+                                })
+                                .role(Role::CheckBox)
+                                .aria_selected(checked)
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .px_3()
+                                .py_2()
+                                .rounded(pal.control_radius)
+                                .border_1()
+                                .border_color(pal.border)
+                                .bg(pal.control)
+                                .pressable_fill(false, pal)
+                                .focus_visible(move |style| style.focus_ring(pal))
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap_2p5()
+                                        .child(
+                                            h_flex()
+                                                .flex_none()
+                                                .size(px(16.))
+                                                .items_center()
+                                                .justify_center()
+                                                .rounded(pal.control_radius)
+                                                .border_1()
+                                                .border_color(if checked {
+                                                    theme::accent()
+                                                } else {
+                                                    pal.border
+                                                })
+                                                .bg(if checked {
+                                                    theme::accent()
+                                                } else {
+                                                    pal.panel
+                                                })
+                                                .when(checked, |box_el| {
+                                                    box_el.child(
+                                                        Icon::new(IconName::Check)
+                                                            .size_3()
+                                                            .text_color(white()),
+                                                    )
+                                                }),
+                                        )
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(
+                                                    div()
+                                                        .truncate()
+                                                        .text_body()
+                                                        .text_color(pal.text_primary)
+                                                        .child(display_name),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .truncate()
+                                                        .text_caption()
+                                                        .text_color(pal.text_muted)
+                                                        .child(subtitle),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded(pal.control_radius)
+                                        .border_1()
+                                        .border_color(pal.border)
+                                        .bg(pal.panel)
+                                        .text_caption()
+                                        .text_color(if configured {
+                                            pal.text_muted
+                                        } else {
+                                            theme::accent()
+                                        })
+                                        .child(badge_label),
+                                )
+                                .on_click(move |_, _, cx| {
+                                    let toggle_key = toggle_key.clone();
+                                    row_view.update(cx, |this, cx| {
+                                        this.toggle_detected_starter_app(&toggle_key, cx);
+                                    });
+                                })
+                            })
+                            .collect::<Vec<_>>();
+
+                        col.child(v_flex().w_full().gap_1p5().children(rows)).child(
+                            h_flex().w_full().justify_end().child(
+                                control_button("settings-apply-selected-starter-apps")
+                                    .debug_selector(|| {
+                                        "settings-apply-selected-starter-apps".into()
+                                    })
+                                    .primary()
+                                    .disabled(!has_device || selected.is_empty())
+                                    .label(tr!("classic_gems.apply_selected_apps"))
+                                    .on_click(move |_, _, cx| {
+                                        apply_view
+                                            .update(cx, SettingsView::apply_selected_starter_apps);
+                                    }),
+                            ),
+                        )
+                    })
+            })
+            .keywords([
+                tr!("classic_gems.scan_installed_apps"),
+                tr!("classic_gems.scan_installed_apps_title"),
+                tr!("classic_gems.apply_selected_apps"),
+            ]),
+        );
     for template in starter_templates() {
         let view = view.clone();
         let template_id = template.id;

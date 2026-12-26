@@ -32,7 +32,7 @@
 //!   camera-linked light rendering has something to follow.
 //! - DPI / SmartShift writes persist in memory and read back, so sliders and
 //!   toggles behave like a live device.
-//! - `start_pairing` runs a scripted Bolt flow: discovery → passkey → paired,
+//! - `start_pairing` runs a scripted Bolt flow: discovery -> passkey -> paired,
 //!   and the paired keyboard joins the inventory.
 //! - `start_flow_pairing` runs a scripted Flow pairing: two nearby computers
 //!   appear, any of them or a typed address shows a code, and once both users
@@ -597,7 +597,7 @@ impl State {
 
     /// The inventory as polled. Rebuilt per call so the online mouse's battery
     /// is re-derived from elapsed time: successive snapshots visibly differ and
-    /// the GUI's poll → repaint loop can be watched working.
+    /// the GUI's poll -> repaint loop can be watched working.
     fn render_inventory(&self) -> Vec<DeviceInventory> {
         let mut inventories = self.profile.inventories.clone();
         if self.clock.is_demo()
@@ -1904,6 +1904,54 @@ impl Agent for MockAgent {
         swapped: bool,
     ) -> Result<bool, WriteError> {
         Ok(swapped)
+    }
+
+    async fn observe_dpi_scrub(
+        self,
+        _: Context,
+        since: Generation,
+    ) -> openlogi_ipc::DpiScrubObservation {
+        openlogi_ipc::DpiScrubObservation {
+            generation: since.max(1),
+            shown: None,
+            language: None,
+        }
+    }
+
+    async fn observe_crown_hud(
+        self,
+        _: Context,
+        since: Generation,
+    ) -> openlogi_ipc::CrownHudObservation {
+        openlogi_ipc::CrownHudObservation {
+            generation: since.max(1),
+            shown: None,
+            language: None,
+        }
+    }
+
+    async fn read_os_layout(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::OsLayoutState, WriteError> {
+        Ok(openlogi_core::hid::OsLayoutState {
+            active_platform: openlogi_core::hid::HostOsPlatform::current_host(),
+            matches_host: true,
+            settable: true,
+        })
+    }
+
+    async fn sync_os_layout_to_host(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::OsLayoutState, WriteError> {
+        Ok(openlogi_core::hid::OsLayoutState {
+            active_platform: openlogi_core::hid::HostOsPlatform::current_host(),
+            matches_host: true,
+            settable: true,
+        })
     }
 }
 

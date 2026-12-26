@@ -2385,6 +2385,11 @@ async fn apply_device_change(
     }
 }
 
+/// Open or focus the `FluentLogi` settings window (`Action::OpenFluentLogi`).
+pub(crate) fn open_fluentlogi() {
+    open_gui_command(&DeeplinkCommand::Show);
+}
+
 /// Focus the running GUI (delivering any non-`Show` deeplink route), or launch
 /// the sibling GUI binary with the deeplink URL argument when no GUI is running.
 fn open_gui_command(command: &DeeplinkCommand) {

@@ -1401,6 +1401,38 @@ impl Agent for AgentServer {
     ) -> Result<bool, WriteError> {
         self.shared.set_button_swap(&route, swapped).await
     }
+
+    async fn observe_dpi_scrub(
+        self,
+        _: Context,
+        since: Generation,
+    ) -> openlogi_ipc::DpiScrubObservation {
+        self.observable.dpi_scrub().observe(since).await
+    }
+
+    async fn observe_crown_hud(
+        self,
+        _: Context,
+        since: Generation,
+    ) -> openlogi_ipc::CrownHudObservation {
+        self.observable.crown_hud().observe(since).await
+    }
+
+    async fn read_os_layout(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::OsLayoutState, WriteError> {
+        self.shared.read_os_layout(&route).await
+    }
+
+    async fn sync_os_layout_to_host(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::OsLayoutState, WriteError> {
+        self.shared.sync_os_layout_to_host(&route).await
+    }
 }
 
 /// Run the action a ring slot selected (closing the haptic session unless the
@@ -1758,7 +1790,7 @@ impl Budget {
     /// How long the next attempt may take, or `None` when nothing is left.
     ///
     /// A spent budget is deliberately `None` rather than `Some(ZERO)`:
-    /// `timeout(ZERO, …)` elapses before the call it wraps can run, which
+    /// `timeout(ZERO, ...)` elapses before the call it wraps can run, which
     /// would log a device failure that never happened.
     fn remaining(self, now: Instant) -> Option<Duration> {
         let left = self.deadline.saturating_duration_since(now);
@@ -2101,7 +2133,7 @@ mod tests {
         assert_eq!(left, Duration::from_millis(500));
     }
 
-    /// `timeout(ZERO, …)` elapses before the call it wraps can run, so a spent
+    /// `timeout(ZERO, ...)` elapses before the call it wraps can run, so a spent
     /// budget has to read as "stop", not as "you have no time".
     #[test]
     fn a_spent_budget_offers_nothing_rather_than_zero() {

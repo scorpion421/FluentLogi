@@ -1533,3 +1533,257 @@ fn rom_mice_and_hidpp10_enroll_cleanly_and_route_swap_left_right_and_panic_mode(
     assert!(hidpp10_specs[0].wanted.extra_mouse_buttons);
     assert!(!hidpp10_specs[0].wanted.f_keys);
 }
+
+#[test]
+fn per_app_full_bindings_and_point_and_scroll_overrides_republish_on_app_switch() {
+    use std::collections::BTreeMap;
+
+    use openlogi_core::binding::{GestureDirection, LongPressBinding, WheelHoldBinding};
+    use openlogi_core::config::ThumbwheelSensitivity;
+
+    let mut config = Config::default();
+    config.app_settings.mouse_profile_target = openlogi_core::config::MouseProfileTarget::Focused;
+    config.set_gesture_mode("mx", ButtonId::GestureButton, false);
+    config.set_binding(
+        "mx",
+        ButtonId::GestureButton,
+        Binding::Single(Action::MissionControl),
+    );
+
+    let dev_cfg = config.devices.entry("mx".into()).or_default();
+    dev_cfg.per_app_bindings.insert(
+        "figma".into(),
+        BTreeMap::from([
+            (
+                ButtonId::GestureButton,
+                Binding::Gesture(BTreeMap::from([
+                    (GestureDirection::Click, Action::Copy),
+                    (GestureDirection::Left, Action::Undo),
+                    (GestureDirection::Right, Action::Redo),
+                ])),
+            ),
+            (
+                ButtonId::Forward,
+                Binding::LongPress(LongPressBinding::new(
+                    Action::BrowserForward,
+                    Action::ShowActionsRing,
+                )),
+            ),
+            (
+                ButtonId::Back,
+                Binding::WheelHold(WheelHoldBinding::horizontal_scroll(Action::BrowserBack)),
+            ),
+        ]),
+    );
+    dev_cfg.per_app_invert_scroll.insert("figma".into(), true);
+    dev_cfg.per_app_thumbwheel_sensitivity.insert(
+        "figma".into(),
+        ThumbwheelSensitivity::try_new(9).expect("valid sensitivity"),
+    );
+    dev_cfg
+        .per_app_invert_thumbwheel
+        .insert("figma".into(), true);
+    dev_cfg.per_app_fn_freehand_gestures.insert(
+        "figma".into(),
+        BTreeMap::from([(GestureDirection::Left, Action::PreviousDesktop)]),
+    );
+
+    let mut mouse = dev("mx", 1, true);
+    mouse.capabilities = Some(Capabilities {
+        hires_wheel: true,
+        scroll_inversion: true,
+        thumbwheel: true,
+        ..Capabilities::default()
+    });
+    let mut orch = orchestrator(config);
+    orch.devices = vec![mouse];
+    orch.set_os_mouse_hook_available(true);
+    orch.rebuild();
+
+    // Global scope: GestureButton is Single(MissionControl), wheel/thumbwheel not inverted.
+    {
+        let plans = orch.shared.capture_plans.borrow();
+        let plan = &plans.plans()[0];
+        assert!(plan.target.spec.divert_gesture_sources.is_empty());
+        assert!(!plan.dispatch.invert_wheel);
+        assert!(!plan.dispatch.invert_thumbwheel);
+        assert_eq!(
+            plan.dispatch.thumbwheel_sensitivity,
+            ThumbwheelSensitivity::DEFAULT
+        );
+        let maps = orch.shared.hook_maps.read().expect("hook maps");
+        assert!(maps.fn_freehand_gestures.is_empty());
+    }
+
+    // Focus Figma: GestureButton promotes to raw-XY 4-way gesture diversion, Forward/Back
+    // carry LongPress/WheelHold, and per-app Point & Scroll + Fn freehand gestures activate!
+    orch.set_current_app(Some(ForegroundApp::unnamed("figma".into())));
+    {
+        let plans = orch.shared.capture_plans.borrow();
+        let plan = &plans.plans()[0];
+        assert!(
+            !plan.target.spec.divert_gesture_sources.is_empty(),
+            "per-app Binding::Gesture on GestureButton must arm raw-XY diversion"
+        );
+        assert!(
+            plan.target
+                .spec
+                .divert_wheel_buttons
+                .iter()
+                .any(|&(_, b)| b == ButtonId::Back),
+            "per-app Binding::WheelHold on Back must arm wheel-hold diversion"
+        );
+        assert_eq!(
+            plan.dispatch
+                .gesture_bindings
+                .get(&ButtonId::GestureButton)
+                .and_then(|g| g.get(&GestureDirection::Left)),
+            Some(&Action::Undo)
+        );
+        assert!(matches!(
+            plan.dispatch.bindings.get(&ButtonId::Forward),
+            Some(Binding::LongPress(_))
+        ));
+        assert!(matches!(
+            plan.dispatch.bindings.get(&ButtonId::Back),
+            Some(Binding::WheelHold(_))
+        ));
+        assert!(plan.dispatch.invert_wheel);
+        assert!(plan.dispatch.invert_thumbwheel);
+        assert_eq!(
+            plan.dispatch.thumbwheel_sensitivity,
+            ThumbwheelSensitivity::try_new(9).expect("valid")
+        );
+        let maps = orch.shared.hook_maps.read().expect("hook maps");
+        assert_eq!(
+            maps.fn_freehand_gestures.get(&GestureDirection::Left),
+            Some(&Action::PreviousDesktop)
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn crown_touch_hud_and_tool_cycle_advance_tools_and_hide_after_release() {
+    use openlogi_core::binding::RingAdjustSpec;
+
+    let mut config = Config::default();
+    {
+        let crown = config
+            .devices
+            .entry("craft".into())
+            .or_default()
+            .crown
+            .get_or_insert_with(Default::default);
+        crown.show_touch_hud = true;
+        crown.tap = Action::None;
+        crown.tool_cycle = vec![RingAdjustSpec::SystemVolume, RingAdjustSpec::Zoom];
+    }
+    let observable = Arc::new(ObservableState::new("test".into()));
+    let mut orch = Orchestrator::new(config, Arc::clone(&observable));
+    let mut craft = dev("craft", 1, true);
+    craft.kind = DeviceKind::Keyboard;
+    craft.codename = Some("Craft".into());
+    orch.devices = vec![craft];
+
+    // Touch start publishes tool 0 (Volume) immediately.
+    orch.handle_crown_touch("craft", true);
+    let shown = observable.crown_hud().observe(0).await;
+    let payload = shown.shown.expect("Crown HUD visible on touch");
+    assert_eq!(payload.tool_index, 0);
+    assert_eq!(payload.tool_count, 2);
+    assert_eq!(
+        orch.active_crown_tool_for("craft", false),
+        Some(RingAdjustSpec::SystemVolume)
+    );
+
+    // Tap with `tap == Action::None` and `tools.len() >= 2` cycles to tool 1 (Zoom).
+    assert!(orch.try_cycle_crown_tool_on_tap("craft"));
+    assert_eq!(
+        orch.active_crown_tool_for("craft", false),
+        Some(RingAdjustSpec::Zoom)
+    );
+    let cycled = observable.crown_hud().observe(shown.generation).await;
+    assert_eq!(cycled.shown.expect("refreshed HUD").tool_index, 1);
+
+    // Explicit `cycle_crown_tool` wraps back to tool 0.
+    orch.cycle_crown_tool(Some("craft"));
+    assert_eq!(
+        orch.active_crown_tool_for("craft", false),
+        Some(RingAdjustSpec::SystemVolume)
+    );
+
+    // Touch release schedules hide after 900 ms.
+    let before_release = observable.crown_hud().observe(0).await.generation;
+    orch.handle_crown_touch("craft", false);
+    tokio::task::yield_now().await;
+    tokio::time::advance(crate::crown_hud_overlay::CROWN_TOUCH_RELEASE_HIDE_DELAY).await;
+    let hidden = observable.crown_hud().observe(before_release).await;
+    assert!(hidden.shown.is_none());
+}
+
+#[tokio::test]
+async fn power_confirmation_requires_second_press_within_2500ms_and_backlight_inhibit_maps_status()
+{
+    use std::time::{Duration, Instant};
+
+    use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
+    use openlogi_core::hid::BacklightStatus;
+    use openlogi_ipc::{BacklightInhibitReason, StatusToastAccent};
+
+    let observable = Arc::new(ObservableState::new("test".into()));
+    let mut orch = Orchestrator::new(Config::default(), Arc::clone(&observable));
+    let t0 = Instant::now();
+
+    // First press of ShutDown arms the guard and flashes a Caution toast instead of executing.
+    assert!(!orch.check_power_confirmation(&Action::ShutDown, t0, None));
+    let toast = observable.status_toast().observe(0).await;
+    let toast_payload = toast.shown.expect("Caution toast published");
+    assert_eq!(toast_payload.accent, StatusToastAccent::Caution);
+    assert!(toast_payload.title.contains("shut down"));
+
+    // Different power action (SignOut) does NOT confirm ShutDown; it re-arms SignOut.
+    assert!(!orch.check_power_confirmation(&Action::SignOut, t0 + Duration::from_millis(800), None));
+
+    // Pressing SignOut after > 2.5 s expires and re-arms instead of executing.
+    let t_late = t0 + Duration::from_millis(3500);
+    assert!(!orch.check_power_confirmation(&Action::SignOut, t_late, None));
+
+    // Second press of SignOut within 2.5 s confirms and clears the guard!
+    assert!(orch.check_power_confirmation(
+        &Action::SignOut,
+        t_late + Duration::from_millis(900),
+        None,
+    ));
+    assert!(!orch.check_power_confirmation(
+        &Action::SignOut,
+        t_late + Duration::from_millis(1000),
+        None,
+    ));
+
+    // Backlight inhibit reason mapping for 0x1982 broadcasts:
+    let mut kbd = dev("mx-keys", 2, true);
+    kbd.kind = DeviceKind::Keyboard;
+    kbd.battery = Some(BatteryInfo {
+        percentage: Some(5),
+        level: BatteryLevel::Critical,
+        status: BatteryStatus::Discharging,
+    });
+    orch.devices = vec![kbd];
+
+    assert_eq!(
+        orch.backlight_broadcast_inhibit_reason(2, 0, BacklightStatus::AlsSaturated),
+        Some(BacklightInhibitReason::AmbientLightSaturated)
+    );
+    assert_eq!(
+        orch.backlight_broadcast_inhibit_reason(2, 0, BacklightStatus::DisabledByCriticalBattery),
+        Some(BacklightInhibitReason::LowBatteryPowerSave)
+    );
+    assert_eq!(
+        orch.backlight_broadcast_inhibit_reason(2, 0, BacklightStatus::TemporaryManual),
+        Some(BacklightInhibitReason::LowBatteryPowerSave)
+    );
+    assert_eq!(
+        orch.backlight_broadcast_inhibit_reason(2, 3, BacklightStatus::TemporaryManual),
+        None
+    );
+}

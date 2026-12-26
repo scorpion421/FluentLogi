@@ -272,7 +272,22 @@ fn losing_the_agent_hides_the_backlight_indicator() {
     let lost = BACKLIGHT
         .lost
         .expect("the agent hides the indicator, so losing the agent must too");
-    assert!(!lost().visible);
+    let obs = lost();
+    assert!(!obs.visible);
+    assert_eq!(obs.inhibit_reason, None);
+}
+
+#[test]
+fn losing_the_agent_hides_dpi_scrub_and_crown_huds() {
+    let dpi_lost = DPI_SCRUB
+        .lost
+        .expect("losing the agent must hide the DPI scrub HUD");
+    assert!(dpi_lost().shown.is_none());
+
+    let crown_lost = CROWN_HUD
+        .lost
+        .expect("losing the agent must hide the Crown HUD");
+    assert!(crown_lost().shown.is_none());
 }
 
 /// A notice the agent is showing.

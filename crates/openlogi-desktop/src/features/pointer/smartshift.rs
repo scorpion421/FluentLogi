@@ -25,8 +25,7 @@ use openlogi_core::hid::{
 };
 
 use crate::state::{
-    AppState, DeviceKey, DeviceRecord, SmartShiftLoad, SmartShiftWriteStatus, StateEvent,
-    StateEvents,
+    AppState, DeviceKey, SmartShiftLoad, SmartShiftWriteStatus, StateEvent,
 };
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::components::{Pill, Toggle, toggle_row};
@@ -109,12 +108,7 @@ impl SmartShiftPanel {
             cx,
             |_, sensitivity, cx| {
                 AppState::apply(cx, |state| {
-                    state
-                        .current_record()
-                        .map(DeviceRecord::device_key)
-                        .map_or_else(StateEvents::none, |key| {
-                            state.commit_device_thumbwheel_sensitivity(&key, sensitivity)
-                        })
+                    state.commit_current_thumbwheel_sensitivity(sensitivity)
                 });
             },
         );
@@ -209,6 +203,21 @@ impl SmartShiftPanel {
 
         let torque_row = self.torque_row(status, ratchet, window, cx);
         let wheel_row = self.wheel_sensitivity_row(window, cx);
+        let wheel_override_reset = AppState::try_read(cx)
+            .is_some_and(|s| {
+                s.editing_app().is_some() && s.editing_app_thumbwheel_sensitivity_override().is_some()
+            })
+            .then(|| {
+                h_flex().w_full().justify_end().child(
+                    Pill::new(
+                        "thumbwheel-sens-use-default-profile",
+                        tr!("profiles.use_the_default_profile"),
+                    )
+                    .on_click(|_, _, cx| {
+                        AppState::apply(cx, AppState::clear_app_thumbwheel_sensitivity);
+                    }),
+                )
+            });
         let permanent_row = permanent_row(permanent, ratchet, restore_threshold, status, pal);
 
         v_flex()
@@ -219,6 +228,7 @@ impl SmartShiftPanel {
             .children(torque_row)
             .child(permanent_row)
             .child(wheel_row)
+            .children(wheel_override_reset)
     }
 }
 
@@ -251,17 +261,12 @@ impl SmartShiftPanel {
         )
     }
 
-    /// The per-device thumb-wheel sensitivity row: label, live value, slider.
-    /// Reads the selected device's effective value and re-seats the thumb on a
-    /// device switch / external config change, never mid-drag.
+    /// The thumb-wheel sensitivity row: label, live value, slider.
+    /// Reads the active editing scope's effective value (`Default` or open app
+    /// profile) and re-seats the thumb on a device/profile switch, never mid-drag.
     fn wheel_sensitivity_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SliderRow {
         let committed = AppState::try_read(cx)
-            .and_then(|state| {
-                state
-                    .current_record()
-                    .map(|r| state.device_thumbwheel_sensitivity(&r.config_key))
-            })
-            .unwrap_or(ThumbwheelSensitivity::DEFAULT);
+            .map_or(ThumbwheelSensitivity::DEFAULT, AppState::current_editing_thumbwheel_sensitivity);
         self.wheel_sensitivity.sync(committed, window, cx);
         let display = self.wheel_sensitivity.shown(committed);
         SliderRow::new(

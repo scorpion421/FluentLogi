@@ -15,41 +15,41 @@ use super::g_keys::{GKey, GKeyProfile, GKeySlot, ModeKey};
 
 /// One of the user-rebindable controls on a Logi device: a mouse hotspot,
 /// a keyboard key addressed by its HID++ `0x1b04` control ID, a keypad grid
-/// key addressed by its [`GridSlot`] — a [`GridKey`] position on a
-/// [`KeypadPage`] — or a key of a G-series keyboard's gaming cluster: a
+/// key addressed by its [`GridSlot`] - a [`GridKey`] position on a
+/// [`KeypadPage`] - or a key of a G-series keyboard's gaming cluster: a
 /// G-key on one M-key profile ([`GKeySlot`]) or a [`ModeKey`].
 ///
 /// The mouse variants are declared in physical front-to-side order;
 /// [`ButtonId::ALL`] is consumed by the default-binding generator and the
 /// popover trigger list. Keyboard keys are [`ButtonId::Control`] and grid keys
 /// are [`ButtonId::Grid`], both out of that list: keyboard keys seed no default
-/// and are never diverted until bound, and grid keys are observed only — the
+/// and are never diverted until bound, and grid keys are observed only - the
 /// firmware reports them on a vendor report whatever the binding says.
 ///
 /// # Serialization
 ///
-/// Persisted as a string — the variant name for a mouse button
+/// Persisted as a string - the variant name for a mouse button
 /// (`"MiddleClick"`), the catalog name for a known control
 /// (`"KeyScreenCapture"`) or `"control:0x0141"` for any other, and the
 /// position name for a grid key (`"gridMiddle"`, `"page2:gridMiddle"` on a
 /// later page), the printed name for a gaming key (`"KeyG1"`, `"M2:KeyG1"`
-/// on a later profile, `"KeyMR"`) — so a `ButtonId` can key a TOML table. See
+/// on a later profile, `"KeyMR"`) - so a `ButtonId` can key a TOML table. See
 /// [`FromStr`](Self::from_str).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ButtonId {
     /// The primary button. Rebindable in the config schema, but the OS hook
-    /// never suppresses it — see [`ButtonId::is_os_hook_button`].
+    /// never suppresses it - see [`ButtonId::is_os_hook_button`].
     LeftClick,
     /// The secondary button. Like [`ButtonId::LeftClick`], it always passes
     /// through the OS hook.
     RightClick,
-    /// The wheel click — one of the three buttons the OS hook remaps.
+    /// The wheel click - one of the three buttons the OS hook remaps.
     MiddleClick,
     /// The thumb-side "back" button (mouse button 4), remapped by the OS hook.
     Back,
     /// The thumb-side "forward" button (mouse button 5), remapped by the OS hook.
     Forward,
-    /// The "ModeShift" button under the wheel — typically used for SmartShift /
+    /// The "ModeShift" button under the wheel - typically used for SmartShift /
     /// DPI cycle. Named `DpiToggle` for historical reasons.
     DpiToggle,
     /// The horizontal thumb wheel's click. Kept in [`ButtonId::ALL`] so its
@@ -57,6 +57,8 @@ pub enum ButtonId {
     /// though the mouse model surfaces one paired rotation control instead of
     /// the click (see `mouse_model::geometry`).
     Thumbwheel,
+    /// Double-tapping the horizontal thumb wheel's capacitive touch sensor.
+    ThumbwheelDoubleTap,
     /// Rotating the thumb wheel "up" (positive rotation). Bound, by default, to
     /// continuous horizontal scroll; see the agent-core `watchers`-side dispatch.
     ThumbwheelScrollUp,
@@ -65,17 +67,17 @@ pub enum ButtonId {
     /// The HID++ gesture button on MX-line devices. The press itself
     /// fires the bound action; swipe directions are P1.5 territory.
     GestureButton,
-    /// The MX Master 4 Haptic Sense Panel — the touch-sensitive thumb rest
+    /// The MX Master 4 Haptic Sense Panel - the touch-sensitive thumb rest
     /// (Logi metadata slot `ASSIGNMENT_NAME_SHOW_RADIAL_MENU`, HID++ CID
     /// `0x01a0`). A separate physical control from [`ButtonId::GestureButton`];
     /// captured over HID++ like it, and eligible as the gesture owner.
     HapticPanel,
-    /// Tilting the main wheel left — `0x1b04` CID `0x005b` ("Left Scroll"),
+    /// Tilting the main wheel left - `0x1b04` CID `0x005b` ("Left Scroll"),
     /// Logi metadata slot `SLOT_NAME_LEFT_SCROLL_BUTTON`. A distinct control
     /// from the thumb wheel: it is a plain divertable button, not a rotation,
     /// and it lives on the main wheel of mice like the MX Anywhere 2S.
     WheelTiltLeft,
-    /// Tilting the main wheel right — `0x1b04` CID `0x005d` ("Right Scroll"),
+    /// Tilting the main wheel right - `0x1b04` CID `0x005d` ("Right Scroll"),
     /// Logi metadata slot `SLOT_NAME_RIGHT_SCROLL_BUTTON`. Counterpart to
     /// [`ButtonId::WheelTiltLeft`].
     WheelTiltRight,
@@ -87,7 +89,7 @@ pub enum ButtonId {
     G8,
     /// G-series button G9.
     G9,
-    /// A key on a keypad's 3×3 LCD grid, on one of the keypad's binding pages.
+    /// A key on a keypad's 3x3 LCD grid, on one of the keypad's binding pages.
     /// These keys report through a vendor report rather than `0x1b04`, so they
     /// have no control ID and no divertable state: bound or not, they emit
     /// nothing of their own to the host, and OpenLogi only ever observes them.
@@ -105,7 +107,7 @@ pub enum ButtonId {
     /// physical F-row order sorts by catalog position instead.
     Control(Cid),
     /// A key of a G-series keyboard's G-key column (HID++ `0x8010`), on one
-    /// of the three profiles M1–M3 select. The column has no `0x1b04`
+    /// of the three profiles M1-M3 select. The column has no `0x1b04`
     /// control: the whole row is handed to software or left on its onboard
     /// actions at once, so binding one key captures nothing by itself.
     ///
@@ -113,7 +115,7 @@ pub enum ButtonId {
     /// ([`ButtonId::g_key`]), and the active profile decides which slot's
     /// binding that press dispatches.
     GKey(GKeySlot),
-    /// One of the keys above a G-series keyboard's G-key column — M1–M3
+    /// One of the keys above a G-series keyboard's G-key column - M1-M3
     /// (HID++ `0x8020`) or MR (`0x8030`). OpenLogi only listens to them; their
     /// bindings run when the cluster is set to nine independent keys.
     ModeKey(ModeKey),
@@ -121,10 +123,10 @@ pub enum ButtonId {
 
 impl ButtonId {
     /// Every rebindable mouse button in declaration (physical front-to-side)
-    /// order — the iteration source for default-binding seeding and the
+    /// order - the iteration source for default-binding seeding and the
     /// popover trigger list. Keyboard controls are deliberately absent: an
     /// unbound key is never diverted, so there is nothing to seed.
-    pub const ALL: [ButtonId; 13] = [
+    pub const ALL: [ButtonId; 14] = [
         ButtonId::LeftClick,
         ButtonId::RightClick,
         ButtonId::MiddleClick,
@@ -134,6 +136,7 @@ impl ButtonId {
         ButtonId::Forward,
         ButtonId::DpiToggle,
         ButtonId::Thumbwheel,
+        ButtonId::ThumbwheelDoubleTap,
         ButtonId::ThumbwheelScrollUp,
         ButtonId::ThumbwheelScrollDown,
         ButtonId::GestureButton,
@@ -158,7 +161,7 @@ impl ButtonId {
         }
     }
 
-    /// The physical grid key `key` — its first-page slot, the identity a
+    /// The physical grid key `key` - its first-page slot, the identity a
     /// capture session reports a press as.
     #[must_use]
     pub const fn grid(key: GridKey) -> Self {
@@ -177,7 +180,7 @@ impl ButtonId {
         }
     }
 
-    /// The physical G-key `key` — its M1 slot, the identity a capture
+    /// The physical G-key `key` - its M1 slot, the identity a capture
     /// session reports a press as.
     #[must_use]
     pub const fn g_key(key: GKey) -> Self {
@@ -231,7 +234,7 @@ impl ButtonId {
         matches!(self, ButtonId::Back | ButtonId::Forward)
     }
 
-    /// Whether this button is a HID++ gesture source — a control that is
+    /// Whether this button is a HID++ gesture source - a control that is
     /// captured over HID++ raw-XY diversion (never the OS hook) and can
     /// therefore own the gesture role with swipe directions: DPI/ModeShift,
     /// the dedicated gesture button, or the MX Master 4 haptic panel. The
@@ -258,7 +261,7 @@ impl ButtonId {
     /// string form read this one table; `unit_name` is a match without a
     /// wildcard over the unit variants, so a new variant that is missing here
     /// fails to compile rather than failing to parse.
-    const UNIT_NAMES: [(ButtonId, &'static str); 17] = [
+    const UNIT_NAMES: [(ButtonId, &'static str); 18] = [
         (ButtonId::LeftClick, "LeftClick"),
         (ButtonId::RightClick, "RightClick"),
         (ButtonId::MiddleClick, "MiddleClick"),
@@ -266,6 +269,7 @@ impl ButtonId {
         (ButtonId::Forward, "Forward"),
         (ButtonId::DpiToggle, "DpiToggle"),
         (ButtonId::Thumbwheel, "Thumbwheel"),
+        (ButtonId::ThumbwheelDoubleTap, "ThumbwheelDoubleTap"),
         (ButtonId::ThumbwheelScrollUp, "ThumbwheelScrollUp"),
         (ButtonId::ThumbwheelScrollDown, "ThumbwheelScrollDown"),
         (ButtonId::GestureButton, "GestureButton"),
@@ -289,16 +293,17 @@ impl ButtonId {
             ButtonId::Forward => Self::UNIT_NAMES[4].1,
             ButtonId::DpiToggle => Self::UNIT_NAMES[5].1,
             ButtonId::Thumbwheel => Self::UNIT_NAMES[6].1,
-            ButtonId::ThumbwheelScrollUp => Self::UNIT_NAMES[7].1,
-            ButtonId::ThumbwheelScrollDown => Self::UNIT_NAMES[8].1,
-            ButtonId::GestureButton => Self::UNIT_NAMES[9].1,
-            ButtonId::HapticPanel => Self::UNIT_NAMES[10].1,
-            ButtonId::WheelTiltLeft => Self::UNIT_NAMES[11].1,
-            ButtonId::WheelTiltRight => Self::UNIT_NAMES[12].1,
-            ButtonId::G6 => Self::UNIT_NAMES[13].1,
-            ButtonId::G7 => Self::UNIT_NAMES[14].1,
-            ButtonId::G8 => Self::UNIT_NAMES[15].1,
-            ButtonId::G9 => Self::UNIT_NAMES[16].1,
+            ButtonId::ThumbwheelDoubleTap => Self::UNIT_NAMES[7].1,
+            ButtonId::ThumbwheelScrollUp => Self::UNIT_NAMES[8].1,
+            ButtonId::ThumbwheelScrollDown => Self::UNIT_NAMES[9].1,
+            ButtonId::GestureButton => Self::UNIT_NAMES[10].1,
+            ButtonId::HapticPanel => Self::UNIT_NAMES[11].1,
+            ButtonId::WheelTiltLeft => Self::UNIT_NAMES[12].1,
+            ButtonId::WheelTiltRight => Self::UNIT_NAMES[13].1,
+            ButtonId::G6 => Self::UNIT_NAMES[14].1,
+            ButtonId::G7 => Self::UNIT_NAMES[15].1,
+            ButtonId::G8 => Self::UNIT_NAMES[16].1,
+            ButtonId::G9 => Self::UNIT_NAMES[17].1,
             // Grid keys, keyboard controls and gaming keys have no fixed name
             // in this table; see [`GridKey::config_name`],
             // [`Cid::config_name`], [`GKeySlot::config_name`] and
@@ -334,6 +339,7 @@ impl ButtonId {
             ButtonId::Forward => "Forward",
             ButtonId::DpiToggle => "DPI Toggle",
             ButtonId::Thumbwheel => "Thumb Wheel",
+            ButtonId::ThumbwheelDoubleTap => "Thumb Wheel Double Tap",
             ButtonId::ThumbwheelScrollUp => "Thumb Wheel Up",
             ButtonId::ThumbwheelScrollDown => "Thumb Wheel Down",
             ButtonId::GestureButton => "Gesture Button",
@@ -362,6 +368,7 @@ impl ButtonId {
             ButtonId::Forward => "actions.forward",
             ButtonId::DpiToggle => "actions.dpi_toggle",
             ButtonId::Thumbwheel => "pointer.thumb_wheel",
+            ButtonId::ThumbwheelDoubleTap => "pointer.thumb_wheel_double_tap",
             ButtonId::ThumbwheelScrollUp => "pointer.thumb_wheel_up",
             ButtonId::ThumbwheelScrollDown => "pointer.thumb_wheel_down",
             ButtonId::GestureButton => "actions.gesture_button",
@@ -387,7 +394,7 @@ impl fmt::Display for ButtonId {
     }
 }
 
-/// One position of a keypad's 3×3 key grid — currently the MX Creative
+/// One position of a keypad's 3x3 key grid - currently the MX Creative
 /// Keypad's LCD keys, whose identity is their position because, unlike
 /// `0x1b04` controls, they carry no control ID.
 ///
@@ -421,7 +428,7 @@ pub enum GridKey {
 }
 
 impl GridKey {
-    /// The nine keys in wire-index order — the iteration source for GUI grids
+    /// The nine keys in wire-index order - the iteration source for GUI grids
     /// and for building a device's bindable key set.
     pub const ALL: [GridKey; 9] = [
         Self::TopLeft,
@@ -523,7 +530,7 @@ impl GridKey {
 pub struct KeypadPage(NonZeroU8);
 
 impl KeypadPage {
-    /// Page 1 — the only page a keypad has until more are added.
+    /// Page 1 - the only page a keypad has until more are added.
     pub const FIRST: Self = Self(NonZeroU8::MIN);
     /// The most pages a keypad can have, matching Logi Options+.
     pub const MAX: Self = match NonZeroU8::new(15) {
@@ -608,7 +615,7 @@ impl<'de> Deserialize<'de> for KeypadPage {
     }
 }
 
-/// A keypad grid key on one binding page — what a grid binding is keyed by.
+/// A keypad grid key on one binding page - what a grid binding is keyed by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct GridSlot {
     /// The binding page.

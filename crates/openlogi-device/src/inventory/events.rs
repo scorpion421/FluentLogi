@@ -134,10 +134,28 @@ pub struct BacklightUpdate {
     pub levels: u8,
     /// Whether the backlight is lit, so the indicator should show.
     pub visible: bool,
+    /// Semantic firmware backlight status reported in the `0x1982` broadcast.
+    pub status: openlogi_core::hid::BacklightStatus,
 }
 
 impl BacklightUpdate {
     fn from_info(device_index: u8, info: BacklightInfoUpdate) -> Self {
+        let status = match info.status {
+            BacklightStatus::DisabledBySoftware => {
+                openlogi_core::hid::BacklightStatus::DisabledBySoftware
+            }
+            BacklightStatus::DisabledByCriticalBattery => {
+                openlogi_core::hid::BacklightStatus::DisabledByCriticalBattery
+            }
+            BacklightStatus::AlsSaturated => openlogi_core::hid::BacklightStatus::AlsSaturated,
+            BacklightStatus::TemporaryManual => {
+                openlogi_core::hid::BacklightStatus::TemporaryManual
+            }
+            BacklightStatus::PermanentManual => {
+                openlogi_core::hid::BacklightStatus::PermanentManual
+            }
+            _ => openlogi_core::hid::BacklightStatus::AlsAutomatic,
+        };
         Self {
             device_index,
             current_level: info.current_level,
@@ -148,6 +166,7 @@ impl BacklightUpdate {
                     | BacklightStatus::DisabledByCriticalBattery
                     | BacklightStatus::AlsSaturated
             ),
+            status,
         }
     }
 }
@@ -1570,6 +1589,7 @@ mod tests {
                 current_level: 4,
                 levels: 8,
                 visible: true,
+                status: openlogi_core::hid::BacklightStatus::PermanentManual,
             })
         );
 
@@ -1852,6 +1872,7 @@ mod tests {
             current_level,
             levels: 8,
             visible: true,
+            status: openlogi_core::hid::BacklightStatus::PermanentManual,
         };
         notifier.notify(HidppEventSource::ReceiverConnection);
         notifier.notify(HidppEventSource::Backlight);

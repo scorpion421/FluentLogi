@@ -1,4 +1,4 @@
-//! The Settings window - a standalone OS window (⌘, / menu bar / the right
+//! The Settings window - a standalone OS window (Cmd+, / menu bar / the right
 //! panel's Configuration card) exposing the app-wide preferences in
 //! [`openlogi_core::config::AppSettings`].
 //!
@@ -6,7 +6,7 @@
 //! left sidebar share the same behaviour as the rest of that component set.
 
 // Shared imports for the whole Settings module, re-exported so each page
-// submodule can pull them in with `use super::{…}`. Traits are imported by name
+// submodule can pull them in with `use super::{...}`. Traits are imported by name
 // (not `as _`) so the re-export carries their methods to the submodules; the
 // `.on_click` / track-focus methods need them on every platform.
 pub(super) use std::rc::Rc;
@@ -246,6 +246,10 @@ pub struct SettingsView {
     profile_io_overwrite: bool,
     /// Latest inline confirmation or error for templates or profile export/import.
     profile_banner: Option<ProfileBanner>,
+    /// Installed applications matched to starter templates by the latest scan.
+    scanned_starter_apps: Option<Vec<openlogi_core::app_discovery::DetectedInstalledApp>>,
+    /// Profile keys (`app_key`) checked in the Starter templates scanner panel.
+    selected_starter_apps: std::collections::BTreeSet<String>,
     /// Cached summary list of customized hardware packs under `data/custom_hardware`.
     developer_entries: Vec<crate::services::custom_hardware::CustomHardwareSummary>,
     /// Latest inline confirmation or error on the Developer settings page.
@@ -421,6 +425,8 @@ impl SettingsView {
             profile_io_json: false,
             profile_io_overwrite: false,
             profile_banner: None,
+            scanned_starter_apps: None,
+            selected_starter_apps: std::collections::BTreeSet::new(),
             developer_entries: developer::load_entries(),
             developer_banner: None,
             updater,
@@ -912,6 +918,86 @@ impl SettingsView {
         cx.notify();
     }
 
+    pub(super) fn scan_installed_starter_apps(&mut self, cx: &mut Context<Self>) {
+        let detected = openlogi_core::app_discovery::scan_installed_starter_apps();
+        self.selected_starter_apps.clear();
+        for app in &detected {
+            let already_configured = AppState::try_read(cx)
+                .is_some_and(|state| state.is_starter_app_configured(&app.app_key));
+            if !already_configured {
+                self.selected_starter_apps.insert(app.app_key.clone());
+            }
+        }
+        self.scanned_starter_apps = Some(detected);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_detected_starter_app(&mut self, app_key: &str, cx: &mut Context<Self>) {
+        if !self.selected_starter_apps.remove(app_key) {
+            self.selected_starter_apps.insert(app_key.to_owned());
+        }
+        cx.notify();
+    }
+
+    pub(super) fn apply_selected_starter_apps(&mut self, cx: &mut Context<Self>) {
+        let chosen: Vec<openlogi_core::app_discovery::DetectedInstalledApp> = self
+            .scanned_starter_apps
+            .as_ref()
+            .map(|detected| {
+                detected
+                    .iter()
+                    .filter(|app| self.selected_starter_apps.contains(&app.app_key))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        if chosen.is_empty() {
+            return;
+        }
+        let applied_names = chosen
+            .iter()
+            .map(|app| app.display_name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut outcome: Option<Result<String, String>> = None;
+        AppState::apply(cx, |state| {
+            match state.commit_apply_detected_starter_apps(&chosen) {
+                Ok((device_name, _, events)) => {
+                    outcome = Some(Ok(device_name));
+                    events
+                }
+                Err(error) => {
+                    outcome = Some(Err(error));
+                    crate::state::StateEvents::none()
+                }
+            }
+        });
+        let (title, message) = match outcome {
+            Some(Ok(device_name)) => {
+                self.selected_starter_apps.clear();
+                (
+                    tr!("profiles.starter_templates"),
+                    tr!(
+                        "presets.template_applied",
+                        template => applied_names,
+                        device => device_name
+                    ),
+                )
+            }
+            Some(Err(error)) => (tr!("profiles.starter_templates"), SharedString::from(error)),
+            None => (
+                tr!("profiles.starter_templates"),
+                tr!("presets.state_not_ready"),
+            ),
+        };
+        self.profile_banner = Some(ProfileBanner {
+            target: ProfileBannerTarget::Templates,
+            title,
+            message,
+        });
+        cx.notify();
+    }
+
     pub(super) fn set_profile_io_json(
         &mut self,
         json: bool,
@@ -1272,6 +1358,8 @@ impl SettingsView {
                     json_format: self.profile_io_json,
                     overwrite: self.profile_io_overwrite,
                     banner: self.profile_banner.clone(),
+                    scanned_starter_apps: self.scanned_starter_apps.clone(),
+                    selected_starter_apps: self.selected_starter_apps.clone(),
                     backup_migration: self.backup_migration_panel.clone(),
                 },
                 self.registration_status,

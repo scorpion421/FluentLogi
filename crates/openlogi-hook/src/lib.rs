@@ -21,7 +21,7 @@
 //!     EventDisposition::PassThrough
 //! }).unwrap();
 //!
-//! // … later, on shutdown:
+//! // ... later, on shutdown:
 //! hook.stop();
 //! ```
 
@@ -207,6 +207,31 @@ pub fn set_gesture_cursor_locked(locked: bool) {
 #[must_use]
 pub fn gesture_cursor_locked() -> bool {
     GESTURE_CURSOR_LOCKED.load(Ordering::Acquire)
+}
+
+/// Non-blocking observer notified when a non-injected physical lock key
+/// (`Caps Lock`, `Num Lock`, or `Scroll Lock`) is released on the OS keyboard
+/// hook, carrying the resulting OS toggle state (`true` = engaged).
+pub type LockKeyObserverSink =
+    Arc<dyn Fn(openlogi_core::device::LockKey, bool) + Send + Sync + 'static>;
+
+static LOCK_KEY_OBSERVER_SINK: std::sync::RwLock<Option<LockKeyObserverSink>> =
+    std::sync::RwLock::new(None);
+
+/// Install or clear the OS lock-key fallback observer sink.
+pub fn set_lock_key_observer_sink(sink: Option<LockKeyObserverSink>) {
+    if let Ok(mut guard) = LOCK_KEY_OBSERVER_SINK.write() {
+        *guard = sink;
+    }
+}
+
+/// Notify any installed lock-key observer of an OS lock-key state read.
+pub fn notify_lock_key_observer(key: openlogi_core::device::LockKey, engaged: bool) {
+    if let Ok(guard) = LOCK_KEY_OBSERVER_SINK.try_read()
+        && let Some(sink) = guard.as_ref()
+    {
+        sink(key, engaged);
+    }
 }
 
 /// Raw physical keystroke intercepted by the OS keyboard hook while the Flow
@@ -774,7 +799,7 @@ pub enum HookError {
     /// macOS Accessibility permission has not been granted to this process.
     #[error(
         "macOS Accessibility permission is required to capture mouse events; \
-         grant it in System Settings → Privacy & Security → Accessibility"
+         grant it in System Settings -> Privacy & Security -> Accessibility"
     )]
     AccessibilityDenied,
     /// `CGEventTapCreate` returned null, or the run loop source could not be
@@ -964,7 +989,7 @@ impl Hook {
     }
 
     /// Show the macOS Accessibility permission dialog and register this
-    /// process in System Settings → Privacy & Security → Accessibility.
+    /// process in System Settings -> Privacy & Security -> Accessibility.
     ///
     /// Unlike [`Self::has_accessibility`], this passes the
     /// `kAXTrustedCheckOptionPrompt` option, so macOS surfaces the native

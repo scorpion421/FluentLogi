@@ -27,7 +27,7 @@ mod app_services;
 )]
 mod ax;
 mod browser;
-/// WindowServer window/space actions (Mission Control, App Exposé, Show
+/// WindowServer window/space actions (Mission Control, App Expose, Show
 /// Desktop, Launchpad).
 ///
 /// These are driven by the Dock, and synthesising their keyboard shortcut is
@@ -112,7 +112,7 @@ pub(super) fn execute(action: &Action) {
     match action.effect() {
         // Suppressed input: captured but deliberately produces no event.
         Effect::None => {}
-        // Remapping a *different* button to a click lands here (e.g. Back →
+        // Remapping a *different* button to a click lands here (e.g. Back ->
         // MiddleClick). A button left on its own native click never reaches
         // this - the hook passes it straight through to the OS.
         Effect::Click(button) => dispatch_click(button),
@@ -123,9 +123,12 @@ pub(super) fn execute(action: &Action) {
         }
         Effect::ModifiedClick(spec) => {
             let mods = super::held_keys_for_modifiers(spec.modifiers.modifiers());
+            let taps = spec.count.taps().max(1);
             super::with_held_modifiers(|held| {
                 let current = hold_keys(&mods, KeyPhase::Down, held);
-                dispatch_click(spec.button);
+                for _ in 0..taps {
+                    dispatch_click(spec.button);
+                }
                 let _ = hold_keys(&mods, KeyPhase::Up, current);
             });
         }
@@ -319,7 +322,13 @@ fn dispatch_native(native: NativeAction) {
         | NativeAction::NotificationCenter
         | NativeAction::OpenCalculator
         | NativeAction::OpenFileExplorer
-        | NativeAction::OpenWindowsSettings => {
+        | NativeAction::OpenWindowsSettings
+        | NativeAction::OpenDefaultMail
+        | NativeAction::OpenMediaPlayer
+        | NativeAction::MinimizeAllWindows
+        | NativeAction::SignOut
+        | NativeAction::Hibernate
+        | NativeAction::ShutDown => {
             tracing::debug!(?native, "native action has no macOS synthesis path");
         }
     }
@@ -327,7 +336,7 @@ fn dispatch_native(native: NativeAction) {
 
 fn nx_key(key: MediaKey) -> i32 {
     match key {
-        MediaKey::PlayPause => NX_KEYTYPE_PLAY,
+        MediaKey::PlayPause | MediaKey::Stop => NX_KEYTYPE_PLAY,
         MediaKey::NextTrack => NX_KEYTYPE_NEXT,
         MediaKey::PrevTrack => NX_KEYTYPE_PREVIOUS,
         MediaKey::VolumeUp => NX_KEYTYPE_SOUND_UP,
@@ -373,7 +382,7 @@ fn post_click(button: CGMouseButton) {
 ///
 /// `CGMouseButton` only names Left/Right/Center, so we create an
 /// `OtherMouse` event and override `MOUSE_EVENT_BUTTON_NUMBER` to address
-/// buttons ≥ 3. Tagged via [`tag_synthetic`] so OpenLogi's own event tap
+/// buttons >= 3. Tagged via [`tag_synthetic`] so OpenLogi's own event tap
 /// ignores it instead of re-translating it into a Back/Forward press.
 fn post_other_button(button_number: i64) {
     let Ok(src) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
@@ -506,7 +515,7 @@ fn key_event(vk: u16, mut flags: CGEventFlags, phase: KeyPhase) -> Option<CGEven
     Some(event)
 }
 
-/// Post a key-down + key-up pair for `vk` with `flags` set. ⌃←/⌃→ use
+/// Post a key-down + key-up pair for `vk` with `flags` set. Ctrl+Left/Right use
 /// CGEvents to retain Fn and numeric-pad flags; other keys use the virtual
 /// HID keyboard when it carries the pair. The CGEvent path presses and
 /// releases each modifier as a key of its own (see

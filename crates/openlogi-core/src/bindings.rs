@@ -73,7 +73,7 @@ pub fn button_bindings_for(
 
 /// The page actions a multi-page keypad's paging buttons start out bound to.
 ///
-/// Seeded only once a device has more than one page — the page count is a
+/// Seeded only once a device has more than one page - the page count is a
 /// per-device config fact, so no device kind or model stands in for it. With
 /// one page there is nothing to page through and the buttons stay native;
 /// seeding them for every device would make every keyboard look bound and
@@ -114,17 +114,17 @@ pub fn bindings_on_page(
 /// What a press on a G-series keyboard's gaming cluster does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GamingPress {
-    /// Make `profile` the one G1–G5 run from now on; nothing dispatches.
+    /// Make `profile` the one G1-G5 run from now on; nothing dispatches.
     SelectProfile(GKeyProfile),
     /// Dispatch the binding stored under this button.
     Dispatch(ButtonId),
 }
 
 /// What a press of `button` does in `mode` while `active` is the profile
-/// M1–M3 last selected. A capture session reports every G-key as its M1 slot
+/// M1-M3 last selected. A capture session reports every G-key as its M1 slot
 /// ([`ButtonId::g_key`]); in [`GamingKeyMode::Profiles`] it runs the active
-/// profile's slot and M1–M3 select the profile, while in
-/// [`GamingKeyMode::NineButtons`] G1–G5 run their M1 slot and every key
+/// profile's slot and M1-M3 select the profile, while in
+/// [`GamingKeyMode::NineButtons`] G1-G5 run their M1 slot and every key
 /// above them runs its own binding. Any other button dispatches as itself.
 #[must_use]
 pub fn gaming_press(button: ButtonId, mode: GamingKeyMode, active: GKeyProfile) -> GamingPress {
@@ -144,9 +144,9 @@ pub fn gaming_press(button: ButtonId, mode: GamingKeyMode, active: GKeyProfile) 
 
 /// Per-direction maps for every HID++ gesture source (DPI/ModeShift, the
 /// dedicated gesture button, and the MX Master 4 haptic panel) in gesture mode
-/// on `config_key`, with `app_bundle`'s single-action overrides applied,
+/// on `config_key`, with `app_bundle`'s per-app overrides applied,
 /// keyed by the button its captured swipes dispatch as. Each map is seeded
-/// via [`Binding::fill_gesture_defaults`] — the one canonical seeding rule —
+/// via [`Binding::fill_gesture_defaults`] - the one canonical seeding rule -
 /// so the watcher always dispatches the full five-direction set the GUI
 /// shows. Empty when no HID++ source gestures (or `config_key` is `None`).
 #[must_use]
@@ -165,7 +165,7 @@ pub fn hidpp_gesture_maps_for(
         .filter(|button| button.is_hidpp_gesture_source())
         .filter_map(|button| {
             // The stored shape (or the button's canonical default) IS gesture
-            // mode — a Single-shaped source simply drops out.
+            // mode - a Single-shaped source simply drops out.
             let mut binding = stored
                 .get(&button)
                 .cloned()
@@ -184,23 +184,22 @@ pub fn hidpp_gesture_maps_for(
 /// resolve a hold+swipe. Middle Click, Back, and Forward can each enter
 /// gesture mode through the GUI.
 /// Gesture mode is per-button (see [`Config::is_gesture_mode`]), so any number
-/// of entries may be live at once — concurrency between them is the hook's
+/// of entries may be live at once - concurrency between them is the hook's
 /// first-hold-wins policy, not a config concern.
 ///
 /// Unlike [`hidpp_gesture_maps_for`] (whose maps seed every direction at
 /// projection time), this returns each button's raw stored map. In practice
 /// those maps are
-/// already fully populated — [`Config::set_gesture_mode`] seeds all five
+/// already fully populated - [`Config::set_gesture_mode`] seeds all five
 /// directions via [`Binding::fill_gesture_defaults`] when a button is
-/// promoted — so only a hand-edited sparse map leaves a direction unbound, in
+/// promoted - so only a hand-edited sparse map leaves a direction unbound, in
 /// which case that swipe simply does nothing. The dedicated gesture button is
 /// intentionally excluded: it never reaches the OS hook (it's captured over
 /// HID++), so it has no entry here.
 ///
-/// A per-app override of a gesture button turns it into a [`Binding::Single`]
-/// for that app, so it stops being a gesture button there and falls through to
-/// the single-action path (which applies the override) — mirroring how a single
-/// binding is overridden per app.
+/// A single-action per-app override of a gesture button turns it into a
+/// [`Binding::Single`] for that app, while a per-app [`Binding::Gesture`]
+/// override dispatches that app's own direction map.
 #[must_use]
 pub fn oshook_gestures_for(
     config: &Config,
@@ -251,7 +250,7 @@ mod tests {
     fn click_less_gesture_keeps_default_click_in_projection() {
         // A gesture binding with no explicit `Click` (a migrated sparse v1 map or
         // a hand-edited config) must not project to `Action::None` and silently
-        // disable the button — the button's default click survives.
+        // disable the button - the button's default click survives.
         let mut cfg = Config::default();
         let mut map = BTreeMap::new();
         map.insert(GestureDirection::Up, Action::Copy);
@@ -282,7 +281,7 @@ mod tests {
         // Rebinding rotation (or moving the sensitivity slider) diverts the
         // wheel over 0x2150, which is what starts delivering its capacitive
         // taps. Those taps must stay inert until the user binds the tap
-        // itself — a seeded action here fires from incidental thumb contact.
+        // itself - a seeded action here fires from incidental thumb contact.
         let mut cfg = Config::default();
         cfg.set_binding(
             "2b034",
@@ -324,15 +323,15 @@ mod tests {
     #[test]
     fn oshook_gestures_collects_only_os_hook_gesture_buttons() {
         let mut cfg = Config::default();
-        // A gesture-mode Back (an OS-hook button) — included, raw map preserved.
+        // A gesture-mode Back (an OS-hook button) - included, raw map preserved.
         cfg.set_binding(
             "2b042",
             ButtonId::Back,
             Binding::Gesture(BTreeMap::from([(GestureDirection::Up, Action::Copy)])),
         );
-        // A single-mode Middle — excluded (not a gesture button).
+        // A single-mode Middle - excluded (not a gesture button).
         cfg.set_binding("2b042", ButtonId::MiddleClick, Action::MiddleClick.into());
-        // The dedicated HID++ gesture button — excluded (it never reaches the
+        // The dedicated HID++ gesture button - excluded (it never reaches the
         // OS hook, so it must not appear in the hook's gesture map).
         cfg.set_binding(
             "2b042",
@@ -440,7 +439,7 @@ mod tests {
             oshook_gestures_for(&cfg, Some("2b042"), Some("com.apple.Safari")).is_empty(),
             "a per-app override of the owner removes it from the gesture set"
         );
-        // Other apps are unaffected — Back still gestures.
+        // Other apps are unaffected - Back still gestures.
         assert!(
             oshook_gestures_for(&cfg, Some("2b042"), Some("com.other.App"))
                 .contains_key(&ButtonId::Back)
@@ -504,7 +503,7 @@ mod tests {
             "the dedicated button gestures by default, seeded"
         );
 
-        // Demoting it silences the watcher for 0x00c3 — and promoting an
+        // Demoting it silences the watcher for 0x00c3 - and promoting an
         // OS-hook button never resurrects it.
         cfg.set_gesture_mode("2b042", ButtonId::GestureButton, false);
         cfg.set_gesture_mode("2b042", ButtonId::Back, true);
@@ -597,7 +596,7 @@ mod tests {
             .per_app_bindings
             .insert(
                 "app".into(),
-                BTreeMap::from([(slot(3, GridKey::TopLeft), Action::Cut)]),
+                BTreeMap::from([(slot(3, GridKey::TopLeft), Binding::Single(Action::Cut))]),
             );
 
         cfg.set_keypad_pages("keypad", KeypadPage::new(2).unwrap());
@@ -609,7 +608,7 @@ mod tests {
         assert!(device.per_app_bindings["app"].is_empty());
     }
 
-    /// A page binds keys when any profile binds one there — an app profile's
+    /// A page binds keys when any profile binds one there - an app profile's
     /// key alone is enough, since shrinking drops it too.
     #[test]
     fn a_page_binds_keys_through_any_profile() {

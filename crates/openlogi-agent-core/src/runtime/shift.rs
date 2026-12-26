@@ -2,7 +2,7 @@
 //! tracking for the zero-hook emergency panic chord.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use openlogi_core::binding::ButtonId;
@@ -56,13 +56,20 @@ pub fn diverted_shift_mask() -> u8 {
 pub struct GlobalShiftState {
     held: Mutex<HashMap<HidppSessionId, HashSet<ButtonId>>>,
     active: AtomicBool,
+    epoch: AtomicU64,
+    freehand_disarmed_epoch: AtomicU64,
 }
 
 impl GlobalShiftState {
     /// Record `button` on `session` as holding the `MX-Shift` / `G-Shift` layer.
     pub(crate) fn press(&self, session: &HidppSessionId, button: ButtonId) {
         if let Ok(mut guard) = self.held.lock() {
+            let was_empty = guard.is_empty();
             guard.entry(session.clone()).or_default().insert(button);
+            if was_empty {
+                let next = self.epoch.load(Ordering::Relaxed).wrapping_add(1).max(1);
+                self.epoch.store(next, Ordering::Release);
+            }
             self.active.store(true, Ordering::Release);
         }
     }
@@ -106,6 +113,31 @@ impl GlobalShiftState {
         self.active.load(Ordering::Acquire)
     }
 
+    /// Monotonic non-zero hold epoch for the current `MX-Shift` / `DuoLink` `Fn`
+    /// hold, or `None` when no shift key/button is held.
+    #[must_use]
+    pub fn active_epoch(&self) -> Option<u64> {
+        self.is_active()
+            .then(|| self.epoch.load(Ordering::Acquire).max(1))
+    }
+
+    /// Immediately disarm buttonless `DuoLink` `Fn` free-hand motion tracking
+    /// for the remainder of the current `MX-Shift` / `Fn` hold epoch (called as
+    /// soon as any physical mouse button or scroll wheel acts).
+    pub fn disarm_freehand(&self) {
+        if let Some(ep) = self.active_epoch() {
+            self.freehand_disarmed_epoch.store(ep, Ordering::Release);
+        }
+    }
+
+    /// Whether buttonless free-hand `Fn` tracking has been cancelled for the
+    /// currently active `MX-Shift` / `Fn` hold epoch.
+    #[must_use]
+    pub fn is_freehand_disarmed(&self) -> bool {
+        self.active_epoch()
+            .is_some_and(|ep| self.freehand_disarmed_epoch.load(Ordering::Acquire) == ep)
+    }
+
     /// Release all held shift layers across every device (panic reset, UAC /
     /// Secure Desktop switch, or global button cancellation).
     pub fn clear_all(&self) {
@@ -143,5 +175,27 @@ mod tests {
         // Session cancel releases the remaining hold.
         state.cancel_session(&mouse);
         assert!(!state.is_active());
+    }
+
+    #[test]
+    fn disarm_freehand_applies_only_to_current_fn_hold_epoch_and_resets_on_next_hold() {
+        let state = GlobalShiftState::default();
+        let kb = HidppSessionId::with_epoch("keyboard", 1);
+        let fn_key = ButtonId::Control(Cid::new(0x0154));
+
+        state.press(&kb, fn_key);
+        let first_epoch = state.active_epoch();
+        assert!(first_epoch.is_some());
+        assert!(!state.is_freehand_disarmed());
+
+        state.disarm_freehand();
+        assert!(state.is_freehand_disarmed());
+
+        // Release Fn and press Fn again -> fresh epoch re-enables freehand tracking.
+        assert!(state.release(&kb, fn_key));
+        assert_eq!(state.active_epoch(), None);
+        state.press(&kb, fn_key);
+        assert_ne!(state.active_epoch(), first_epoch);
+        assert!(!state.is_freehand_disarmed());
     }
 }

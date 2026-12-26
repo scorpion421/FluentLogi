@@ -11,22 +11,26 @@ use gpui::{
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, Selectable as _, button::Button, h_flex, input::InputState,
-    scroll::ScrollableElement as _, v_flex,
+    Disableable as _, Icon, IconName, Selectable as _,
+    button::Button,
+    h_flex,
+    input::InputState,
+    scroll::ScrollableElement as _,
+    v_flex,
 };
 use openlogi_core::binding::{
-    Action, BareModifiers, Binding, ButtonId, GamingLayout, GestureDirection,
+    Action, BareModifiers, Binding, ButtonId, ClickCount, GamingLayout, GestureDirection,
     LONG_PRESS_PRESET_THRESHOLDS_MS, LongPressBinding, ModifiedClick, MouseButton, WarningTier,
     WorkflowStep, default_binding, default_binding_on, warning_tier_for_button,
 };
 
-use super::editor_mode::Selection;
+use super::editor_mode::{Selection, ThumbwheelTapTarget};
 use super::force_sensing::{PressForce, force_sensing_row};
 use super::thumbwheel::{ThumbwheelDirection, ThumbwheelPreset, custom_pair_label};
 use super::view::MouseModelView;
 use crate::features::binding_editor::{
     ActionOffer, GESTURE_BUTTON_ICON, PickFn, action_icon_path, action_rows_with,
-    application_editor, command_editor, editor_section, gesture_direction_icon,
+    application_editor, command_editor, compact_panel, editor_section, gesture_direction_icon,
 };
 use crate::features::workflow_editor::{
     MOUSE_BUTTONS, WorkflowDraft, WorkflowEditorCallbacks, mouse_button_short_label,
@@ -72,6 +76,8 @@ pub(super) struct BindingInspectorData<'a> {
     /// Whether the currently open scope has any customized bindings that can be
     /// reset in bulk.
     pub has_custom_bindings: bool,
+    /// Whether the active device has at least one configured per-app profile.
+    pub has_app_profiles: bool,
     /// The haptic panel's press-force row, present only while
     /// [`ForceSensingFacts::current`](super::force_sensing::ForceSensingFacts::current)
     /// says it shows.
@@ -107,6 +113,7 @@ pub(super) struct ActionPickerContext<'a> {
     /// The Record button's area, which holds focus while recording.
     pub shortcut_record_focus: &'a FocusHandle,
     pub invalid: InvalidDrafts,
+    pub freehand_direction: Option<GestureDirection>,
     pub view: &'a Entity<MouseModelView>,
     /// Flips this card's own disclosure. The thumb wheel's rotation preset
     /// and its tap each pass their own, so opening one leaves the other alone.
@@ -188,6 +195,7 @@ pub(super) struct ModifiedClickDraft {
     pub alt: bool,
     pub win: bool,
     pub button: MouseButton,
+    pub count: ClickCount,
 }
 
 impl Default for ModifiedClickDraft {
@@ -198,6 +206,7 @@ impl Default for ModifiedClickDraft {
             alt: false,
             win: false,
             button: MouseButton::Left,
+            count: ClickCount::Single,
         }
     }
 }
@@ -218,9 +227,10 @@ impl ModifiedClickDraft {
             tokens.push("Win");
         }
         let modifiers = tokens.join("+").parse::<BareModifiers>().ok()?;
-        Some(Action::ModifiedClick(ModifiedClick::new(
+        Some(Action::ModifiedClick(ModifiedClick::with_count(
             modifiers,
             self.button,
+            self.count,
         )))
     }
 }
@@ -281,19 +291,30 @@ pub(super) fn binding_inspector(
 ) -> gpui::Div {
     let pal = theme::palette(cx);
     let body = match data.selected {
-        None => empty_inspector(&data, pal, cx),
-        Some(selection) => match selection.button() {
-            Some((button, direction)) => button_inspector(
-                button,
-                direction,
-                selection.long_press_arm(),
-                &data,
-                picker,
-                pal,
-                cx,
-            ),
-            None => thumbwheel_body(&data, picker, pal, cx),
-        },
+        None => empty_inspector(&data, picker, pal, cx),
+        Some(selection) => {
+            let panel = if let Some((button, direction)) = selection.button() {
+                button_inspector(
+                    button,
+                    direction,
+                    selection.long_press_arm(),
+                    &data,
+                    picker,
+                    pal,
+                    cx,
+                )
+            } else {
+                thumbwheel_body(&data, picker, pal, cx)
+            };
+            if data.editing_gshift && data.layout.is_none() {
+                v_flex()
+                    .gap_4()
+                    .child(panel)
+                    .child(freehand_fn_motion_card(&data, picker, pal, cx))
+            } else {
+                panel
+            }
+        }
     };
 
     v_flex()
@@ -318,6 +339,7 @@ pub(super) fn binding_inspector(
 
 fn empty_inspector(
     data: &BindingInspectorData<'_>,
+    picker: ActionPickerContext<'_>,
     pal: Palette,
     cx: &Context<MouseModelView>,
 ) -> gpui::Div {
@@ -358,6 +380,9 @@ fn empty_inspector(
             pal,
         ))
         .child(div().text_body().text_color(pal.text_muted).child(summary))
+        .when(data.editing_gshift && data.layout.is_none(), |panel| {
+            panel.child(freehand_fn_motion_card(data, picker, pal, cx))
+        })
         .when(data.supports_primary_clicks, |panel| {
             panel
                 .child(toggle_row(
@@ -420,17 +445,8 @@ fn button_inspector(
         .overridden
         .is_some_and(|overrides| overrides.contains_key(&button))
         || (data.editing_gshift && gesture_map.is_some());
-    if (data.editing_app.is_none() || data.editing_gshift)
-        && let Some(gesture_map) = gesture_map
-    {
+    if let Some(gesture_map) = gesture_map {
         return gesture_inspector(button, gesture_map, direction, data, picker, pal, cx);
-    }
-    if let Some(app) = data.editing_app
-        && !data.editing_gshift
-        && !overridden
-        && gesture_map.is_some()
-    {
-        return inherited_gesture_inspector(button, app, data, picker, pal, cx);
     }
 
     let action = data
@@ -438,8 +454,9 @@ fn button_inspector(
         .get(&button)
         .cloned()
         .unwrap_or_else(|| default_binding_on(data.layout, button));
-    let can_long_press =
-        data.editing_app.is_none() && !button.is_os_hook_button() && button != ButtonId::Thumbwheel;
+    let can_long_press = !data.editing_gshift
+        && !button.is_os_hook_button()
+        && !matches!(button, ButtonId::Thumbwheel | ButtonId::ThumbwheelDoubleTap);
     let active_long_press: Option<LongPressBinding> = if can_long_press {
         AppState::try_read(cx)
             .and_then(|state| state.current_full_binding(button))
@@ -519,9 +536,16 @@ fn button_inspector(
         .children(wheel_hold_section(
             button,
             data,
-            overridden,
             picker.view,
             pal,
+        ))
+        .children(apply_to_all_apps_section(
+            "inspector-button",
+            button,
+            data.has_app_profiles,
+            data.editing_gshift,
+            pal,
+            cx,
         ))
         .when(overridden, |panel| {
             let observer = picker.view.clone();
@@ -569,6 +593,7 @@ fn button_inspector(
                 panel
                     .child(
                         control_button("inspector-use-gestures")
+                        .debug_selector(|| "inspector-use-gestures".into())
                         .w_full()
                         .icon(Icon::empty().path(GESTURE_BUTTON_ICON))
                         .label(tr!("actions.use_gestures"))
@@ -655,13 +680,10 @@ fn button_status(
     }
 }
 
-/// Back/Forward's wheel-hold control: the switch in the global profile, or,
-/// in an app profile that has not overridden the button, a note that an
-/// action picked there replaces it.
+/// Back/Forward's wheel-hold switch in the Default or open per-app profile.
 fn wheel_hold_section(
     button: ButtonId,
     data: &BindingInspectorData<'_>,
-    overridden: bool,
     view: &Entity<MouseModelView>,
     pal: Palette,
 ) -> Option<gpui::AnyElement> {
@@ -669,23 +691,8 @@ fn wheel_hold_section(
         return None;
     }
     let enabled = data.wheel_hold.contains(&button);
-    match data.editing_app {
-        None if button.supports_wheel_hold() && (data.virtual_thumbwheel || enabled) => {
-            Some(wheel_hold_row(button, enabled, view, pal).into_any_element())
-        }
-        Some(app) if enabled && !overridden => Some(
-            div()
-                .debug_selector(|| "inspector-wheel-hold-app-note".into())
-                .text_caption()
-                .text_color(pal.text_muted)
-                .child(tr!(
-                    "actions.app_profile_action_replaces_wheel_hold",
-                    app => app.to_string()
-                ))
-                .into_any_element(),
-        ),
-        _ => None,
-    }
+    (button.supports_wheel_hold() && (data.virtual_thumbwheel || enabled))
+        .then(|| wheel_hold_row(button, enabled, view, pal).into_any_element())
 }
 
 /// Back/Forward's wheel-hold switch. Shown only in the global profile: a
@@ -722,73 +729,371 @@ fn wheel_hold_row(
     )
 }
 
-fn inherited_gesture_inspector(
+fn apply_to_all_apps_section(
+    id_prefix: &'static str,
     button: ButtonId,
-    app: &str,
+    has_app_profiles: bool,
+    editing_gshift: bool,
+    pal: Palette,
+    cx: &Context<MouseModelView>,
+) -> Option<gpui::Div> {
+    if !has_app_profiles || editing_gshift {
+        return None;
+    }
+    let applied_count =
+        AppState::try_read(cx).and_then(|state| state.last_applied_to_all_apps_count(button));
+    Some(
+        v_flex()
+            .w_full()
+            .gap_1()
+            .child(
+                control_button(format!("{id_prefix}-apply-all-apps"))
+                    .debug_selector(move || format!("{id_prefix}-apply-all-apps"))
+                    .w_full()
+                    .outline()
+                    .label(tr!("classic_gems.apply_to_all_apps"))
+                    .on_click(move |_, _, cx| {
+                        AppState::apply(cx, |state| state.apply_binding_to_all_apps(button).1);
+                    }),
+            )
+            .when_some(applied_count, |col, count| {
+                col.child(
+                    div()
+                        .debug_selector(move || format!("{id_prefix}-applied-all-apps"))
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(tr!(
+                            "classic_gems.applied_to_all_apps",
+                            count => count.to_string()
+                        )),
+                )
+            }),
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FreehandFnPreset {
+    Off,
+    Desktops,
+    Media,
+    Zoom,
+    Custom,
+}
+
+impl FreehandFnPreset {
+    const ALL: [Self; 5] = [
+        Self::Off,
+        Self::Desktops,
+        Self::Media,
+        Self::Zoom,
+        Self::Custom,
+    ];
+
+    fn label(self) -> gpui::SharedString {
+        match self {
+            Self::Off => tr!("classic_gems.freehand_preset_off"),
+            Self::Desktops => tr!("classic_gems.freehand_preset_desktops"),
+            Self::Media => tr!("classic_gems.freehand_preset_media"),
+            Self::Zoom => tr!("classic_gems.freehand_preset_zoom"),
+            Self::Custom => tr!("classic_gems.freehand_preset_custom"),
+        }
+    }
+
+    fn map(self) -> Option<BTreeMap<GestureDirection, Action>> {
+        match self {
+            Self::Off => Some(BTreeMap::new()),
+            Self::Desktops => Some(BTreeMap::from([
+                (GestureDirection::Left, Action::PreviousDesktop),
+                (GestureDirection::Right, Action::NextDesktop),
+                (GestureDirection::Up, Action::MissionControl),
+                (GestureDirection::Down, Action::ShowDesktop),
+            ])),
+            Self::Media => Some(BTreeMap::from([
+                (GestureDirection::Up, Action::VolumeUp),
+                (GestureDirection::Down, Action::VolumeDown),
+                (GestureDirection::Left, Action::PrevTrack),
+                (GestureDirection::Right, Action::NextTrack),
+            ])),
+            Self::Zoom => Some(BTreeMap::from([
+                (GestureDirection::Up, Action::ZoomIn),
+                (GestureDirection::Down, Action::ZoomOut),
+                (GestureDirection::Left, Action::HorizontalScrollLeft),
+                (GestureDirection::Right, Action::HorizontalScrollRight),
+            ])),
+            Self::Custom => None,
+        }
+    }
+
+    fn recognize(current: &BTreeMap<GestureDirection, Action>) -> Self {
+        if current.is_empty() {
+            return Self::Off;
+        }
+        for candidate in [Self::Desktops, Self::Media, Self::Zoom] {
+            if candidate.map().as_ref() == Some(current) {
+                return candidate;
+            }
+        }
+        Self::Custom
+    }
+}
+
+const FREEHAND_DIRECTIONS: [GestureDirection; 4] = [
+    GestureDirection::Up,
+    GestureDirection::Down,
+    GestureDirection::Left,
+    GestureDirection::Right,
+];
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "lays out Fluent 2 free-hand Fn motion preset pills, 4 direction rows, and inline action picker"
+)]
+fn freehand_fn_motion_card(
     data: &BindingInspectorData<'_>,
     picker: ActionPickerContext<'_>,
     pal: Palette,
     cx: &Context<MouseModelView>,
 ) -> gpui::Div {
-    let observer = picker.view.clone();
-    let on_pick: PickFn = Rc::new(move |action, _window, cx| {
-        AppState::apply(cx, |state| state.commit_binding(button, action));
-        observer.update(cx, |view, cx| {
-            view.close_action_picker();
-            cx.notify();
-        });
-    });
-    let edit_default = picker.view.clone();
+    let (gestures, app_overridden, scoped_app_name) = AppState::try_read(cx).map_or_else(
+        || (BTreeMap::new(), false, None),
+        |state| {
+            (
+                state.current_fn_freehand_gestures(),
+                state.editing_app_has_fn_freehand_override(),
+                state
+                    .editing_app()
+                    .map(|app| crate::features::profiles::profile_name(state, app)),
+            )
+        },
+    );
+    let active_preset = FreehandFnPreset::recognize(&gestures);
+    let active_dir = picker.freehand_direction;
+    let query = picker
+        .search
+        .read(cx)
+        .value()
+        .trim()
+        .to_lowercase();
+
     v_flex()
-        .gap_3()
-        .child(inspector_heading(
-            tr!(button.translation_key()),
-            Some(tr!("profiles.inherited_from_default")),
-            pal,
-        ))
-        .child(gesture_summary_card(picker, pal))
-        .child(div().text_caption().text_color(pal.text_muted).child(tr!(
-            "actions.app_profile_action_replaces_gestures",
-            app => app.to_string()
-        )))
+        .debug_selector(|| "freehand-fn-motion-card".into())
+        .w_full()
+        .gap_2p5()
+        .p_3()
+        .rounded(pal.card_radius)
+        .border_1()
+        .border_color(pal.border)
+        .bg(pal.control)
         .child(
-            Button::new("inspector-edit-default-gestures")
-                .w_full()
-                .label(tr!("actions.edit_default_gestures"))
-                .on_click(move |_, _, cx| {
-                    AppState::apply(cx, |state| state.set_editing_app(None));
-                    edit_default.update(cx, |view, cx| {
-                        view.select_gesture_direction(GestureDirection::Click);
-                        cx.notify();
-                    });
-                }),
+            v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .text_body()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text_primary)
+                        .child(tr!("classic_gems.freehand_fn_title")),
+                )
+                .when_some(scoped_app_name, |col, app_name| {
+                    col.child(
+                        div()
+                            .text_caption()
+                            .text_color(pal.text_muted)
+                            .child(if app_overridden {
+                                tr!("actions.overridden_in_app", app => app_name)
+                            } else {
+                                tr!("profiles.inherited_from_default")
+                            }),
+                    )
+                })
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(tr!("classic_gems.freehand_fn_description")),
+                ),
         )
-        .when(picker.open, |panel| {
-            panel.child(action_library(
-                "inspector-gesture-override",
-                None,
-                picker,
-                // The pick replaces the gestures with a button binding,
-                // which gets a release, so held actions fit here.
+        .child(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .gap_1()
+                .children(FreehandFnPreset::ALL.into_iter().enumerate().map(
+                    |(idx, preset)| {
+                        let view_preset = picker.view.clone();
+                        Pill::new(("freehand-fn-preset", idx), preset.label())
+                            .selected(active_preset == preset)
+                            .on_click(move |_, window, cx| {
+                                if let Some(next_map) = preset.map() {
+                                    AppState::apply(cx, move |state| {
+                                        state.commit_fn_freehand_gestures(next_map)
+                                    });
+                                    view_preset.update(cx, |v, cx| {
+                                        v.close_freehand_direction();
+                                        cx.notify();
+                                    });
+                                } else {
+                                    view_preset.update(cx, |v, cx| {
+                                        if v.freehand_direction.is_none() {
+                                            v.toggle_freehand_direction(
+                                                GestureDirection::Up,
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    });
+                                }
+                            })
+                    },
+                )),
+        )
+        .child(
+            v_flex()
+                .w_full()
+                .gap_1()
+                .children(FREEHAND_DIRECTIONS.into_iter().enumerate().map(
+                    |(idx, direction)| {
+                        let current_action = gestures
+                            .get(&direction)
+                            .cloned()
+                            .unwrap_or(Action::None);
+                        let selected = active_dir == Some(direction);
+                        let view_row = picker.view.clone();
+                        MenuRow::new(("freehand-fn-dir", idx))
+                            .selected(selected)
+                            .role(Role::Button)
+                            .child(
+                                h_flex()
+                                    .min_w_0()
+                                    .gap_2()
+                                    .child(gesture_direction_icon(direction).size_4())
+                                    .child(
+                                        v_flex()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .text_body()
+                                                    .child(tr!(direction.translation_key())),
+                                            )
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_caption()
+                                                    .text_color(pal.text_muted)
+                                                    .child(localized_action_label(&current_action)),
+                                            ),
+                                    ),
+                            )
+                            .on_click(move |_, window, cx| {
+                                view_row.update(cx, |v, cx| {
+                                    v.toggle_freehand_direction(direction, window, cx);
+                                });
+                            })
+                    },
+                )),
+        )
+        .when(app_overridden, |card| {
+            let view_reset = picker.view.clone();
+            card.child(
+                control_button("freehand-fn-use-default")
+                    .w_full()
+                    .outline()
+                    .icon(IconName::Undo)
+                    .label(tr!("profiles.use_the_default_profile"))
+                    .on_click(move |_, _, cx| {
+                        AppState::apply(cx, AppState::clear_app_fn_freehand_gestures);
+                        view_reset.update(cx, |v, cx| {
+                            v.close_freehand_direction();
+                            cx.notify();
+                        });
+                    }),
+            )
+        })
+        .when_some(active_dir, |card, direction| {
+            let current_dir_action = gestures
+                .get(&direction)
+                .cloned()
+                .unwrap_or(Action::None);
+            let view_pick = picker.view.clone();
+            let view_clear = picker.view.clone();
+            let on_pick: PickFn = Rc::new(move |picked, _window, cx| {
+                AppState::apply(cx, move |state| {
+                    state.commit_fn_freehand_gesture_direction(direction, Some(picked))
+                });
+                view_pick.update(cx, |v, cx| {
+                    v.close_freehand_direction();
+                    cx.notify();
+                });
+            });
+            let rows = action_rows_with(
+                "freehand-fn-pick",
+                Some(&current_dir_action),
+                &query,
                 ActionOffer {
-                    extra: data.extra_actions,
+                    extra: &[],
                     hidden: data.hidden_actions,
                 },
-                Release::Delivered,
                 &on_pick,
                 pal,
-                cx,
-            ))
+            );
+            card.child(
+                v_flex()
+                    .w_full()
+                    .gap_2()
+                    .pt_1()
+                    .child(
+                        control_input(picker.search)
+                            .cleanable(true)
+                            .prefix(IconName::Search),
+                    )
+                    .child(
+                        MenuRow::new("freehand-fn-pick-none")
+                            .selected(matches!(current_dir_action, Action::None))
+                            .role(Role::Button)
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        svg()
+                                            .path(action_icon_path(&Action::None))
+                                            .size_4()
+                                            .flex_none()
+                                            .text_color(pal.text_muted),
+                                    )
+                                    .child(div().child(localized_action_label(&Action::None))),
+                            )
+                            .on_click(move |_, _, cx| {
+                                AppState::apply(cx, move |state| {
+                                    state.commit_fn_freehand_gesture_direction(direction, None)
+                                });
+                                view_clear.update(cx, |v, cx| {
+                                    v.close_freehand_direction();
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .child(
+                        compact_panel(pal).child(
+                            div()
+                                .id("freehand-fn-picker-scroll")
+                                .max_h(px(220.0))
+                                .overflow_y_scrollbar()
+                                .children(rows),
+                        ),
+                    ),
+            )
         })
 }
 
 fn gesture_reset_button(
     button: ButtonId,
-    editing_gshift: bool,
+    overridden: bool,
+    editing_app_or_gshift: bool,
     is_default: bool,
     view: &Entity<MouseModelView>,
 ) -> Option<gpui::AnyElement> {
-    if editing_gshift {
+    if overridden {
         let observer = view.clone();
         return Some(
             control_button("inspector-use-default")
@@ -806,7 +1111,7 @@ fn gesture_reset_button(
                 .into_any_element(),
         );
     }
-    if !is_default {
+    if !editing_app_or_gshift && !is_default {
         let observer = view.clone();
         return Some(
             control_button("inspector-reset-default")
@@ -853,12 +1158,21 @@ fn gesture_inspector(
     });
     let turn_off = picker.view.clone();
     let is_default = is_button_factory_default(button, &current, data);
+    let overridden = data
+        .overridden
+        .is_some_and(|overrides| overrides.contains_key(&button))
+        || data.editing_gshift;
+    let status = if data.editing_app.is_some() && !data.editing_gshift {
+        button_status(button, &current, data, overridden)
+    } else {
+        tr!("actions.five_directions")
+    };
 
     v_flex()
         .gap_3()
         .child(inspector_heading(
             tr!(button.translation_key()),
-            Some(tr!("actions.five_directions")),
+            Some(status),
             pal,
         ))
         .child(gesture_presets_row(button, gesture_map, pal))
@@ -875,6 +1189,7 @@ fn gesture_inspector(
         })
         .child(
             control_button("inspector-single-action")
+                .debug_selector(|| "inspector-single-action".into())
                 .w_full()
                 .label(tr!("actions.use_a_single_action"))
                 .on_click(move |_, _, cx| {
@@ -885,9 +1200,18 @@ fn gesture_inspector(
                     });
                 }),
         )
+        .children(apply_to_all_apps_section(
+            "inspector-gesture",
+            button,
+            data.has_app_profiles,
+            data.editing_gshift,
+            pal,
+            cx,
+        ))
         .children(gesture_reset_button(
             button,
-            data.editing_gshift,
+            overridden,
+            data.editing_app.is_some() || data.editing_gshift,
             is_default,
             picker.view,
         ))
@@ -982,14 +1306,14 @@ fn gesture_directions(
         )
 }
 
-/// Whether the default-profile or `MX-Shift` (`G-Shift`) inspector may promote
-/// `button` into gesture mode. Per-app bindings remain single-action overrides.
+/// Whether the inspector may promote `button` into 5-direction gesture mode in
+/// the Default, per-application, or `MX-Shift` (`G-Shift`) scope.
 fn can_enable_gestures(
     button: ButtonId,
-    editing_app: Option<&str>,
-    editing_gshift: bool,
+    _editing_app: Option<&str>,
+    _editing_gshift: bool,
 ) -> bool {
-    (editing_app.is_none() || editing_gshift) && button.supports_gesture_mode()
+    button.supports_gesture_mode()
 }
 
 fn thumbwheel_body(
@@ -1002,6 +1326,9 @@ fn thumbwheel_body(
         .selected
         .and_then(Selection::thumbwheel_custom_direction)
         .unwrap_or(picker.wheel_direction);
+    let tap_target = data
+        .selected
+        .map_or(ThumbwheelTapTarget::Single, Selection::thumbwheel_tap_target);
     let preset_picker = ActionPickerContext {
         open: data
             .selected
@@ -1010,12 +1337,45 @@ fn thumbwheel_body(
         wheel_direction,
         ..picker
     };
+    let single_tap_picker = ActionPickerContext {
+        open: picker.open && tap_target == ThumbwheelTapTarget::Single,
+        toggle: MouseModelView::toggle_action_picker,
+        ..picker
+    };
+    let double_tap_picker = ActionPickerContext {
+        open: picker.open && tap_target == ThumbwheelTapTarget::Double,
+        toggle: MouseModelView::toggle_thumbwheel_double_tap_picker,
+        ..picker
+    };
     v_flex()
         .gap_3()
         .child(thumbwheel_inspector(data, preset_picker, pal, cx))
         .when(offers_thumbwheel_tap(data), |panel| {
-            panel.child(thumbwheel_tap_section(data, picker, pal, cx))
+            panel.child(thumbwheel_tap_section(data, single_tap_picker, pal, cx))
         })
+        .when(offers_thumbwheel_double_tap(data), |panel| {
+            panel.child(thumbwheel_double_tap_section(
+                data,
+                double_tap_picker,
+                pal,
+                cx,
+            ))
+        })
+}
+
+fn offers_thumbwheel_double_tap(data: &BindingInspectorData<'_>) -> bool {
+    if offers_thumbwheel_tap(data) {
+        return true;
+    }
+    let dt_action = data
+        .bindings
+        .get(&ButtonId::ThumbwheelDoubleTap)
+        .cloned()
+        .unwrap_or_else(|| default_binding(ButtonId::ThumbwheelDoubleTap));
+    let dt_overridden = data
+        .overridden
+        .is_some_and(|overrides| overrides.contains_key(&ButtonId::ThumbwheelDoubleTap));
+    dt_action != default_binding(ButtonId::ThumbwheelDoubleTap) || dt_overridden
 }
 
 /// Whether the thumb-wheel inspector shows the capacitive tap section.
@@ -1286,6 +1646,139 @@ fn thumbwheel_tap_section(
                     }),
             )
         })
+        .children(apply_to_all_apps_section(
+            "inspector-thumbwheel-tap",
+            ButtonId::Thumbwheel,
+            data.has_app_profiles,
+            data.editing_gshift,
+            pal,
+            cx,
+        ))
+}
+
+/// The thumb wheel's capacitive double tap (`ButtonId::ThumbwheelDoubleTap`),
+/// rendered beneath [`thumbwheel_tap_section`].
+#[expect(
+    clippy::too_many_lines,
+    reason = "thumb wheel double-tap section lays out localized status header, current action card, inline picker, reset controls, and apply-to-all-apps action"
+)]
+fn thumbwheel_double_tap_section(
+    data: &BindingInspectorData<'_>,
+    picker: ActionPickerContext<'_>,
+    pal: Palette,
+    cx: &Context<MouseModelView>,
+) -> gpui::Div {
+    let tap_action = data
+        .bindings
+        .get(&ButtonId::ThumbwheelDoubleTap)
+        .cloned()
+        .unwrap_or_else(|| default_binding(ButtonId::ThumbwheelDoubleTap));
+    let tap_overridden = data
+        .overridden
+        .is_some_and(|overrides| overrides.contains_key(&ButtonId::ThumbwheelDoubleTap));
+    let is_tap_default = tap_action == default_binding(ButtonId::ThumbwheelDoubleTap);
+    let tap_status = match (data.editing_app, tap_overridden, is_tap_default) {
+        (Some(app), true, _) => tr!("actions.overridden_in_app", app => app.to_string()),
+        (Some(_), false, _) => tr!("profiles.inherited_from_default"),
+        (None, _, true) => tr!("pointer.device_default"),
+        (None, _, false) => tr!("profiles.customized"),
+    };
+    let tap_observer = picker.view.clone();
+    let on_pick_tap: PickFn = Rc::new(move |action, _window, cx| {
+        AppState::apply(cx, |state| {
+            state.commit_binding(ButtonId::ThumbwheelDoubleTap, action)
+        });
+        tap_observer.update(cx, |view, cx| {
+            view.close_action_picker();
+            cx.notify();
+        });
+    });
+
+    v_flex()
+        .debug_selector(|| "inspector-thumbwheel-double-tap-section".into())
+        .gap_3()
+        .child(inspector_heading(
+            tr!("pointer.thumb_wheel_double_tap"),
+            Some(tap_status),
+            pal,
+        ))
+        .child(
+            div()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("actions.thumbwheel_tap_pulse_only")),
+        )
+        .child(
+            selection_card(
+                "inspector-current-thumbwheel-double-tap",
+                tr!("actions.current_action"),
+                action_icon_path(&tap_action),
+                localized_action_label(&tap_action),
+                picker,
+                pal,
+            ),
+        )
+        .when(picker.open, |panel| {
+            panel.child(action_library(
+                "inspector-thumbwheel-double-tap",
+                Some(&tap_action),
+                picker,
+                ActionOffer {
+                    extra: &[],
+                    hidden: data.hidden_actions,
+                },
+                Release::None,
+                &on_pick_tap,
+                pal,
+                cx,
+            ))
+        })
+        .when(tap_overridden, |panel| {
+            let observer = picker.view.clone();
+            panel.child(
+                control_button("inspector-thumbwheel-double-tap-use-default")
+                    .debug_selector(|| "inspector-thumbwheel-double-tap-use-default".into())
+                    .w_full()
+                    .icon(IconName::Undo)
+                    .label(tr!("profiles.use_the_default_profile"))
+                    .on_click(move |_, _, cx| {
+                        AppState::apply(cx, |state| {
+                            state.clear_app_binding(ButtonId::ThumbwheelDoubleTap)
+                        });
+                        observer.update(cx, |view, cx| {
+                            view.close_action_picker();
+                            cx.notify();
+                        });
+                    }),
+            )
+        })
+        .when(data.editing_app.is_none() && !is_tap_default, |panel| {
+            let observer = picker.view.clone();
+            panel.child(
+                control_button("inspector-thumbwheel-double-tap-reset-default")
+                    .debug_selector(|| "inspector-thumbwheel-double-tap-reset-default".into())
+                    .w_full()
+                    .icon(IconName::Undo)
+                    .label(tr!("profiles.reset_to_factory_default"))
+                    .on_click(move |_, _, cx| {
+                        AppState::apply(cx, |state| {
+                            state.clear_binding(ButtonId::ThumbwheelDoubleTap)
+                        });
+                        observer.update(cx, |view, cx| {
+                            view.close_action_picker();
+                            cx.notify();
+                        });
+                    }),
+            )
+        })
+        .children(apply_to_all_apps_section(
+            "inspector-thumbwheel-double-tap",
+            ButtonId::ThumbwheelDoubleTap,
+            data.has_app_profiles,
+            data.editing_gshift,
+            pal,
+            cx,
+        ))
 }
 
 /// Custom actions for the thumb wheel, one direction at a time: the
@@ -1388,17 +1881,6 @@ fn current_action_card(
         tr!("actions.current_action"),
         action_icon_path(action),
         localized_action_label(action),
-        picker,
-        pal,
-    )
-}
-
-fn gesture_summary_card(picker: ActionPickerContext<'_>, pal: Palette) -> impl IntoElement {
-    selection_card(
-        "inspector-current-gesture-summary",
-        tr!("actions.current_action"),
-        GESTURE_BUTTON_ICON,
-        tr!("actions.five_directions"),
         picker,
         pal,
     )
@@ -2350,6 +2832,10 @@ fn type_text_inline_editor(
         })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "modified click editor lays out modifier pills, mouse button pills, click-count pills, and apply button"
+)]
 fn modified_click_inline_editor(
     id_prefix: &'static str,
     picker: &ActionPickerContext<'_>,
@@ -2414,6 +2900,40 @@ fn modified_click_inline_editor(
             })
         }));
 
+    let count_row = h_flex()
+        .w_full()
+        .flex_wrap()
+        .items_center()
+        .gap_1p5()
+        .child(
+            div()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("classic_gems.click_count_label")),
+        )
+        .children(ClickCount::ALL.into_iter().map(|count| {
+            let view = picker.view.clone();
+            let label = match count {
+                ClickCount::Single => tr!("classic_gems.click_count_single"),
+                ClickCount::Double => tr!("classic_gems.click_count_double"),
+                ClickCount::Triple => tr!("classic_gems.click_count_triple"),
+            };
+            Pill::new(
+                gpui::SharedString::from(format!("{id_prefix}-modcount-{count:?}")),
+                label,
+            )
+            .selected(draft.count == count)
+            .on_click(move |_, _, cx| {
+                view.update(cx, |view, cx| {
+                    view.edit_picker_drafts(|drafts| {
+                        drafts.modified_click.count = count;
+                        drafts.invalid.modified_click = false;
+                    });
+                    cx.notify();
+                });
+            })
+        }));
+
     let view_add = picker.view.clone();
     let on_pick = on_pick.clone();
     v_flex()
@@ -2425,6 +2945,7 @@ fn modified_click_inline_editor(
         .border_color(pal.border)
         .bg(pal.page)
         .child(mod_row)
+        .child(count_row)
         .child(button_row)
         .when(picker.invalid.modified_click, |col| {
             col.child(
@@ -2566,8 +3087,8 @@ mod tests {
     }
 
     #[test]
-    fn per_app_profile_does_not_offer_forward_gesture_mode_while_gshift_does() {
-        assert!(!can_enable_gestures(
+    fn per_app_profile_and_gshift_both_offer_forward_gesture_mode() {
+        assert!(can_enable_gestures(
             ButtonId::Forward,
             Some("com.apple.Safari"),
             false
@@ -2601,6 +3122,7 @@ mod tests {
             editing_gshift: false,
             overridden: None,
             has_custom_bindings: false,
+            has_app_profiles: false,
             press_force: None,
         }
     }
@@ -2753,5 +3275,44 @@ mod tests {
             state.button_bindings().get(&ButtonId::Back),
             Some(&default_binding(ButtonId::Back))
         );
+    }
+
+    #[test]
+    fn modified_click_draft_builds_single_double_and_triple_click_counts() {
+        use super::{ClickCount, ModifiedClickDraft, MouseButton};
+
+        for count in ClickCount::ALL {
+            let draft = ModifiedClickDraft {
+                ctrl: true,
+                shift: true,
+                alt: false,
+                win: false,
+                button: MouseButton::Right,
+                count,
+            };
+            let Some(Action::ModifiedClick(built)) = draft.build() else {
+                panic!("expected ModifiedClick for {count:?}");
+            };
+            assert_eq!(built.button, MouseButton::Right);
+            assert_eq!(built.count, count);
+        }
+    }
+
+    #[test]
+    fn freehand_fn_preset_recognizes_all_builtin_maps_and_custom() {
+        use super::FreehandFnPreset;
+
+        for preset in [
+            FreehandFnPreset::Off,
+            FreehandFnPreset::Desktops,
+            FreehandFnPreset::Media,
+            FreehandFnPreset::Zoom,
+        ] {
+            let map = preset.map().expect("builtin preset has a map");
+            assert_eq!(FreehandFnPreset::recognize(&map), preset);
+        }
+        assert!(FreehandFnPreset::Custom.map().is_none());
+        let custom = std::collections::BTreeMap::from([(GestureDirection::Up, Action::Screenshot)]);
+        assert_eq!(FreehandFnPreset::recognize(&custom), FreehandFnPreset::Custom);
     }
 }

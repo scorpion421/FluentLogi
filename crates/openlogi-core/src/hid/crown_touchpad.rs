@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::app::{AppAliases, overlay_for};
 use crate::binding::{Action, GestureDirection, RingAdjustSpec};
 
 const fn default_true() -> bool {
@@ -101,6 +102,9 @@ pub struct CrownAppProfile {
     /// Optional 2-way rotation preset override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_adjust: Option<RingAdjustSpec>,
+    /// Optional multi-tool rotary cycle override for this application.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_cycle: Vec<RingAdjustSpec>,
     /// Optional 2-way press-and-turn preset override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub press_turn_adjust: Option<RingAdjustSpec>,
@@ -115,6 +119,7 @@ impl CrownAppProfile {
     pub fn is_empty(&self) -> bool {
         self.tactile_mode.is_none()
             && self.turn_adjust.is_none()
+            && self.tool_cycle.is_empty()
             && self.press_turn_adjust.is_none()
             && self.short_press.is_none()
     }
@@ -133,6 +138,9 @@ pub struct CrownConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub turn_adjust: Option<RingAdjustSpec>,
+    /// Ordered list of 2-way tools cycled by [`Action::CycleCrownTool`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_cycle: Vec<RingAdjustSpec>,
     /// Secondary two-way adjustment executed while pressing and rotating the Crown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub press_turn_adjust: Option<RingAdjustSpec>,
@@ -164,6 +172,9 @@ pub struct CrownConfig {
     /// is open adjusts the hovered 2-way slot directly.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub adjust_open_actions_ring: bool,
+    /// When `true` (default), touching the Crown shows the contextual tool preview HUD.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub show_touch_hud: bool,
     /// Per-application rotary overrides keyed by application selector.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_app: BTreeMap<String, CrownAppProfile>,
@@ -174,12 +185,14 @@ impl Default for CrownConfig {
         Self {
             tactile_mode: CrownTactileMode::Ratchet,
             turn_adjust: default_crown_turn_adjust(),
+            tool_cycle: Vec::new(),
             press_turn_adjust: None,
             short_press: default_crown_short_press(),
             long_press: Action::None,
             tap: Action::None,
             double_tap: Action::None,
             adjust_open_actions_ring: true,
+            show_touch_hud: true,
             per_app: BTreeMap::new(),
         }
     }
@@ -190,6 +203,39 @@ impl CrownConfig {
     #[must_use]
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Resolve the ordered rotary tool list active for `app_id`.
+    ///
+    /// Precedence:
+    /// 1. Matching per-application `tool_cycle` when non-empty.
+    /// 2. Matching per-application `turn_adjust` as a 1-element list when `Some`.
+    /// 3. Device-wide `tool_cycle` when non-empty.
+    /// 4. Device-wide `turn_adjust` as a 1-element list when `Some`.
+    /// 5. Empty vector when rotation is unbound.
+    #[must_use]
+    pub fn effective_tools_for_app(
+        &self,
+        aliases: &AppAliases,
+        app_id: Option<&str>,
+    ) -> Vec<RingAdjustSpec> {
+        if let Some(app) = app_id
+            && let Some(profile) = overlay_for(&self.per_app, aliases, app)
+        {
+            if !profile.tool_cycle.is_empty() {
+                return profile.tool_cycle.clone();
+            }
+            if let Some(turn) = &profile.turn_adjust {
+                return vec![turn.clone()];
+            }
+        }
+        if !self.tool_cycle.is_empty() {
+            return self.tool_cycle.clone();
+        }
+        if let Some(turn) = &self.turn_adjust {
+            return vec![turn.clone()];
+        }
+        Vec::new()
     }
 }
 
@@ -334,5 +380,59 @@ mod tests {
         let tp_toml = toml::to_string(&tp).expect("serialize touchpad");
         let parsed_tp: TouchpadConfig = toml::from_str(&tp_toml).expect("parse touchpad");
         assert_eq!(parsed_tp, tp);
+    }
+
+    #[test]
+    fn crown_effective_tools_for_app_resolves_four_tier_precedence() {
+        let aliases = AppAliases::default();
+        let mut crown = CrownConfig::default();
+
+        // Tier 4: default device turn_adjust (`SystemVolume`).
+        assert_eq!(
+            crown.effective_tools_for_app(&aliases, None),
+            vec![RingAdjustSpec::SystemVolume]
+        );
+
+        // Tier 3: device tool_cycle overrides device turn_adjust.
+        crown.tool_cycle = vec![RingAdjustSpec::Zoom, RingAdjustSpec::BrowserTabs];
+        assert_eq!(
+            crown.effective_tools_for_app(&aliases, Some(r"c:\apps\unknown.exe")),
+            vec![RingAdjustSpec::Zoom, RingAdjustSpec::BrowserTabs]
+        );
+
+        // Tier 2: per-app turn_adjust overrides device tool_cycle when app tool_cycle is empty.
+        crown.per_app.insert(
+            "exe:code.exe".into(),
+            CrownAppProfile {
+                turn_adjust: Some(RingAdjustSpec::HorizontalScroll),
+                ..CrownAppProfile::default()
+            },
+        );
+        assert_eq!(
+            crown.effective_tools_for_app(&aliases, Some(r"c:\vscode\code.exe")),
+            vec![RingAdjustSpec::HorizontalScroll]
+        );
+
+        // Tier 1: per-app tool_cycle wins over per-app turn_adjust and device tool_cycle.
+        crown.per_app.insert(
+            "exe:Photoshop.exe".into(),
+            CrownAppProfile {
+                turn_adjust: Some(RingAdjustSpec::SystemVolume),
+                tool_cycle: vec![
+                    RingAdjustSpec::BrushSize,
+                    RingAdjustSpec::Zoom,
+                    RingAdjustSpec::HorizontalScroll,
+                ],
+                ..CrownAppProfile::default()
+            },
+        );
+        assert_eq!(
+            crown.effective_tools_for_app(&aliases, Some(r"c:\adobe\photoshop.exe")),
+            vec![
+                RingAdjustSpec::BrushSize,
+                RingAdjustSpec::Zoom,
+                RingAdjustSpec::HorizontalScroll,
+            ]
+        );
     }
 }

@@ -146,6 +146,7 @@ struct MouseWorkspaceData<'a> {
     editing_gshift: bool,
     overridden: Option<&'a BTreeMap<ButtonId, Action>>,
     has_custom_bindings: bool,
+    has_app_profiles: bool,
     /// Actions the picker offers beyond the catalog.
     extra_actions: &'static [Action],
     /// Catalog actions the picker leaves out.
@@ -213,6 +214,7 @@ impl<'a> MouseWorkspaceData<'a> {
                 editing_gshift: state.binding_layer() == BindingLayer::GShift,
                 overridden: state.editing_app_overrides(),
                 has_custom_bindings: state.has_custom_bindings_in_current_scope(false),
+                has_app_profiles: state.app_profiles().next().is_some(),
                 extra_actions: held_actions(state.binding_layer() == BindingLayer::Normal),
                 hidden_actions: if record.is_none_or(crate::app::offers_actions_ring) {
                     &[]
@@ -247,6 +249,7 @@ impl<'a> MouseWorkspaceData<'a> {
             editing_gshift: false,
             overridden: None,
             has_custom_bindings: false,
+            has_app_profiles: false,
             extra_actions: &[],
             hidden_actions: &[],
         }
@@ -260,6 +263,7 @@ pub struct MouseModelView {
     current_binding_scope: Option<(Option<String>, crate::state::BindingLayer)>,
     hovered: Option<MouseControlId>,
     mode: EditorMode,
+    pub(super) freehand_direction: Option<GestureDirection>,
     action_search: Entity<InputState>,
     pub(super) custom_shortcut_input: Entity<InputState>,
     pub(super) custom_application_input: Entity<InputState>,
@@ -367,6 +371,7 @@ impl MouseModelView {
             current_binding_scope: None,
             hovered: None,
             mode: EditorMode::Idle,
+            freehand_direction: None,
             action_search,
             custom_shortcut_input,
             custom_application_input,
@@ -483,18 +488,58 @@ impl MouseModelView {
     }
 
     /// Open or close the selection's action picker. On the thumb wheel that
-    /// picker is the capacitive tap, not the rotation preset.
+    /// picker is the capacitive single tap, not the rotation preset.
     pub(super) fn toggle_action_picker(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
         opening: bool,
     ) {
+        self.mode = mem::take(&mut self.mode)
+            .set_thumbwheel_tap_target(super::editor_mode::ThumbwheelTapTarget::Single);
         if opening {
             self.open_action_picker(window, cx);
         } else {
             self.close_action_picker();
         }
+    }
+
+    /// Open or close the thumb wheel's capacitive double-tap action picker.
+    pub(super) fn toggle_thumbwheel_double_tap_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        opening: bool,
+    ) {
+        self.mode = mem::take(&mut self.mode)
+            .set_thumbwheel_tap_target(super::editor_mode::ThumbwheelTapTarget::Double);
+        if opening {
+            self.open_action_picker(window, cx);
+        } else {
+            self.close_action_picker();
+        }
+    }
+
+    /// Expand or collapse the inline action picker for one `Free-hand Fn motion`
+    /// direction inside the `MX-Shift` inspector card.
+    pub(super) fn toggle_freehand_direction(
+        &mut self,
+        direction: GestureDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.freehand_direction == Some(direction) {
+            self.freehand_direction = None;
+        } else {
+            self.action_search
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.freehand_direction = Some(direction);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_freehand_direction(&mut self) {
+        self.freehand_direction = None;
     }
 
     /// Open or close the thumb wheel's rotation-preset list without touching
@@ -743,6 +788,7 @@ impl MouseModelView {
             shortcut_recording: self.mode.is_recording(),
             shortcut_record_focus: &self.shortcut_record_focus,
             invalid,
+            freehand_direction: self.freehand_direction,
             view,
             toggle: Self::toggle_action_picker,
         }
@@ -758,6 +804,7 @@ impl MouseModelView {
             self.current_binding_scope = Some(binding_scope);
             self.hovered = None;
             self.mode = EditorMode::Idle;
+            self.freehand_direction = None;
             self.studio = None;
             self.workflow_steps.clear();
             self.workflow_draft = WorkflowDraft::default();
@@ -765,6 +812,7 @@ impl MouseModelView {
         }
         if self.current_binding_scope.as_ref() != Some(&binding_scope) {
             self.current_binding_scope = Some(binding_scope);
+            self.freehand_direction = None;
             self.workflow_steps.clear();
             self.workflow_draft = WorkflowDraft::default();
         }
@@ -1527,6 +1575,7 @@ impl Render for MouseModelView {
             editing_gshift,
             overridden,
             has_custom_bindings,
+            has_app_profiles,
             extra_actions,
             hidden_actions,
         } = MouseWorkspaceData::read(cx).unwrap_or_else(MouseWorkspaceData::empty);
@@ -1685,6 +1734,7 @@ impl Render for MouseModelView {
                     editing_gshift,
                     overridden,
                     has_custom_bindings,
+                    has_app_profiles,
                     press_force: PressForce::of(force_sensing.as_ref(), self.press_force()),
                     extra_actions,
                     hidden_actions,

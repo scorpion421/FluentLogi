@@ -117,7 +117,10 @@ pub use openlogi_core::hid::{
     ForceSensingInfo, HardwareResetReport, PersistentRemapEntry, PersistentRemapSummary,
     PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel,
 };
-pub use os_layout::{HostOs, OsLayoutOutcome, OsVersion, keep_os_layout_on};
+pub use os_layout::{
+    HostOs, HostOsPlatform, OsLayoutOutcome, OsLayoutState, OsVersion, keep_os_layout_on,
+    read_os_layout_on, sync_os_layout_on,
+};
 pub use persistent_remap::{
     enable_all_keys_by_usage_on, read_persistent_remaps_on, reset_persistent_remaps_on,
 };

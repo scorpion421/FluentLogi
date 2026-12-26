@@ -4,28 +4,31 @@ use crate::ui::theme::FocusRingStyle as _;
 use std::sync::Arc;
 
 use gpui::{
-    Anchor, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
+    Anchor, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
     StatefulInteractiveElement as _, Styled, UniformListScrollHandle, WeakEntity, div,
-    prelude::FluentBuilder as _, px, uniform_list,
+    prelude::FluentBuilder as _, px, uniform_list, white,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Icon, IconName, h_flex,
+    Disableable as _, Icon, IconName,
+    button::ButtonVariants as _,
+    h_flex,
     popover::{Popover, PopoverState},
     scroll::ScrollableElement as _,
     v_flex,
 };
+use openlogi_core::app_discovery::DetectedInstalledApp;
 
 use super::catalog::{AppCatalogPicker, ApplicationIconState, ProfileIconCache};
 use super::shell::application_mark;
 use super::{AddAppChoices, CatalogPresentation, ProfileChoice, ProfileScopeActions};
 use crate::features::binding_editor::{compact_panel, divider, title};
 use crate::ui::components::{MenuRow, control_button, control_input};
-use crate::ui::theme::{Palette, PressableStyle as _, SelectableStyle as _, Typography as _};
+use crate::ui::theme::{self, Palette, PressableStyle as _, SelectableStyle as _, Typography as _};
 
 const APP_ROW_H: f32 = 44.;
 /// Icon tile edge inside picker rows: the height of the two-line text block,
-/// so the 64 px source rendition maps 1:1 at 2× scale.
+/// so the 64 px source rendition maps 1:1 at 2x scale.
 const ROW_ICON_EDGE: f32 = 32.;
 
 pub(super) fn add_app_popover(
@@ -62,7 +65,7 @@ pub(super) fn add_app_popover(
                 cx,
             );
             add_app_content(
-                id_base, &choices, &catalog, &icons, &actions, pal, cx,
+                id_base, &choices, &catalog, &icons, &actions, true, pal, cx,
             )
         })
 }
@@ -99,25 +102,46 @@ pub(super) fn pattern_picker_popover(
                 window,
                 cx,
             );
-            add_app_content(id_base, &choices, &catalog, &icons, &actions, pal, cx)
+            add_app_content(
+                id_base, &choices, &catalog, &icons, &actions, false, pal, cx,
+            )
         })
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "popover layout combines starter-app scanner onboarding, recent foreground apps, and virtualized application catalog"
+)]
 fn add_app_content(
     id_base: &'static str,
     choices: &AddAppChoices,
     catalog: &Entity<AppCatalogPicker>,
     icons: &ProfileIconCache,
     actions: &ProfileScopeActions,
+    show_starter_scan: bool,
     pal: Palette,
     cx: &mut Context<PopoverState>,
 ) -> gpui::Div {
     let popover = cx.entity().downgrade();
-    let catalog_state = catalog.read(cx);
-    let search = catalog_state.search();
+    let (search, show_applications, list_scroll, scanned_starter_apps, selected_starter_count) = {
+        let catalog_state = catalog.read(cx);
+        let search = catalog_state.search();
+        let query_non_empty = !search.read(cx).value().trim().is_empty();
+        (
+            search,
+            catalog_state.expanded() || query_non_empty,
+            catalog_state.list_scroll(),
+            catalog_state
+                .scanned_starter_apps()
+                .map(<[DetectedInstalledApp]>::to_vec),
+            catalog_state.selected_starter_count(),
+        )
+    };
     let query = search.read(cx).value().trim().to_lowercase();
-    let show_applications = catalog_state.expanded() || !query.is_empty();
-    let list_scroll = catalog_state.list_scroll();
+    let can_scan_starter_apps = show_starter_scan
+        && crate::state::AppState::try_read(cx)
+            .is_some_and(|state| state.target_profile_device().is_some());
     catalog.update(cx, |picker, cx| {
         for choice in &choices.recent {
             picker.ensure_icon(&choice.icon, cx);
@@ -150,6 +174,24 @@ fn add_app_content(
     let list_len = application_rows.len();
     let application_rows = Arc::new(application_rows);
 
+    let catalog_for_scan = catalog.clone();
+    let starter_scan_panel = if can_scan_starter_apps {
+        scanned_starter_apps.map(|detected| {
+            starter_scan_results_section(
+                id_base,
+                &detected,
+                selected_starter_count,
+                catalog,
+                actions,
+                popover.clone(),
+                pal,
+                cx,
+            )
+        })
+    } else {
+        None
+    };
+
     compact_panel(pal)
         .w(px(320.))
         .child(title(tr!("profiles.add_app_profile"), pal))
@@ -159,6 +201,22 @@ fn add_app_content(
                 .cleanable(true)
                 .prefix(IconName::Search),
         )
+        .when(can_scan_starter_apps, |card| {
+            card.child(
+                div().pt_1().w_full().child(
+                    control_button(format!("{id_base}:scan-installed-apps"))
+                        .debug_selector(move || format!("{id_base}:scan-installed-apps"))
+                        .w_full()
+                        .outline()
+                        .icon(IconName::Search)
+                        .label(tr!("classic_gems.scan_installed_apps"))
+                        .on_click(move |_, _, cx| {
+                            catalog_for_scan.update(cx, AppCatalogPicker::scan_starter_apps);
+                        }),
+                ),
+            )
+        })
+        .when_some(starter_scan_panel, gpui::ParentElement::child)
         .when(!recent_rows.is_empty(), |card| {
             card.child(
                 div()
@@ -358,6 +416,198 @@ fn catalog_message(message: gpui::SharedString, pal: Palette) -> impl IntoElemen
         .text_caption()
         .text_color(pal.text_muted)
         .child(message)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "starter scan popover section renders localized title, empty fallback, Fluent 2 checkbox list, status badges, and bulk apply CTA"
+)]
+fn starter_scan_results_section(
+    id_base: &'static str,
+    detected: &[DetectedInstalledApp],
+    selected_count: usize,
+    catalog: &Entity<AppCatalogPicker>,
+    actions: &ProfileScopeActions,
+    popover: WeakEntity<PopoverState>,
+    pal: Palette,
+    cx: &Context<PopoverState>,
+) -> gpui::Div {
+    let section = v_flex()
+        .w_full()
+        .gap_1p5()
+        .pt_1p5()
+        .child(divider(pal))
+        .child(
+            div()
+                .px_2()
+                .pt_1()
+                .text_caption()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(pal.text_muted)
+                .child(tr!("classic_gems.scan_installed_apps_title")),
+        );
+
+    if detected.is_empty() {
+        return section.child(catalog_message(
+            tr!("classic_gems.scan_installed_apps_empty"),
+            pal,
+        ));
+    }
+
+    let rows = detected
+        .iter()
+        .map(|app| {
+            let checked = catalog.read(cx).is_starter_selected(&app.app_key);
+            let configured = crate::state::AppState::try_read(cx)
+                .is_some_and(|state| state.is_starter_app_configured(&app.app_key));
+            let badge_label = if configured {
+                tr!("classic_gems.app_already_configured")
+            } else {
+                tr!("classic_gems.app_new_profile")
+            };
+            let app_key = app.app_key.clone();
+            let toggle_key = app.app_key.clone();
+            let display_name = app.display_name.clone();
+            let catalog_for_row = catalog.clone();
+
+            BaseButton::new(format!("{id_base}:starter-app:{app_key}"))
+                .debug_selector({
+                    let app_key = app_key.clone();
+                    move || format!("{id_base}:starter-app:{app_key}")
+                })
+                .role(Role::CheckBox)
+                .aria_selected(checked)
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_2()
+                .py_1p5()
+                .rounded(pal.control_radius)
+                .pressable_fill(false, pal)
+                .focus_visible(move |style| style.focus_ring(pal))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap_2()
+                        .child(fluent_checkbox_box(checked, pal))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_body()
+                                        .text_color(pal.text_primary)
+                                        .child(display_name),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_caption()
+                                        .text_color(pal.text_muted)
+                                        .child(app_key),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded(pal.control_radius)
+                        .border_1()
+                        .border_color(pal.border)
+                        .bg(pal.control)
+                        .text_caption()
+                        .text_color(if configured {
+                            pal.text_muted
+                        } else {
+                            theme::accent()
+                        })
+                        .child(badge_label),
+                )
+                .on_click(move |_, _, cx| {
+                    let toggle_key = toggle_key.clone();
+                    catalog_for_row.update(cx, |picker, cx| {
+                        picker.toggle_starter_app(&toggle_key, cx);
+                    });
+                })
+        })
+        .collect::<Vec<_>>();
+
+    let catalog_for_apply = catalog.clone();
+    let actions_for_apply = actions.clone();
+    section
+        .child(
+            v_flex()
+                .id(format!("{id_base}:starter-scan-scroll"))
+                .w_full()
+                .max_h(px(196.))
+                .overflow_y_scroll()
+                .gap_0p5()
+                .children(rows),
+        )
+        .child(
+            div().pt_1().w_full().child(
+                control_button(format!("{id_base}:apply-selected-starter-apps"))
+                    .debug_selector(move || format!("{id_base}:apply-selected-starter-apps"))
+                    .w_full()
+                    .primary()
+                    .disabled(selected_count == 0)
+                    .label(tr!("classic_gems.apply_selected_apps"))
+                    .on_click(move |_, window, cx| {
+                        let chosen = catalog_for_apply
+                            .update(cx, AppCatalogPicker::take_selected_starter_apps);
+                        if let Some(first_key) = chosen.first().map(|app| app.app_key.clone()) {
+                            let mut applied_ok = false;
+                            crate::state::AppState::apply(cx, |state| {
+                                match state.commit_apply_detected_starter_apps(&chosen) {
+                                    Ok((_, applied, events)) => {
+                                        applied_ok = applied > 0;
+                                        events
+                                    }
+                                    Err(_) => crate::state::StateEvents::none(),
+                                }
+                            });
+                            if applied_ok {
+                                actions_for_apply.select(Some(first_key), cx);
+                            }
+                        }
+                        if let Some(popover) = popover.upgrade() {
+                            popover.update(cx, |state, cx| state.dismiss(window, cx));
+                        }
+                    }),
+            ),
+        )
+}
+
+fn fluent_checkbox_box(checked: bool, pal: Palette) -> gpui::Div {
+    h_flex()
+        .flex_none()
+        .size(px(16.))
+        .items_center()
+        .justify_center()
+        .rounded(pal.control_radius)
+        .border_1()
+        .border_color(if checked {
+            theme::accent()
+        } else {
+            pal.border
+        })
+        .bg(if checked {
+            theme::accent()
+        } else {
+            pal.control
+        })
+        .when(checked, |box_el| {
+            box_el.child(Icon::new(IconName::Check).size_3().text_color(white()))
+        })
 }
 
 fn application_list_height(rows: usize) -> f32 {

@@ -9,16 +9,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Config, SmartShift};
+use super::{Config, SmartShift, ThumbwheelSensitivity};
 use crate::app::{overlay_for, profile_key_for};
-use crate::binding::{Action, Binding, ButtonId};
+use crate::binding::{Action, Binding, ButtonId, GestureDirection};
 use crate::hid::Dpi;
 
 impl Config {
     /// Resolve the effective binding map for `device_key`, overlaying the
     /// per-app entry for `bundle_id` (if any) on top of the global per-device
-    /// `bindings`. A per-app override replaces the whole button with a
-    /// [`Binding::Single`]; everything else falls through.
+    /// `bindings`. A per-app override replaces the whole button with its
+    /// configured [`Binding`] (`Single`, `Gesture`, `LongPress`, or `WheelHold`);
+    /// everything else falls through.
     ///
     /// Returns an empty map when the device has no recorded bindings yet.
     /// Callers (the GUI / hook) layer their own defaults on top.
@@ -36,21 +37,34 @@ impl Config {
             && let Some(overlay) = overlay_for(&device.per_app_bindings, &self.apps, bid)
         {
             for (k, v) in overlay {
-                out.insert(*k, Binding::Single(v.clone()));
+                out.insert(*k, v.clone());
             }
         }
         out
     }
 
-    /// Records a per-app override. Creates the device + app entries as
-    /// needed; passing an action of `None` removes the override and prunes
-    /// the empty app map.
+    /// Records a single-action per-app override (`Binding::Single`). Creates
+    /// the device and app entries as needed; passing `None` removes the
+    /// override and prunes an empty app map.
     pub fn set_per_app_binding(
         &mut self,
         device_key: &str,
         bundle_id: &str,
         button: ButtonId,
         action: Option<Action>,
+    ) {
+        self.set_per_app_full_binding(device_key, bundle_id, button, action.map(Binding::Single));
+    }
+
+    /// Records a full [`Binding`] (`Single`, `Gesture`, `LongPress`, or
+    /// `WheelHold`) per-app override for `button` on `device_key`. Passing
+    /// `None` removes the override and prunes an empty app map.
+    pub fn set_per_app_full_binding(
+        &mut self,
+        device_key: &str,
+        bundle_id: &str,
+        button: ButtonId,
+        binding: Option<Binding>,
     ) {
         let entry = self
             .devices
@@ -59,9 +73,9 @@ impl Config {
             .per_app_bindings
             .entry(bundle_id.to_string())
             .or_default();
-        match action {
-            Some(a) => {
-                entry.insert(button, a);
+        match binding {
+            Some(b) => {
+                entry.insert(button, b);
             }
             None => {
                 entry.remove(&button);
@@ -70,6 +84,44 @@ impl Config {
         if let Some(d) = self.devices.get_mut(device_key) {
             d.per_app_bindings.retain(|_, m| !m.is_empty());
         }
+    }
+
+    /// Apply `binding` to `button` on `device_key`'s default profile and align
+    /// every existing per-application profile on `device_key` so all profiles
+    /// resolve `button` to `binding` without dropping any application profile
+    /// tab. Returns the number of existing application profiles on the device.
+    pub fn apply_binding_to_all_apps(
+        &mut self,
+        device_key: &str,
+        button: ButtonId,
+        binding: Binding,
+    ) -> usize {
+        let app_keys: Vec<String> = self.app_profiles(device_key).map(str::to_owned).collect();
+        if let Some(device) = self.devices.get_mut(device_key) {
+            for app_key in &app_keys {
+                let has_other_overrides = device.per_app_dpi.contains_key(app_key)
+                    || device.per_app_smartshift.contains_key(app_key)
+                    || device.per_app_invert_scroll.contains_key(app_key)
+                    || device.per_app_thumbwheel_sensitivity.contains_key(app_key)
+                    || device.per_app_invert_thumbwheel.contains_key(app_key)
+                    || device
+                        .per_app_fn_freehand_gestures
+                        .get(app_key)
+                        .is_some_and(|m| !m.is_empty());
+                if let Some(map) = device.per_app_bindings.get_mut(app_key)
+                    && map.contains_key(&button)
+                {
+                    if map.len() > 1 || has_other_overrides {
+                        map.remove(&button);
+                    } else {
+                        map.insert(button, binding.clone());
+                    }
+                }
+            }
+            device.per_app_bindings.retain(|_, m| !m.is_empty());
+        }
+        self.set_binding(device_key, button, binding);
+        app_keys.len()
     }
 
     /// Set or clear a per-application sensor DPI override for `device_key`.
@@ -119,6 +171,169 @@ impl Config {
             .per_app_smartshift
             .get(app)
             .copied()
+    }
+
+    /// Set or clear a per-application vertical scroll inversion override for `device_key`.
+    pub fn set_per_app_invert_scroll(
+        &mut self,
+        device_key: &str,
+        bundle_id: &str,
+        invert: Option<bool>,
+    ) {
+        let device = self.devices.entry(device_key.to_string()).or_default();
+        match invert {
+            Some(inv) => {
+                device
+                    .per_app_invert_scroll
+                    .insert(bundle_id.to_string(), inv);
+            }
+            None => {
+                device.per_app_invert_scroll.remove(bundle_id);
+            }
+        }
+    }
+
+    /// Exact-key lookup for a device's per-application vertical scroll inversion override.
+    #[must_use]
+    pub fn per_app_invert_scroll_override(&self, device_key: &str, app: &str) -> Option<bool> {
+        self.devices
+            .get(device_key)?
+            .per_app_invert_scroll
+            .get(app)
+            .copied()
+    }
+
+    /// Set or clear a per-application thumbwheel sensitivity override for `device_key`.
+    pub fn set_per_app_thumbwheel_sensitivity(
+        &mut self,
+        device_key: &str,
+        bundle_id: &str,
+        sensitivity: Option<ThumbwheelSensitivity>,
+    ) {
+        let device = self.devices.entry(device_key.to_string()).or_default();
+        match sensitivity {
+            Some(sens) => {
+                device
+                    .per_app_thumbwheel_sensitivity
+                    .insert(bundle_id.to_string(), sens);
+            }
+            None => {
+                device.per_app_thumbwheel_sensitivity.remove(bundle_id);
+            }
+        }
+    }
+
+    /// Exact-key lookup for a device's per-application thumbwheel sensitivity override.
+    #[must_use]
+    pub fn per_app_thumbwheel_sensitivity_override(
+        &self,
+        device_key: &str,
+        app: &str,
+    ) -> Option<ThumbwheelSensitivity> {
+        self.devices
+            .get(device_key)?
+            .per_app_thumbwheel_sensitivity
+            .get(app)
+            .copied()
+    }
+
+    /// Set or clear a per-application horizontal thumbwheel inversion override for `device_key`.
+    pub fn set_per_app_invert_thumbwheel(
+        &mut self,
+        device_key: &str,
+        bundle_id: &str,
+        invert: Option<bool>,
+    ) {
+        let device = self.devices.entry(device_key.to_string()).or_default();
+        match invert {
+            Some(inv) => {
+                device
+                    .per_app_invert_thumbwheel
+                    .insert(bundle_id.to_string(), inv);
+            }
+            None => {
+                device.per_app_invert_thumbwheel.remove(bundle_id);
+            }
+        }
+    }
+
+    /// Exact-key lookup for a device's per-application horizontal thumbwheel inversion override.
+    #[must_use]
+    pub fn per_app_invert_thumbwheel_override(&self, device_key: &str, app: &str) -> Option<bool> {
+        self.devices
+            .get(device_key)?
+            .per_app_invert_thumbwheel
+            .get(app)
+            .copied()
+    }
+
+    /// Set or clear the per-application free-hand `DuoLink` `Fn` motion gesture map
+    /// for `bundle_id` on `device_key`. Passing an empty map removes the override.
+    pub fn set_per_app_fn_freehand_gestures(
+        &mut self,
+        device_key: &str,
+        bundle_id: &str,
+        gestures: BTreeMap<GestureDirection, Action>,
+    ) {
+        let device = self.devices.entry(device_key.to_string()).or_default();
+        if gestures.is_empty() {
+            device.per_app_fn_freehand_gestures.remove(bundle_id);
+        } else {
+            device
+                .per_app_fn_freehand_gestures
+                .insert(bundle_id.to_string(), gestures);
+        }
+    }
+
+    /// Set or clear a single `direction` inside `bundle_id`'s per-application
+    /// free-hand `DuoLink` `Fn` motion gesture map on `device_key`.
+    pub fn set_per_app_fn_freehand_gesture_direction(
+        &mut self,
+        device_key: &str,
+        bundle_id: &str,
+        direction: GestureDirection,
+        action: Option<Action>,
+    ) {
+        match action {
+            Some(act) => {
+                self.devices
+                    .entry(device_key.to_string())
+                    .or_default()
+                    .per_app_fn_freehand_gestures
+                    .entry(bundle_id.to_string())
+                    .or_default()
+                    .insert(direction, act);
+            }
+            None => {
+                if let Some(device) = self.devices.get_mut(device_key) {
+                    let remove_app = if let Some(map) =
+                        device.per_app_fn_freehand_gestures.get_mut(bundle_id)
+                    {
+                        map.remove(&direction);
+                        map.is_empty()
+                    } else {
+                        false
+                    };
+                    if remove_app {
+                        device.per_app_fn_freehand_gestures.remove(bundle_id);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Exact-key lookup for a device's per-application free-hand `DuoLink` `Fn` gesture map.
+    #[must_use]
+    pub fn per_app_fn_freehand_gestures_override(
+        &self,
+        device_key: &str,
+        app: &str,
+    ) -> Option<&BTreeMap<GestureDirection, Action>> {
+        self.devices
+            .get(device_key)?
+            .per_app_fn_freehand_gestures
+            .get(app)
+            .filter(|m| !m.is_empty())
     }
 
     /// Persist a hardware-toggled [`SmartShift`] state into the active scope so
@@ -171,7 +386,7 @@ impl Config {
         &self,
         device_key: &str,
         app: &str,
-    ) -> Option<&BTreeMap<ButtonId, Action>> {
+    ) -> Option<&BTreeMap<ButtonId, Binding>> {
         self.devices
             .get(device_key)?
             .per_app_bindings
@@ -179,8 +394,9 @@ impl Config {
             .filter(|overrides| !overrides.is_empty())
     }
 
-    /// Every application key `device_key` has a profile for (bindings, DPI, or
-    /// SmartShift), deduplicated in sorted key order.
+    /// Every application key `device_key` has a profile for (bindings, `Fn`
+    /// free-hand gestures, DPI, SmartShift, or scroll/thumbwheel overrides),
+    /// deduplicated in sorted key order.
     pub fn app_profiles(&self, device_key: &str) -> impl Iterator<Item = &str> {
         let keys: BTreeSet<&str> = self
             .devices
@@ -190,44 +406,64 @@ impl Config {
                 device
                     .per_app_bindings
                     .keys()
+                    .chain(device.per_app_fn_freehand_gestures.keys())
                     .chain(device.per_app_dpi.keys())
                     .chain(device.per_app_smartshift.keys())
+                    .chain(device.per_app_invert_scroll.keys())
+                    .chain(device.per_app_thumbwheel_sensitivity.keys())
+                    .chain(device.per_app_invert_thumbwheel.keys())
                     .map(String::as_str)
             })
             .collect();
         keys.into_iter()
     }
 
-    /// Drop `device_key`'s whole profile (bindings, DPI, and SmartShift) for
-    /// `app`. Nothing happens when there is none.
+    /// Drop `device_key`'s whole profile (bindings, `Fn` free-hand gestures,
+    /// DPI, SmartShift, and scroll/thumbwheel overrides) for `app`. Nothing
+    /// happens when there is none.
     pub fn remove_app_profile(&mut self, device_key: &str, app: &str) {
         if let Some(device) = self.devices.get_mut(device_key) {
             device.per_app_bindings.remove(app);
+            device.per_app_fn_freehand_gestures.remove(app);
             device.per_app_dpi.remove(app);
             device.per_app_smartshift.remove(app);
+            device.per_app_invert_scroll.remove(app);
+            device.per_app_thumbwheel_sensitivity.remove(app);
+            device.per_app_invert_thumbwheel.remove(app);
         }
     }
 
-    /// Whether `device_key` has a non-empty per-app override (bindings, DPI,
-    /// or SmartShift) for the foreground app `app`.
+    /// Whether `device_key` has a non-empty per-app override (bindings, `Fn`
+    /// free-hand gestures, DPI, SmartShift, or scroll/thumbwheel settings) for
+    /// the foreground app `app`.
     #[must_use]
     pub fn has_app_override(&self, device_key: &str, app: &str) -> bool {
         self.devices.get(device_key).is_some_and(|d| {
             overlay_for(&d.per_app_bindings, &self.apps, app)
                 .is_some_and(|overlay| !overlay.is_empty())
+                || overlay_for(&d.per_app_fn_freehand_gestures, &self.apps, app)
+                    .is_some_and(|overlay| !overlay.is_empty())
                 || overlay_for(&d.per_app_dpi, &self.apps, app).is_some()
                 || overlay_for(&d.per_app_smartshift, &self.apps, app).is_some()
+                || overlay_for(&d.per_app_invert_scroll, &self.apps, app).is_some()
+                || overlay_for(&d.per_app_thumbwheel_sensitivity, &self.apps, app).is_some()
+                || overlay_for(&d.per_app_invert_thumbwheel, &self.apps, app).is_some()
         })
     }
 
     /// The key of the profile `device_key` runs the foreground application
-    /// `app` under, matched across per-app bindings, DPI, and SmartShift.
+    /// `app` under, matched across all per-app binding, gesture, pointer, and
+    /// scroll maps.
     #[must_use]
     pub fn app_profile_for(&self, device_key: &str, app: &str) -> Option<&str> {
         let device = self.devices.get(device_key)?;
         profile_key_for(&device.per_app_bindings, &self.apps, app)
+            .or_else(|| profile_key_for(&device.per_app_fn_freehand_gestures, &self.apps, app))
             .or_else(|| profile_key_for(&device.per_app_dpi, &self.apps, app))
             .or_else(|| profile_key_for(&device.per_app_smartshift, &self.apps, app))
+            .or_else(|| profile_key_for(&device.per_app_invert_scroll, &self.apps, app))
+            .or_else(|| profile_key_for(&device.per_app_thumbwheel_sensitivity, &self.apps, app))
+            .or_else(|| profile_key_for(&device.per_app_invert_thumbwheel, &self.apps, app))
     }
 
     /// The first per-app profile, by device and then key, whose `app:` key
@@ -241,9 +477,13 @@ impl Config {
                 device
                     .per_app_bindings
                     .keys()
+                    .chain(device.per_app_fn_freehand_gestures.keys())
                     .chain(device.action_ring.per_app.keys())
                     .chain(device.per_app_dpi.keys())
                     .chain(device.per_app_smartshift.keys())
+                    .chain(device.per_app_invert_scroll.keys())
+                    .chain(device.per_app_thumbwheel_sensitivity.keys())
+                    .chain(device.per_app_invert_thumbwheel.keys())
                     .find(|key| self.apps.is_undefined_reference(key))
                     .map(|key| (device_key.as_str(), key.as_str()))
             })
@@ -338,5 +578,83 @@ mod tests {
             Some(free),
             "per-link override must update to the toggled wheel mode"
         );
+    }
+
+    #[test]
+    fn per_app_full_bindings_scroll_overrides_and_apply_to_all_apps_preserve_profiles() {
+        let mut cfg = Config::default();
+        let dev = "unit:mx3s";
+
+        // App A has ONLY a Back override (`Paste`); App B has Back (`Undo`) + DPI (`1600`);
+        // App C has per-app scroll/thumbwheel and Fn free-hand gesture overrides.
+        cfg.set_per_app_binding(dev, "exe:app_a.exe", ButtonId::Back, Some(Action::Paste));
+        let gesture_override = Binding::Gesture(BTreeMap::from([
+            (GestureDirection::Click, Action::PlayPause),
+            (GestureDirection::Up, Action::VolumeUp),
+        ]));
+        cfg.set_per_app_full_binding(
+            dev,
+            "exe:app_b.exe",
+            ButtonId::GestureButton,
+            Some(gesture_override.clone()),
+        );
+        cfg.set_per_app_binding(dev, "exe:app_b.exe", ButtonId::Back, Some(Action::Undo));
+        cfg.set_per_app_dpi(dev, "exe:app_b.exe", Some(Dpi::new(1600)));
+
+        cfg.set_per_app_invert_scroll(dev, "exe:app_c.exe", Some(true));
+        let sens = ThumbwheelSensitivity::from_rounded(75.0);
+        cfg.set_per_app_thumbwheel_sensitivity(dev, "exe:app_c.exe", Some(sens));
+        cfg.set_per_app_invert_thumbwheel(dev, "exe:app_c.exe", Some(true));
+        cfg.set_per_app_fn_freehand_gesture_direction(
+            dev,
+            "exe:app_c.exe",
+            GestureDirection::Left,
+            Some(Action::PrevTab),
+        );
+
+        assert_eq!(
+            cfg.effective_bindings(dev, Some(r"c:\bin\app_b.exe"))
+                .get(&ButtonId::GestureButton),
+            Some(&gesture_override)
+        );
+        let dev_cfg = &cfg.devices[dev];
+        assert!(dev_cfg.effective_invert_scroll_for_app(
+            &cfg.apps,
+            "bolt:1",
+            Some(r"c:\bin\app_c.exe")
+        ));
+        assert_eq!(
+            dev_cfg.effective_thumbwheel_sensitivity_for_app(
+                &cfg.apps,
+                ThumbwheelSensitivity::from_rounded(20.0),
+                Some(r"c:\bin\app_c.exe")
+            ),
+            sens
+        );
+        assert!(
+            dev_cfg.effective_invert_thumbwheel_for_app(&cfg.apps, Some(r"c:\bin\app_c.exe"))
+        );
+        assert_eq!(
+            dev_cfg
+                .effective_fn_freehand_gestures_for_app(&cfg.apps, Some(r"c:\bin\app_c.exe"))
+                .get(&GestureDirection::Left),
+            Some(&Action::PrevTab)
+        );
+
+        // Apply `Back = Copy` to all apps: every profile resolves `Back` to `Copy`,
+        // AND `exe:app_a.exe` (which only had `Back` overridden) remains in `app_profiles`!
+        let count = cfg.apply_binding_to_all_apps(dev, ButtonId::Back, Binding::Single(Action::Copy));
+        assert_eq!(count, 3);
+        assert_eq!(
+            cfg.app_profiles(dev).collect::<Vec<_>>(),
+            ["exe:app_a.exe", "exe:app_b.exe", "exe:app_c.exe"]
+        );
+        for app in ["exe:app_a.exe", "exe:app_b.exe", "exe:app_c.exe"] {
+            assert_eq!(
+                cfg.effective_bindings(dev, Some(app)).get(&ButtonId::Back),
+                Some(&Binding::Single(Action::Copy)),
+                "{app} must resolve Back to Copy"
+            );
+        }
     }
 }

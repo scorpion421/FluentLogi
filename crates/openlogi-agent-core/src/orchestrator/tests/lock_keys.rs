@@ -35,7 +35,7 @@ async fn indicator(observable: &ObservableState) -> LockKeyObservation {
 async fn a_lock_key_shows_in_the_configured_language() {
     let mut config = Config::default();
     config.app_settings.language = Some("ja".to_owned());
-    let (orch, observable) = wired(config);
+    let (mut orch, observable) = wired(config);
 
     orch.announce_lock_key(CAPS_OFF);
 
@@ -48,7 +48,7 @@ async fn a_lock_key_shows_in_the_configured_language() {
 async fn nothing_shows_with_the_indicator_turned_off() {
     let mut config = Config::default();
     config.app_settings.lock_key_notifications = false;
-    let (orch, observable) = wired(config);
+    let (mut orch, observable) = wired(config);
 
     orch.announce_lock_key(CAPS_ON);
 
@@ -60,7 +60,7 @@ async fn nothing_shows_with_the_indicator_turned_off() {
 #[tokio::test]
 async fn num_and_scroll_lock_show_only_where_the_platform_gives_them_meaning() {
     for key in [LockKey::NumLock, LockKey::ScrollLock] {
-        let (orch, observable) = wired(Config::default());
+        let (mut orch, observable) = wired(Config::default());
         let change = LockKeyChange { key, engaged: true };
 
         orch.announce_lock_key(change);
@@ -86,4 +86,94 @@ async fn turning_the_indicator_on_again_shows_the_next_change() {
     orch.announce_lock_key(CAPS_OFF);
 
     assert_eq!(indicator(&observable).await.shown, Some(CAPS_OFF));
+}
+
+#[tokio::test]
+async fn legacy_keyboard_lock_key_fallback_announces_when_no_4220_keyboard_broadcasted_recently() {
+    use std::time::{Duration, Instant};
+
+    use openlogi_core::device::{Capabilities, DeviceKind};
+    use openlogi_hid::DeviceRoute;
+
+    use crate::orchestrator::AgentDevice;
+
+    let (mut orch, observable) = wired(Config::default());
+    let now = Instant::now();
+
+    // 1. No legacy keyboard online -> OS hook lock-key fallback stays quiet.
+    orch.observe_os_lock_key_fallback(LockKey::CapsLock, true, now);
+    assert_eq!(indicator(&observable).await.shown, None);
+
+    // 2. Online HID++ 2.0 keyboard WITH `lock_key_state` (`0x4220`) does NOT trigger
+    // legacy OS fallback on its own.
+    orch.devices.push(AgentDevice {
+        config_key: "mx-keys".into(),
+        model_key: "mx-keys".into(),
+        route: Some(DeviceRoute::Bolt {
+            receiver_uid: "AA00".into(),
+            slot: 1,
+        }),
+        slot: 1,
+        serial: None,
+        unit_id: [0; 4],
+        capabilities: Some(Capabilities::default()),
+        kind: DeviceKind::Keyboard,
+        light_capabilities: None,
+        online: true,
+        settings_revision: 0,
+        codename: None,
+        battery: None,
+        hidpp10: false,
+        wpid: None,
+        divertable_cids: Vec::new(),
+        is_legacy_usb_hid: false,
+    });
+    orch.observe_os_lock_key_fallback(LockKey::CapsLock, true, now);
+    assert_eq!(indicator(&observable).await.shown, None);
+
+    // 3. Add an online HID++ 1.0 Logitech keyboard (`K800`): OS fallback announces CapsLock!
+    orch.devices.push(AgentDevice {
+        config_key: "k800".into(),
+        model_key: "k800".into(),
+        route: Some(DeviceRoute::Unifying {
+            receiver_uid: "BB11".into(),
+            slot: 2,
+        }),
+        slot: 2,
+        serial: None,
+        unit_id: [0; 4],
+        capabilities: None,
+        kind: DeviceKind::Keyboard,
+        light_capabilities: None,
+        online: true,
+        settings_revision: 0,
+        codename: None,
+        battery: None,
+        hidpp10: true,
+        wpid: Some(0x2010),
+        divertable_cids: Vec::new(),
+        is_legacy_usb_hid: false,
+    });
+    orch.observe_os_lock_key_fallback(LockKey::CapsLock, true, now);
+    assert_eq!(indicator(&observable).await.shown, Some(CAPS_ON));
+
+    // 4. When a native `0x4220` broadcast arrives, fallback is suppressed for 250 ms
+    // so dual-keyboard setups never double-announce, then re-enables past 250 ms.
+    orch.announce_lock_key(CAPS_OFF);
+    let after_native = observable.lock_keys().observe(0).await;
+    assert_eq!(after_native.shown, Some(CAPS_OFF));
+
+    let suppressed_at = Instant::now() + Duration::from_millis(50);
+    orch.observe_os_lock_key_fallback(LockKey::CapsLock, true, suppressed_at);
+    let check_suppressed = observable.lock_keys().observe(0).await;
+    assert_eq!(
+        check_suppressed.generation, after_native.generation,
+        "OS fallback within 250 ms of 0x4220 broadcast must be suppressed"
+    );
+
+    let after_window = Instant::now() + Duration::from_millis(300);
+    orch.observe_os_lock_key_fallback(LockKey::CapsLock, true, after_window);
+    let check_allowed = observable.lock_keys().observe(0).await;
+    assert_eq!(check_allowed.shown, Some(CAPS_ON));
+    assert_ne!(check_allowed.generation, after_native.generation);
 }

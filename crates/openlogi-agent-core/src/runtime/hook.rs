@@ -60,6 +60,9 @@ pub struct HookMaps {
     pub(crate) shift_bindings: BTreeMap<ButtonId, Binding>,
     /// The selected device's 4-way movement and click gestures on the `DuoLink` / `MX-Shift` layer.
     pub shift_gestures: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
+    /// Buttonless `DuoLink` `Fn` free-hand 4-way mouse motion gestures active
+    /// for the selected device and foreground application (filtered to `!= Action::None`).
+    pub fn_freehand_gestures: BTreeMap<GestureDirection, Action>,
     /// Devices with a G-Shift button held, set by HID++ capture. Survives map
     /// rebuilds like `diverted_buttons`.
     pub(crate) shift_held: BTreeSet<String>,
@@ -156,7 +159,7 @@ impl DivertedPress {
 /// (orchestrator), the OS-hook callback, and the gesture watcher.
 pub type SharedHookMaps = Arc<RwLock<HookMaps>>;
 
-/// Shared keyboard trigger→action map for the function-key remapper. Unlike
+/// Shared keyboard trigger->action map for the function-key remapper. Unlike
 /// mouse bindings these are not per-app-profile (M1 scope - per the spec's
 /// non-goals), so a single map suffices. Keyed by the config `KeyTrigger`
 /// (keycode + modifiers).
@@ -448,6 +451,199 @@ impl ButtonPresses {
     }
 }
 
+/// Deadzone (in pixels) at which buttonless `DuoLink` `Fn` free-hand motion
+/// freezes cursor drift while waiting for a `42 px` swipe commit.
+pub const FREEHAND_FN_DEADZONE_PX: i32 = 18;
+
+/// Dominant-axis travel (in pixels) at which buttonless `DuoLink` `Fn`
+/// free-hand motion commits a discrete 4-way swipe.
+pub const FREEHAND_FN_COMMIT_PX: i32 = 42;
+
+/// Pause after which another discrete swipe in the same direction may fire
+/// during one continuous `Fn` hold.
+const FREEHAND_FN_REARM_PAUSE: Duration = Duration::from_millis(220);
+
+/// Buttonless `DuoLink` `Fn` free-hand 4-way motion state machine.
+#[derive(Clone, Debug, Default)]
+pub struct FreehandFnTracker {
+    epoch: Option<u64>,
+    dx: i32,
+    dy: i32,
+    cursor_suppressed: bool,
+    committed_dir: Option<GestureDirection>,
+    scrub_axis_horizontal: Option<bool>,
+    scrub_residual: i32,
+    last_move_at: Option<Instant>,
+}
+
+/// Output of feeding one `(delta_x, delta_y)` motion sample into [`FreehandFnTracker`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FreehandFnStep {
+    /// Whether this cursor move should be suppressed (`>= 18 px` deadzone).
+    pub suppress_cursor: bool,
+    /// Optional committed `(direction, repeat_count)` to execute.
+    pub committed: Option<(GestureDirection, u32)>,
+}
+
+impl FreehandFnTracker {
+    /// Reset all accumulated free-hand motion state.
+    pub fn reset(&mut self) {
+        self.epoch = None;
+        self.dx = 0;
+        self.dy = 0;
+        self.cursor_suppressed = false;
+        self.committed_dir = None;
+        self.scrub_axis_horizontal = None;
+        self.scrub_residual = 0;
+        self.last_move_at = None;
+    }
+
+    /// Whether this tracker is currently locking cursor drift.
+    #[must_use]
+    pub const fn is_suppressing_cursor(&self) -> bool {
+        self.cursor_suppressed
+    }
+
+    /// Feed `(delta_x, delta_y)` at `now` for active shift `epoch`.
+    pub fn feed(
+        &mut self,
+        epoch: u64,
+        delta_x: i32,
+        delta_y: i32,
+        now: Instant,
+        step_for: impl Fn(GestureDirection) -> Option<i32>,
+    ) -> FreehandFnStep {
+        if self.epoch != Some(epoch) {
+            self.reset();
+            self.epoch = Some(epoch);
+        }
+        if self
+            .last_move_at
+            .is_some_and(|prev| now.saturating_duration_since(prev) >= FREEHAND_FN_REARM_PAUSE)
+            && self.scrub_axis_horizontal.is_none()
+        {
+            self.dx = 0;
+            self.dy = 0;
+            self.committed_dir = None;
+        }
+        self.last_move_at = Some(now);
+
+        // Continuous proportional scrubbing once an axis with `continuous_gesture_step` committed.
+        if let Some(horizontal) = self.scrub_axis_horizontal
+            && let Some(step_out) =
+                self.feed_continuous_scrub(horizontal, delta_x, delta_y, &step_for)
+        {
+            return step_out;
+        }
+
+        self.dx = self.dx.saturating_add(delta_x);
+        self.dy = self.dy.saturating_add(delta_y);
+        let (abs_x, abs_y) = (self.dx.saturating_abs(), self.dy.saturating_abs());
+        let dominant = abs_x.max(abs_y);
+        if dominant >= FREEHAND_FN_DEADZONE_PX {
+            self.cursor_suppressed = true;
+        }
+        if dominant < FREEHAND_FN_COMMIT_PX {
+            return FreehandFnStep {
+                suppress_cursor: self.cursor_suppressed,
+                committed: None,
+            };
+        }
+        let cross = abs_x.min(abs_y);
+        let cross_limit = FREEHAND_FN_DEADZONE_PX.max(dominant.saturating_mul(45) / 100);
+        if cross > cross_limit {
+            return FreehandFnStep {
+                suppress_cursor: self.cursor_suppressed,
+                committed: None,
+            };
+        }
+        let dir = if abs_x >= abs_y {
+            if self.dx > 0 {
+                GestureDirection::Right
+            } else {
+                GestureDirection::Left
+            }
+        } else if self.dy > 0 {
+            GestureDirection::Down
+        } else {
+            GestureDirection::Up
+        };
+        self.dx = 0;
+        self.dy = 0;
+        if self.committed_dir == Some(dir) {
+            return FreehandFnStep {
+                suppress_cursor: true,
+                committed: None,
+            };
+        }
+        self.committed_dir = Some(dir);
+        if let Some(step) = step_for(dir).filter(|&s| s > 0) {
+            self.scrub_axis_horizontal =
+                Some(matches!(dir, GestureDirection::Left | GestureDirection::Right));
+            let excess = dominant.saturating_sub(FREEHAND_FN_COMMIT_PX).max(0);
+            let extra = u32::try_from(excess / step).unwrap_or(19);
+            let rem = excess % step;
+            self.scrub_residual = match dir {
+                GestureDirection::Right | GestureDirection::Down => rem,
+                GestureDirection::Left | GestureDirection::Up => -rem,
+                GestureDirection::Click => 0,
+            };
+            return FreehandFnStep {
+                suppress_cursor: true,
+                committed: Some((dir, (1 + extra).min(20))),
+            };
+        }
+        FreehandFnStep {
+            suppress_cursor: true,
+            committed: Some((dir, 1)),
+        }
+    }
+
+    fn feed_continuous_scrub(
+        &mut self,
+        horizontal: bool,
+        delta_x: i32,
+        delta_y: i32,
+        step_for: &impl Fn(GestureDirection) -> Option<i32>,
+    ) -> Option<FreehandFnStep> {
+        let delta = if horizontal { delta_x } else { delta_y };
+        let total = self.scrub_residual.saturating_add(delta);
+        if total == 0 {
+            self.scrub_residual = 0;
+            return Some(FreehandFnStep {
+                suppress_cursor: true,
+                committed: None,
+            });
+        }
+        let dir = match (horizontal, total > 0) {
+            (true, true) => GestureDirection::Right,
+            (true, false) => GestureDirection::Left,
+            (false, true) => GestureDirection::Down,
+            (false, false) => GestureDirection::Up,
+        };
+        if let Some(step) = step_for(dir).filter(|&s| s > 0) {
+            let mag = total.saturating_abs();
+            if mag < step {
+                self.scrub_residual = total;
+                return Some(FreehandFnStep {
+                    suppress_cursor: true,
+                    committed: None,
+                });
+            }
+            let count = u32::try_from(mag / step).unwrap_or(20).min(20);
+            let rem = mag % step;
+            self.scrub_residual = if total > 0 { rem } else { -rem };
+            return Some(FreehandFnStep {
+                suppress_cursor: true,
+                committed: (count > 0).then_some((dir, count)),
+            });
+        }
+        self.scrub_axis_horizontal = None;
+        self.scrub_residual = 0;
+        None
+    }
+}
+
 thread_local! {
     /// The OS-hook button presses of one hook-callback thread: the single
     /// macOS tap thread, or - on Linux - one thread per device, so two mice
@@ -455,11 +651,29 @@ thread_local! {
     /// Thread-local rather than a shared `Mutex` keeps the hot path lock-free and
     /// free of cross-thread contention on the freeze-sensitive callback.
     static PRESSES: RefCell<ButtonPresses> = RefCell::new(ButtonPresses::default());
+    /// Buttonless `DuoLink` `Fn` free-hand motion tracker for this hook thread.
+    static FREEHAND_FN: RefCell<FreehandFnTracker> = RefCell::new(FreehandFnTracker::default());
     /// Function keys whose held action owns an accepted lifecycle. Repeated
     /// key-down events are auto-repeat, not replacement presses; their first
     /// matching key-up ends the lifecycle. A button's repeated press is the
     /// opposite, a lost release, which is why keys stay out of `PRESSES`.
     static HELD_KEYS: RefCell<HashSet<u16>> = RefCell::new(HashSet::new());
+}
+
+fn disarm_freehand_on_hook_thread() {
+    super::global_shift().disarm_freehand();
+    let was_suppressing = FREEHAND_FN.with_borrow_mut(|tracker| {
+        let sup = tracker.is_suppressing_cursor();
+        tracker.reset();
+        sup
+    });
+    if was_suppressing
+        && !PRESSES.with_borrow(ButtonPresses::has_gesture_hold)
+        && !super::interactive_dpi_bridge().is_active()
+    {
+        openlogi_hook::set_gesture_cursor_locked(false);
+        openlogi_hook::set_gesture_hold_active(false);
+    }
 }
 
 /// Whether a button event's physical source may be remapped/suppressed.
@@ -534,6 +748,12 @@ fn handle_button(
     dispatcher: &ActionDispatcher,
     capture_safari_pid: impl FnOnce() -> Option<i32>,
 ) -> EventDisposition {
+    if pressed {
+        // Zero-conflict priority invariant: pressing ANY physical mouse button
+        // immediately cancels and disarms buttonless Fn free-hand tracking for
+        // the remainder of the current Fn hold.
+        disarm_freehand_on_hook_thread();
+    }
     let is_primary = matches!(id, ButtonId::LeftClick | ButtonId::RightClick);
     if !id.is_os_hook_button() && !is_primary {
         return EventDisposition::PassThrough;
@@ -547,7 +767,7 @@ fn handle_button(
             let phase = presses.take_source(id, source);
             (phase, presses.has_gesture_hold())
         });
-        if !has_hold {
+        if !has_hold && !super::interactive_dpi_bridge().is_active() {
             openlogi_hook::set_gesture_hold_active(false);
         }
         match phase {
@@ -569,7 +789,7 @@ fn handle_button(
             let released = presses.release_at(id, device);
             (released, presses.has_gesture_hold())
         });
-        if !has_hold {
+        if !has_hold && !super::interactive_dpi_bridge().is_active() {
             openlogi_hook::set_gesture_hold_active(false);
         }
         return end_press(id, device, released, hooks, dispatcher);
@@ -765,13 +985,108 @@ fn queued_event_disposition(queued: bool) -> EventDisposition {
     }
 }
 
-/// Feed an in-progress gesture hold; always pass motion through so the cursor moves.
+/// Feed an in-progress gesture hold, interactive DPI scrub, or buttonless
+/// `DuoLink` `Fn` free-hand swipe; suppress cursor drift when locked.
+#[cfg(test)]
 fn handle_moved(
     delta_x: i32,
     delta_y: i32,
     hooks: &SharedHookMaps,
     dispatcher: &ActionDispatcher,
 ) -> EventDisposition {
+    handle_moved_with_queue(delta_x, delta_y, hooks, dispatcher, None)
+}
+
+fn try_handle_freehand_fn_move(
+    delta_x: i32,
+    delta_y: i32,
+    hooks: &SharedHookMaps,
+    dispatcher: &ActionDispatcher,
+    action_tx: Option<&mpsc::SyncSender<QueuedAction>>,
+) -> Option<EventDisposition> {
+    let shift = super::global_shift();
+    if let Some(epoch) = shift.active_epoch().filter(|_| !shift.is_freehand_disarmed()) {
+        let freehand_step = hooks.try_read().ok().and_then(|maps| {
+            let has_bound = maps
+                .fn_freehand_gestures
+                .values()
+                .any(|action| *action != Action::None);
+            if !has_bound {
+                return None;
+            }
+            openlogi_hook::set_gesture_hold_active(true);
+            let step = FREEHAND_FN.with_borrow_mut(|tracker| {
+                tracker.feed(epoch, delta_x, delta_y, Instant::now(), |dir| {
+                    maps.fn_freehand_gestures
+                        .get(&dir)
+                        .and_then(Action::continuous_gesture_step)
+                })
+            });
+            let action = step.committed.and_then(|(dir, count)| {
+                maps.fn_freehand_gestures
+                    .get(&dir)
+                    .filter(|a| **a != Action::None)
+                    .cloned()
+                    .map(|act| (dir, count, act, maps.selected_device.clone()))
+            });
+            Some((step.suppress_cursor, action))
+        });
+        if let Some((suppress_cursor, maybe_action)) = freehand_step {
+            if suppress_cursor {
+                openlogi_hook::set_gesture_cursor_locked(true);
+            }
+            if let Some((dir, count, action, selected_device)) = maybe_action {
+                debug!(?dir, count, action = %action.label(), "DuoLink Fn free-hand swipe committed");
+                for _ in 0..count {
+                    if let Some(tx) = action_tx {
+                        let _ = try_queue_action(
+                            tx,
+                            action.clone(),
+                            ActionDispatchTarget::Keyboard,
+                            PressControl::Button(ButtonId::GestureButton),
+                        );
+                    } else {
+                        dispatcher.dispatch(&action, selected_device.as_deref());
+                    }
+                }
+            }
+            return Some(if suppress_cursor {
+                EventDisposition::Suppress
+            } else {
+                EventDisposition::PassThrough
+            });
+        }
+    }
+    let was_suppressing = FREEHAND_FN.with_borrow_mut(|tracker| {
+        let sup = tracker.is_suppressing_cursor();
+        tracker.reset();
+        sup
+    });
+    if was_suppressing && !super::interactive_dpi_bridge().is_active() {
+        openlogi_hook::set_gesture_cursor_locked(false);
+        openlogi_hook::set_gesture_hold_active(false);
+    }
+    None
+}
+
+fn handle_moved_with_queue(
+    delta_x: i32,
+    delta_y: i32,
+    hooks: &SharedHookMaps,
+    dispatcher: &ActionDispatcher,
+    action_tx: Option<&mpsc::SyncSender<QueuedAction>>,
+) -> EventDisposition {
+    if super::interactive_dpi_bridge().on_motion(delta_x) {
+        return EventDisposition::Suppress;
+    }
+
+    if !PRESSES.with_borrow(ButtonPresses::has_gesture_hold)
+        && let Some(disposition) =
+            try_handle_freehand_fn_move(delta_x, delta_y, hooks, dispatcher, action_tx)
+    {
+        return disposition;
+    }
+
     let commit = {
         let maps = hooks.try_read().ok();
         PRESSES.with_borrow_mut(|presses| {
@@ -882,13 +1197,14 @@ pub fn start(
     if !Hook::has_accessibility() {
         warn!(
             "Accessibility not granted - events will not be captured. \
-             Open System Settings → Privacy & Security → Accessibility."
+             Open System Settings -> Privacy & Security -> Accessibility."
         );
         return None;
     }
 
     // Actions never run on the tap callback thread (HID CGEventTap freeze hazard).
     let action_tx = spawn_action_worker(dispatcher.clone());
+    let move_action_tx = action_tx.clone();
 
     // The per-hold pointer accumulator lives in the thread-local `PRESSES`;
     // the callback must never block - see the freeze-hazard note in `macos.rs`.
@@ -912,10 +1228,18 @@ pub fn start(
                 ),
                 MouseEvent::Moved { delta_x, delta_y } => {
                     flow.moved();
-                    handle_moved(delta_x, delta_y, &hooks, &dispatcher)
+                    handle_moved_with_queue(
+                        delta_x,
+                        delta_y,
+                        &hooks,
+                        &dispatcher,
+                        Some(&move_action_tx),
+                    )
                 }
                 MouseEvent::CaptureInterrupted => {
                     PRESSES.with_borrow_mut(ButtonPresses::interrupt);
+                    FREEHAND_FN.with_borrow_mut(FreehandFnTracker::reset);
+                    super::interactive_dpi_bridge().cancel();
                     openlogi_hook::set_gesture_hold_active(false);
                     HELD_KEYS.with_borrow_mut(HashSet::clear);
                     dispatcher.cancel_hook_thread_buttons();
@@ -927,6 +1251,7 @@ pub fn start(
                     from_trackpad,
                     device,
                 } => {
+                    disarm_freehand_on_hook_thread();
                     // No thumb-wheel binding is resolved here. A rebound thumb
                     // wheel is diverted over `0x2150`, so its HID++ capture
                     // session dispatches it and the wheel sends no native

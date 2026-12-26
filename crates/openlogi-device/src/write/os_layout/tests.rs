@@ -355,3 +355,40 @@ async fn a_write_withdrawn_after_the_reads_is_not_sent() {
     assert!(keyboard.writes.is_empty());
     assert_eq!(keyboard.platforms, [0, 0, 0]);
 }
+
+#[tokio::test]
+async fn read_os_layout_detects_macos_mismatch_on_windows_and_sync_switches_to_windows() {
+    let windows_host = HostOs {
+        os: OsMask::WINDOWS,
+        version: None,
+    };
+    let keyboard = Arc::new(Mutex::new(Keyboard::new()));
+    // Active slot 1 is currently set to platform 1 (macOS).
+    keyboard.lock().expect("keyboard lock").platforms[1] = 1;
+    let shared = keyboard_channel(&keyboard).await;
+
+    let before = read_os_layout_on(&shared, windows_host)
+        .await
+        .expect("read OS layout");
+    assert_eq!(
+        before,
+        OsLayoutState {
+            active_platform: HostOsPlatform::MacOs,
+            matches_host: false,
+            settable: true,
+        }
+    );
+
+    let after = sync_os_layout_on(&shared, windows_host)
+        .await
+        .expect("sync OS layout to Windows");
+    assert_eq!(
+        after,
+        OsLayoutState {
+            active_platform: HostOsPlatform::Windows,
+            matches_host: true,
+            settable: true,
+        }
+    );
+    assert_eq!(keyboard.lock().expect("keyboard lock").writes, [[1, 0, 0]]);
+}

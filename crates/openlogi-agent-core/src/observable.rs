@@ -31,6 +31,9 @@ use openlogi_ipc::{
 };
 use tokio::sync::watch;
 
+use crate::backlight_overlay::BacklightOverlayManager;
+use crate::crown_hud_overlay::CrownHudIndicator;
+use crate::dpi_scrub_overlay::DpiScrubIndicator;
 use crate::lock_keys::LockKeyIndicator;
 use crate::notices::NoticeBoard;
 use crate::smooth_scroll_overlay::SmoothScrollIndicator;
@@ -40,10 +43,13 @@ use crate::status_toast::{StatusToastCenter, TrayFlyoutCell};
 pub struct ObservableState {
     tx: watch::Sender<Observation>,
     notices: NoticeBoard,
+    backlight: BacklightOverlayManager,
     lock_keys: LockKeyIndicator,
     smooth_scroll: SmoothScrollIndicator,
     status_toast: StatusToastCenter,
     tray_flyout: TrayFlyoutCell,
+    dpi_scrub: DpiScrubIndicator,
+    crown_hud: CrownHudIndicator,
 }
 
 impl ObservableState {
@@ -93,11 +99,20 @@ impl ObservableState {
         Self {
             tx,
             notices: NoticeBoard::default(),
+            backlight: BacklightOverlayManager::default(),
             lock_keys: LockKeyIndicator::default(),
             smooth_scroll: SmoothScrollIndicator::default(),
             status_toast: StatusToastCenter::default(),
             tray_flyout: TrayFlyoutCell::default(),
+            dpi_scrub: DpiScrubIndicator::default(),
+            crown_hud: CrownHudIndicator::default(),
         }
+    }
+
+    /// The transient keyboard-backlight indicator cell.
+    #[must_use]
+    pub fn backlight_overlay(&self) -> &BacklightOverlayManager {
+        &self.backlight
     }
 
     /// The notices the overlay shows.
@@ -128,6 +143,18 @@ impl ObservableState {
     #[must_use]
     pub fn tray_flyout(&self) -> &TrayFlyoutCell {
         &self.tray_flyout
+    }
+
+    /// Interactive hold-and-move DPI slider overlay channel.
+    #[must_use]
+    pub fn dpi_scrub(&self) -> &DpiScrubIndicator {
+        &self.dpi_scrub
+    }
+
+    /// `0x4600 Crown` capacitive touch preview HUD channel.
+    #[must_use]
+    pub fn crown_hud(&self) -> &CrownHudIndicator {
+        &self.crown_hud
     }
 
     /// Clone the whole current state.

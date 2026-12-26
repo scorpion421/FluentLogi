@@ -333,7 +333,11 @@ impl ActionRingPanel {
             cx.notify();
             return;
         };
-        let spec = ModifiedClick::new(modifiers, self.modified_click_draft.button);
+        let spec = ModifiedClick::with_count(
+            modifiers,
+            self.modified_click_draft.button,
+            self.modified_click_draft.count,
+        );
         let Ok(action) = RingAction::new(Action::ModifiedClick(spec)) else {
             return;
         };

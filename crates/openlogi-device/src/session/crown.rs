@@ -9,8 +9,8 @@ use hidpp::{
     feature::{
         CreatableFeature as _, EmittingFeature as _,
         crown::{
-            ButtonState, CrownEvent, CrownFeature, CrownGesture, CrownUpdate, RatchetMode,
-            ReportingMode, SetCrownMode,
+            ActivityState, ButtonState, CrownEvent, CrownFeature, CrownGesture, CrownUpdate,
+            RatchetMode, ReportingMode, SetCrownMode,
         },
     },
 };
@@ -39,9 +39,21 @@ pub enum CrownCapturedEvent {
     Tap,
     /// Capacitive double tap on top of the Crown.
     DoubleTap,
+    /// Capacitive touch contact on top of the Crown started (`true`) or ended (`false`).
+    Touch {
+        /// Whether fingers are currently touching the Crown.
+        touching: bool,
+    },
 }
 
 const FREE_SPIN_SLOTS_PER_STEP: i16 = 12;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TouchContact {
+    #[default]
+    Idle,
+    Touching,
+}
 
 /// Stateful decoder turning raw `0x4600` [`CrownUpdate`] frames into semantic
 /// [`CrownCapturedEvent`]s.
@@ -52,6 +64,7 @@ pub struct CrownEventDecoder {
     button_down: bool,
     long_fired: bool,
     rotated_while_pressed: bool,
+    touch_contact: TouchContact,
 }
 
 impl CrownEventDecoder {
@@ -72,6 +85,22 @@ impl CrownEventDecoder {
 
     /// Consume one [`CrownUpdate`] frame and append zero or more semantic events.
     pub fn feed(&mut self, update: CrownUpdate, out: &mut Vec<CrownCapturedEvent>) {
+        match update.touch {
+            ActivityState::Start | ActivityState::Active
+                if self.touch_contact == TouchContact::Idle =>
+            {
+                self.touch_contact = TouchContact::Touching;
+                out.push(CrownCapturedEvent::Touch { touching: true });
+            }
+            ActivityState::Stop | ActivityState::Inactive
+                if self.touch_contact == TouchContact::Touching =>
+            {
+                self.touch_contact = TouchContact::Idle;
+                out.push(CrownCapturedEvent::Touch { touching: false });
+            }
+            _ => {}
+        }
+
         match update.button {
             ButtonState::Press | ButtonState::ShortPressActive => {
                 if !self.button_down {
@@ -309,6 +338,25 @@ mod tests {
         assert_eq!(
             out,
             vec![CrownCapturedEvent::LongPress, CrownCapturedEvent::DoubleTap]
+        );
+        out.clear();
+
+        // Capacitive touch start -> ongoing (deduplicated) -> stop.
+        let mut touch_start = blank_update();
+        touch_start.touch = ActivityState::Start;
+        dec.feed(touch_start, &mut out);
+        let mut touch_active = blank_update();
+        touch_active.touch = ActivityState::Active;
+        dec.feed(touch_active, &mut out);
+        let mut touch_stop = blank_update();
+        touch_stop.touch = ActivityState::Stop;
+        dec.feed(touch_stop, &mut out);
+        assert_eq!(
+            out,
+            vec![
+                CrownCapturedEvent::Touch { touching: true },
+                CrownCapturedEvent::Touch { touching: false },
+            ]
         );
     }
 }

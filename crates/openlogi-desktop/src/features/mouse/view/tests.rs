@@ -580,6 +580,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
                 editing_gshift: false,
                 overridden: None,
                 has_custom_bindings: false,
+                has_app_profiles: false,
                 press_force: None,
                 extra_actions: &[],
                 hidden_actions: &[],
@@ -596,6 +597,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
                 workflow_steps: &view.workflow_steps,
                 workflow_draft: &view.workflow_draft,
                 expanded_tool: None,
+                freehand_direction: None,
                 modified_click: crate::features::mouse::inspector::ModifiedClickDraft::default(),
                 hold_modifier: crate::features::mouse::inspector::HoldModifierDraft::default(),
                 shortcut_mode: ShortcutMode::Tap,
@@ -1018,13 +1020,14 @@ fn a_carried_over_wheel_hold_can_still_be_turned_off(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_app_profile_explains_that_an_action_replaces_wheel_hold(cx: &mut TestAppContext) {
+fn an_app_profile_offers_and_toggles_per_app_wheel_hold_without_mutating_default(
+    cx: &mut TestAppContext,
+) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     let mut config = Config::ephemeral();
     config.set_wheel_hold(crate::state::tests::KNOWN_MOUSE_KEY, ButtonId::Back, true);
     let (view, cx) = wheel_hold_view(cx, true, config, ButtonId::Back);
-    assert!(cx.debug_bounds("inspector-wheel-hold-app-note").is_none());
 
     cx.update(|_, cx| {
         AppState::apply(cx, |state| {
@@ -1034,34 +1037,26 @@ fn an_app_profile_explains_that_an_action_replaces_wheel_hold(cx: &mut TestAppCo
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
     assert!(
-        cx.debug_bounds("inspector-wheel-hold-row").is_none(),
-        "the switch is device-wide, so an app profile does not show it"
+        cx.debug_bounds("inspector-wheel-hold-row").is_some(),
+        "per-app profiles offer the wheel-hold switch directly"
     );
+    assert!(holds_the_wheel(cx, ButtonId::Back));
+
+    click_picker_control(cx, "inspector-wheel-hold-row-control");
     assert!(
-        cx.debug_bounds("inspector-wheel-hold-app-note").is_some(),
-        "the app profile says what picking an action does"
+        !holds_the_wheel(cx, ButtonId::Back),
+        "toggling wheel-hold off in Safari overrides Back to Single in Safari"
     );
-    view.update(cx, |view, _| {
-        view.select(MouseControlId::Button(ButtonId::Forward));
-    });
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(
-        cx.debug_bounds("inspector-wheel-hold-app-note").is_none(),
-        "a button that does not hold the wheel has nothing to explain"
-    );
-    view.update(cx, |view, _| {
-        view.select(MouseControlId::Button(ButtonId::Back));
-    });
+
     cx.update(|_, cx| {
-        AppState::apply(cx, |state| {
-            state.commit_binding(ButtonId::Back, Action::Copy)
-        });
+        AppState::apply(cx, |state| state.set_editing_app(None));
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
-        cx.debug_bounds("inspector-wheel-hold-app-note").is_none(),
-        "once the app overrides the button, its own action already applies"
+        holds_the_wheel(cx, ButtonId::Back),
+        "Default profile keeps its own wheel-hold binding untouched"
     );
+
     drop(view);
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
@@ -1136,10 +1131,10 @@ fn a_gesture_button_without_raw_wheel_offers_no_wheel_hold(cx: &mut TestAppConte
     cx.run_until_parked();
 }
 
-/// An app profile replaces a gesture button's gestures with a button binding,
-/// which gets a release, so its picker offers the held actions too.
+/// An app profile unlocks full gesture editing and mode switching on an
+/// inherited gesture button without mutating Default.
 #[gpui::test]
-fn an_inherited_gesture_button_offers_the_held_actions(cx: &mut TestAppContext) {
+fn an_app_profile_edits_gestures_or_demotes_to_single_action(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     let mut config = Config::ephemeral();
@@ -1155,11 +1150,24 @@ fn an_inherited_gesture_button_offers_the_held_actions(cx: &mut TestAppContext) 
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
-    assert!(cx.debug_bounds("inspector-gesture-override-Copy").is_some());
+    assert!(cx.debug_bounds("inspector-gesture-action-Copy").is_some());
+    assert!(in_gesture_mode(cx, ButtonId::Back));
+
+    click_picker_control(cx, "inspector-single-action");
     assert!(
-        cx.debug_bounds("inspector-gesture-override-DpiShift")
-            .is_some()
+        !in_gesture_mode(cx, ButtonId::Back),
+        "demoting gestures in Safari switches Safari to single-action mode"
     );
+
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| state.set_editing_app(None));
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        in_gesture_mode(cx, ButtonId::Back),
+        "Default keeps its gesture binding untouched"
+    );
+
     drop(view);
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();

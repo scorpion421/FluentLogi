@@ -23,10 +23,45 @@ pub enum SmoothWheelMomentumPrompt {
 }
 
 impl AppState {
-    /// Whether the active device's scroll wheel is inverted (issue #126).
+    /// Per-application vertical scroll inversion override for the open app profile.
+    #[must_use]
+    pub fn editing_app_invert_scroll_override(&self) -> Option<bool> {
+        let key = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)?;
+        let app = self.editing_app()?;
+        self.config.per_app_invert_scroll_override(key, app)
+    }
+
+    /// Clear the active per-application vertical scroll inversion override.
+    pub fn clear_app_invert_scroll(&mut self) -> StateEvents {
+        let events = self
+            .for_current_device(StateEvent::DeviceConfigChanged)
+            .and(self.for_current_device(StateEvent::BindingsChanged));
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            return events;
+        };
+        let Some(app) = self.editing_app().map(str::to_string) else {
+            return events;
+        };
+        self.config
+            .edit(|config| config.set_per_app_invert_scroll(&key, &app, None));
+        self.persist_and_reload("per-app invert scroll");
+        events
+    }
+
+    /// Whether the active device's scroll wheel is inverted (issue #126) in the
+    /// active editing scope (`Default` or open per-application profile).
     /// `false` when no device is selected or the device hasn't opted in.
     #[must_use]
     pub fn current_invert_scroll(&self) -> bool {
+        if let Some(app_override) = self.editing_app_invert_scroll_override() {
+            return app_override;
+        }
         self.current_record().is_some_and(|record| {
             record
                 .persistent_config_key()
@@ -79,9 +114,86 @@ impl AppState {
             debug!("no persistent device key - invert-scroll change ignored");
             return events;
         };
+        if let Some(app) = self.editing_app().map(str::to_string) {
+            self.config
+                .edit(|config| config.set_per_app_invert_scroll(&key, &app, Some(invert)));
+            self.persist_and_reload("per-app invert scroll");
+            return events.and(self.for_current_device(StateEvent::BindingsChanged));
+        }
         self.config
             .edit(|config| config.set_invert_scroll(&key, invert));
         self.persist_and_reload("invert scroll");
+        events
+    }
+
+    /// Per-application horizontal thumbwheel direction inversion override for
+    /// the open app profile.
+    #[must_use]
+    pub fn editing_app_invert_thumbwheel_override(&self) -> Option<bool> {
+        let key = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)?;
+        let app = self.editing_app()?;
+        self.config.per_app_invert_thumbwheel_override(key, app)
+    }
+
+    /// Whether the active device's horizontal thumbwheel direction is inverted
+    /// in the active editing scope (`Default` or open per-application profile).
+    #[must_use]
+    pub fn current_invert_thumbwheel(&self) -> bool {
+        if let Some(app_override) = self.editing_app_invert_thumbwheel_override() {
+            return app_override;
+        }
+        self.current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .is_some_and(|key| self.config.invert_thumbwheel(key))
+    }
+
+    /// Persist horizontal thumbwheel direction inversion in the active editing
+    /// scope (`Default` or open per-application profile) and reload the agent.
+    pub fn commit_invert_thumbwheel(&mut self, invert: bool) -> StateEvents {
+        let events = self.for_current_device(StateEvent::DeviceConfigChanged);
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            debug!("no persistent device key - invert-thumbwheel change ignored");
+            return events;
+        };
+        if let Some(app) = self.editing_app().map(str::to_string) {
+            self.config
+                .edit(|config| config.set_per_app_invert_thumbwheel(&key, &app, Some(invert)));
+            self.persist_and_reload("per-app invert thumbwheel");
+            return events.and(self.for_current_device(StateEvent::BindingsChanged));
+        }
+        if self.config.invert_thumbwheel(&key) == invert {
+            return events;
+        }
+        self.config
+            .edit(|config| config.set_invert_thumbwheel(&key, invert));
+        self.persist_and_reload("invert thumbwheel");
+        events
+    }
+
+    /// Clear the active per-application horizontal thumbwheel inversion override.
+    pub fn clear_app_invert_thumbwheel(&mut self) -> StateEvents {
+        let events = self
+            .for_current_device(StateEvent::DeviceConfigChanged)
+            .and(self.for_current_device(StateEvent::BindingsChanged));
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            return events;
+        };
+        let Some(app) = self.editing_app().map(str::to_string) else {
+            return events;
+        };
+        self.config
+            .edit(|config| config.set_per_app_invert_thumbwheel(&key, &app, None));
+        self.persist_and_reload("per-app invert thumbwheel");
         events
     }
     /// The active device's persisted wheel resolution, or `None` when OpenLogi
@@ -298,7 +410,7 @@ impl AppState {
     }
 
     /// The active device's effective momentum-scrolling settings: its own,
-    /// else Settings → General's, which also answer when no persistent device
+    /// else Settings -> General's, which also answer when no persistent device
     /// is selected.
     #[must_use]
     pub fn current_momentum_scrolling(&self) -> MomentumScrolling {

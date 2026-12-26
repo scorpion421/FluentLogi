@@ -18,6 +18,7 @@ use openlogi_core::config::{ConfigRevision, FlowPeerName, FlowPublicKey, Lightin
 use openlogi_core::device::{
     BatteryInfo, ChangedOnLight, DeviceInventory, DeviceKind, LightState, LockKey, StandaloneDevice,
 };
+pub use openlogi_core::hid::{HostOsPlatform, OsLayoutState};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, CrownState, CrownTactileMode, DeviceRoute, DisableKeysMask,
     DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, FnLockState, ForceSensingInfo,
@@ -262,7 +263,17 @@ pub use succession::Identity;
 ///      TriggerSolarLightCheck, ReadButtonSwap, WriteButtonSwap}`,
 ///      `SolarDashboardStatus`, `SolarLightTier`, and `Agent::{read_solar_status,
 ///      trigger_solar_light_check, read_button_swap, set_button_swap}` appended.
-pub const PROTOCOL_VERSION: u32 = 62;
+/// v63: Classic Logitech Options Gems parity: `ButtonId::ThumbwheelDoubleTap`,
+///      `ClickCount` on `ModifiedClick`, 11 appended `Action` variants
+///      (`InteractiveDpiControl`, `CycleCrownTool`, `OpenFluentLogi`,
+///      `ContextMenu`, `MediaStop`, `OpenDefaultMail`, `OpenMediaPlayer`,
+///      `MinimizeAllWindows`, `SignOut`, `Hibernate`, `ShutDown`),
+///      `BacklightInhibitReason` + `BacklightObservation::inhibit_reason`,
+///      `HostOsPlatform`, `OsLayoutState`, `HidppOperation::ReadOsLayout`,
+///      `DpiScrubPayload`, `DpiScrubObservation`, `CrownHudPayload`,
+///      `CrownHudObservation`, and `Agent::{observe_dpi_scrub,
+///      observe_crown_hud, read_os_layout, sync_os_layout_to_host}` appended.
+pub const PROTOCOL_VERSION: u32 = 63;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -1035,6 +1046,15 @@ pub struct RingObservation {
     pub invocation: Option<ActionRingInvocation>,
 }
 
+/// Hardware reason why a keyboard's `0x1982` backlight remained off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BacklightInhibitReason {
+    /// Ambient light sensor saturated in bright daylight (`AlsSaturated`).
+    AmbientLightSaturated,
+    /// Automatic low-battery power-save cutoff (`< 10%` charge).
+    LowBatteryPowerSave,
+}
+
 /// A transient keyboard backlight level indicator.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BacklightObservation {
@@ -1046,6 +1066,72 @@ pub struct BacklightObservation {
     pub levels: u8,
     /// Whether the firmware reports a visible backlight state.
     pub visible: bool,
+    /// Optional hardware inhibit cause when `current_level == 0` despite an increment key press.
+    pub inhibit_reason: Option<BacklightInhibitReason>,
+}
+
+/// Live state of the interactive hold-and-move DPI slider overlay.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DpiScrubPayload {
+    /// Display name of the pointing device being adjusted.
+    pub device_name: String,
+    /// Zero-based active preset slot (`0` = Speed 1, `1` = Speed 2).
+    pub active_slot: u8,
+    /// Preset 1 (`Speed 1`) DPI value.
+    pub slot_1_dpi: u16,
+    /// Preset 2 (`Speed 2`) DPI value.
+    pub slot_2_dpi: u16,
+    /// Current live DPI value being scrubbed or toggled.
+    pub current_dpi: u16,
+    /// Sensor minimum DPI.
+    pub min_dpi: u16,
+    /// Sensor maximum DPI.
+    pub max_dpi: u16,
+    /// Sensor DPI step size (`0` when discrete preset list).
+    pub step_dpi: u16,
+    /// `true` while holding and dragging left/right; `false` on quick toggle click.
+    pub scrubbing: bool,
+}
+
+/// One observation from [`Agent::observe_dpi_scrub`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DpiScrubObservation {
+    /// Monotonic generation bumped on every DPI scrub show/update/hide transition.
+    pub generation: Generation,
+    /// Currently visible interactive DPI slider payload, or `None` when dismissed.
+    pub shown: Option<DpiScrubPayload>,
+    /// Configured UI locale, or `None` to follow the overlay host's system locale.
+    pub language: Option<String>,
+}
+
+/// Live state of the `0x4600 Crown` capacitive touch preview HUD.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrownHudPayload {
+    /// Optional foreground application name when a per-app profile is active.
+    pub app_name: Option<String>,
+    /// Active tool title (e.g. `"Brush size"`, `"Volume"`, `"Zoom"`).
+    pub active_tool_label: String,
+    /// Zero-based index within the active `tool_cycle`.
+    pub tool_index: u8,
+    /// Total number of tools in the active `tool_cycle` (`1` when single tool).
+    pub tool_count: u8,
+    /// Action hint for counter-clockwise rotation.
+    pub left_label: String,
+    /// Action hint for clockwise rotation.
+    pub right_label: String,
+    /// Whether the Crown is currently in stepped ratchet mode.
+    pub ratchet: bool,
+}
+
+/// One observation from [`Agent::observe_crown_hud`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrownHudObservation {
+    /// Monotonic generation bumped on every Crown HUD show/update/hide transition.
+    pub generation: Generation,
+    /// Currently visible Crown HUD payload, or `None` when dismissed.
+    pub shown: Option<CrownHudPayload>,
+    /// Configured UI locale, or `None` to follow the overlay host's system locale.
+    pub language: Option<String>,
 }
 
 /// The transient lock-key indicator: the lock key a keyboard just turned on
@@ -1821,4 +1907,13 @@ pub trait Agent {
     /// Set the hardware left/right primary mouse button swap state on `route`
     /// (`true` = right button is primary, `false` = left button is primary).
     async fn set_button_swap(route: DeviceRoute, swapped: bool) -> Result<bool, WriteError>;
+    /// Long-poll the interactive hold-and-move DPI slider overlay state.
+    async fn observe_dpi_scrub(since: Generation) -> DpiScrubObservation;
+    /// Long-poll the `0x4600 Crown` capacitive touch preview HUD state.
+    async fn observe_crown_hud(since: Generation) -> CrownHudObservation;
+    /// Read the live `0x4531 MultiPlatform` OS-layout state on `route`.
+    async fn read_os_layout(route: DeviceRoute) -> Result<OsLayoutState, WriteError>;
+    /// Switch the keyboard on `route` (`0x4531 MultiPlatform`) to match the host OS
+    /// and return the read-back layout state.
+    async fn sync_os_layout_to_host(route: DeviceRoute) -> Result<OsLayoutState, WriteError>;
 }

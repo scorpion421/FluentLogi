@@ -254,9 +254,21 @@ impl AppState {
                 }
             }
             for (app, map) in &dev.per_app_bindings {
-                for (btn, act) in map {
-                    if matches_target(act) {
+                for (btn, binding) in map {
+                    if binding_references_target(binding, &matches_target) {
                         out.push(format!("{dev_label} ({app}): {btn}"));
+                    }
+                }
+            }
+            for (dir, act) in &dev.fn_freehand_gestures {
+                if matches_target(act) {
+                    out.push(format!("{dev_label} (Fn motion): {dir:?}"));
+                }
+            }
+            for (app, map) in &dev.per_app_fn_freehand_gestures {
+                for (dir, act) in map {
+                    if matches_target(act) {
+                        out.push(format!("{dev_label} ({app} Fn motion): {dir:?}"));
                     }
                 }
             }
@@ -345,54 +357,67 @@ fn collect_ring_references(
     }
 }
 
-fn prune_smart_action_references(config: &mut openlogi_core::config::Config, target_id: &str) {
+fn prune_binding_map(
+    bindings: &mut BTreeMap<openlogi_core::binding::ButtonId, Binding>,
+    is_target: &impl Fn(&Action) -> bool,
+) {
     use openlogi_core::binding::{LongPressBinding, WheelHoldBinding};
 
+    bindings.retain(|_, binding| match binding {
+        Binding::Single(act) => !is_target(act),
+        Binding::LongPress(lp) => {
+            let short = if is_target(lp.short()) {
+                Action::None
+            } else {
+                lp.short().clone()
+            };
+            let long = if is_target(lp.long()) {
+                Action::None
+            } else {
+                lp.long().clone()
+            };
+            if matches!((&short, &long), (Action::None, Action::None)) {
+                false
+            } else {
+                *lp = LongPressBinding::with_threshold_ms(short, long, lp.threshold_ms());
+                true
+            }
+        }
+        Binding::Gesture(map) => {
+            map.retain(|_, act| !is_target(act));
+            !map.is_empty()
+        }
+        Binding::WheelHold(wh) => {
+            if is_target(wh.click()) {
+                *wh = WheelHoldBinding::horizontal_scroll(Action::None);
+            }
+            true
+        }
+    });
+}
+
+fn prune_smart_action_references(config: &mut openlogi_core::config::Config, target_id: &str) {
     let is_target = |act: &Action| matches!(act, Action::RunSmartAction(id) if id == target_id);
     config.keyboard.bindings.retain(|_, act| !is_target(act));
     prune_ring_config(&mut config.action_ring, &is_target);
 
     for dev in config.devices.values_mut() {
-        dev.bindings.retain(|_, binding| match binding {
-            Binding::Single(act) => !is_target(act),
-            Binding::LongPress(lp) => {
-                let short = if is_target(lp.short()) {
-                    Action::None
-                } else {
-                    lp.short().clone()
-                };
-                let long = if is_target(lp.long()) {
-                    Action::None
-                } else {
-                    lp.long().clone()
-                };
-                if matches!((&short, &long), (Action::None, Action::None)) {
-                    false
-                } else {
-                    *lp = LongPressBinding::with_threshold_ms(short, long, lp.threshold_ms());
-                    true
-                }
-            }
-            Binding::Gesture(map) => {
-                map.retain(|_, act| !is_target(act));
-                !map.is_empty()
-            }
-            Binding::WheelHold(wh) => {
-                if is_target(wh.click()) {
-                    *wh = WheelHoldBinding::horizontal_scroll(Action::None);
-                }
-                true
-            }
-        });
+        prune_binding_map(&mut dev.bindings, &is_target);
         for map in dev.disabled_gestures.values_mut() {
             map.retain(|_, act| !is_target(act));
         }
         dev.disabled_gestures.retain(|_, map| !map.is_empty());
         dev.gshift_bindings.retain(|_, act| !is_target(act));
         for map in dev.per_app_bindings.values_mut() {
-            map.retain(|_, act| !is_target(act));
+            prune_binding_map(map, &is_target);
         }
         dev.per_app_bindings.retain(|_, map| !map.is_empty());
+        dev.fn_freehand_gestures.retain(|_, act| !is_target(act));
+        for map in dev.per_app_fn_freehand_gestures.values_mut() {
+            map.retain(|_, act| !is_target(act));
+        }
+        dev.per_app_fn_freehand_gestures
+            .retain(|_, map| !map.is_empty());
         if let Some(crown) = &mut dev.crown {
             for act in [
                 &mut crown.short_press,

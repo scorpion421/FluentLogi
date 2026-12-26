@@ -20,7 +20,9 @@ use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-use windows_sys::Win32::System::Shutdown::LockWorkStation;
+use windows_sys::Win32::System::Shutdown::{
+    EWX_LOGOFF, EWX_POWEROFF, EWX_SHUTDOWN, ExitWindowsEx, LockWorkStation,
+};
 use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDesktop};
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, GetCurrentProcess, OpenProcess, OpenProcessToken,
@@ -65,6 +67,7 @@ const VK_E: u16 = 0x45;
 const VK_H: u16 = 0x48;
 const VK_I: u16 = 0x49;
 const VK_L: u16 = 0x4C;
+const VK_M: u16 = 0x4D;
 const VK_N: u16 = 0x4E;
 const VK_S: u16 = 0x53;
 const VK_TAB: u16 = 0x09;
@@ -89,7 +92,10 @@ const VK_VOLUME_DOWN: u16 = 0xAE;
 const VK_VOLUME_UP: u16 = 0xAF;
 const VK_MEDIA_NEXT_TRACK: u16 = 0xB0;
 const VK_MEDIA_PREV_TRACK: u16 = 0xB1;
+const VK_MEDIA_STOP: u16 = 0xB2;
 const VK_MEDIA_PLAY_PAUSE: u16 = 0xB3;
+const VK_LAUNCH_MAIL: u16 = 0xB4;
+const VK_LAUNCH_MEDIA_SELECT: u16 = 0xB5;
 const VK_LAUNCH_APP2: u16 = 0xB7;
 const VK_OEM_PERIOD: u16 = 0xBE;
 const VK_OEM_NEC_EQUAL: u16 = 0x92;
@@ -308,7 +314,7 @@ fn combo(shortcut: Shortcut) -> Result<KeyCombo, u16> {
         Shortcut::Cut => "Ctrl+X",
         Shortcut::Undo => "Ctrl+Z",
         // Ctrl+Y, not Ctrl+Shift+Z: matches the dominant Windows convention
-        // (Office, most Win32/UWP apps) rather than the macOS ⌘⇧Z one.
+        // (Office, most Win32/UWP apps) rather than the macOS Cmd+Shift+Z one.
         Shortcut::Redo => "Ctrl+Y",
         Shortcut::SelectAll => "Ctrl+A",
         Shortcut::Find => "Ctrl+F",
@@ -410,6 +416,12 @@ fn dispatch_native(native: NativeAction) {
         NativeAction::OpenCalculator => post_vk(VK_LAUNCH_APP2, &[]),
         NativeAction::OpenFileExplorer => post_vk(VK_E, &[VK_LWIN]),
         NativeAction::OpenWindowsSettings => post_vk(VK_I, &[VK_LWIN]),
+        NativeAction::OpenDefaultMail => post_vk(VK_LAUNCH_MAIL, &[]),
+        NativeAction::OpenMediaPlayer => post_vk(VK_LAUNCH_MEDIA_SELECT, &[]),
+        NativeAction::MinimizeAllWindows => post_vk(VK_M, &[VK_LWIN]),
+        NativeAction::SignOut => sign_out_system(),
+        NativeAction::Hibernate => hibernate_system(),
+        NativeAction::ShutDown => shut_down_system(),
     }
 }
 
@@ -722,10 +734,11 @@ fn enable_shutdown_privilege() {
     let _ = unsafe { CloseHandle(token) };
 }
 
-/// Suspend the system via `powrprof.dll`'s `SetSuspendState(0, 0, 0)` resolved
-/// dynamically from `System32`.
-fn sleep_system() {
-    std::thread::spawn(|| {
+/// Suspend (`hibernate = false`) or hibernate (`hibernate = true`) the system
+/// via `powrprof.dll`'s `SetSuspendState(hibernate, 0, 0)` resolved dynamically
+/// from `System32`.
+fn suspend_system(hibernate: bool) {
+    std::thread::spawn(move || {
         const POWRPROF: &[u16] = &[
             b'p' as u16,
             b'o' as u16,
@@ -751,7 +764,7 @@ fn sleep_system() {
             )
         };
         if module.is_null() {
-            tracing::warn!("could not load powrprof.dll for Sleep");
+            tracing::warn!(hibernate, "could not load powrprof.dll for SetSuspendState");
             return;
         }
         // SAFETY: module is a live HMODULE and c"SetSuspendState" is null-terminated ASCII.
@@ -760,14 +773,41 @@ fn sleep_system() {
             // SAFETY: SetSuspendState has signature BOOLEAN (BOOLEAN, BOOLEAN, BOOLEAN) under stdcall/"system".
             let set_suspend_state: unsafe extern "system" fn(u8, u8, u8) -> u8 =
                 unsafe { std::mem::transmute(proc) };
-            // SAFETY: (0, 0, 0) requests standard standby sleep without forcing or disabling wake events.
-            let _ = unsafe { set_suspend_state(0, 0, 0) };
+            // SAFETY: (hibernate, 0, 0) requests standard standby sleep or hibernation without forcing or disabling wake events.
+            let _ = unsafe { set_suspend_state(u8::from(hibernate), 0, 0) };
         } else {
             tracing::warn!("SetSuspendState not found in powrprof.dll");
         }
         // SAFETY: module was returned by LoadLibraryExW above and is freed once here.
         unsafe {
             FreeLibrary(module);
+        }
+    });
+}
+
+fn sleep_system() {
+    suspend_system(false);
+}
+
+fn hibernate_system() {
+    suspend_system(true);
+}
+
+fn sign_out_system() {
+    std::thread::spawn(|| {
+        // SAFETY: ExitWindowsEx(EWX_LOGOFF, 0) requests a normal interactive session sign-out.
+        if unsafe { ExitWindowsEx(EWX_LOGOFF, 0) } == 0 {
+            tracing::warn!("ExitWindowsEx(EWX_LOGOFF) failed");
+        }
+    });
+}
+
+fn shut_down_system() {
+    std::thread::spawn(|| {
+        enable_shutdown_privilege();
+        // SAFETY: ExitWindowsEx(EWX_SHUTDOWN | EWX_POWEROFF, 0) initiates a clean OS shutdown after enabling SE_SHUTDOWN_NAME.
+        if unsafe { ExitWindowsEx(EWX_SHUTDOWN | EWX_POWEROFF, 0) } == 0 {
+            tracing::warn!("ExitWindowsEx(EWX_SHUTDOWN | EWX_POWEROFF) failed");
         }
     });
 }
@@ -995,6 +1035,7 @@ fn adjust_wmi_brightness_fallback(delta_percent: i32) {
 fn dispatch_media(key: MediaKey) {
     match key {
         MediaKey::PlayPause => post_vk(VK_MEDIA_PLAY_PAUSE, &[]),
+        MediaKey::Stop => post_vk(VK_MEDIA_STOP, &[]),
         MediaKey::NextTrack => post_vk(VK_MEDIA_NEXT_TRACK, &[]),
         MediaKey::PrevTrack => post_vk(VK_MEDIA_PREV_TRACK, &[]),
         MediaKey::VolumeUp => post_vk(VK_VOLUME_UP, &[]),
@@ -1166,6 +1207,8 @@ fn bare_modifiers_vks(modifiers: BareModifiers) -> Vec<u16> {
     out
 }
 
+const MODIFIED_MULTI_CLICK_GAP: std::time::Duration = std::time::Duration::from_millis(12);
+
 fn modified_click_inputs(
     spec: ModifiedClick,
     layout: ForegroundLayout,
@@ -1176,26 +1219,59 @@ fn modified_click_inputs(
         .filter(|&vk| !down.contains(vk))
         .map(|vk| Key::for_vk(vk, layout))
         .collect();
+    let taps = usize::from(spec.count.taps().max(1));
     let (btn_down, btn_up, data) = mouse_button_flags(spec.button);
-    let mut inputs = Vec::with_capacity(mod_keys.len() * 2 + 2);
+    let mut inputs = Vec::with_capacity(mod_keys.len() * 2 + taps * 2);
     inputs.extend(mod_keys.iter().map(|&m| key_input(m, false)));
-    inputs.push(mouse_input(btn_down, data));
-    inputs.push(mouse_input(btn_up, data));
+    for _ in 0..taps {
+        inputs.push(mouse_input(btn_down, data));
+        inputs.push(mouse_input(btn_up, data));
+    }
     inputs.extend(mod_keys.iter().rev().map(|&m| key_input(m, true)));
     inputs
 }
 
 fn post_modified_click(spec: ModifiedClick) {
     let layout = ForegroundLayout::current();
+    let taps = spec.count.taps().max(1);
     super::with_held_output(|held| {
         let down = ModifiersDown::current(held);
-        let inputs = modified_click_inputs(spec, layout, &down);
-        let _ = super::with_mouse_owners(|owners| {
-            if owners.click(spec.button).is_some() {
-                send_inputs(&inputs);
+        if taps == 1 {
+            let inputs = modified_click_inputs(spec, layout, &down);
+            let _ = super::with_mouse_owners(|owners| {
+                if owners.click(spec.button).is_some() {
+                    send_inputs(&inputs);
+                }
+                ((), Vec::new())
+            });
+            return;
+        }
+        let mod_keys: Vec<Key> = bare_modifiers_vks(spec.modifiers)
+            .into_iter()
+            .filter(|&vk| !down.contains(vk))
+            .map(|vk| Key::for_vk(vk, layout))
+            .collect();
+        let (btn_down, btn_up, data) = mouse_button_flags(spec.button);
+        let allowed =
+            super::with_mouse_owners(|owners| (owners.click(spec.button).is_some(), Vec::new()));
+        if allowed != Some(true) {
+            return;
+        }
+        let mod_downs: Vec<INPUT> = mod_keys.iter().map(|&m| key_input(m, false)).collect();
+        if !mod_downs.is_empty() {
+            send_inputs(&mod_downs);
+        }
+        let click_pair = [mouse_input(btn_down, data), mouse_input(btn_up, data)];
+        for idx in 0..taps {
+            if idx > 0 {
+                std::thread::sleep(MODIFIED_MULTI_CLICK_GAP);
             }
-            ((), Vec::new())
-        });
+            send_inputs(&click_pair);
+        }
+        let mod_ups: Vec<INPUT> = mod_keys.iter().rev().map(|&m| key_input(m, true)).collect();
+        if !mod_ups.is_empty() {
+            send_inputs(&mod_ups);
+        }
     });
 }
 
@@ -2856,6 +2932,46 @@ mod tests {
             assert_eq!(mod_inputs[2].Anonymous.mi.dwFlags, MOUSEEVENTF_LEFTUP);
             assert_eq!(mod_inputs[3].Anonymous.ki.wVk, VK_SHIFT);
             assert_ne!(mod_inputs[3].Anonymous.ki.dwFlags & KEYEVENTF_KEYUP, 0);
+        }
+    }
+
+    #[test]
+    fn modified_click_inputs_holds_modifiers_once_across_single_double_and_triple_clicks() {
+        use super::{
+            KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_CONTROL, VK_SHIFT,
+            modified_click_inputs,
+        };
+        use openlogi_core::binding::{ClickCount, ModifiedClick, MouseButton};
+
+        let layout = ForegroundLayout::current();
+        let mods = "Ctrl+Shift".parse().expect("valid modifiers");
+        let no_down = ModifiersDown(Vec::new());
+
+        for (count, expected_taps) in [
+            (ClickCount::Single, 1_usize),
+            (ClickCount::Double, 2_usize),
+            (ClickCount::Triple, 3_usize),
+        ] {
+            let spec = ModifiedClick::with_count(mods, MouseButton::Left, count);
+            let inputs = modified_click_inputs(spec, layout, &no_down);
+            // 2 modifier downs + (2 * taps) mouse events + 2 reversed modifier ups
+            assert_eq!(inputs.len(), 4 + expected_taps * 2);
+            // SAFETY: layout of modified_click_inputs is [Ctrl down, Shift down, clicks..., Shift up, Ctrl up].
+            unsafe {
+                assert_eq!(inputs[0].Anonymous.ki.wVk, VK_CONTROL);
+                assert_eq!(inputs[0].Anonymous.ki.dwFlags & KEYEVENTF_KEYUP, 0);
+                assert_eq!(inputs[1].Anonymous.ki.wVk, VK_SHIFT);
+                assert_eq!(inputs[1].Anonymous.ki.dwFlags & KEYEVENTF_KEYUP, 0);
+                for tap in 0..expected_taps {
+                    assert_eq!(inputs[2 + tap * 2].Anonymous.mi.dwFlags, MOUSEEVENTF_LEFTDOWN);
+                    assert_eq!(inputs[3 + tap * 2].Anonymous.mi.dwFlags, MOUSEEVENTF_LEFTUP);
+                }
+                let tail = 2 + expected_taps * 2;
+                assert_eq!(inputs[tail].Anonymous.ki.wVk, VK_SHIFT);
+                assert_ne!(inputs[tail].Anonymous.ki.dwFlags & KEYEVENTF_KEYUP, 0);
+                assert_eq!(inputs[tail + 1].Anonymous.ki.wVk, VK_CONTROL);
+                assert_ne!(inputs[tail + 1].Anonymous.ki.dwFlags & KEYEVENTF_KEYUP, 0);
+            }
         }
     }
 

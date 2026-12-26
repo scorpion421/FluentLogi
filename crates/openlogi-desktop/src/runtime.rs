@@ -509,6 +509,13 @@ impl Runtime {
                     });
                 });
             }
+            ipc::GuiUpdate::OsLayoutLoaded { key, route, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_os_layout_loaded(&key, &route, result)
+                    });
+                });
+            }
         }
     }
 

@@ -3,13 +3,14 @@
 
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, Rems, Role, SharedString,
-    StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px, rems,
+    App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Rems, Role,
+    SharedString, StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px,
+    rems, rgb,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
     Disableable as _, Icon, IconName, Selectable as _,
-    button::{Button, ButtonGroup},
+    button::{Button, ButtonGroup, ButtonVariants as _},
     description_list::{DescriptionItem, DescriptionList},
     h_flex,
     scroll::ScrollableElement as _,
@@ -50,7 +51,7 @@ use crate::state::{
     AppState, BindingLayer, DeviceRecord, Load, SmoothWheelMomentumPrompt, StateEvents,
 };
 use crate::ui::battery::BatteryIndicator;
-use crate::ui::components::{PanelCard, Pill, Toggle, toggle_row};
+use crate::ui::components::{PanelCard, Pill, Toggle, control_button, toggle_row};
 use crate::ui::section::section_label;
 use crate::ui::theme::{
     self, ContentWidth, DETAIL_RAIL_W, Palette, PressableStyle as _, SCREEN_PAD,
@@ -422,6 +423,76 @@ fn tab_body(
         .child(div().w_full().max_w(width.rems()).child(content))
 }
 
+/// Non-blocking Fluent 2 Caution `InfoBar` displayed when an online `0x4531`
+/// multi-platform keyboard is running a non-host OS layout (for example `macOS`
+/// layout on Windows, where `Win` and `Alt` are swapped).
+fn os_layout_mismatch_infobar(pal: Palette, cx: &App) -> Option<gpui::Div> {
+    let state = AppState::try_read(cx)?;
+    let mismatch = state.current_os_layout_mismatch()?;
+    let sync_in_flight = state.current_os_layout_sync_in_flight();
+    let caution = rgb(theme::STATUS_CONNECTING);
+    let layout_name = mismatch.active_platform.label();
+
+    Some(
+        h_flex()
+            .debug_selector(|| "os-layout-mismatch-infobar".into())
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .p_3()
+            .rounded(pal.card_radius)
+            .border_1()
+            .border_color(pal.border)
+            .bg(pal.panel)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2p5()
+                    .child(
+                        Icon::new(IconName::TriangleAlert)
+                            .size_4()
+                            .flex_none()
+                            .text_color(caution),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_body()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_primary)
+                                    .child(tr!(
+                                        "classic_gems.os_layout_mismatch_title",
+                                        layout => layout_name
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_caption()
+                                    .text_color(pal.text_muted)
+                                    .child(tr!("classic_gems.os_layout_mismatch_description")),
+                            ),
+                    ),
+            )
+            .child(
+                control_button("os-layout-sync-host")
+                    .debug_selector(|| "os-layout-sync-host".into())
+                    .primary()
+                    .disabled(sync_in_flight)
+                    .label(tr!("classic_gems.switch_to_windows_layout"))
+                    .on_click(|_, _, cx| {
+                        AppState::apply(cx, AppState::sync_current_os_layout_to_host);
+                    }),
+            ),
+    )
+}
+
 /// Keys tab: full-bleed Fluent 2 master-detail workspace matching the Buttons
 /// tab, with the profile scope bar above the responsive keyboard canvas and
 /// docked right-hand binding inspector.
@@ -431,8 +502,11 @@ fn keys_tab(
     app_catalog: &gpui::Entity<AppCatalogPicker>,
     cx: &mut Context<AppView>,
 ) -> impl IntoElement {
+    let pal = theme::palette(cx);
     let profiles =
         AppState::try_read(cx).is_some_and(|state| DetailTab::Keys.edits_app_profiles(state));
+    let mismatch_banner = os_layout_mismatch_infobar(pal, cx)
+        .map(|banner| div().w_full().px_5().pt_3().child(banner));
     v_flex()
         .flex_1()
         .w_full()
@@ -441,6 +515,7 @@ fn keys_tab(
         .when(profiles, |tab| {
             tab.children(button_profile_scope_bar(profile_icons, app_catalog, cx))
         })
+        .children(mismatch_banner)
         .children(gshift_layer_bar(cx))
         .child(keyboard_model.clone())
 }
@@ -784,42 +859,67 @@ fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
     });
     let smooth_wheel = AppState::try_read(cx).is_some_and(AppState::current_smooth_wheel);
     let smooth_thumbwheel = AppState::try_read(cx).is_some_and(AppState::current_smooth_thumbwheel);
+    let invert_thumbwheel = AppState::try_read(cx).is_some_and(AppState::current_invert_thumbwheel);
     let thumbwheel_supported =
         AppState::try_read(cx).is_some_and(AppState::current_thumbwheel_supported);
     let persistent_device =
         AppState::try_read(cx).is_some_and(AppState::current_device_is_persistent);
+    let editing_app = AppState::try_read(cx).is_some_and(|s| s.editing_app().is_some());
+    let invert_scroll_overridden = AppState::try_read(cx)
+        .and_then(AppState::editing_app_invert_scroll_override)
+        .is_some();
+    let invert_thumbwheel_overridden = AppState::try_read(cx)
+        .and_then(AppState::editing_app_invert_thumbwheel_override)
+        .is_some();
     let inversion_description = inversion_description(inversion_supported, inversion_is_software);
-    let inversion_row = h_flex()
-        .justify_between()
-        .items_center()
-        .gap_4()
+    let inversion_row = v_flex()
+        .gap_2()
         .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
+            h_flex()
+                .justify_between()
+                .items_center()
+                .gap_4()
                 .child(
-                    div()
-                        .text_body()
-                        .text_color(pal.text_primary)
-                        .child(tr!("pointer.invert_scroll_direction")),
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_body()
+                                .text_color(pal.text_primary)
+                                .child(tr!("pointer.invert_scroll_direction")),
+                        )
+                        .child(
+                            div()
+                                .text_caption()
+                                .text_color(pal.text_muted)
+                                .child(inversion_description),
+                        ),
                 )
                 .child(
-                    div()
-                        .text_caption()
-                        .text_color(pal.text_muted)
-                        .child(inversion_description),
+                    Toggle::new("invert-scroll-toggle")
+                        .selected(inverted)
+                        .disabled(!inversion_supported)
+                        .accessibility_label(tr!("pointer.invert_scroll_direction"))
+                        .label((!inversion_supported).then(|| tr!("common.unavailable")))
+                        .on_change(|inverted, _window, cx| {
+                            AppState::apply(cx, |state| state.commit_invert_scroll(*inverted));
+                        }),
                 ),
         )
-        .child(
-            Toggle::new("invert-scroll-toggle")
-                .selected(inverted)
-                .disabled(!inversion_supported)
-                .accessibility_label(tr!("pointer.invert_scroll_direction"))
-                .label((!inversion_supported).then(|| tr!("common.unavailable")))
-                .on_change(|inverted, _window, cx| {
-                    AppState::apply(cx, |state| state.commit_invert_scroll(*inverted));
-                }),
-        );
+        .when(editing_app && invert_scroll_overridden, |col| {
+            col.child(
+                h_flex().w_full().justify_end().child(
+                    Pill::new(
+                        "invert-scroll-use-default-profile",
+                        tr!("profiles.use_the_default_profile"),
+                    )
+                    .on_click(|_, _, cx| {
+                        AppState::apply(cx, AppState::clear_app_invert_scroll);
+                    }),
+                ),
+            )
+        });
     let resolution_description = match hires {
         HiresWheel::Here => match resolution {
             None => tr!("pointer.wheel_resolution_device_default_description"),
@@ -863,6 +963,20 @@ fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
             .child(inversion_row)
             .child(resolution_row)
             .child(smooth_wheel_row(pal, smooth_wheel, hires, cx))
+            .when(
+                thumbwheel_supported || invert_thumbwheel || invert_thumbwheel_overridden,
+                |body| {
+                    body.child(invert_thumbwheel_row(
+                        pal,
+                        invert_thumbwheel,
+                        persistent_device
+                            && (thumbwheel_supported
+                                || invert_thumbwheel
+                                || invert_thumbwheel_overridden),
+                        editing_app && invert_thumbwheel_overridden,
+                    ))
+                },
+            )
             .when(thumbwheel_supported || smooth_thumbwheel, |body| {
                 body.child(smooth_thumbwheel_row(
                     pal,
@@ -872,6 +986,42 @@ fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
             })
             .child(smooth_wheel_settings_hint(pal)),
     )
+}
+
+fn invert_thumbwheel_row(
+    pal: Palette,
+    invert_thumbwheel: bool,
+    available: bool,
+    overridden_in_app: bool,
+) -> impl IntoElement {
+    v_flex()
+        .gap_2()
+        .child(toggle_row(
+            "invert-thumbwheel-row",
+            pal,
+            tr!("pointer.invert_thumbwheel"),
+            tr!("pointer.invert_thumbwheel_description"),
+            Toggle::new("invert-thumbwheel-toggle")
+                .selected(invert_thumbwheel)
+                .disabled(!available)
+                .label((!available).then(|| tr!("common.unavailable")))
+                .on_change(|enabled, _window, cx| {
+                    AppState::apply(cx, |state| state.commit_invert_thumbwheel(*enabled));
+                }),
+        ))
+        .when(overridden_in_app, |col| {
+            col.child(
+                h_flex().w_full().justify_end().child(
+                    Pill::new(
+                        "invert-thumbwheel-use-default-profile",
+                        tr!("profiles.use_the_default_profile"),
+                    )
+                    .on_click(|_, _, cx| {
+                        AppState::apply(cx, AppState::clear_app_invert_thumbwheel);
+                    }),
+                ),
+            )
+        })
 }
 
 fn smooth_thumbwheel_row(
@@ -1253,6 +1403,7 @@ fn device_tab(
         v_flex()
             .w_full()
             .gap_3()
+            .children(os_layout_mismatch_infobar(pal, cx))
             .child(device_details_card(pal, cx))
             .when(keyboard, |column| column.child(keyboard_card(pal, cx)))
             .children(show_backlight.then(|| backlight_panel.clone()))

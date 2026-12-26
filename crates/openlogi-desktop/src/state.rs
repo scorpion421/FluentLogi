@@ -245,6 +245,11 @@ pub struct AppState {
     telemetry: telemetry::TelemetryUiState,
     /// Per-device `0x4301` solar keyboard ambient-light and charge reads.
     solar: solar::SolarUiState,
+    /// Per-keyboard `0x4531` MultiPlatform OS-layout mismatch reads.
+    os_layout: os_layout::OsLayoutUiState,
+    /// Last `(device_key, button, app_count)` applied across all app profiles
+    /// for inline confirmation feedback.
+    last_applied_to_all_apps: Option<(String, openlogi_core::binding::ButtonId, usize)>,
     /// Pending inline `InfoBar` confirmation for coupled smooth-wheel and
     /// momentum-glide toggles on a specific device config key.
     smooth_wheel_momentum_prompt: Option<(String, SmoothWheelMomentumPrompt)>,
@@ -310,6 +315,7 @@ impl AppState {
             state.request_current_hardware_telemetry();
             state.request_current_persistent_remaps();
             state.request_current_solar_status();
+            state.request_current_os_layout();
         });
     }
 
@@ -377,6 +383,8 @@ impl AppState {
             duration_steps: DurationSteps::Short,
             telemetry: telemetry::TelemetryUiState::default(),
             solar: solar::SolarUiState::default(),
+            os_layout: os_layout::OsLayoutUiState::default(),
+            last_applied_to_all_apps: None,
             smooth_wheel_momentum_prompt: None,
             hardware_remap_reset_notices: BTreeSet::new(),
             safety: safety::SafetyUiState::default(),

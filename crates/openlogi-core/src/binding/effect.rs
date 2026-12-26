@@ -21,7 +21,13 @@
 use serde::{Deserialize, Serialize};
 
 use super::action::{Action, ModifiedClick, WorkflowStep};
-use super::key_combo::KeyCombo;
+use super::key_combo::{KeyCombo, KeyboardUsage};
+use super::modifiers::Modifiers;
+
+const CONTEXT_MENU_KEY: KeyCombo = match KeyboardUsage::try_new(0x65) {
+    Ok(usage) => KeyCombo::new(Modifiers::empty(), usage),
+    Err(_) => unreachable!(),
+};
 
 /// What firing an [`Action`] should do, independent of platform.
 ///
@@ -198,6 +204,8 @@ impl Shortcut {
 pub enum MediaKey {
     /// Toggle play/pause.
     PlayPause,
+    /// Stop media playback.
+    Stop,
     /// Skip to the next track.
     NextTrack,
     /// Go back to the previous track.
@@ -270,6 +278,18 @@ pub enum NativeAction {
     OpenFileExplorer,
     /// Open the system settings application.
     OpenWindowsSettings,
+    /// Open the system default email client.
+    OpenDefaultMail,
+    /// Open the system default media player.
+    OpenMediaPlayer,
+    /// Minimize all open desktop windows (`Win+M`).
+    MinimizeAllWindows,
+    /// Sign out of the current desktop session.
+    SignOut,
+    /// Hibernate the computer to disk.
+    Hibernate,
+    /// Shut down the computer cleanly.
+    ShutDown,
 }
 
 /// A power-user scripting escape hatch, borrowed from the originating
@@ -366,8 +386,15 @@ impl Action {
             Action::OpenCalculator => Effect::Native(NativeAction::OpenCalculator),
             Action::OpenFileExplorer => Effect::Native(NativeAction::OpenFileExplorer),
             Action::OpenWindowsSettings => Effect::Native(NativeAction::OpenWindowsSettings),
+            Action::OpenDefaultMail => Effect::Native(NativeAction::OpenDefaultMail),
+            Action::OpenMediaPlayer => Effect::Native(NativeAction::OpenMediaPlayer),
+            Action::MinimizeAllWindows => Effect::Native(NativeAction::MinimizeAllWindows),
+            Action::SignOut => Effect::Native(NativeAction::SignOut),
+            Action::Hibernate => Effect::Native(NativeAction::Hibernate),
+            Action::ShutDown => Effect::Native(NativeAction::ShutDown),
 
             Action::PlayPause => Effect::Media(MediaKey::PlayPause),
+            Action::MediaStop => Effect::Media(MediaKey::Stop),
             Action::NextTrack => Effect::Media(MediaKey::NextTrack),
             Action::PrevTrack => Effect::Media(MediaKey::PrevTrack),
             Action::VolumeUp => Effect::Media(MediaKey::VolumeUp),
@@ -406,13 +433,17 @@ impl Action {
             | Action::FlowToggle
             | Action::FlowNextPeer
             | Action::FlowSwitchPeer(_)
-            | Action::RunSmartAction(_) => Effect::AgentSide,
+            | Action::RunSmartAction(_)
+            | Action::InteractiveDpiControl
+            | Action::CycleCrownTool
+            | Action::OpenFluentLogi => Effect::AgentSide,
 
             Action::ScrollUp => Effect::Scroll { dx: 0, dy: 1 },
             Action::ScrollDown => Effect::Scroll { dx: 0, dy: -1 },
             Action::HorizontalScrollLeft => Effect::Scroll { dx: -1, dy: 0 },
             Action::HorizontalScrollRight => Effect::Scroll { dx: 1, dy: 0 },
 
+            Action::ContextMenu => Effect::Key(&CONTEXT_MENU_KEY),
             Action::CustomShortcut(combo) => Effect::Key(combo),
             Action::HoldShortcut(combo) | Action::TapKeyHoldingModifiers(combo) => {
                 Effect::HeldKey(combo)

@@ -86,7 +86,7 @@ pub use settings::{
 };
 pub use starter_templates::{
     STARTER_TEMPLATES, StarterAppTemplate, apply_starter_template, starter_template_by_id,
-    starter_templates,
+    starter_template_ring_layout, starter_templates,
 };
 pub use tray_menu::{
     TrayLeftClickAction, TrayMenuConfig, TrayMenuEntry, TrayMenuItemKind, TrayTooltipConfig,
@@ -100,6 +100,17 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// The schema version the current build produces. Bumped whenever the
 /// persisted shape or enum vocabulary changes; readers inspect this value
 /// before consuming the rest of the file.
+///
+/// v16 widens `per_app_bindings` from `Action` to full [`Binding`] shapes
+/// (`Single`, `Gesture`, `LongPress`, `WheelHold`), adds `ThumbwheelDoubleTap`,
+/// `ClickCount` on `ModifiedClick`, 11 classic `Logitech Options` actions
+/// (`InteractiveDpiControl`, `CycleCrownTool`, `OpenFluentLogi`, `ContextMenu`,
+/// `MediaStop`, `OpenDefaultMail`, `OpenMediaPlayer`, `MinimizeAllWindows`,
+/// `SignOut`, `Hibernate`, `ShutDown`), `DuoLink` free-hand `Fn` motion gestures
+/// (`fn_freehand_gestures`, `per_app_fn_freehand_gestures`), per-application
+/// scroll and thumbwheel overrides (`invert_thumbwheel`, `per_app_invert_scroll`,
+/// `per_app_thumbwheel_sensitivity`, `per_app_invert_thumbwheel`), and `Crown`
+/// multi-tool `tool_cycle` + `show_touch_hud`.
 ///
 /// v15 adds per-device primary left/right click swapping (`swap_left_right`),
 /// keyboard `Fn` `DuoLink` `MX-Shift` activation (`fn_triggers_mx_shift`), and
@@ -184,7 +195,7 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// next save; [`Config::load_from_path`] accepts supported versions `1` through
 /// [`SCHEMA_VERSION`] so an invalid or forward file fails loudly instead of
 /// silently losing bindings.
-pub const SCHEMA_VERSION: u32 = 15;
+pub const SCHEMA_VERSION: u32 = 16;
 
 /// Top-level config document.
 #[derive(Debug, Clone, Serialize, Deserialize)]

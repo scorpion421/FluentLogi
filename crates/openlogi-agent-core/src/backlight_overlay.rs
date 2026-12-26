@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use openlogi_ipc::{BacklightObservation, Generation, OBSERVE_HOLD};
+use openlogi_ipc::{BacklightInhibitReason, BacklightObservation, Generation, OBSERVE_HOLD};
 use tokio::sync::watch;
 
 /// How long the indicator shows one level change.
@@ -26,6 +26,7 @@ impl Default for BacklightOverlayManager {
             current_level: 0,
             levels: 0,
             visible: false,
+            inhibit_reason: None,
         };
         let (published, _) = watch::channel(initial);
         Self {
@@ -43,6 +44,36 @@ impl BacklightOverlayManager {
 
     /// Show the latest event and hide it after `duration`.
     pub fn show_for(&self, current_level: u8, levels: u8, visible: bool, duration: Duration) {
+        self.show_with_reason(current_level, levels, visible, None, duration);
+    }
+
+    /// Show an inhibited backlight state (`current_level = 0`, `visible = true`)
+    /// with `reason` for the default display lifetime.
+    pub fn show_inhibited(&self, levels: u8, reason: BacklightInhibitReason) {
+        self.show_inhibited_for(levels, reason, DISPLAY_LIFETIME);
+    }
+
+    /// Show an inhibited backlight state (`current_level = 0`, `visible = true`)
+    /// with `reason` and hide it after `duration`.
+    pub fn show_inhibited_for(
+        &self,
+        levels: u8,
+        reason: BacklightInhibitReason,
+        duration: Duration,
+    ) {
+        self.show_with_reason(0, levels, true, Some(reason), duration);
+    }
+
+    /// Show a backlight indicator reading with an optional hardware `inhibit_reason`
+    /// and hide it after `duration`.
+    pub fn show_with_reason(
+        &self,
+        current_level: u8,
+        levels: u8,
+        visible: bool,
+        inhibit_reason: Option<BacklightInhibitReason>,
+        duration: Duration,
+    ) {
         let generation = {
             let mut state = self.state();
             state.generation = state.generation.wrapping_add(1);
@@ -51,6 +82,7 @@ impl BacklightOverlayManager {
                 current_level,
                 levels,
                 visible,
+                inhibit_reason,
             });
             state.generation
         };
@@ -123,6 +155,25 @@ mod tests {
 
         tokio::time::advance(Duration::from_secs(1)).await;
         let hidden = manager.observe(latest.generation).await;
+        assert!(!hidden.visible);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn show_inhibited_publishes_reason_and_clears_visibility_after_duration() {
+        let manager = BacklightOverlayManager::default();
+        manager.show_inhibited(8, BacklightInhibitReason::AmbientLightSaturated);
+        let shown = manager.observe(0).await;
+        assert!(shown.visible);
+        assert_eq!(shown.current_level, 0);
+        assert_eq!(shown.levels, 8);
+        assert_eq!(
+            shown.inhibit_reason,
+            Some(BacklightInhibitReason::AmbientLightSaturated)
+        );
+
+        tokio::task::yield_now().await;
+        tokio::time::advance(DISPLAY_LIFETIME).await;
+        let hidden = manager.observe(shown.generation).await;
         assert!(!hidden.visible);
     }
 }

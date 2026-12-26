@@ -17,6 +17,8 @@
 rust_i18n::i18n!("../openlogi-ui/locales", fallback = "en");
 
 mod backlight;
+mod crown_hud;
+mod dpi_scrub;
 mod fluent;
 mod hud_config;
 mod ipc;
@@ -70,6 +72,8 @@ fn main() -> Result<()> {
         mut lock_keys,
         mut smooth_scrolls,
         mut status_toasts,
+        mut dpi_scrubs,
+        mut crown_huds,
         mut tray_flyouts,
         commands,
     } = ipc::spawn();
@@ -156,6 +160,32 @@ fn main() -> Result<()> {
                     continue;
                 }
                 cx.update(|cx| status_toast::present(cx, observed.shown));
+            }
+        })
+        .detach();
+        cx.spawn(async move |cx| {
+            while let Some(observed) = dpi_scrubs.recv().await {
+                openlogi_core::locale::activate(observed.language.as_deref());
+                if observed.shown.is_some()
+                    && let Err(error) = cx.update(windowing::connect).await
+                {
+                    warn!(%error, "could not connect to the display for the DPI scrub HUD");
+                    continue;
+                }
+                cx.update(|cx| dpi_scrub::present(cx, observed.shown));
+            }
+        })
+        .detach();
+        cx.spawn(async move |cx| {
+            while let Some(observed) = crown_huds.recv().await {
+                openlogi_core::locale::activate(observed.language.as_deref());
+                if observed.shown.is_some()
+                    && let Err(error) = cx.update(windowing::connect).await
+                {
+                    warn!(%error, "could not connect to the display for the Crown HUD");
+                    continue;
+                }
+                cx.update(|cx| crown_hud::present(cx, observed.shown));
             }
         })
         .detach();

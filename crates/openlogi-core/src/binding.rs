@@ -29,7 +29,7 @@ mod value;
 #[cfg(test)]
 mod tests;
 
-pub use action::{Action, HeldKeys, ModifiedClick, WorkflowStep};
+pub use action::{Action, ClickCount, HeldKeys, ModifiedClick, WorkflowStep};
 pub use action_ring::{
     ActionRingActivationMode, ActionRingConfig, ActionRingEntry, ActionRingIcon, ActionRingLayout,
     ActionRingSize, ActionRingSlot, DEFAULT_FOLDER_DWELL_MS, DEFAULT_HOLD_THRESHOLD_MS,

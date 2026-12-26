@@ -71,9 +71,12 @@ pub struct DispatchPlan {
     /// On Windows the OS hook remains a passive fallback; these maps also
     /// remain available while an old diversion is draining.
     pub side_gesture_bindings: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
-    /// This device's effective thumb-wheel sensitivity (device override or the
-    /// app-wide default).
+    /// This device's effective thumb-wheel sensitivity (per-app override,
+    /// device override, or the app-wide default).
     pub thumbwheel_sensitivity: ThumbwheelSensitivity,
+    /// Whether this device's horizontal thumb wheel is inverted in the active
+    /// scope (device or per-application override).
+    pub invert_thumbwheel: bool,
     /// Whether this device's wheel scrolls inverted, so the scrolling the
     /// agent posts for it - a wheel-hold button's horizontal scroll, and the
     /// diverted smooth wheel, whose native invert bit has no effect - follows
@@ -137,10 +140,11 @@ impl DeviceCapturePlan {
     pub fn with_onboard(mut self, config: &Config, layout: Option<&GamingLayout>) -> Self {
         let key = &self.dispatch.config_key;
         let shift = config.uses_gshift(key);
-        // Spy reports carry no motion, so gesture buttons stay with the OS hook.
-        let gestures = config.stored_bindings(key);
-        let keeps_gestures =
-            |button: ButtonId| matches!(gestures.get(&button), Some(Binding::Gesture(_)));
+        // Spy reports carry no motion, so gesture buttons (including active
+        // per-app gesture overrides) stay with the OS hook.
+        let keeps_gestures = |button: ButtonId| {
+            matches!(self.dispatch.bindings.get(&button), Some(Binding::Gesture(_)))
+        };
         let may_capture = |button: ButtonId| {
             config.app_settings.capture_mouse_events || !button.is_os_hook_button()
         };
@@ -567,6 +571,7 @@ pub fn plan_for_device(
         .collect();
     let thumbwheel_bindings_nondefault = [
         ButtonId::Thumbwheel,
+        ButtonId::ThumbwheelDoubleTap,
         ButtonId::ThumbwheelScrollUp,
         ButtonId::ThumbwheelScrollDown,
     ]
@@ -575,8 +580,23 @@ pub fn plan_for_device(
         bindings
             .get(button)
             .is_some_and(|binding| binding.click_action() != default_binding(*button))
+            || shift_bindings
+                .get(button)
+                .is_some_and(|binding| binding.click_action() != Action::None)
     });
-    let thumbwheel_sensitivity = config.thumbwheel_sensitivity(config_key);
+    let device_cfg = config.devices.get(config_key);
+    let thumbwheel_sensitivity = device_cfg.map_or(
+        config.app_settings.thumbwheel_sensitivity,
+        |d| {
+            d.effective_thumbwheel_sensitivity_for_app(
+                &config.apps,
+                config.app_settings.thumbwheel_sensitivity,
+                app,
+            )
+        },
+    );
+    let invert_thumbwheel =
+        device_cfg.is_some_and(|d| d.effective_invert_thumbwheel_for_app(&config.apps, app));
     let smooth_policy = config.effective_device_smooth_policy(config_key);
     let smooth_wheel_verdict = smooth_policy.allows_smooth(app);
     let smooth_thumbwheel_enabled = config
@@ -598,6 +618,7 @@ pub fn plan_for_device(
             route,
             spec: CaptureSpec {
                 capture_thumbwheel: thumbwheel_sensitivity != ThumbwheelSensitivity::DEFAULT
+                    || invert_thumbwheel
                     || thumbwheel_bindings_nondefault
                     || smooth_thumbwheel_capture,
                 divert_gesture_sources: GESTURE_SOURCE_BUTTONS
@@ -626,6 +647,7 @@ pub fn plan_for_device(
             gesture_bindings,
             side_gesture_bindings,
             thumbwheel_sensitivity,
+            invert_thumbwheel,
             invert_wheel: false,
             momentum: config.momentum_scrolling(config_key),
             smooth_wheel_verdict,

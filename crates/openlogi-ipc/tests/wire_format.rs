@@ -34,8 +34,9 @@ use std::fmt::Write;
 use bincode::Options;
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{
-    Action, ActionRingIcon, ActionRingSize, ActionRingSlot, ButtonId, GKey, GKeyProfile, GKeySlot,
-    GridKey, GridSlot, KeyCombo, KeypadPage, ModeKey,
+    Action, ActionRingIcon, ActionRingSize, ActionRingSlot, ButtonId, ClickCount, GKey,
+    GKeyProfile, GKeySlot, GridKey, GridSlot, KeyCombo, KeypadPage, ModeKey, ModifiedClick,
+    MouseButton,
 };
 use openlogi_core::config::{
     ConfigRevision, FlowPeerName, FlowPublicKey, Lighting, ScrollResolution,
@@ -59,16 +60,17 @@ use openlogi_core::hid::{
 };
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
-    AgentResponse, AgentSnapshot, AgentStatus, BacklightObservation, ChosenLight, ClientKind,
-    ConfigReloadError, FlowIdentity, FlowLinkState, FlowPairTarget, FlowPairingCommandError,
-    FlowPairingFailure, FlowPairingPeer, FlowPairingPhase, FlowPeerStatus, FlowPlatform,
-    FlowStatus, ForegroundApps, FoundDevice, Identity, InventoryHealth, LockKeyChange,
-    LockKeyObservation, MonitorEvent, Notice, NoticeKind, NoticeObservation, Observation,
-    ObservedLight, PROTOCOL_VERSION, PairingCommandError, PairingFailure, PairingPhase,
-    PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict, SecureInput,
-    SmoothScrollObservation, StatusToastAccent, StatusToastIcon, StatusToastObservation,
-    StatusToastPayload, TrayFlyoutIcon, TrayFlyoutInvocation, TrayFlyoutNode,
-    TrayFlyoutObservation, VirtualKeyboardStatus,
+    AgentResponse, AgentSnapshot, AgentStatus, BacklightInhibitReason, BacklightObservation,
+    ChosenLight, ClientKind, ConfigReloadError, CrownHudObservation, CrownHudPayload,
+    DpiScrubObservation, DpiScrubPayload, FlowIdentity, FlowLinkState, FlowPairTarget,
+    FlowPairingCommandError, FlowPairingFailure, FlowPairingPeer, FlowPairingPhase, FlowPeerStatus,
+    FlowPlatform, FlowStatus, ForegroundApps, FoundDevice, HostOsPlatform, Identity,
+    InventoryHealth, LockKeyChange, LockKeyObservation, MonitorEvent, Notice, NoticeKind,
+    NoticeObservation, Observation, ObservedLight, OsLayoutState, PROTOCOL_VERSION,
+    PairingCommandError, PairingFailure, PairingPhase, PairingUpdate, RingObservation, SavedConfig,
+    SavedConfigVerdict, SecureInput, SmoothScrollObservation, StatusToastAccent, StatusToastIcon,
+    StatusToastObservation, StatusToastPayload, TrayFlyoutIcon, TrayFlyoutInvocation,
+    TrayFlyoutNode, TrayFlyoutObservation, VirtualKeyboardStatus,
 };
 use succession::{Compat, Run};
 
@@ -124,7 +126,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 62);
+    assert_eq!(PROTOCOL_VERSION, 63);
 }
 
 #[test]
@@ -734,8 +736,9 @@ fn action_ring_types() {
             current_level: 3,
             levels: 8,
             visible: true,
+            inhibit_reason: None,
         },
-        "07030801",
+        "0703080100",
     );
     assert_wire(&ActionRingCommandError::SessionNotFound, "00");
     assert_wire(&ActionRingCommandError::SlotEmpty, "01");
@@ -1872,4 +1875,140 @@ fn v62_solar_dashboard_and_button_swap_wire_roundtrip() {
         route,
         swapped: true,
     });
+}
+
+#[test]
+fn v63_classic_gems_actions_and_click_counts_wire_roundtrip() {
+    // 1. Appended Action variants (`0x68..=0x72`).
+    assert_wire(&Action::InteractiveDpiControl, "68");
+    assert_wire(&Action::CycleCrownTool, "69");
+    assert_wire(&Action::OpenFluentLogi, "6a");
+    assert_wire(&Action::ContextMenu, "6b");
+    assert_wire(&Action::MediaStop, "6c");
+    assert_wire(&Action::OpenDefaultMail, "6d");
+    assert_wire(&Action::OpenMediaPlayer, "6e");
+    assert_wire(&Action::MinimizeAllWindows, "6f");
+    assert_wire(&Action::SignOut, "70");
+    assert_wire(&Action::Hibernate, "71");
+    assert_wire(&Action::ShutDown, "72");
+
+    // 2. ClickCount & ModifiedClick over binary bincode + ButtonId::ThumbwheelDoubleTap.
+    assert_wire(&ClickCount::Single, "00");
+    assert_wire(&ClickCount::Double, "01");
+    assert_wire(&ClickCount::Triple, "02");
+
+    let ctrl = "Ctrl".parse().expect("valid modifier");
+    assert_wire(
+        &Action::ModifiedClick(ModifiedClick::new(ctrl, MouseButton::Left)),
+        "61040000",
+    );
+    assert_wire(
+        &Action::ModifiedClick(ModifiedClick::with_count(
+            ctrl,
+            MouseButton::Left,
+            ClickCount::Double,
+        )),
+        "61040001",
+    );
+    assert_wire(
+        &Action::ModifiedClick(ModifiedClick::with_count(
+            ctrl,
+            MouseButton::Right,
+            ClickCount::Triple,
+        )),
+        "61040102",
+    );
+    assert_wire(
+        &ButtonId::ThumbwheelDoubleTap,
+        "135468756d62776865656c446f75626c65546170",
+    );
+
+    // 3. BacklightInhibitReason & BacklightObservation.
+    assert_wire(&BacklightInhibitReason::AmbientLightSaturated, "00");
+    assert_wire(&BacklightInhibitReason::LowBatteryPowerSave, "01");
+    assert_wire(
+        &BacklightObservation {
+            generation: 4,
+            current_level: 0,
+            levels: 8,
+            visible: false,
+            inhibit_reason: Some(BacklightInhibitReason::AmbientLightSaturated),
+        },
+        "040008000100",
+    );
+}
+
+#[test]
+fn v63_classic_gems_observations_os_layout_and_rpcs_wire_roundtrip() {
+    // 4. HostOsPlatform, OsLayoutState, and HidppOperation::ReadOsLayout.
+    assert_wire(&HostOsPlatform::Windows, "00");
+    assert_wire(&HostOsPlatform::MacOs, "01");
+    assert_wire(&HostOsPlatform::Linux, "02");
+    assert_wire(&HostOsPlatform::ChromeOs, "03");
+    assert_wire(&HostOsPlatform::Ios, "04");
+    assert_wire(&HostOsPlatform::Android, "05");
+    assert_wire(&HostOsPlatform::Unknown, "06");
+    assert_wire(&HidppOperation::ReadOsLayout, "2d");
+    assert_wire(
+        &OsLayoutState {
+            active_platform: HostOsPlatform::MacOs,
+            matches_host: false,
+            settable: true,
+        },
+        "010001",
+    );
+
+    // 5. DpiScrubObservation & CrownHudObservation.
+    assert_wire(
+        &DpiScrubObservation {
+            generation: 2,
+            shown: Some(DpiScrubPayload {
+                device_name: "MX".into(),
+                active_slot: 1,
+                slot_1_dpi: 800,
+                slot_2_dpi: 1600,
+                current_dpi: 1600,
+                min_dpi: 200,
+                max_dpi: 8000,
+                step_dpi: 50,
+                scrubbing: true,
+            }),
+            language: Some("en".into()),
+        },
+        "0201024d5801fb2003fb4006fb4006c8fb401f32010102656e",
+    );
+    assert_wire(
+        &CrownHudObservation {
+            generation: 3,
+            shown: Some(CrownHudPayload {
+                app_name: Some("PS".into()),
+                active_tool_label: "Zoom".into(),
+                tool_index: 1,
+                tool_count: 3,
+                left_label: "-".into(),
+                right_label: "+".into(),
+                ratchet: false,
+            }),
+            language: None,
+        },
+        "030101025053045a6f6f6d0103012d012b0000",
+    );
+
+    // 6. Appended Agent RPC methods (`0x63..=0x66`).
+    let route = DeviceRoute::Bolt {
+        receiver_uid: "F00DCAFE".into(),
+        slot: 1,
+    };
+    assert_wire(&AgentRequest::ObserveDpiScrub { since: 5 }, "6305");
+    assert_wire(&AgentRequest::ObserveCrownHud { since: 6 }, "6406");
+    assert_wire(
+        &AgentRequest::ReadOsLayout {
+            route: route.clone(),
+        },
+        "650008463030444341464501",
+    );
+    assert_wire(
+        &AgentRequest::SyncOsLayoutToHost { route },
+        "660008463030444341464501",
+    );
 }

@@ -53,10 +53,14 @@ pub(super) fn execute(action: &Action) {
         }
         Effect::ModifiedClick(spec) => {
             let mods = super::held_keys_for_modifiers(spec.modifiers.modifiers());
+            let taps = spec.count.taps().max(1);
             super::with_held_output(|held| {
                 let free: Vec<HeldKey> = mods.into_iter().filter(|k| !held.owns(*k)).collect();
                 hold_keys(&free, KeyPhase::Down);
-                click(mouse_button_code(spec.button));
+                let code = mouse_button_code(spec.button);
+                for _ in 0..taps {
+                    click(code);
+                }
                 hold_keys(&free, KeyPhase::Up);
             });
         }
@@ -101,7 +105,7 @@ fn combo(shortcut: Shortcut) -> KeyCombo {
         Shortcut::Paste => "Ctrl+V",
         Shortcut::Cut => "Ctrl+X",
         Shortcut::Undo => "Ctrl+Z",
-        // Ctrl+Shift+Z matches the macOS ⌘⇧Z convention (see `Shortcut::Redo`
+        // Ctrl+Shift+Z matches the macOS Cmd+Shift+Z convention (see `Shortcut::Redo`
         // doc on `Action`); Ctrl+Y is the GTK/LibreOffice convention and is
         // left to a `CustomShortcut` binding.
         Shortcut::Redo => "Ctrl+Shift+Z",
@@ -151,6 +155,7 @@ pub(super) fn hold_keys(keys: &[HeldKey], phase: KeyPhase) {
 fn dispatch_media(key: MediaKey) {
     match key {
         MediaKey::PlayPause => mpris_command("PlayPause"),
+        MediaKey::Stop => mpris_command("Stop"),
         MediaKey::NextTrack => mpris_command("Next"),
         MediaKey::PrevTrack => mpris_command("Previous"),
         MediaKey::VolumeUp => press_key(&[], KeyCode::KEY_VOLUMEUP),
@@ -193,7 +198,7 @@ fn dispatch_generic_linux_native(action: &Action, native: NativeAction) {
             }
         }
         // KWin's "Expose windows of current class" effect keeps the
-        // single-app scope. GNOME has no stock single-app window-exposé
+        // single-app scope. GNOME has no stock single-app window-expose
         // binding (Activities shows every app), so everywhere else skips
         // rather than substitute the wrong scope.
         NativeAction::AppExpose => {
@@ -269,10 +274,16 @@ fn dispatch_generic_linux_native(action: &Action, native: NativeAction) {
         }
         NativeAction::OpenCalculator => press_key(&[], KeyCode::KEY_CALC),
         NativeAction::OpenFileExplorer => press_key(&[KeyCode::KEY_LEFTMETA], KeyCode::KEY_E),
+        NativeAction::OpenDefaultMail => press_key(&[], KeyCode::KEY_MAIL),
+        NativeAction::MinimizeAllWindows => press_key(&[KeyCode::KEY_LEFTMETA], KeyCode::KEY_D),
         NativeAction::VoiceTyping
         | NativeAction::NotificationCenter
         | NativeAction::WindowsSearch
-        | NativeAction::OpenWindowsSettings => skip_unsupported_native(action),
+        | NativeAction::OpenWindowsSettings
+        | NativeAction::OpenMediaPlayer
+        | NativeAction::SignOut
+        | NativeAction::Hibernate
+        | NativeAction::ShutDown => skip_unsupported_native(action),
     }
 }
 
@@ -284,7 +295,12 @@ fn dispatch_hyprland_native(action: &Action, native: NativeAction) {
         | NativeAction::VoiceTyping
         | NativeAction::NotificationCenter
         | NativeAction::WindowsSearch
-        | NativeAction::OpenWindowsSettings => {
+        | NativeAction::OpenWindowsSettings
+        | NativeAction::OpenMediaPlayer
+        | NativeAction::MinimizeAllWindows
+        | NativeAction::SignOut
+        | NativeAction::Hibernate
+        | NativeAction::ShutDown => {
             skip_unsupported_native(action);
         }
         NativeAction::BrightnessUp => press_key(&[], KeyCode::KEY_BRIGHTNESSUP),
@@ -305,6 +321,7 @@ fn dispatch_hyprland_native(action: &Action, native: NativeAction) {
         }
         NativeAction::OpenCalculator => press_key(&[], KeyCode::KEY_CALC),
         NativeAction::OpenFileExplorer => press_key(&[KeyCode::KEY_LEFTMETA], KeyCode::KEY_E),
+        NativeAction::OpenDefaultMail => press_key(&[], KeyCode::KEY_MAIL),
         NativeAction::LaunchpadShow | NativeAction::PreviousDesktop | NativeAction::NextDesktop => {
             if let Some((helper, fallback)) = hyprland_helper(native) {
                 run_helper_or_chord(helper, fallback);
@@ -862,7 +879,7 @@ pub(super) fn device_node() -> Option<std::path::PathBuf> {
 ///
 /// macOS Cmd (`MOD_CMD`) and Ctrl (`MOD_CTRL`) both map to `KEY_LEFTCTRL`;
 /// the bitwise-OR check deduplicates them so at most one Ctrl is pushed.
-/// Order is canonical: Ctrl → Shift → Alt.
+/// Order is canonical: Ctrl -> Shift -> Alt.
 fn modifiers_to_keycodes(combo: &openlogi_core::binding::KeyCombo) -> Vec<KeyCode> {
     let mut modifiers = Vec::new();
     if combo.has_command() || combo.has_control() {
@@ -1035,7 +1052,7 @@ fn hid_keypad_usage_to_linux(usage: u8) -> Option<KeyCode> {
     }
 }
 
-// ── D-Bus helpers ────────────────────────────────────────────────────────
+// -- D-Bus helpers --------------------------------------------------------
 
 static SESSION_BUS: LazyLock<Option<DbusConn>> = LazyLock::new(|| {
     DbusConn::session()
@@ -1128,12 +1145,12 @@ fn capture_region_mods(desktop: Option<&str>) -> Vec<KeyCode> {
     }
 }
 
-/// The modifiers that turn ←/→ into the previous/next-workspace chord, chosen
+/// The modifiers that turn Left/Right into the previous/next-workspace chord, chosen
 /// from the (colon-separated) `$XDG_CURRENT_DESKTOP` value.
 ///
 /// Ctrl+Alt is GNOME's stock binding, and what an unset or unrecognised
 /// desktop keeps. COSMIC and KDE Plasma (KWin's "Switch One Desktop to the
-/// Left/Right") bind Super+Ctrl+←/→ instead and leave Ctrl+Alt+←/→ unbound.
+/// Left/Right") bind Super+Ctrl+Left/Right instead and leave Ctrl+Alt+Left/Right unbound.
 fn desktop_switch_mods(desktop: Option<&str>) -> &'static [KeyCode] {
     if desktop.is_some_and(|desktop| desktop.split(':').any(|d| matches!(d, "cosmic" | "kde"))) {
         &[KeyCode::KEY_LEFTMETA, KeyCode::KEY_LEFTCTRL]
@@ -1179,7 +1196,7 @@ fn kwin_bus() -> Option<&'static DbusConn> {
     })
 }
 
-/// Trigger a named KWin effect (`Overview`, `ExposeClass`, …) through the
+/// Trigger a named KWin effect (`Overview`, `ExposeClass`, ...) through the
 /// KDE global-shortcut component. No-op with a debug log off KDE.
 fn kwin_invoke_shortcut(action: &Action, effect: &str) {
     let Some(conn) = kwin_bus() else {
@@ -2651,7 +2668,7 @@ printf '%s %s %s' "${0##*/}" "$1" "$2" > "${0%/*}/ran"
             (Some("pop:cosmic"), super_ctrl),
             // ...but only a whole entry, not a substring of another name.
             (Some("cosmic-like"), ctrl_alt),
-            // KWin binds Ctrl+Meta+←/→, not GNOME's Ctrl+Alt (#2487). This is
+            // KWin binds Ctrl+Meta+Left/Right, not GNOME's Ctrl+Alt (#2487). This is
             // the chord KDE presses when the KWin D-Bus call is not handled.
             (Some("kde"), super_ctrl),
             (Some("kde-like"), ctrl_alt),

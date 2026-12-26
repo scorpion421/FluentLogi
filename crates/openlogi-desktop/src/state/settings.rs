@@ -285,10 +285,85 @@ impl AppState {
         self.config.thumbwheel_sensitivity(key)
     }
 
+    /// Per-application thumb-wheel sensitivity override for the open app profile.
+    #[must_use]
+    pub fn editing_app_thumbwheel_sensitivity_override(&self) -> Option<ThumbwheelSensitivity> {
+        let key = self
+            .current_record()
+            .and_then(super::devices::DeviceRecord::persistent_config_key)?;
+        let app = self.editing_app()?;
+        self.config.per_app_thumbwheel_sensitivity_override(key, app)
+    }
+
+    /// Effective thumb-wheel sensitivity in the active Pointer editing scope
+    /// (`Default` or open per-application profile).
+    #[must_use]
+    pub fn current_editing_thumbwheel_sensitivity(&self) -> ThumbwheelSensitivity {
+        if let Some(app_override) = self.editing_app_thumbwheel_sensitivity_override() {
+            return app_override;
+        }
+        self.current_record().map_or(
+            self.config.app_settings.thumbwheel_sensitivity,
+            |record| self.device_thumbwheel_sensitivity(&record.config_key),
+        )
+    }
+
+    /// Persist thumb-wheel sensitivity in the active Pointer editing scope
+    /// (`Default` per-device override or open per-application profile).
+    pub fn commit_current_thumbwheel_sensitivity(
+        &mut self,
+        sensitivity: ThumbwheelSensitivity,
+    ) -> StateEvents {
+        let Some(record) = self.current_record() else {
+            return StateEvents::none();
+        };
+        let device_key = record.device_key();
+        if let (Some(persistent_key), Some(app)) = (
+            record.persistent_config_key().map(str::to_string),
+            self.editing_app().map(str::to_string),
+        ) {
+            if self
+                .config
+                .per_app_thumbwheel_sensitivity_override(&persistent_key, &app)
+                == Some(sensitivity)
+            {
+                return StateEvent::DeviceConfigChanged(device_key).into();
+            }
+            self.config.edit(|config| {
+                config.set_per_app_thumbwheel_sensitivity(&persistent_key, &app, Some(sensitivity));
+            });
+            self.persist_and_reload("per-app thumbwheel sensitivity");
+            return StateEvents::from(StateEvent::DeviceConfigChanged(device_key))
+                .and(self.for_current_device(StateEvent::BindingsChanged));
+        }
+        self.commit_device_thumbwheel_sensitivity(&device_key, sensitivity)
+    }
+
+    /// Clear the active per-application thumb-wheel sensitivity override.
+    pub fn clear_app_thumbwheel_sensitivity(&mut self) -> StateEvents {
+        let events = self
+            .for_current_device(StateEvent::DeviceConfigChanged)
+            .and(self.for_current_device(StateEvent::BindingsChanged));
+        let Some(key) = self
+            .current_record()
+            .and_then(super::devices::DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            return events;
+        };
+        let Some(app) = self.editing_app().map(str::to_string) else {
+            return events;
+        };
+        self.config
+            .edit(|config| config.set_per_app_thumbwheel_sensitivity(&key, &app, None));
+        self.persist_and_reload("per-app thumbwheel sensitivity");
+        events
+    }
+
     /// Set `key`'s per-device thumb-wheel sensitivity override and persist it.
     /// Committing the app-wide default *clears* the override - the slider is
     /// the device's only sensitivity control, so landing on the default is the
-    /// "no override" gesture, and the device goes back to following Settings →
+    /// "no override" gesture, and the device goes back to following Settings ->
     /// General instead of pinning today's default forever. The agent picks the
     /// change up through the reloaded capture plans. A stored override that
     /// would not change writes nothing and is still reported.
@@ -422,7 +497,7 @@ impl AppState {
 
     /// Set `key`'s own momentum-scrolling settings and persist them.
     /// Settings equal to the app-wide ones *clear* the override, so the
-    /// device follows Settings → General again instead of pinning today's
+    /// device follows Settings -> General again instead of pinning today's
     /// values. The agent picks the change up through the reloaded capture
     /// plans. A stored override that would not change writes nothing and is
     /// still reported.
@@ -826,8 +901,147 @@ impl AppState {
         let events = StateEvents::from(StateEvent::SettingsChanged)
             .and(self.for_current_device(StateEvent::BindingsChanged))
             .and(self.for_current_device(StateEvent::DpiChanged))
-            .and(self.for_current_device(StateEvent::SmartShiftChanged));
+            .and(self.for_current_device(StateEvent::SmartShiftChanged))
+            .and(self.for_current_device(StateEvent::CrownChanged));
         Ok((display_name, events))
+    }
+
+    /// Whether `app_key` (e.g. `"exe:chrome.exe"`) already has a configured
+    /// profile on the target starter-profile device or shared Actions Ring.
+    #[must_use]
+    pub fn is_starter_app_configured(&self, app_key: &str) -> bool {
+        let matches_key = |candidate: &str| candidate.eq_ignore_ascii_case(app_key);
+        if let Some((device_key, _)) = self.target_profile_device() {
+            if self.config.app_profiles(&device_key).any(matches_key)
+                || self.config.has_app_override(&device_key, app_key)
+            {
+                return true;
+            }
+            if self
+                .config
+                .devices
+                .get(&device_key)
+                .is_some_and(|d| d.action_ring.per_app.keys().any(|k| matches_key(k)))
+            {
+                return true;
+            }
+            if self
+                .config
+                .devices
+                .get(&device_key)
+                .and_then(|d| d.crown.as_ref())
+                .is_some_and(|crown| crown.per_app.keys().any(|k| matches_key(k)))
+            {
+                return true;
+            }
+        }
+        self.config
+            .action_ring
+            .per_app
+            .keys()
+            .any(|k| matches_key(k))
+    }
+
+    /// Apply each selected [`openlogi_core::app_discovery::DetectedInstalledApp`]'s
+    /// curated [`openlogi_core::config::StarterAppTemplate`] non-destructively
+    /// onto the target persistent device in one atomic save and agent reload.
+    pub fn commit_apply_detected_starter_apps(
+        &mut self,
+        selected: &[openlogi_core::app_discovery::DetectedInstalledApp],
+    ) -> Result<(String, usize, StateEvents), String> {
+        use openlogi_core::binding::Binding;
+        use openlogi_core::config::{starter_template_by_id, starter_template_ring_layout};
+        use openlogi_core::hid::CrownConfig;
+
+        let Some((device_key, display_name)) = self.target_profile_device() else {
+            return Err(rust_i18n::t!("presets.select_device_first").into_owned());
+        };
+        if selected.is_empty() {
+            return Ok((display_name, 0, StateEvents::none()));
+        }
+        let live_supports_crown = self
+            .devices()
+            .iter()
+            .find(|r| r.persistent_config_key() == Some(device_key.as_str()))
+            .is_some_and(|r| r.capabilities_or_presumed().crown);
+
+        let mut applied_count = 0usize;
+        self.config.edit(|config| {
+            let supports_crown = live_supports_crown
+                || config.devices.get(&device_key).is_some_and(|d| {
+                    d.crown.is_some()
+                        || d.identity
+                            .as_ref()
+                            .is_some_and(|id| id.capabilities.crown)
+                });
+            for detected in selected {
+                let Some(template) = starter_template_by_id(detected.template_id) else {
+                    continue;
+                };
+                let app_key = detected.app_key.as_str();
+                for (button, action) in template.bindings {
+                    let already_bound = config
+                        .per_app_overrides(&device_key, app_key)
+                        .is_some_and(|m| m.contains_key(button));
+                    if !already_bound {
+                        config.set_per_app_full_binding(
+                            &device_key,
+                            app_key,
+                            *button,
+                            Some(Binding::Single(action.clone())),
+                        );
+                    }
+                }
+                if let Some(dpi) = template.dpi_override
+                    && config.per_app_dpi_override(&device_key, app_key).is_none()
+                {
+                    config.set_per_app_dpi(&device_key, app_key, Some(dpi));
+                }
+                if let Some(smartshift) = template.smartshift_override
+                    && config
+                        .per_app_smartshift_override(&device_key, app_key)
+                        .is_none()
+                {
+                    config.set_per_app_smartshift(&device_key, app_key, Some(smartshift));
+                }
+                if let Some(layout) = starter_template_ring_layout(template.id) {
+                    config
+                        .target_action_ring_mut(Some(&device_key))
+                        .per_app
+                        .entry(app_key.to_owned())
+                        .or_insert(layout);
+                }
+                if supports_crown && !template.crown_tools.is_empty() {
+                    let crown = config
+                        .devices
+                        .entry(device_key.clone())
+                        .or_default()
+                        .crown
+                        .get_or_insert_with(CrownConfig::default);
+                    let prof = crown.per_app.entry(app_key.to_owned()).or_default();
+                    if prof.tool_cycle.is_empty() {
+                        prof.tool_cycle = template.crown_tools.to_vec();
+                    }
+                    if prof.turn_adjust.is_none() {
+                        prof.turn_adjust = template.crown_tools.first().cloned();
+                    }
+                }
+                applied_count += 1;
+            }
+        });
+        if applied_count > 0 && !self.persist_and_reload("detected starter app profiles") {
+            return Err(rust_i18n::t!("presets.save_config_failed").into_owned());
+        }
+        self.restore_binding_projections();
+        self.pointer.dpi = self
+            .editing_app_dpi_override()
+            .unwrap_or_else(|| self.dpi_for_current());
+        let events = StateEvents::from(StateEvent::SettingsChanged)
+            .and(self.for_current_device(StateEvent::BindingsChanged))
+            .and(self.for_current_device(StateEvent::DpiChanged))
+            .and(self.for_current_device(StateEvent::SmartShiftChanged))
+            .and(self.for_current_device(StateEvent::CrownChanged));
+        Ok((display_name, applied_count, events))
     }
 
     /// Export all configured per-application profiles into a portable bundle.

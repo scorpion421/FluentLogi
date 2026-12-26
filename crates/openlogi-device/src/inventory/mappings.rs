@@ -1,4 +1,4 @@
-//! Pure HID++ → core-type mappings used by the inventory probe: device kinds
+//! Pure HID++ -> core-type mappings used by the inventory probe: device kinds
 //! (Bolt and Unifying pairing registers and the `0x0005` marketing type),
 //! battery level/status, and serial-number normalisation. No I/O.
 
@@ -69,7 +69,7 @@ pub(crate) fn map_unifying_kind(k: UnifyingDeviceKind) -> DeviceKind {
 }
 
 /// Map the HID++ `0x0005` marketing device type to our [`DeviceKind`]. Types we
-/// don't model (receiver, webcam, dock, …) fall back to [`DeviceKind::Unknown`].
+/// don't model (receiver, webcam, dock, ...) fall back to [`DeviceKind::Unknown`].
 pub(crate) fn map_device_type(ty: HidppDeviceType) -> DeviceKind {
     match ty {
         HidppDeviceType::Keyboard => DeviceKind::Keyboard,
@@ -99,9 +99,9 @@ pub(crate) fn map_device_type(ty: HidppDeviceType) -> DeviceKind {
 ///
 /// `0x0005` is the device's self-reported marketing type and is authoritative;
 /// the Bolt pairing register is a coarser hint that can misreport (e.g. an
-/// MX Anywhere 3S surfacing as `Keyboard`, which strips its button/pointer tabs
-/// - issue #127). We therefore trust `probed` whenever it names a kind we model,
-/// falling back to `register` when the device was offline (no probe → `None`),
+/// MX Anywhere 3S surfacing as `Keyboard`, which strips its button/pointer tabs,
+/// issue #127). We therefore trust `probed` whenever it names a kind we model,
+/// falling back to `register` when the device was offline (no probe -> `None`),
 /// didn't answer `0x0005`, or reported a type we don't map (`Unknown`).
 pub(crate) fn resolve_device_kind(probed: Option<DeviceKind>, register: DeviceKind) -> DeviceKind {
     match probed {
@@ -514,7 +514,7 @@ mod tests {
 
     #[test]
     fn register_is_the_fallback_when_the_probe_is_absent_or_unmodelled() {
-        // Offline device / no `0x0005` answer → trust the register.
+        // Offline device / no `0x0005` answer -> trust the register.
         assert_eq!(
             resolve_device_kind(None, DeviceKind::Mouse),
             DeviceKind::Mouse
@@ -524,7 +524,7 @@ mod tests {
             resolve_device_kind(Some(DeviceKind::Unknown), DeviceKind::Keyboard),
             DeviceKind::Keyboard
         );
-        // Nothing to go on → Unknown (direct path, no probe).
+        // Nothing to go on -> Unknown (direct path, no probe).
         assert_eq!(
             resolve_device_kind(None, DeviceKind::Unknown),
             DeviceKind::Unknown
@@ -687,7 +687,7 @@ mod tests {
 
     #[test]
     fn voltage_percentage_interpolates_between_curve_points() {
-        // Midway through the 3811 (50%) → 3778 (40%) segment.
+        // Midway through the 3811 (50%) -> 3778 (40%) segment.
         let midpoint = voltage_battery_percentage(3795);
         assert!(
             (44..=46).contains(&midpoint),

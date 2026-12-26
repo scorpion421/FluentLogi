@@ -167,9 +167,27 @@ impl OptionsPlusImportPlan {
             }
             for (app_key, app_map) in &src_dev.per_app_bindings {
                 let dst_map = dst_dev.per_app_bindings.entry(app_key.clone()).or_default();
-                for (btn, act) in app_map {
+                for (btn, binding) in app_map {
                     if overwrite || !dst_map.contains_key(btn) {
-                        dst_map.insert(*btn, act.clone());
+                        dst_map.insert(*btn, binding.clone());
+                        applied += 1;
+                    }
+                }
+            }
+            for (dir, act) in &src_dev.fn_freehand_gestures {
+                if overwrite || !dst_dev.fn_freehand_gestures.contains_key(dir) {
+                    dst_dev.fn_freehand_gestures.insert(*dir, act.clone());
+                    applied += 1;
+                }
+            }
+            for (app_key, app_map) in &src_dev.per_app_fn_freehand_gestures {
+                let dst_map = dst_dev
+                    .per_app_fn_freehand_gestures
+                    .entry(app_key.clone())
+                    .or_default();
+                for (dir, act) in app_map {
+                    if overwrite || !dst_map.contains_key(dir) {
+                        dst_map.insert(*dir, act.clone());
                         applied += 1;
                     }
                 }
@@ -183,6 +201,32 @@ impl OptionsPlusImportPlan {
             for (app_key, &ss) in &src_dev.per_app_smartshift {
                 if overwrite || !dst_dev.per_app_smartshift.contains_key(app_key) {
                     dst_dev.per_app_smartshift.insert(app_key.clone(), ss);
+                    applied += 1;
+                }
+            }
+            for (app_key, &inv) in &src_dev.per_app_invert_scroll {
+                if overwrite || !dst_dev.per_app_invert_scroll.contains_key(app_key) {
+                    dst_dev.per_app_invert_scroll.insert(app_key.clone(), inv);
+                    applied += 1;
+                }
+            }
+            for (app_key, &sens) in &src_dev.per_app_thumbwheel_sensitivity {
+                if overwrite
+                    || !dst_dev
+                        .per_app_thumbwheel_sensitivity
+                        .contains_key(app_key)
+                {
+                    dst_dev
+                        .per_app_thumbwheel_sensitivity
+                        .insert(app_key.clone(), sens);
+                    applied += 1;
+                }
+            }
+            for (app_key, &inv) in &src_dev.per_app_invert_thumbwheel {
+                if overwrite || !dst_dev.per_app_invert_thumbwheel.contains_key(app_key) {
+                    dst_dev
+                        .per_app_invert_thumbwheel
+                        .insert(app_key.clone(), inv);
                     applied += 1;
                 }
             }
@@ -206,6 +250,10 @@ impl OptionsPlusImportPlan {
             }
             if src_dev.invert_scroll && (overwrite || !dst_dev.invert_scroll) {
                 dst_dev.invert_scroll = true;
+                applied += 1;
+            }
+            if src_dev.invert_thumbwheel && (overwrite || !dst_dev.invert_thumbwheel) {
+                dst_dev.invert_thumbwheel = true;
                 applied += 1;
             }
             if !src_dev.smooth_thumbwheel && overwrite {
@@ -506,19 +554,11 @@ fn build_import_plan(
                             dev_cfg.bindings.insert(button, binding);
                         }
                         Some(app_sel) => {
-                            let act = match binding {
-                                Binding::Single(a) => a,
-                                Binding::LongPress(lp) => lp.short().clone(),
-                                Binding::WheelHold(wh) => wh.click().clone(),
-                                Binding::Gesture(mut g) => {
-                                    g.remove(&GestureDirection::Click).unwrap_or(Action::None)
-                                }
-                            };
                             dev_cfg
                                 .per_app_bindings
                                 .entry(app_sel.clone())
                                 .or_default()
-                                .insert(button, act);
+                                .insert(button, binding);
                         }
                     }
                     *per_device_binding_counts
@@ -1077,8 +1117,8 @@ fn apply_thumbwheel_adapter(
             .per_app_bindings
             .entry(app_sel.to_owned())
             .or_default();
-        map.insert(ButtonId::ThumbwheelScrollUp, up_act);
-        map.insert(ButtonId::ThumbwheelScrollDown, down_act);
+        map.insert(ButtonId::ThumbwheelScrollUp, Binding::Single(up_act));
+        map.insert(ButtonId::ThumbwheelScrollDown, Binding::Single(down_act));
     } else {
         dev_cfg
             .bindings
@@ -1107,25 +1147,28 @@ fn apply_device_setting_slot(
                 return false;
             };
             let mut changed = false;
-            if app_selector.is_none() {
-                if msw
-                    .get("dir")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|d| {
-                        d.eq_ignore_ascii_case("INVERTED") || d.eq_ignore_ascii_case("NATURAL")
-                    })
-                {
+            if let Some(dir_str) = msw.get("dir").and_then(serde_json::Value::as_str) {
+                let inverted = dir_str.eq_ignore_ascii_case("INVERTED")
+                    || dir_str.eq_ignore_ascii_case("NATURAL");
+                if let Some(app_sel) = app_selector {
+                    dev_cfg
+                        .per_app_invert_scroll
+                        .insert(app_sel.to_owned(), inverted);
+                    changed = true;
+                } else if inverted {
                     dev_cfg.invert_scroll = true;
                     changed = true;
                 }
-                if let Some(is_smooth) = msw.get("isSmooth").and_then(serde_json::Value::as_bool) {
-                    dev_cfg.smooth_wheel_policy = Some(if is_smooth {
-                        SmoothWheelPolicy::selective_with_defaults()
-                    } else {
-                        SmoothWheelPolicy::default()
-                    });
-                    changed = true;
-                }
+            }
+            if app_selector.is_none()
+                && let Some(is_smooth) = msw.get("isSmooth").and_then(serde_json::Value::as_bool)
+            {
+                dev_cfg.smooth_wheel_policy = Some(if is_smooth {
+                    SmoothWheelPolicy::selective_with_defaults()
+                } else {
+                    SmoothWheelPolicy::default()
+                });
+                changed = true;
             }
             if let Some(ss_obj) = msw.get("smartshift") {
                 let mode = match ss_obj
@@ -1193,16 +1236,40 @@ fn apply_device_setting_slot(
             }
             false
         }
-        "mouse_thumb_wheel_settings" if app_selector.is_none() => {
-            if let Some(is_smooth) = card
-                .get("mouseThumbWheelSettings")
-                .and_then(|t| t.get("isSmooth"))
-                .and_then(serde_json::Value::as_bool)
+        "mouse_thumb_wheel_settings" => {
+            let Some(mtw) = card.get("mouseThumbWheelSettings") else {
+                return false;
+            };
+            let mut changed = false;
+            if app_selector.is_none()
+                && let Some(is_smooth) = mtw.get("isSmooth").and_then(serde_json::Value::as_bool)
             {
                 dev_cfg.smooth_thumbwheel = is_smooth;
-                return true;
+                changed = true;
             }
-            false
+            let inverted_opt = mtw
+                .get("isInverted")
+                .and_then(serde_json::Value::as_bool)
+                .or_else(|| {
+                    mtw.get("dir")
+                        .and_then(serde_json::Value::as_str)
+                        .map(|d| {
+                            d.eq_ignore_ascii_case("INVERTED")
+                                || d.eq_ignore_ascii_case("NATURAL")
+                        })
+                });
+            if let Some(inverted) = inverted_opt {
+                if let Some(app_sel) = app_selector {
+                    dev_cfg
+                        .per_app_invert_thumbwheel
+                        .insert(app_sel.to_owned(), inverted);
+                    changed = true;
+                } else if inverted {
+                    dev_cfg.invert_thumbwheel = true;
+                    changed = true;
+                }
+            }
+            changed
         }
         "disable_keys_settings" if app_selector.is_none() => {
             let Some(dk) = card
@@ -2120,6 +2187,20 @@ mod tests {
                     "slotId": "mx-master-3s-2b034_c83",
                     "cardId": "card_global_presets_new_browser_tab",
                     "card": {{ "attribute": "MACRO_PLAYBACK" }}
+                  }},
+                  {{
+                    "slotId": "mx-master-3s-2b034_c195",
+                    "cardId": "card_gesture_custom",
+                    "card": {{
+                      "attribute": "ADAPTER_4WAYS",
+                      "nestedCards": {{
+                        "up": {{ "id": "card_global_presets_zoom_in" }},
+                        "down": {{ "id": "card_global_presets_zoom_out" }},
+                        "left": {{ "id": "card_global_presets_osx_back" }},
+                        "right": {{ "id": "card_global_presets_osx_forward" }},
+                        "click": {{ "id": "card_global_presets_close_tab" }}
+                      }}
+                    }}
                   }}
                 ]
               }}
@@ -2139,12 +2220,12 @@ mod tests {
         assert_eq!(plan.report.source_schema_version, 26);
         assert_eq!(plan.report.total_app_profiles, 1);
         assert_eq!(plan.report.total_action_ring_slots, 1);
-        assert_eq!(plan.report.total_bindings, 3);
+        assert_eq!(plan.report.total_bindings, 4);
         assert_eq!(plan.report.total_device_settings, 1);
 
         let mut target = existing.clone();
         let applied = plan.apply_to_config(&mut target, false);
-        assert!(applied >= 5);
+        assert!(applied >= 6);
 
         let mouse = &target.devices["serial:2340lz53k178"];
         assert_eq!(
@@ -2157,7 +2238,21 @@ mod tests {
                 .per_app_bindings
                 .get("exe:msedge.exe")
                 .and_then(|m| m.get(&ButtonId::Back)),
-            Some(&Action::NewTab)
+            Some(&Binding::Single(Action::NewTab))
+        );
+        let expected_gesture = BTreeMap::from([
+            (GestureDirection::Up, Action::ZoomIn),
+            (GestureDirection::Down, Action::ZoomOut),
+            (GestureDirection::Left, Action::MouseBack),
+            (GestureDirection::Right, Action::MouseForward),
+            (GestureDirection::Click, Action::CloseTab),
+        ]);
+        assert_eq!(
+            mouse
+                .per_app_bindings
+                .get("exe:msedge.exe")
+                .and_then(|m| m.get(&ButtonId::GestureButton)),
+            Some(&Binding::Gesture(expected_gesture))
         );
         assert_eq!(
             target

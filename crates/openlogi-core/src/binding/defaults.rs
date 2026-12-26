@@ -61,10 +61,10 @@ pub fn default_binding(button: ButtonId) -> Action {
         ButtonId::DpiToggle => Action::CycleDpiPresets,
         #[expect(
             clippy::match_same_arms,
-            reason = "the tap is inert because its captured events are noise (see above), \
+            reason = "the tap and double-tap are inert because captured touch events are noise (see above), \
                       not because the control stays native like the keyboard arm below"
         )]
-        ButtonId::Thumbwheel => Action::None,
+        ButtonId::Thumbwheel | ButtonId::ThumbwheelDoubleTap => Action::None,
         // The thumb wheel scrolls horizontally in firmware: "up" (forward)
         // scrolls left and "down" scrolls right. The device capture boundary
         // normalises model-specific `0x2150 default_dir` polarity before these

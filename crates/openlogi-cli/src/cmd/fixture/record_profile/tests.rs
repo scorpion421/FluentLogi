@@ -825,6 +825,50 @@ impl Agent for TestAgent {
     ) -> Result<bool, WriteError> {
         unreachable!("profile capture must never set button swap")
     }
+
+    async fn observe_dpi_scrub(
+        self,
+        _: TarpcContext,
+        since: openlogi_ipc::Generation,
+    ) -> openlogi_ipc::DpiScrubObservation {
+        openlogi_ipc::DpiScrubObservation {
+            generation: since.max(1),
+            shown: None,
+            language: None,
+        }
+    }
+
+    async fn observe_crown_hud(
+        self,
+        _: TarpcContext,
+        since: openlogi_ipc::Generation,
+    ) -> openlogi_ipc::CrownHudObservation {
+        openlogi_ipc::CrownHudObservation {
+            generation: since.max(1),
+            shown: None,
+            language: None,
+        }
+    }
+
+    async fn read_os_layout(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::OsLayoutState, WriteError> {
+        Ok(openlogi_core::hid::OsLayoutState {
+            active_platform: openlogi_core::hid::HostOsPlatform::current_host(),
+            matches_host: true,
+            settable: true,
+        })
+    }
+
+    async fn sync_os_layout_to_host(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::OsLayoutState, WriteError> {
+        unreachable!("profile capture must never write OS layout")
+    }
 }
 
 /// The client end of an in-process agent, past the handshake `connect_as`

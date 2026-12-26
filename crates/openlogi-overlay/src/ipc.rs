@@ -18,9 +18,9 @@ use openlogi_core::action_ring::DISPLAY_LIFETIME;
 use openlogi_core::binding::ActionRingSlot;
 use openlogi_ipc::client::{self, ConnectError, Observer, Stamped};
 use openlogi_ipc::{
-    ActionRingInvocation, AgentClient, BacklightObservation, ClientKind, LockKeyObservation,
-    NoticeObservation, RingObservation, SmoothScrollObservation, StatusToastObservation,
-    TrayFlyoutInvocation, TrayFlyoutObservation,
+    ActionRingInvocation, AgentClient, BacklightObservation, ClientKind, CrownHudObservation,
+    DpiScrubObservation, LockKeyObservation, NoticeObservation, RingObservation,
+    SmoothScrollObservation, StatusToastObservation, TrayFlyoutInvocation, TrayFlyoutObservation,
 };
 use succession::Standing;
 use tarpc::context;
@@ -103,6 +103,10 @@ pub(crate) struct Handle {
     pub(crate) smooth_scrolls: mpsc::UnboundedReceiver<SmoothScrollObservation>,
     /// Unified transient status toasts (built-in events and custom rules).
     pub(crate) status_toasts: mpsc::UnboundedReceiver<StatusToastObservation>,
+    /// Interactive hold-and-move DPI scrub slider overlay state.
+    pub(crate) dpi_scrubs: mpsc::UnboundedReceiver<DpiScrubObservation>,
+    /// `0x4600 Crown` capacitive touch preview HUD state.
+    pub(crate) crown_huds: mpsc::UnboundedReceiver<CrownHudObservation>,
     /// The Windows 11 Fluent 2 tray flyout popup (`None` closes it).
     pub(crate) tray_flyouts: mpsc::UnboundedReceiver<Option<TrayFlyoutInvocation>>,
     /// Where the view reports hover, activation, and cancellation.
@@ -118,6 +122,8 @@ pub(crate) fn spawn() -> Handle {
     let (lock_key_tx, lock_keys) = mpsc::unbounded_channel();
     let (smooth_scroll_tx, smooth_scrolls) = mpsc::unbounded_channel();
     let (status_toast_tx, status_toasts) = mpsc::unbounded_channel();
+    let (dpi_scrub_tx, dpi_scrubs) = mpsc::unbounded_channel();
+    let (crown_hud_tx, crown_huds) = mpsc::unbounded_channel();
     let (tray_flyout_tx, tray_flyouts) = mpsc::unbounded_channel();
     let (commands, mut command_rx) = mpsc::unbounded_channel();
     let started = openlogi_core::worker::spawn("openlogi-overlay-ipc", move |runtime| {
@@ -141,6 +147,12 @@ pub(crate) fn spawn() -> Handle {
                 observe(connect, STATUS_TOAST, |observed| status_toast_tx
                     .send(observed)
                     .is_ok()),
+                observe(connect, DPI_SCRUB, |observed| dpi_scrub_tx
+                    .send(observed)
+                    .is_ok()),
+                observe(connect, CROWN_HUD, |observed| crown_hud_tx
+                    .send(observed)
+                    .is_ok()),
                 observe(connect, TRAY_FLYOUT, |observed| tray_flyout_tx
                     .send(observed.invocation)
                     .is_ok()),
@@ -158,6 +170,8 @@ pub(crate) fn spawn() -> Handle {
         lock_keys,
         smooth_scrolls,
         status_toasts,
+        dpi_scrubs,
+        crown_huds,
         tray_flyouts,
         commands,
     }
@@ -219,6 +233,20 @@ const STATUS_TOAST: Cell<StatusToastObservation> = Cell {
     lost: Some(no_status_toast),
 };
 
+/// Interactive hold-and-move DPI slider overlay, hidden when its timer elapses or agent disconnects.
+const DPI_SCRUB: Cell<DpiScrubObservation> = Cell {
+    open: Observer::dpi_scrub,
+    what: "dpi-scrub",
+    lost: Some(no_dpi_scrub),
+};
+
+/// `0x4600 Crown` capacitive touch preview HUD, hidden when its timer elapses or agent disconnects.
+const CROWN_HUD: Cell<CrownHudObservation> = Cell {
+    open: Observer::crown_hud,
+    what: "crown-hud",
+    lost: Some(no_crown_hud),
+};
+
 /// Windows 11 Fluent 2 tray flyout popup, closed automatically if the agent disconnects.
 const TRAY_FLYOUT: Cell<TrayFlyoutObservation> = Cell {
     open: Observer::tray_flyout,
@@ -235,6 +263,7 @@ const fn backlight_lost() -> BacklightObservation {
         current_level: 0,
         levels: 0,
         visible: false,
+        inhibit_reason: None,
     }
 }
 
@@ -268,6 +297,22 @@ const fn no_smooth_scroll() -> SmoothScrollObservation {
 
 const fn no_status_toast() -> StatusToastObservation {
     StatusToastObservation {
+        generation: 0,
+        shown: None,
+        language: None,
+    }
+}
+
+const fn no_dpi_scrub() -> DpiScrubObservation {
+    DpiScrubObservation {
+        generation: 0,
+        shown: None,
+        language: None,
+    }
+}
+
+const fn no_crown_hud() -> CrownHudObservation {
+    CrownHudObservation {
         generation: 0,
         shown: None,
         language: None,

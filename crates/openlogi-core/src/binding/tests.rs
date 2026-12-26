@@ -475,10 +475,12 @@ fn persisted_action_variant_names_are_stable() {
         "CaptureRegion",
         "CloseTab",
         "CloseWindow",
+        "ContextMenu",
         "Copy",
         "CustomShortcut",
         "Cut",
         "CycleBacklightEffect",
+        "CycleCrownTool",
         "CycleDpiPresets",
         "DoubleClick",
         "DpiShift",
@@ -491,15 +493,19 @@ fn persisted_action_variant_names_are_stable() {
         "FlowSwitchPeer",
         "FlowToggle",
         "GShift",
+        "Hibernate",
         "HorizontalScrollLeft",
         "HorizontalScrollRight",
         "HoldModifier",
         "HoldShortcut",
+        "InteractiveDpiControl",
         "LaunchpadShow",
         "LeftClick",
         "LockScreen",
         "MaximizeWindow",
+        "MediaStop",
         "MiddleClick",
+        "MinimizeAllWindows",
         "MinimizeWindow",
         "MissionControl",
         "ModifiedClick",
@@ -518,8 +524,11 @@ fn persisted_action_variant_names_are_stable() {
         "NotificationCenter",
         "OpenApplication",
         "OpenCalculator",
+        "OpenDefaultMail",
         "OpenFileExplorer",
+        "OpenFluentLogi",
         "OpenMainRing",
+        "OpenMediaPlayer",
         "OpenSubRing",
         "OpenWindowsSettings",
         "Paste",
@@ -544,6 +553,8 @@ fn persisted_action_variant_names_are_stable() {
         "SetDpiPreset",
         "ShowActionsRing",
         "ShowDesktop",
+        "ShutDown",
+        "SignOut",
         "Sleep",
         "SnapWindowLeft",
         "SnapWindowRight",
@@ -1161,4 +1172,97 @@ fn v060_actions_and_workflow_steps_roundtrip_and_classify() {
         Some(110)
     );
     assert_eq!(Action::Copy.continuous_gesture_step(), None);
+}
+
+#[test]
+fn v0150_thumbwheel_double_tap_click_counts_and_classic_actions_roundtrip() {
+    assert!(ButtonId::ALL.contains(&ButtonId::ThumbwheelDoubleTap));
+    assert_eq!(ButtonId::ThumbwheelDoubleTap.label(), "Thumb Wheel Double Tap");
+    assert_eq!(
+        ButtonId::ThumbwheelDoubleTap.translation_key(),
+        "pointer.thumb_wheel_double_tap"
+    );
+    assert_eq!(
+        ButtonId::ThumbwheelDoubleTap
+            .config_name()
+            .parse::<ButtonId>(),
+        Ok(ButtonId::ThumbwheelDoubleTap)
+    );
+    assert_eq!(default_binding(ButtonId::ThumbwheelDoubleTap), Action::None);
+
+    let mods: BareModifiers = "Ctrl+Shift".parse().expect("valid modifiers");
+    let single = ModifiedClick::new(mods, MouseButton::Left);
+    assert!(single.count.is_single());
+    assert_eq!(single.count.taps(), 1);
+    assert_eq!(single.rendered_label(), "Ctrl+Shift+Left Click");
+
+    let double = ModifiedClick::with_count(mods, MouseButton::Left, ClickCount::Double);
+    assert!(!double.count.is_single());
+    assert_eq!(double.count.taps(), 2);
+    assert_eq!(double.rendered_label(), "Ctrl+Shift+Double Left Click");
+
+    let triple = ModifiedClick::with_count(mods, MouseButton::Right, ClickCount::Triple);
+    assert_eq!(triple.count.taps(), 3);
+    assert_eq!(triple.rendered_label(), "Ctrl+Shift+Triple Right Click");
+
+    // Verify TOML omits `count` when `Single` and persists it for `Double`/`Triple`.
+    let single_act = Action::ModifiedClick(single);
+    let single_toml = toml::to_string(&RoundtripWrapper {
+        binding: BTreeMap::from([(ButtonId::Back, single_act.clone())]),
+    })
+    .expect("serialize single modified click");
+    assert!(
+        !single_toml.contains("count"),
+        "Single ClickCount must be omitted in TOML: {single_toml}"
+    );
+    assert_eq!(roundtrip(&single_act), single_act);
+    assert_eq!(
+        roundtrip(&Action::ModifiedClick(double)),
+        Action::ModifiedClick(double)
+    );
+    assert_eq!(
+        roundtrip(&Action::ModifiedClick(triple)),
+        Action::ModifiedClick(triple)
+    );
+
+    // Verify all 11 classic actions are in catalog (including InteractiveDpiControl),
+    // carry expected labels, translation keys, effects, and power guards.
+    assert!(!Action::InteractiveDpiControl.is_held());
+    assert!(Action::catalog().contains(&Action::InteractiveDpiControl));
+    assert!(Action::InteractiveDpiControl.needs_firing_device());
+    assert!(Action::CycleCrownTool.needs_firing_device());
+
+    assert!(Action::SignOut.requires_power_confirmation());
+    assert!(Action::ShutDown.requires_power_confirmation());
+    assert!(!Action::Hibernate.requires_power_confirmation());
+    assert!(Action::SignOut.is_destructive_power_action());
+    assert!(Action::Hibernate.is_destructive_power_action());
+    assert!(Action::ShutDown.is_destructive_power_action());
+    assert!(Action::Sleep.is_destructive_power_action());
+    assert!(Action::LockScreen.is_destructive_power_action());
+    assert!(!Action::OpenFluentLogi.is_destructive_power_action());
+
+    for ring_allowed in [
+        Action::OpenFluentLogi,
+        Action::ContextMenu,
+        Action::MediaStop,
+        Action::OpenDefaultMail,
+        Action::OpenMediaPlayer,
+        Action::MinimizeAllWindows,
+        Action::SignOut,
+        Action::Hibernate,
+        Action::ShutDown,
+    ] {
+        assert!(
+            RingAction::new(ring_allowed.clone()).is_ok(),
+            "{ring_allowed:?} must be valid in Actions Ring slots"
+        );
+    }
+
+    assert_matches!(Action::ContextMenu.effect(), Effect::Key(combo) if combo.key().code() == 0x65);
+    assert_eq!(Action::MediaStop.effect(), Effect::Media(MediaKey::Stop));
+    assert_eq!(
+        Action::MinimizeAllWindows.effect(),
+        Effect::Native(NativeAction::MinimizeAllWindows)
+    );
 }

@@ -1,14 +1,15 @@
 //! Curated Windows 11 application starter templates for one-click per-app
-//! button bindings, thumbwheel controls, DPI overrides, and SmartShift wheel
-//! modes.
+//! button bindings, thumbwheel controls, DPI overrides, SmartShift wheel
+//! modes, Actions Ring layouts, and `0x4600 Crown` rotary tool cycles.
 
 use std::collections::BTreeMap;
 
 use super::{Config, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift, WheelMode};
 use crate::binding::{
-    Action, ActionRingEntry, ActionRingLayout, ActionRingSlot, ButtonId, RingAction, RingAdjustSpec,
+    Action, ActionRingEntry, ActionRingLayout, ActionRingSlot, Binding, ButtonId, RingAction,
+    RingAdjustSpec,
 };
-use crate::hid::{Dpi, SmartShiftAutoDisengage};
+use crate::hid::{CrownConfig, Dpi, SmartShiftAutoDisengage};
 
 /// A curated per-application profile preset for common Windows 11 workflows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +28,8 @@ pub struct StarterAppTemplate {
     pub dpi_override: Option<Dpi>,
     /// Optional per-application SmartShift wheel mode override.
     pub smartshift_override: Option<SmartShift>,
+    /// Optional multi-tool `0x4600 Crown` rotary cycle seeded on Crown-capable keyboards.
+    pub crown_tools: &'static [RingAdjustSpec],
 }
 
 const FREE_SPIN_SMARTSHIFT: SmartShift = SmartShift {
@@ -34,6 +37,18 @@ const FREE_SPIN_SMARTSHIFT: SmartShift = SmartShift {
     auto_disengage: SmartShiftAutoDisengage::Threshold(SMARTSHIFT_AUTO_DISENGAGE_DEFAULT),
     tunable_torque: None,
 };
+
+const CREATIVE_CROWN_TOOLS: &[RingAdjustSpec] = &[
+    RingAdjustSpec::BrushSize,
+    RingAdjustSpec::Zoom,
+    RingAdjustSpec::HorizontalScroll,
+];
+
+const TIMELINE_CROWN_TOOLS: &[RingAdjustSpec] = &[
+    RingAdjustSpec::HorizontalScroll,
+    RingAdjustSpec::Zoom,
+    RingAdjustSpec::SystemVolume,
+];
 
 const WEB_BROWSER_APPS: &[&str] = &["exe:msedge.exe", "exe:chrome.exe", "exe:firefox.exe"];
 const WEB_BROWSER_BINDINGS: &[(ButtonId, Action)] = &[
@@ -44,6 +59,8 @@ const WEB_BROWSER_BINDINGS: &[(ButtonId, Action)] = &[
     (ButtonId::ThumbwheelScrollUp, Action::PrevTab),
     (ButtonId::ThumbwheelScrollDown, Action::NextTab),
 ];
+
+const BRAVE_BROWSER_APPS: &[&str] = &["exe:brave.exe"];
 
 const CODE_EDITOR_APPS: &[&str] = &["exe:code.exe"];
 const CODE_EDITOR_BINDINGS: &[(ButtonId, Action)] = &[
@@ -65,6 +82,24 @@ const SPREADSHEET_BINDINGS: &[(ButtonId, Action)] = &[
     ),
 ];
 
+const WORD_PROCESSING_APPS: &[&str] = &["exe:winword.exe"];
+const WORD_PROCESSING_BINDINGS: &[(ButtonId, Action)] = &[
+    (ButtonId::Back, Action::Copy),
+    (ButtonId::Forward, Action::Paste),
+    (ButtonId::GestureButton, Action::Find),
+    (ButtonId::ThumbwheelScrollUp, Action::ZoomIn),
+    (ButtonId::ThumbwheelScrollDown, Action::ZoomOut),
+];
+
+const PRESENTATIONS_APPS: &[&str] = &["exe:powerpnt.exe"];
+const PRESENTATIONS_BINDINGS: &[(ButtonId, Action)] = &[
+    (ButtonId::Back, Action::Undo),
+    (ButtonId::Forward, Action::Redo),
+    (ButtonId::GestureButton, Action::ZoomReset),
+    (ButtonId::ThumbwheelScrollUp, Action::ZoomIn),
+    (ButtonId::ThumbwheelScrollDown, Action::ZoomOut),
+];
+
 const CREATIVE_DESIGN_APPS: &[&str] = &["exe:Photoshop.exe"];
 const CREATIVE_DESIGN_BINDINGS: &[(ButtonId, Action)] = &[
     (ButtonId::Back, Action::Undo),
@@ -74,8 +109,40 @@ const CREATIVE_DESIGN_BINDINGS: &[(ButtonId, Action)] = &[
     (ButtonId::ThumbwheelScrollDown, Action::BrushSizeDown),
 ];
 
+const GIMP_IMAGE_APPS: &[&str] = &["exe:gimp-2.10.exe"];
+
 const VIDEO_EDITING_APPS: &[&str] = &["exe:Resolve.exe"];
 const VIDEO_EDITING_BINDINGS: &[(ButtonId, Action)] = &[
+    (ButtonId::Back, Action::Undo),
+    (ButtonId::Forward, Action::Redo),
+    (ButtonId::MiddleClick, Action::PlayPause),
+    (ButtonId::ThumbwheelScrollUp, Action::ZoomIn),
+    (ButtonId::ThumbwheelScrollDown, Action::ZoomOut),
+];
+
+const PREMIERE_PRO_APPS: &[&str] = &["exe:Adobe Premiere Pro.exe"];
+const PREMIERE_PRO_BINDINGS: &[(ButtonId, Action)] = &[
+    (ButtonId::Back, Action::Undo),
+    (ButtonId::Forward, Action::Redo),
+    (ButtonId::MiddleClick, Action::PlayPause),
+    (ButtonId::ThumbwheelScrollUp, Action::HorizontalScrollLeft),
+    (
+        ButtonId::ThumbwheelScrollDown,
+        Action::HorizontalScrollRight,
+    ),
+];
+
+const BLENDER_3D_APPS: &[&str] = &["exe:blender.exe"];
+const BLENDER_3D_BINDINGS: &[(ButtonId, Action)] = &[
+    (ButtonId::Back, Action::Undo),
+    (ButtonId::Forward, Action::Redo),
+    (ButtonId::MiddleClick, Action::MiddleClick),
+    (ButtonId::ThumbwheelScrollUp, Action::ZoomIn),
+    (ButtonId::ThumbwheelScrollDown, Action::ZoomOut),
+];
+
+const AUDACITY_AUDIO_APPS: &[&str] = &["exe:Audacity.exe"];
+const AUDACITY_AUDIO_BINDINGS: &[(ButtonId, Action)] = &[
     (ButtonId::Back, Action::Undo),
     (ButtonId::Forward, Action::Redo),
     (ButtonId::MiddleClick, Action::PlayPause),
@@ -91,7 +158,30 @@ const MEETINGS_BINDINGS: &[(ButtonId, Action)] = &[
     (ButtonId::ThumbwheelScrollDown, Action::VolumeDown),
 ];
 
-/// Built-in Windows 11 starter templates in UI catalog order.
+const ZOOM_MEETINGS_APPS: &[&str] = &["exe:Zoom.exe"];
+const DISCORD_APPS: &[&str] = &["exe:Discord.exe"];
+
+const SPOTIFY_APPS: &[&str] = &["exe:Spotify.exe"];
+const MEDIA_PLAYER_BINDINGS: &[(ButtonId, Action)] = &[
+    (ButtonId::Back, Action::PrevTrack),
+    (ButtonId::Forward, Action::NextTrack),
+    (ButtonId::MiddleClick, Action::PlayPause),
+    (ButtonId::ThumbwheelScrollUp, Action::VolumeUp),
+    (ButtonId::ThumbwheelScrollDown, Action::VolumeDown),
+];
+
+const VLC_MEDIA_APPS: &[&str] = &["exe:vlc.exe"];
+
+const OBSIDIAN_NOTES_APPS: &[&str] = &["exe:Obsidian.exe"];
+const OBSIDIAN_NOTES_BINDINGS: &[(ButtonId, Action)] = &[
+    (ButtonId::Back, Action::BrowserBack),
+    (ButtonId::Forward, Action::BrowserForward),
+    (ButtonId::GestureButton, Action::Find),
+    (ButtonId::ThumbwheelScrollUp, Action::PrevTab),
+    (ButtonId::ThumbwheelScrollDown, Action::NextTab),
+];
+
+/// Built-in Windows 11 starter templates in UI catalog order (`18` workflows).
 pub const STARTER_TEMPLATES: &[StarterAppTemplate] = &[
     StarterAppTemplate {
         id: "web-browsers",
@@ -101,6 +191,17 @@ pub const STARTER_TEMPLATES: &[StarterAppTemplate] = &[
         bindings: WEB_BROWSER_BINDINGS,
         dpi_override: None,
         smartshift_override: None,
+        crown_tools: &[],
+    },
+    StarterAppTemplate {
+        id: "brave-browser",
+        name: "Brave Browser",
+        description: "Tab cycling on the thumbwheel, history navigation, and quick tab recovery for Brave.",
+        app_keys: BRAVE_BROWSER_APPS,
+        bindings: WEB_BROWSER_BINDINGS,
+        dpi_override: None,
+        smartshift_override: None,
+        crown_tools: &[],
     },
     StarterAppTemplate {
         id: "code-editors",
@@ -110,6 +211,17 @@ pub const STARTER_TEMPLATES: &[StarterAppTemplate] = &[
         bindings: CODE_EDITOR_BINDINGS,
         dpi_override: None,
         smartshift_override: None,
+        crown_tools: &[],
+    },
+    StarterAppTemplate {
+        id: "obsidian-notes",
+        name: "Obsidian Notes",
+        description: "Note history navigation, quick search, and pane tab cycling for Obsidian.",
+        app_keys: OBSIDIAN_NOTES_APPS,
+        bindings: OBSIDIAN_NOTES_BINDINGS,
+        dpi_override: None,
+        smartshift_override: None,
+        crown_tools: &[],
     },
     StarterAppTemplate {
         id: "spreadsheets",
@@ -119,15 +231,47 @@ pub const STARTER_TEMPLATES: &[StarterAppTemplate] = &[
         bindings: SPREADSHEET_BINDINGS,
         dpi_override: None,
         smartshift_override: Some(FREE_SPIN_SMARTSHIFT),
+        crown_tools: &[],
+    },
+    StarterAppTemplate {
+        id: "word-processing",
+        name: "Microsoft Word",
+        description: "Copy/Paste side buttons, document zoom on the thumbwheel, and Free-Spin reading for Word.",
+        app_keys: WORD_PROCESSING_APPS,
+        bindings: WORD_PROCESSING_BINDINGS,
+        dpi_override: None,
+        smartshift_override: Some(FREE_SPIN_SMARTSHIFT),
+        crown_tools: &[],
+    },
+    StarterAppTemplate {
+        id: "presentations",
+        name: "Microsoft PowerPoint",
+        description: "Slide canvas zoom on the thumbwheel, Undo/Redo side buttons, and Zoom Reset for PowerPoint.",
+        app_keys: PRESENTATIONS_APPS,
+        bindings: PRESENTATIONS_BINDINGS,
+        dpi_override: None,
+        smartshift_override: None,
+        crown_tools: &[],
     },
     StarterAppTemplate {
         id: "creative-design",
         name: "Creative Design",
-        description: "1600 DPI precision override, Brush Size thumbwheel, Undo/Redo, and Zoom Reset for Photoshop.",
+        description: "1600 DPI precision override, Brush Size thumbwheel, Undo/Redo, and Crown tool cycle for Photoshop.",
         app_keys: CREATIVE_DESIGN_APPS,
         bindings: CREATIVE_DESIGN_BINDINGS,
         dpi_override: Some(Dpi::new(1600)),
         smartshift_override: None,
+        crown_tools: CREATIVE_CROWN_TOOLS,
+    },
+    StarterAppTemplate {
+        id: "gimp-image",
+        name: "GIMP Image Editor",
+        description: "1600 DPI precision override, Brush Size thumbwheel, Undo/Redo, and Zoom Reset for GIMP.",
+        app_keys: GIMP_IMAGE_APPS,
+        bindings: CREATIVE_DESIGN_BINDINGS,
+        dpi_override: Some(Dpi::new(1600)),
+        smartshift_override: None,
+        crown_tools: CREATIVE_CROWN_TOOLS,
     },
     StarterAppTemplate {
         id: "video-editing",
@@ -137,6 +281,37 @@ pub const STARTER_TEMPLATES: &[StarterAppTemplate] = &[
         bindings: VIDEO_EDITING_BINDINGS,
         dpi_override: None,
         smartshift_override: None,
+        crown_tools: TIMELINE_CROWN_TOOLS,
+    },
+    StarterAppTemplate {
+        id: "premiere-pro",
+        name: "Adobe Premiere Pro",
+        description: "Horizontal timeline scrubbing, Play/Pause middle click, Undo/Redo, and Crown timeline cycle.",
+        app_keys: PREMIERE_PRO_APPS,
+        bindings: PREMIERE_PRO_BINDINGS,
+        dpi_override: None,
+        smartshift_override: None,
+        crown_tools: TIMELINE_CROWN_TOOLS,
+    },
+    StarterAppTemplate {
+        id: "blender-3d",
+        name: "Blender 3D",
+        description: "Preserves native Middle Click 3D orbit, Undo/Redo side buttons, and viewport zoom on the thumbwheel.",
+        app_keys: BLENDER_3D_APPS,
+        bindings: BLENDER_3D_BINDINGS,
+        dpi_override: Some(Dpi::new(1600)),
+        smartshift_override: None,
+        crown_tools: CREATIVE_CROWN_TOOLS,
+    },
+    StarterAppTemplate {
+        id: "audacity-audio",
+        name: "Audacity Audio",
+        description: "Waveform zoom on the thumbwheel, Play/Pause transport on middle click, and Undo/Redo.",
+        app_keys: AUDACITY_AUDIO_APPS,
+        bindings: AUDACITY_AUDIO_BINDINGS,
+        dpi_override: None,
+        smartshift_override: None,
+        crown_tools: TIMELINE_CROWN_TOOLS,
     },
     StarterAppTemplate {
         id: "meetings",
@@ -146,6 +321,47 @@ pub const STARTER_TEMPLATES: &[StarterAppTemplate] = &[
         bindings: MEETINGS_BINDINGS,
         dpi_override: None,
         smartshift_override: None,
+        crown_tools: &[],
+    },
+    StarterAppTemplate {
+        id: "zoom-meetings",
+        name: "Zoom Workplace",
+        description: "One-click microphone mute toggle, emoji reactions, and speaker volume on the thumbwheel.",
+        app_keys: ZOOM_MEETINGS_APPS,
+        bindings: MEETINGS_BINDINGS,
+        dpi_override: None,
+        smartshift_override: None,
+        crown_tools: &[],
+    },
+    StarterAppTemplate {
+        id: "discord",
+        name: "Discord",
+        description: "Quick microphone mute toggle, emoji picker, and voice volume control on the thumbwheel.",
+        app_keys: DISCORD_APPS,
+        bindings: MEETINGS_BINDINGS,
+        dpi_override: None,
+        smartshift_override: None,
+        crown_tools: &[],
+    },
+    StarterAppTemplate {
+        id: "spotify",
+        name: "Spotify",
+        description: "Previous/Next track side buttons, Play/Pause middle click, and smooth volume thumbwheel.",
+        app_keys: SPOTIFY_APPS,
+        bindings: MEDIA_PLAYER_BINDINGS,
+        dpi_override: None,
+        smartshift_override: None,
+        crown_tools: &[],
+    },
+    StarterAppTemplate {
+        id: "vlc-media",
+        name: "VLC Media Player",
+        description: "Previous/Next chapter or track on side buttons, Play/Pause middle click, and volume thumbwheel.",
+        app_keys: VLC_MEDIA_APPS,
+        bindings: MEDIA_PLAYER_BINDINGS,
+        dpi_override: None,
+        smartshift_override: None,
+        crown_tools: &[],
     },
 ];
 
@@ -161,8 +377,6 @@ pub fn starter_template_by_id(template_id: &str) -> Option<&'static StarterAppTe
     STARTER_TEMPLATES.iter().find(|tpl| tpl.id == template_id)
 }
 
-/// Build the curated per-application [`ActionRingLayout`] for `template_id`,
-/// including 2-way analog adjustment bubbles tailored to that workflow.
 #[expect(
     clippy::expect_used,
     reason = "starter template actions are statically known to satisfy RingAction's invariant"
@@ -191,15 +405,18 @@ fn adjustable_ring_entry(action: Action, adjust: RingAdjustSpec) -> ActionRingEn
     starter_ring_entry(action, Some(adjust), false)
 }
 
+/// Build the curated per-application [`ActionRingLayout`] for `template_id`,
+/// including 2-way analog adjustment bubbles tailored to that workflow.
 #[must_use]
 pub fn starter_template_ring_layout(template_id: &str) -> Option<ActionRingLayout> {
     let entries = match template_id {
-        "web-browsers" | "code-editors" | "spreadsheets" => {
-            office_starter_ring_entries(template_id)?
-        }
-        "creative-design" | "video-editing" | "meetings" => {
-            media_starter_ring_entries(template_id)?
-        }
+        "web-browsers" | "brave-browser" => browser_ring_entries(),
+        "code-editors" | "obsidian-notes" => editor_ring_entries(),
+        "spreadsheets" | "word-processing" | "presentations" => document_ring_entries(),
+        "creative-design" | "gimp-image" | "blender-3d" => creative_ring_entries(),
+        "video-editing" | "premiere-pro" | "audacity-audio" => timeline_ring_entries(),
+        "meetings" | "zoom-meetings" | "discord" => meeting_ring_entries(),
+        "spotify" | "vlc-media" => media_player_ring_entries(),
         _ => return None,
     };
     Some(ActionRingLayout {
@@ -207,124 +424,153 @@ pub fn starter_template_ring_layout(template_id: &str) -> Option<ActionRingLayou
     })
 }
 
-fn office_starter_ring_entries(
-    template_id: &str,
-) -> Option<[(ActionRingSlot, ActionRingEntry); 8]> {
+fn browser_ring_entries() -> [(ActionRingSlot, ActionRingEntry); 8] {
     use ActionRingSlot as S;
-    match template_id {
-        "web-browsers" => Some([
-            (S::Top, plain_ring_entry(Action::NewTab)),
-            (
-                S::TopRight,
-                adjustable_ring_entry(Action::NewTab, RingAdjustSpec::BrowserTabs),
-            ),
-            (S::Right, plain_ring_entry(Action::BrowserForward)),
-            (
-                S::BottomRight,
-                adjustable_ring_entry(Action::ZoomReset, RingAdjustSpec::Zoom),
-            ),
-            (S::Bottom, plain_ring_entry(Action::CloseTab)),
-            (S::BottomLeft, plain_ring_entry(Action::ReopenTab)),
-            (S::Left, plain_ring_entry(Action::BrowserBack)),
-            (S::TopLeft, plain_ring_entry(Action::Find)),
-        ]),
-        "code-editors" => Some([
-            (S::Top, plain_ring_entry(Action::Save)),
-            (
-                S::TopRight,
-                adjustable_ring_entry(Action::NewTab, RingAdjustSpec::BrowserTabs),
-            ),
-            (S::Right, plain_ring_entry(Action::Paste)),
-            (
-                S::BottomRight,
-                adjustable_ring_entry(Action::ZoomReset, RingAdjustSpec::Zoom),
-            ),
-            (S::Bottom, plain_ring_entry(Action::Find)),
-            (S::BottomLeft, plain_ring_entry(Action::Undo)),
-            (S::Left, plain_ring_entry(Action::Copy)),
-            (S::TopLeft, plain_ring_entry(Action::Redo)),
-        ]),
-        "spreadsheets" => Some([
-            (S::Top, plain_ring_entry(Action::Save)),
-            (S::TopRight, plain_ring_entry(Action::Copy)),
-            (
-                S::Right,
-                adjustable_ring_entry(Action::MiddleClick, RingAdjustSpec::HorizontalScroll),
-            ),
-            (
-                S::BottomRight,
-                adjustable_ring_entry(Action::ZoomReset, RingAdjustSpec::Zoom),
-            ),
-            (S::Bottom, plain_ring_entry(Action::Find)),
-            (S::BottomLeft, plain_ring_entry(Action::Undo)),
-            (S::Left, plain_ring_entry(Action::Paste)),
-            (S::TopLeft, plain_ring_entry(Action::Redo)),
-        ]),
-        _ => None,
-    }
+    [
+        (S::Top, plain_ring_entry(Action::NewTab)),
+        (
+            S::TopRight,
+            adjustable_ring_entry(Action::NewTab, RingAdjustSpec::BrowserTabs),
+        ),
+        (S::Right, plain_ring_entry(Action::BrowserForward)),
+        (
+            S::BottomRight,
+            adjustable_ring_entry(Action::ZoomReset, RingAdjustSpec::Zoom),
+        ),
+        (S::Bottom, plain_ring_entry(Action::CloseTab)),
+        (S::BottomLeft, plain_ring_entry(Action::ReopenTab)),
+        (S::Left, plain_ring_entry(Action::BrowserBack)),
+        (S::TopLeft, plain_ring_entry(Action::Find)),
+    ]
 }
 
-fn media_starter_ring_entries(
-    template_id: &str,
-) -> Option<[(ActionRingSlot, ActionRingEntry); 8]> {
+fn editor_ring_entries() -> [(ActionRingSlot, ActionRingEntry); 8] {
     use ActionRingSlot as S;
-    match template_id {
-        "creative-design" => Some([
-            (S::Top, plain_ring_entry(Action::Save)),
-            (
-                S::TopRight,
-                adjustable_ring_entry(Action::Undo, RingAdjustSpec::BrushSize),
-            ),
-            (
-                S::Right,
-                adjustable_ring_entry(Action::ZoomReset, RingAdjustSpec::Zoom),
-            ),
-            (
-                S::BottomRight,
-                adjustable_ring_entry(Action::CycleDpiPresets, RingAdjustSpec::MouseDpi),
-            ),
-            (S::Bottom, plain_ring_entry(Action::CaptureRegion)),
-            (S::BottomLeft, plain_ring_entry(Action::Undo)),
-            (S::Left, plain_ring_entry(Action::Copy)),
-            (S::TopLeft, plain_ring_entry(Action::Redo)),
-        ]),
-        "video-editing" => Some([
-            (S::Top, plain_ring_entry(Action::PlayPause)),
-            (
-                S::TopRight,
-                adjustable_ring_entry(Action::ZoomReset, RingAdjustSpec::Zoom),
-            ),
-            (
-                S::Right,
-                adjustable_ring_entry(Action::MiddleClick, RingAdjustSpec::HorizontalScroll),
-            ),
-            (
-                S::BottomRight,
-                adjustable_ring_entry(Action::MuteVolume, RingAdjustSpec::SystemVolume),
-            ),
-            (S::Bottom, plain_ring_entry(Action::Save)),
-            (S::BottomLeft, plain_ring_entry(Action::Undo)),
-            (S::Left, plain_ring_entry(Action::Cut)),
-            (S::TopLeft, plain_ring_entry(Action::Redo)),
-        ]),
-        "meetings" => Some([
-            (
-                S::Top,
-                starter_ring_entry(Action::ToggleMicMute, None, true),
-            ),
-            (S::TopRight, plain_ring_entry(Action::EmojiPicker)),
-            (
-                S::Right,
-                adjustable_ring_entry(Action::MuteVolume, RingAdjustSpec::SystemVolume),
-            ),
-            (S::BottomRight, plain_ring_entry(Action::CaptureRegion)),
-            (S::Bottom, plain_ring_entry(Action::ShowDesktop)),
-            (S::BottomLeft, plain_ring_entry(Action::Paste)),
-            (S::Left, plain_ring_entry(Action::Copy)),
-            (S::TopLeft, plain_ring_entry(Action::VoiceTyping)),
-        ]),
-        _ => None,
-    }
+    [
+        (S::Top, plain_ring_entry(Action::Save)),
+        (
+            S::TopRight,
+            adjustable_ring_entry(Action::NewTab, RingAdjustSpec::BrowserTabs),
+        ),
+        (S::Right, plain_ring_entry(Action::Paste)),
+        (
+            S::BottomRight,
+            adjustable_ring_entry(Action::ZoomReset, RingAdjustSpec::Zoom),
+        ),
+        (S::Bottom, plain_ring_entry(Action::Find)),
+        (S::BottomLeft, plain_ring_entry(Action::Undo)),
+        (S::Left, plain_ring_entry(Action::Copy)),
+        (S::TopLeft, plain_ring_entry(Action::Redo)),
+    ]
+}
+
+fn document_ring_entries() -> [(ActionRingSlot, ActionRingEntry); 8] {
+    use ActionRingSlot as S;
+    [
+        (S::Top, plain_ring_entry(Action::Save)),
+        (S::TopRight, plain_ring_entry(Action::Copy)),
+        (
+            S::Right,
+            adjustable_ring_entry(Action::MiddleClick, RingAdjustSpec::HorizontalScroll),
+        ),
+        (
+            S::BottomRight,
+            adjustable_ring_entry(Action::ZoomReset, RingAdjustSpec::Zoom),
+        ),
+        (S::Bottom, plain_ring_entry(Action::Find)),
+        (S::BottomLeft, plain_ring_entry(Action::Undo)),
+        (S::Left, plain_ring_entry(Action::Paste)),
+        (S::TopLeft, plain_ring_entry(Action::Redo)),
+    ]
+}
+
+fn creative_ring_entries() -> [(ActionRingSlot, ActionRingEntry); 8] {
+    use ActionRingSlot as S;
+    [
+        (S::Top, plain_ring_entry(Action::Save)),
+        (
+            S::TopRight,
+            adjustable_ring_entry(Action::Undo, RingAdjustSpec::BrushSize),
+        ),
+        (
+            S::Right,
+            adjustable_ring_entry(Action::ZoomReset, RingAdjustSpec::Zoom),
+        ),
+        (
+            S::BottomRight,
+            adjustable_ring_entry(Action::CycleDpiPresets, RingAdjustSpec::MouseDpi),
+        ),
+        (S::Bottom, plain_ring_entry(Action::CaptureRegion)),
+        (S::BottomLeft, plain_ring_entry(Action::Undo)),
+        (S::Left, plain_ring_entry(Action::Copy)),
+        (S::TopLeft, plain_ring_entry(Action::Redo)),
+    ]
+}
+
+fn timeline_ring_entries() -> [(ActionRingSlot, ActionRingEntry); 8] {
+    use ActionRingSlot as S;
+    [
+        (S::Top, plain_ring_entry(Action::PlayPause)),
+        (
+            S::TopRight,
+            adjustable_ring_entry(Action::ZoomReset, RingAdjustSpec::Zoom),
+        ),
+        (
+            S::Right,
+            adjustable_ring_entry(Action::MiddleClick, RingAdjustSpec::HorizontalScroll),
+        ),
+        (
+            S::BottomRight,
+            adjustable_ring_entry(Action::MuteVolume, RingAdjustSpec::SystemVolume),
+        ),
+        (S::Bottom, plain_ring_entry(Action::Save)),
+        (S::BottomLeft, plain_ring_entry(Action::Undo)),
+        (S::Left, plain_ring_entry(Action::Cut)),
+        (S::TopLeft, plain_ring_entry(Action::Redo)),
+    ]
+}
+
+fn meeting_ring_entries() -> [(ActionRingSlot, ActionRingEntry); 8] {
+    use ActionRingSlot as S;
+    [
+        (
+            S::Top,
+            starter_ring_entry(Action::ToggleMicMute, None, true),
+        ),
+        (S::TopRight, plain_ring_entry(Action::EmojiPicker)),
+        (
+            S::Right,
+            adjustable_ring_entry(Action::MuteVolume, RingAdjustSpec::SystemVolume),
+        ),
+        (S::BottomRight, plain_ring_entry(Action::CaptureRegion)),
+        (S::Bottom, plain_ring_entry(Action::ShowDesktop)),
+        (S::BottomLeft, plain_ring_entry(Action::Paste)),
+        (S::Left, plain_ring_entry(Action::Copy)),
+        (S::TopLeft, plain_ring_entry(Action::VoiceTyping)),
+    ]
+}
+
+fn media_player_ring_entries() -> [(ActionRingSlot, ActionRingEntry); 8] {
+    use ActionRingSlot as S;
+    [
+        (
+            S::Top,
+            starter_ring_entry(Action::PlayPause, None, true),
+        ),
+        (
+            S::TopRight,
+            adjustable_ring_entry(Action::PlayPause, RingAdjustSpec::MediaTrack),
+        ),
+        (S::Right, plain_ring_entry(Action::NextTrack)),
+        (
+            S::BottomRight,
+            adjustable_ring_entry(Action::MuteVolume, RingAdjustSpec::SystemVolume),
+        ),
+        (S::Bottom, plain_ring_entry(Action::MediaStop)),
+        (S::BottomLeft, plain_ring_entry(Action::MuteVolume)),
+        (S::Left, plain_ring_entry(Action::PrevTrack)),
+        (S::TopLeft, plain_ring_entry(Action::ShowDesktop)),
+    ]
 }
 
 /// Apply the starter template named `template_id` onto `device_key` inside
@@ -334,9 +580,22 @@ pub fn apply_starter_template(config: &mut Config, device_key: &str, template_id
         return false;
     };
     let ring_layout = starter_template_ring_layout(template_id);
+    let seed_crown = !template.crown_tools.is_empty()
+        && config.devices.get(device_key).is_some_and(|d| {
+            d.crown.is_some()
+                || d.identity
+                    .as_ref()
+                    .is_some_and(|id| id.capabilities.crown)
+        });
+
     for &app_key in template.app_keys {
         for (button, action) in template.bindings {
-            config.set_per_app_binding(device_key, app_key, *button, Some(action.clone()));
+            config.set_per_app_full_binding(
+                device_key,
+                app_key,
+                *button,
+                Some(Binding::Single(action.clone())),
+            );
         }
         if let Some(dpi) = template.dpi_override {
             config.set_per_app_dpi(device_key, app_key, Some(dpi));
@@ -349,6 +608,19 @@ pub fn apply_starter_template(config: &mut Config, device_key: &str, template_id
                 .target_action_ring_mut(Some(device_key))
                 .per_app
                 .insert(app_key.to_owned(), layout.clone());
+        }
+        if seed_crown {
+            let crown = config
+                .devices
+                .entry(device_key.to_owned())
+                .or_default()
+                .crown
+                .get_or_insert_with(CrownConfig::default);
+            let prof = crown.per_app.entry(app_key.to_owned()).or_default();
+            prof.tool_cycle = template.crown_tools.to_vec();
+            if prof.turn_adjust.is_none() {
+                prof.turn_adjust = template.crown_tools.first().cloned();
+            }
         }
     }
     true
@@ -366,7 +638,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn starter_templates_apply_bindings_dpi_and_smartshift_overrides() {
+    fn starter_templates_catalog_has_18_workflows_with_complete_ring_layouts() {
+        assert_eq!(STARTER_TEMPLATES.len(), 18);
+        let mut ids = std::collections::BTreeSet::new();
+        for tpl in STARTER_TEMPLATES {
+            assert!(ids.insert(tpl.id), "duplicate template id {}", tpl.id);
+            assert!(!tpl.app_keys.is_empty(), "{} has no app_keys", tpl.id);
+            assert!(!tpl.bindings.is_empty(), "{} has no bindings", tpl.id);
+            let ring = starter_template_ring_layout(tpl.id)
+                .unwrap_or_else(|| panic!("missing ring layout for {}", tpl.id));
+            assert_eq!(ring.slots.len(), 8, "{} ring must fill 8 slots", tpl.id);
+        }
+    }
+
+    #[test]
+    fn starter_templates_apply_bindings_dpi_smartshift_and_crown_tool_cycles() {
         let mut cfg = Config::default();
         let dev = "unit:mx3s";
 
@@ -394,13 +680,12 @@ mod tests {
             .expect("photoshop bindings");
         assert_eq!(
             ps_bindings.get(&ButtonId::ThumbwheelScrollUp),
-            Some(&Action::BrushSizeUp)
+            Some(&Binding::Single(Action::BrushSizeUp))
         );
         assert_eq!(
             ps_bindings.get(&ButtonId::ThumbwheelScrollDown),
-            Some(&Action::BrushSizeDown)
+            Some(&Binding::Single(Action::BrushSizeDown))
         );
-        // Verify live lowercase Windows ForegroundApp paths match exe:Photoshop.exe too!
         let dev_cfg = &cfg.devices[dev];
         assert_eq!(
             dev_cfg.effective_dpi_for_app(
@@ -421,7 +706,10 @@ mod tests {
         let teams = cfg
             .per_app_overrides(dev, "exe:ms-teams.exe")
             .expect("teams bindings");
-        assert_eq!(teams.get(&ButtonId::Back), Some(&Action::ToggleMicMute));
+        assert_eq!(
+            teams.get(&ButtonId::Back),
+            Some(&Binding::Single(Action::ToggleMicMute))
+        );
         let ring = cfg.action_ring(dev);
         for app_key in [
             "exe:msedge.exe",
@@ -441,5 +729,29 @@ mod tests {
             Some(&RingAdjustSpec::BrushSize)
         );
         assert!(ring.per_app["exe:ms-teams.exe"].slots[&ActionRingSlot::Top].keep_open());
+
+        // Verify Crown keyboard receives curated per-app `tool_cycle` seeding.
+        let craft = "unit:craft";
+        cfg.devices.entry(craft.into()).or_default().crown = Some(CrownConfig::default());
+        assert!(apply_starter_template(&mut cfg, craft, "creative-design"));
+        assert!(apply_starter_template(&mut cfg, craft, "premiere-pro"));
+        let craft_crown = cfg.devices[craft].crown.as_ref().expect("crown exists");
+        assert_eq!(
+            craft_crown.effective_tools_for_app(&cfg.apps, Some(r"c:\adobe\photoshop.exe")),
+            vec![
+                RingAdjustSpec::BrushSize,
+                RingAdjustSpec::Zoom,
+                RingAdjustSpec::HorizontalScroll,
+            ]
+        );
+        assert_eq!(
+            craft_crown
+                .effective_tools_for_app(&cfg.apps, Some(r"c:\adobe\Adobe Premiere Pro.exe")),
+            vec![
+                RingAdjustSpec::HorizontalScroll,
+                RingAdjustSpec::Zoom,
+                RingAdjustSpec::SystemVolume,
+            ]
+        );
     }
 }

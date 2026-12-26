@@ -1,7 +1,7 @@
 //! Installed-application discovery and icon state for profile UI.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -11,11 +11,12 @@ use gpui::{
     Window,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
+use openlogi_core::app_discovery::{DetectedInstalledApp, scan_installed_starter_apps};
 
 use super::{CatalogPresentation, ProfileChoice};
 
 /// Installed application icons are immutable for a GUI session. The store
-/// only ever holds finished lookups — [`AppCatalogPicker::ensure_icon`] fills
+/// only ever holds finished lookups - [`AppCatalogPicker::ensure_icon`] fills
 /// it from the background executor, so a miss renders the monogram fallback
 /// and the row repaints when the icon lands. AppKit never runs on the render
 /// path.
@@ -66,6 +67,10 @@ pub(crate) struct AppCatalogPicker {
     /// Keeps the catalog list's scroll position across repaints and feeds its
     /// scrollbar.
     list_scroll: UniformListScrollHandle,
+    /// Installed starter-template applications detected by the latest scan.
+    scanned_starter_apps: Option<Vec<DetectedInstalledApp>>,
+    /// Profile keys (`app_key`) currently checked for 1-click onboarding.
+    selected_starter_keys: BTreeSet<String>,
     _search_subscription: Subscription,
     _discovery_task: Task<()>,
 }
@@ -119,6 +124,8 @@ impl AppCatalogPicker {
             icons,
             icon_tasks: HashMap::new(),
             list_scroll: UniformListScrollHandle::new(),
+            scanned_starter_apps: None,
+            selected_starter_keys: BTreeSet::new(),
             _search_subscription: search_subscription,
             _discovery_task: discovery_task,
         }
@@ -142,8 +149,64 @@ impl AppCatalogPicker {
     }
 
     pub(super) fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scanned_starter_apps = None;
+        self.selected_starter_keys.clear();
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
+    }
+
+    pub(super) fn scanned_starter_apps(&self) -> Option<&[DetectedInstalledApp]> {
+        self.scanned_starter_apps.as_deref()
+    }
+
+    pub(super) fn is_starter_selected(&self, app_key: &str) -> bool {
+        self.selected_starter_keys.contains(app_key)
+    }
+
+    pub(super) fn selected_starter_count(&self) -> usize {
+        self.selected_starter_keys.len()
+    }
+
+    pub(super) fn scan_starter_apps(&mut self, cx: &mut Context<Self>) {
+        let detected = scan_installed_starter_apps();
+        self.selected_starter_keys.clear();
+        for app in &detected {
+            let already_configured = crate::state::AppState::try_read(cx)
+                .is_some_and(|state| state.is_starter_app_configured(&app.app_key));
+            if !already_configured {
+                self.selected_starter_keys.insert(app.app_key.clone());
+            }
+        }
+        self.scanned_starter_apps = Some(detected);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_starter_app(&mut self, app_key: &str, cx: &mut Context<Self>) {
+        if !self.selected_starter_keys.remove(app_key) {
+            self.selected_starter_keys.insert(app_key.to_owned());
+        }
+        cx.notify();
+    }
+
+    pub(super) fn take_selected_starter_apps(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Vec<DetectedInstalledApp> {
+        let chosen = self
+            .scanned_starter_apps
+            .as_ref()
+            .map(|detected| {
+                detected
+                    .iter()
+                    .filter(|app| self.selected_starter_keys.contains(&app.app_key))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        self.scanned_starter_apps = None;
+        self.selected_starter_keys.clear();
+        cx.notify();
+        chosen
     }
 
     /// Start a background resolve for `app`'s icon unless one already
@@ -281,7 +344,7 @@ fn preferred_identity_kind(runtime: Option<IdentityKind>) -> IdentityKind {
 fn application_icon(identifier: &str) -> Option<Arc<RenderImage>> {
     #[cfg(target_os = "macos")]
     {
-        /// Above the 18 pt display size at 2×, far below the 1024 px source.
+        /// Above the 18 pt display size at 2x, far below the 1024 px source.
         const ICON_EDGE: u32 = 64;
 
         let identity = ApplicationIdentity::new(IdentityKind::MacBundleIdentifier, identifier);

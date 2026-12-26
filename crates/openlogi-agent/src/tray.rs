@@ -379,7 +379,7 @@ impl MenuTarget {
         self.keyed_action_item(title, action, "")
     }
 
-    /// [`Self::action_item`] with the key equivalent `key` (⌘ plus `key`).
+    /// [`Self::action_item`] with the key equivalent `key` (Cmd plus `key`).
     fn keyed_action_item(&self, title: &str, action: Action, key: &str) -> Retained<NSMenuItem> {
         let item = status_item::new_action_item(self.mtm(), title, sel!(performAction:), self, key);
         let mut actions = self.ivars().actions.borrow_mut();
@@ -633,6 +633,11 @@ fn open_command(command: &DeeplinkCommand) {
     open_url(&command.to_url());
 }
 
+/// Open or focus the `FluentLogi` settings window (`Action::OpenFluentLogi`).
+pub(crate) fn open_fluentlogi() {
+    open_command(&DeeplinkCommand::Show);
+}
+
 /// Show the directory the agent's logs are written to in Finder.
 fn show_logs() {
     match openlogi_core::paths::logs_dir() {
@@ -836,7 +841,7 @@ fn populate_menu(menu: &NSMenu, target: &MenuTarget) {
             titles.push(&item, row.name.clone(), trailing(detail));
         }
         menu.addItem(&item);
-        // Holding ⌥ swaps in how the device is connected.
+        // Holding Option swaps in how the device is connected.
         let link = device_item(target, row);
         titles.push(&link, row.name.clone(), Trailing::text(row.link.text()));
         alternate(&link, NSEventModifierFlags::Option);
@@ -879,7 +884,7 @@ fn populate_menu(menu: &NSMenu, target: &MenuTarget) {
     titles.apply();
 }
 
-/// Add the items every menu ends with: the GUI's windows, each with its ⌥
+/// Add the items every menu ends with: the GUI's windows, each with its Option
 /// alternate, then Quit.
 fn add_window_items(menu: &NSMenu, target: &MenuTarget, model: &TrayMenu) {
     let mtm = target.mtm();

@@ -28,11 +28,12 @@ pub(super) fn configured_wheel_mode(
     dev: &AgentDevice,
     os_mouse_hook_available: bool,
     selected_key: Option<&str>,
+    app_id: Option<&str>,
 ) -> Option<WheelModeChange> {
-    if main_wheel_divert(config, dev, os_mouse_hook_available).is_some() {
+    if main_wheel_divert(config, dev, os_mouse_hook_available, app_id).is_some() {
         return None;
     }
-    let (resolution, wanted_inversion) = wheel_settings(config, dev)?;
+    let (resolution, wanted_inversion) = wheel_settings(config, dev, app_id)?;
     // On the selected device, when the hook can reverse the wheel in software,
     // leave the firmware invert bit clear: it would reverse the same signal
     // macOS turns into Accessibility Zoom. The hook reverses scrolling instead
@@ -69,13 +70,16 @@ pub(super) fn main_wheel_divert(
     config: &Config,
     dev: &AgentDevice,
     os_mouse_hook_available: bool,
+    app_id: Option<&str>,
 ) -> Option<MainWheelDivert> {
     let needs_windows_software_inversion = !openlogi_hook::SOFTWARE_SCROLL_INVERSION
         && dev.capabilities.is_some_and(|caps| !caps.scroll_inversion)
         && config
             .devices
             .get(dev.config_key.as_str())
-            .is_some_and(|d| d.effective_invert_scroll(&stable_id(dev).route_key()));
+            .is_some_and(|d| {
+                d.effective_invert_scroll_for_app(&config.apps, &stable_id(dev).route_key(), app_id)
+            });
     let wanted = os_mouse_hook_available
         && config.app_settings.capture_mouse_events
         && config.device_enabled(&dev.config_key)
@@ -84,7 +88,7 @@ pub(super) fn main_wheel_divert(
     if !wanted {
         return None;
     }
-    let (resolution, inverted) = wheel_settings(config, dev)?;
+    let (resolution, inverted) = wheel_settings(config, dev, app_id)?;
     Some(MainWheelDivert {
         resolution,
         inverted,
@@ -102,6 +106,7 @@ pub(super) fn main_wheel_divert(
 fn wheel_settings(
     config: &Config,
     dev: &AgentDevice,
+    app_id: Option<&str>,
 ) -> Option<(Option<ScrollResolution>, Option<bool>)> {
     let capabilities = dev.capabilities?;
     let route_key = stable_id(dev).route_key();
@@ -110,9 +115,9 @@ fn wheel_settings(
         .hires_wheel
         .then(|| device.and_then(|d| d.effective_scroll_resolution(&route_key)))
         .flatten();
-    let inverted = capabilities
-        .scroll_inversion
-        .then(|| device.is_some_and(|d| d.effective_invert_scroll(&route_key)));
+    let inverted = capabilities.scroll_inversion.then(|| {
+        device.is_some_and(|d| d.effective_invert_scroll_for_app(&config.apps, &route_key, app_id))
+    });
     Some((resolution, inverted))
 }
 
@@ -123,13 +128,18 @@ fn wheel_settings(
 /// by ([`configured_wheel_mode`]); one without it is reversed by the hook
 /// from the device-level setting (`Orchestrator::publish_scroll_inversion`).
 /// Unknown capabilities write and reverse nothing, so nothing is inverted.
-pub(super) fn wheel_inverted(config: &Config, dev: &AgentDevice) -> bool {
+pub(super) fn wheel_inverted(config: &Config, dev: &AgentDevice, app_id: Option<&str>) -> bool {
     match dev.capabilities {
         Some(caps) if caps.scroll_inversion => config
             .devices
             .get(dev.config_key.as_str())
-            .is_some_and(|d| d.effective_invert_scroll(&stable_id(dev).route_key())),
-        Some(_) => config.invert_scroll(&dev.config_key),
+            .is_some_and(|d| {
+                d.effective_invert_scroll_for_app(&config.apps, &stable_id(dev).route_key(), app_id)
+            }),
+        Some(_) => config
+            .devices
+            .get(dev.config_key.as_str())
+            .is_some_and(|d| d.effective_invert_scroll_for_app(&config.apps, "", app_id)),
         None => false,
     }
 }
@@ -640,7 +650,7 @@ impl CookiePlan {
     }
 }
 
-/// Each keyboard → linked device pair that `config` names, by config key.
+/// Each keyboard -> linked device pair that `config` names, by config key.
 fn host_switch_pairs(config: &Config) -> BTreeSet<(&str, &str)> {
     config
         .devices
@@ -817,7 +827,7 @@ pub(super) fn carry_lifecycle_budgets(
 /// Indices into `next` of devices whose volatile settings need re-applying:
 /// a device whose stable identity is newly present (a first sighting, or a
 /// replug that re-enumerated under a new identity - e.g. a Bolt device that
-/// moved slots), or an offline→online transition (a reconnect after device
+/// moved slots), or an offline->online transition (a reconnect after device
 /// sleep); plus - after a system wake - every online device. Devices are
 /// matched across ticks by [`same_device_lifecycle`]. Offline devices are never targeted
 /// (the write would just time out); they re-apply on their own transition.
@@ -917,7 +927,7 @@ pub(super) fn newly_kept_os_layouts<'a>(
 pub(super) const VOLATILE_REAPPLY_CONFIRM_RETRIES: u8 = 4;
 
 /// The shorter confirmation budget for a link re-establishment (a device nap
-/// ending in an offline→online transition or a `0x1d4b` reconnect broadcast).
+/// ending in an offline->online transition or a `0x1d4b` reconnect broadcast).
 /// The device was already booted, so it needs no boot-race ladder - but its
 /// single re-apply races the link still stabilizing, and drowsy firmware can
 /// ACK a write yet drop it, leaving the wrong sensor DPI live until the *next*
@@ -930,7 +940,7 @@ pub(super) const RECONNECT_REAPPLY_CONFIRM_RETRIES: u8 = 1;
 /// to every online device carrying the caller's confirm budget (system wake
 /// keeps the boot ladder, a device reconnect the single link-race confirm);
 /// first sightings always queue the full boot ladder, and plain
-/// offline→online reconnects queue the link-race confirm.
+/// offline->online reconnects queue the link-race confirm.
 pub(super) fn plan_reapply(
     prev: &[AgentDevice],
     next: &[AgentDevice],

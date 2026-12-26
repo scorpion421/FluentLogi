@@ -1,4 +1,4 @@
-//! Keep a keyboard's `0x4531 MultiPlatform` layout on the host OS — the
+//! Keep a keyboard's `0x4531 MultiPlatform` layout on the host OS - the
 //! "keep keyboard in OS layout" setting of Logi Options+.
 //!
 //! A multi-platform keyboard keeps one platform (key layout) per Easy-Switch
@@ -29,6 +29,8 @@ use hidpp::{
     },
 };
 use tracing::debug;
+
+pub use openlogi_core::hid::{HostOsPlatform, OsLayoutState};
 
 use crate::SharedChannel;
 
@@ -253,4 +255,112 @@ async fn keep_os_layout_on_channel(
         from: before,
         to: target,
     })
+}
+
+fn platform_from_mask(mask: OsMask) -> HostOsPlatform {
+    if mask.is_empty() {
+        HostOsPlatform::Unknown
+    } else if mask.intersects(OsMask::WINDOWS | OsMask::WINDOWS_EMBEDDED) {
+        HostOsPlatform::Windows
+    } else if mask.contains(OsMask::MACOS) {
+        HostOsPlatform::MacOs
+    } else if mask.contains(OsMask::LINUX) {
+        HostOsPlatform::Linux
+    } else if mask.contains(OsMask::CHROME) {
+        HostOsPlatform::ChromeOs
+    } else if mask.contains(OsMask::IOS) {
+        HostOsPlatform::Ios
+    } else if mask.contains(OsMask::ANDROID) {
+        HostOsPlatform::Android
+    } else {
+        HostOsPlatform::Unknown
+    }
+}
+
+/// Read the keyboard's live `0x4531 MultiPlatform` OS-layout state on `shared`
+/// and compare its active Easy-Switch slot against `host`.
+pub async fn read_os_layout_on(
+    shared: &SharedChannel,
+    host: HostOs,
+) -> Result<OsLayoutState, WriteError> {
+    read_os_layout_on_channel(shared.channel(), shared.device_index(), host).await
+}
+
+async fn read_os_layout_on_channel(
+    channel: &Arc<HidppChannel>,
+    index: u8,
+    host: HostOs,
+) -> Result<OsLayoutState, WriteError> {
+    let classify =
+        |e| classify_hidpp_error(e, HidppOperation::ReadOsLayout, MultiPlatformFeature::ID);
+    let mut device = Device::new(Arc::clone(channel), index)
+        .await
+        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    let feature = open_feature::<MultiPlatformFeature>(&mut device).await?;
+    let info = feature.get_feature_infos().await.map_err(classify)?;
+    let valid_slot = match info.current_host {
+        HostIndex::Slot(slot) if slot < info.host_count => Some(HostIndex::Slot(slot)),
+        _ => None,
+    };
+    let settable = valid_slot.is_some()
+        && info
+            .capabilities
+            .contains(MultiPlatformCapabilities::SET_HOST_PLATFORM);
+    let mut descriptors = Vec::with_capacity(usize::from(info.descriptor_count));
+    for descriptor_index in 0..info.descriptor_count {
+        descriptors.push(
+            feature
+                .get_platform_descriptor(descriptor_index)
+                .await
+                .map_err(classify)?,
+        );
+    }
+    let Some(slot) = valid_slot else {
+        return Ok(OsLayoutState {
+            active_platform: HostOsPlatform::Unknown,
+            matches_host: false,
+            settable: false,
+        });
+    };
+    let active_platform_index = feature
+        .get_host_platform(slot)
+        .await
+        .map_err(classify)?
+        .platform_index
+        .filter(|&platform| platform < info.platform_count);
+    let Some(active_idx) = active_platform_index else {
+        return Ok(OsLayoutState {
+            active_platform: HostOsPlatform::Unknown,
+            matches_host: false,
+            settable,
+        });
+    };
+    let union_mask = descriptors
+        .iter()
+        .filter(|d| d.platform_index == active_idx)
+        .fold(OsMask::empty(), |acc, d| acc | d.os_mask);
+    let active_platform = platform_from_mask(union_mask);
+    let active_covers_host = descriptors
+        .iter()
+        .filter(|d| d.platform_index == active_idx)
+        .map(Candidate::from)
+        .any(|c| c.covers(host));
+    let selected = select_platform(descriptors.iter().map(Candidate::from), host)
+        .filter(|&platform| platform < info.platform_count);
+    let matches_host = active_covers_host || selected == Some(active_idx);
+    Ok(OsLayoutState {
+        active_platform,
+        matches_host,
+        settable,
+    })
+}
+
+/// Switch the keyboard on `shared` (`0x4531 MultiPlatform`) to match `host`
+/// and return the read-back [`OsLayoutState`].
+pub async fn sync_os_layout_on(
+    shared: &SharedChannel,
+    host: HostOs,
+) -> Result<OsLayoutState, WriteError> {
+    let _ = keep_os_layout_on(shared, host, || true).await?;
+    read_os_layout_on(shared, host).await
 }

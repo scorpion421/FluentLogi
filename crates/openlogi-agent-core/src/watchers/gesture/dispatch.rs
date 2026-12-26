@@ -4,7 +4,7 @@ mod wheel;
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU8;
-use std::time::Instant;
+use std::time::{Duration, Instant as StdInstant};
 
 use openlogi_core::app::SmoothVerdict;
 use openlogi_core::binding::{Action, Binding, ButtonId, HeldWheel, default_binding};
@@ -12,6 +12,7 @@ use openlogi_core::config::ThumbwheelSensitivity;
 use openlogi_core::scroll::ScrollDelta;
 use openlogi_hid::CapturedInput;
 use openlogi_hid::thumbwheel::WheelResolution;
+use tokio::time::Instant as TokioInstant;
 use tracing::debug;
 
 use self::wheel::{ScrollScale, WheelAccumulators, WheelOutput, WheelRotation};
@@ -19,6 +20,17 @@ use super::GestureOutputs;
 use crate::capture_plan::DispatchPlan;
 use crate::runtime::hook::SharedHookMaps;
 use crate::runtime::{HidppSessionId, PointerPress, PressToken};
+
+/// Disambiguation window between a single and double capacitive tap on a
+/// `0x2150 Thumbwheel` when [`ButtonId::ThumbwheelDoubleTap`] is bound.
+pub(crate) const THUMBWHEEL_DOUBLE_TAP_WINDOW: Duration = Duration::from_millis(260);
+
+#[derive(Clone, Debug)]
+struct PendingThumbwheelTap {
+    due_at: TokioInstant,
+    single_binding: Option<Binding>,
+    pointer: Option<PointerPress>,
+}
 
 /// Effective thumb-wheel configuration whose continuity is tied to one
 /// dispatch plan. A binding or sensitivity update clears accumulated state
@@ -195,6 +207,7 @@ pub(super) struct InputDispatcher {
     wheels: SessionWheels,
     main_wheel_notches: HashMap<HidppSessionId, MainWheelNotchAccumulator>,
     thumbwheel_notches: HashMap<HidppSessionId, ThumbwheelNotchAccumulator>,
+    pending_thumbwheel_taps: HashMap<HidppSessionId, PendingThumbwheelTap>,
     held_presses: HeldPresses,
     shift_held: HeldShift,
 }
@@ -208,8 +221,41 @@ impl InputDispatcher {
             wheels: SessionWheels::default(),
             main_wheel_notches: HashMap::new(),
             thumbwheel_notches: HashMap::new(),
+            pending_thumbwheel_taps: HashMap::new(),
             held_presses: HeldPresses::default(),
             shift_held: HeldShift::default(),
+        }
+    }
+
+    /// Earliest pending `260 ms` single-tap expiry across active sessions.
+    pub(super) fn next_thumbwheel_tap_deadline(&self) -> Option<TokioInstant> {
+        self.pending_thumbwheel_taps
+            .values()
+            .map(|pending| pending.due_at)
+            .min()
+    }
+
+    /// Dispatch any pending `ButtonId::Thumbwheel` single-tap whose `260 ms`
+    /// double-tap window expired at or before `now`.
+    pub(super) fn flush_due_thumbwheel_taps(&mut self, now: TokioInstant) {
+        let due_sessions: Vec<HidppSessionId> = self
+            .pending_thumbwheel_taps
+            .iter()
+            .filter_map(|(session, pending)| (pending.due_at <= now).then_some(session.clone()))
+            .collect();
+        for session in due_sessions {
+            if let Some(pending) = self.pending_thumbwheel_taps.remove(&session) {
+                debug!(
+                    key = session.device_key(),
+                    "thumbwheel 260 ms window elapsed -> firing single tap"
+                );
+                self.outputs.actions.dispatch_hidpp_button_pulse(
+                    &session,
+                    ButtonId::Thumbwheel,
+                    pending.single_binding.as_ref(),
+                    pending.pointer,
+                );
+            }
         }
     }
 
@@ -227,6 +273,7 @@ impl InputDispatcher {
         self.wheels.cancel_session(session);
         self.main_wheel_notches.remove(session);
         self.thumbwheel_notches.remove(session);
+        self.pending_thumbwheel_taps.remove(session);
         self.held_presses.cancel_session(session);
         self.shift_held.0.remove(session);
         crate::runtime::global_shift().cancel_session(session);
@@ -341,6 +388,7 @@ impl InputDispatcher {
                 self.dispatch_gesture(session, plan, button, direction);
             }
             CapturedInput::ButtonDown(button) => {
+                crate::runtime::global_shift().disarm_freehand();
                 self.dispatch_button_down(session, plan, button);
             }
             CapturedInput::ButtonUp(button) => {
@@ -350,17 +398,33 @@ impl InputDispatcher {
                 self.outputs.actions.try_hidpp_button_up(session, button);
                 self.held_presses.end(session, button);
             }
-            CapturedInput::ButtonPulse(button) => self.dispatch_button_pulse(session, plan, button),
+            CapturedInput::ButtonPulse(button) => {
+                crate::runtime::global_shift().disarm_freehand();
+                self.dispatch_button_pulse(session, plan, button);
+            }
             CapturedInput::Scroll {
                 increments,
                 resolution,
-            } => self.dispatch_wheel(session, plan, increments, resolution),
+            } => {
+                if increments != 0 {
+                    crate::runtime::global_shift().disarm_freehand();
+                }
+                self.dispatch_wheel(session, plan, increments, resolution);
+            }
             CapturedInput::HeldWheel {
                 button,
                 delta,
                 per_notch,
-            } => self.dispatch_held_wheel(session, plan, button, delta, per_notch),
+            } => {
+                if delta != 0 {
+                    crate::runtime::global_shift().disarm_freehand();
+                }
+                self.dispatch_held_wheel(session, plan, button, delta, per_notch);
+            }
             CapturedInput::MainWheel { delta, per_notch } => {
+                if delta != 0 {
+                    crate::runtime::global_shift().disarm_freehand();
+                }
                 self.dispatch_main_wheel(session, plan, delta, per_notch);
             }
             CapturedInput::Interrupted => self.cancel_session(session),
@@ -504,18 +568,69 @@ impl InputDispatcher {
     }
 
     /// A firmware-reported tap with no hold, such as the thumb-wheel touch
-    /// sensor: fire `button`'s binding once.
+    /// sensor: fire `button`'s binding once, or run the `260 ms` double-tap
+    /// disambiguator when `button == ButtonId::Thumbwheel` and
+    /// `ButtonId::ThumbwheelDoubleTap` is bound in the active scope.
     fn dispatch_button_pulse(
-        &self,
+        &mut self,
         session: &HidppSessionId,
         plan: &DispatchPlan,
         button: ButtonId,
     ) {
         let key = session.device_key();
         let shifted = self.shift_held.active(session) || crate::runtime::global_shift().is_active();
+        if button == ButtonId::Thumbwheel {
+            let double_binding = press_binding(plan, ButtonId::ThumbwheelDoubleTap, shifted)
+                .filter(|b| b.click_action() != Action::None);
+            if let Some(double_binding) = double_binding {
+                let now = TokioInstant::now();
+                if let Some(pending) = self.pending_thumbwheel_taps.remove(session) {
+                    if now <= pending.due_at {
+                        debug!(
+                            key,
+                            action = %double_binding.click_action().label(),
+                            "thumbwheel second tap within 260 ms -> firing ThumbwheelDoubleTap"
+                        );
+                        self.outputs.actions.dispatch_hidpp_button_pulse(
+                            session,
+                            ButtonId::ThumbwheelDoubleTap,
+                            Some(double_binding),
+                            plan.pointer
+                                .as_ref()
+                                .map(|pointer| pointer.press(ButtonId::ThumbwheelDoubleTap)),
+                        );
+                        return;
+                    }
+                    // Previous pending tap already expired before this second tap arrived;
+                    // flush the expired single tap first and arm a fresh window below.
+                    self.outputs.actions.dispatch_hidpp_button_pulse(
+                        session,
+                        ButtonId::Thumbwheel,
+                        pending.single_binding.as_ref(),
+                        pending.pointer,
+                    );
+                }
+                debug!(key, "thumbwheel first tap -> arming 260 ms double-tap window");
+                self.pending_thumbwheel_taps.insert(
+                    session.clone(),
+                    PendingThumbwheelTap {
+                        due_at: now + THUMBWHEEL_DOUBLE_TAP_WINDOW,
+                        single_binding: press_binding(plan, ButtonId::Thumbwheel, shifted).cloned(),
+                        pointer: plan
+                            .pointer
+                            .as_ref()
+                            .map(|pointer| pointer.press(ButtonId::Thumbwheel)),
+                    },
+                );
+                return;
+            }
+            // Fast path (0 ms latency): ThumbwheelDoubleTap is unbound -> clear any
+            // stale pending tap and dispatch Thumbwheel immediately below!
+            self.pending_thumbwheel_taps.remove(session);
+        }
         let binding = press_binding(plan, button, shifted);
         if let Some(binding) = binding {
-            debug!(key, ?button, action = %binding.click_action().label(), "HID++ button pulse → binding");
+            debug!(key, ?button, action = %binding.click_action().label(), "HID++ button pulse -> binding");
         } else {
             debug!(key, ?button, "HID++ button pulse with no binding - ignored");
         }
@@ -566,7 +681,17 @@ impl InputDispatcher {
         increments: i16,
         resolution: WheelResolution,
     ) {
-        let Some(rotation) = WheelRotation::from_increments(increments) else {
+        if increments != 0 {
+            // Any thumbwheel rotation cancels a pending single-tap immediately
+            // so scrolling never triggers a false delayed tap.
+            self.pending_thumbwheel_taps.remove(session);
+        }
+        let effective_increments = if plan.invert_thumbwheel {
+            increments.saturating_neg()
+        } else {
+            increments
+        };
+        let Some(rotation) = WheelRotation::from_increments(effective_increments) else {
             return;
         };
         let key = session.device_key();
@@ -579,7 +704,7 @@ impl InputDispatcher {
             rotation,
             action,
             ScrollScale::new(resolution, configuration.sensitivity),
-            Instant::now(),
+            StdInstant::now(),
         ) {
             WheelOutput::Idle => {}
             WheelOutput::Scroll(delta) => {
@@ -626,7 +751,7 @@ impl InputDispatcher {
                 }
             }
             WheelOutput::FireAction(repeats) => {
-                debug!(key, ?button, action = %action.label(), repeats, "thumb wheel → action");
+                debug!(key, ?button, action = %action.label(), repeats, "thumb wheel -> action");
                 for _ in 0..repeats {
                     self.outputs.actions.dispatch_pointer_action(
                         action,

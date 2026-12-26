@@ -16,6 +16,8 @@
 
 pub mod action_ring;
 pub mod app;
+#[cfg(feature = "fs")]
+pub mod app_discovery;
 pub mod binding;
 pub mod bindings;
 pub mod brand;

@@ -65,3 +65,56 @@ fn a_keyboard_without_a_settable_layout_ignores_the_toggle() {
     assert!(state.current_keep_os_layout());
     assert!(drain(&mut receiver).is_empty());
 }
+
+#[test]
+fn live_os_layout_mismatch_surfaces_banner_and_clears_after_host_sync() {
+    use openlogi_core::hid::{HostOsPlatform, OsLayoutState};
+
+    let (mut state, mut receiver) = keyboard_state(true);
+    drain(&mut receiver);
+    state.request_current_os_layout();
+    let startup_cmds = drain(&mut receiver);
+    assert!(
+        startup_cmds
+            .iter()
+            .any(|cmd| matches!(cmd, Command::ReadOsLayout(_))),
+        "selecting an online 0x4531 keyboard must request ReadOsLayout"
+    );
+
+    let record = state.current_record().expect("keyboard selected");
+    let key = record.device_key();
+    let route = record.route.clone().expect("online route");
+
+    // Non-host layout (`MacOs` on Windows) that is settable triggers mismatch banner.
+    let mismatch_state = OsLayoutState {
+        active_platform: HostOsPlatform::MacOs,
+        matches_host: false,
+        settable: true,
+    };
+    let events = state.apply_os_layout_loaded(&key, &route, Ok(mismatch_state));
+    assert_eq!(events, [StateEvent::DeviceConfigChanged(key.clone())]);
+    assert!(matches!(state.current_os_layout_load(), Load::Ready(_)));
+    assert_eq!(state.current_os_layout_mismatch(), Some(mismatch_state));
+    assert!(!state.current_os_layout_sync_in_flight());
+
+    // Clicking "Switch to Windows layout" queues SyncOsLayoutToHost once.
+    let sync_events = state.sync_current_os_layout_to_host();
+    assert_eq!(sync_events, [StateEvent::DeviceConfigChanged(key.clone())]);
+    assert!(state.current_os_layout_sync_in_flight());
+    let sync_cmds = drain(&mut receiver);
+    assert!(
+        matches!(sync_cmds.as_slice(), [Command::SyncOsLayoutToHost(_)]),
+        "expected SyncOsLayoutToHost, got {} commands",
+        sync_cmds.len()
+    );
+
+    // Agent confirms host layout (`Windows`, matches_host = true): mismatch clears.
+    let synced_state = OsLayoutState {
+        active_platform: HostOsPlatform::Windows,
+        matches_host: true,
+        settable: true,
+    };
+    let _ = state.apply_os_layout_loaded(&key, &route, Ok(synced_state));
+    assert_eq!(state.current_os_layout_mismatch(), None);
+    assert!(!state.current_os_layout_sync_in_flight());
+}

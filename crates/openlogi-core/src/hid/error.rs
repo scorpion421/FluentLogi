@@ -428,6 +428,9 @@ pub enum HidppOperation {
     /// Write primary left/right button swap state (`0x2001` / `0x2005` / HID++ 1.0 `0x01`).
     /// Appended last - variant order is wire format.
     WriteButtonSwap,
+    /// Read a keyboard's active `0x4531 MultiPlatform` OS layout slot.
+    /// Appended last - variant order is wire format.
+    ReadOsLayout,
 }
 
 /// HID++ feature error kind in a serializable wire-safe form.

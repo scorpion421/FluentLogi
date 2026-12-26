@@ -81,8 +81,11 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         Action::Cut => "action-icons/scissors.svg",
         Action::Undo => "action-icons/undo-2.svg",
         Action::Redo => "action-icons/redo-2.svg",
-        Action::SelectAll | Action::Workflow(_) => "action-icons/list-checks.svg",
+        Action::SelectAll | Action::ContextMenu | Action::Workflow(_) => {
+            "action-icons/list-checks.svg"
+        }
         Action::RunSmartAction(_) => openlogi_ui::action_icons::SMART_ACTIONS_ICON,
+        Action::CycleCrownTool => openlogi_ui::action_icons::CROWN_ICON,
         Action::Find
         | Action::ZoomIn
         | Action::ZoomOut
@@ -93,7 +96,7 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         Action::BrowserBack => "action-icons/arrow-left.svg",
         Action::BrowserForward => "action-icons/arrow-right.svg",
         Action::NewTab => "action-icons/square-plus.svg",
-        Action::CloseTab | Action::CloseWindow => "action-icons/square-x.svg",
+        Action::CloseTab | Action::CloseWindow | Action::MediaStop => "action-icons/square-x.svg",
         Action::ReopenTab => "action-icons/rotate-ccw.svg",
         Action::NextTab | Action::NextKeypadPage => "action-icons/chevron-right.svg",
         Action::PrevTab | Action::PreviousKeypadPage => "action-icons/chevron-left.svg",
@@ -107,6 +110,7 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         Action::PreviousDesktop | Action::SnapWindowLeft => "action-icons/square-arrow-left.svg",
         Action::NextDesktop | Action::SnapWindowRight => "action-icons/square-arrow-right.svg",
         Action::ShowDesktop
+        | Action::MinimizeAllWindows
         | Action::BrightnessUp
         | Action::BrightnessDown
         | Action::MaximizeWindow
@@ -118,17 +122,19 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         Action::LaunchpadShow
         | Action::SwitchApplications
         | Action::OpenCalculator
+        | Action::OpenDefaultMail
+        | Action::OpenMediaPlayer
         | Action::OpenApplication(_) => "action-icons/grid-3x3.svg",
-        Action::LockScreen => "action-icons/lock.svg",
+        Action::LockScreen | Action::SignOut => "action-icons/lock.svg",
         Action::Screenshot | Action::CaptureRegion => "action-icons/camera.svg",
-        Action::Sleep => "action-icons/moon.svg",
+        Action::Sleep | Action::Hibernate | Action::ShutDown => "action-icons/moon.svg",
         Action::CycleBacklightEffect | Action::BacklightLevelUp | Action::BacklightLevelDown => {
             "action-icons/star.svg"
         }
         Action::EmojiPicker => "action-icons/heart.svg",
         Action::NotificationCenter => "action-icons/bell.svg",
         Action::SwitchInputLanguage => "action-icons/globe.svg",
-        Action::OpenWindowsSettings => "action-icons/settings.svg",
+        Action::OpenWindowsSettings | Action::OpenFluentLogi => "action-icons/settings.svg",
         Action::PlayPause => "action-icons/play.svg",
         Action::NextTrack => "action-icons/skip-forward.svg",
         Action::PrevTrack => "action-icons/skip-back.svg",
@@ -138,7 +144,8 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         Action::CycleDpiPresets
         | Action::SetDpiPreset(_)
         | Action::TogglePrecisionMode
-        | Action::DpiShift => "action-icons/gauge.svg",
+        | Action::DpiShift
+        | Action::InteractiveDpiControl => "action-icons/gauge.svg",
         Action::ToggleSmartShift | Action::ToggleSmoothScroll => "action-icons/refresh-cw.svg",
         Action::EasySwitchChannel1 => "action-icons/square-1.svg",
         Action::EasySwitchChannel2 => "action-icons/square-2.svg",
@@ -212,6 +219,8 @@ pub(crate) fn action_shortcut_search_hint(action: &Action) -> &'static str {
         Action::SwitchInputLanguage => "win+space alt+shift",
         Action::OpenFileExplorer => "win+e",
         Action::OpenWindowsSettings => "win+i",
+        Action::MinimizeAllWindows => "win+m",
+        Action::ContextMenu => "shift+f10",
         _ => "",
     }
 }

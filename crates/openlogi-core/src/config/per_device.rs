@@ -715,6 +715,50 @@ impl Config {
         }
     }
 
+    /// Free-hand 4-direction `DuoLink` `Fn` motion gestures configured for `device_key`.
+    #[must_use]
+    pub fn fn_freehand_gestures(&self, device_key: &str) -> &BTreeMap<GestureDirection, Action> {
+        static EMPTY: BTreeMap<GestureDirection, Action> = BTreeMap::new();
+        self.devices
+            .get(device_key)
+            .map_or(&EMPTY, |d| &d.fn_freehand_gestures)
+    }
+
+    /// Replace the free-hand 4-direction `DuoLink` `Fn` motion gesture map on `device_key`.
+    pub fn set_fn_freehand_gestures(
+        &mut self,
+        device_key: &str,
+        gestures: BTreeMap<GestureDirection, Action>,
+    ) {
+        self.devices
+            .entry(device_key.to_string())
+            .or_default()
+            .fn_freehand_gestures = gestures;
+    }
+
+    /// Set or clear a single `direction` inside `device_key`'s free-hand `DuoLink`
+    /// `Fn` motion gesture map.
+    pub fn set_fn_freehand_gesture_direction(
+        &mut self,
+        device_key: &str,
+        direction: GestureDirection,
+        action: Option<Action>,
+    ) {
+        let map = &mut self
+            .devices
+            .entry(device_key.to_string())
+            .or_default()
+            .fn_freehand_gestures;
+        match action {
+            Some(act) => {
+                map.insert(direction, act);
+            }
+            None => {
+                map.remove(&direction);
+            }
+        }
+    }
+
     /// Whether `device_key` uses G-Shift / MX-Shift.
     #[must_use]
     pub fn uses_gshift(&self, device_key: &str) -> bool {
@@ -722,12 +766,14 @@ impl Config {
             device.fn_triggers_mx_shift
                 || !device.gshift_bindings.is_empty()
                 || !device.gshift_gesture_bindings.is_empty()
+                || !device.fn_freehand_gestures.is_empty()
+                || !device.per_app_fn_freehand_gestures.is_empty()
                 || device.bindings.values().any(Binding::is_gshift)
                 || device
                     .per_app_bindings
                     .values()
                     .flat_map(BTreeMap::values)
-                    .any(|action| *action == Action::GShift)
+                    .any(Binding::is_gshift)
         })
     }
 
@@ -758,7 +804,7 @@ impl Config {
                 .per_app_bindings
                 .values()
                 .flatten()
-                .any(|(b, action)| customized(b, &Binding::Single(action.clone())));
+                .any(|(b, binding)| customized(b, binding));
         needs_host.then_some(OnboardMemory::Off)
     }
 
@@ -787,6 +833,22 @@ impl Config {
             .entry(device_key.to_string())
             .or_default()
             .invert_scroll = invert;
+    }
+
+    /// Whether `device_key`'s horizontal thumbwheel direction is inverted.
+    #[must_use]
+    pub fn invert_thumbwheel(&self, device_key: &str) -> bool {
+        self.devices
+            .get(device_key)
+            .is_some_and(|d| d.invert_thumbwheel)
+    }
+
+    /// Set whether `device_key`'s horizontal thumbwheel direction is inverted.
+    pub fn set_invert_thumbwheel(&mut self, device_key: &str, invert: bool) {
+        self.devices
+            .entry(device_key.to_string())
+            .or_default()
+            .invert_thumbwheel = invert;
     }
 
     /// The configured wheel resolution for `device_key`, or `None` when
@@ -870,7 +932,9 @@ impl Config {
                 .per_app_bindings
                 .values()
                 .flatten()
-                .any(|(button, action)| on_page(button) && *action != Action::None)
+                .any(|(button, binding)| {
+                    on_page(button) && *binding != Binding::Single(Action::None)
+                })
     }
 
     /// The effective thumb-wheel sensitivity for `device_key`: the device's

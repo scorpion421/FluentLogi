@@ -90,7 +90,13 @@ pub(crate) async fn bootstrap(config: Config) -> Option<Core> {
     }
     #[cfg(not(target_os = "windows"))]
     let _ = (initial_hotkey, initial_ring_hotkey, initial_smart_hotkeys);
-    let backlight_overlay = BacklightOverlayManager::default();
+    {
+        let lock_key_tx = inputs.trigger_tx.clone();
+        openlogi_hook::set_lock_key_observer_sink(Some(Arc::new(move |key, engaged| {
+            let _ = lock_key_tx.send(ActionRequest::OsLockKeyObserved { key, engaged });
+        })));
+    }
+    let backlight_overlay = observable.backlight_overlay().clone();
 
     // Shared between the hook callback (which mirrors events into it) and
     // the IPC server (which the GUI polls); the GUI's first poll starts the

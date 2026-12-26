@@ -8,11 +8,19 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::button_map::{deserialize_button_map, deserialize_button_maps_by_app};
-use super::{Config, SmartShift};
+use super::{Config, SmartShift, ThumbwheelSensitivity};
 use crate::app::{AppAlias, AppAliasName, AppAliases};
 use crate::binding::{Action, ActionRingLayout, Binding, ButtonId, GestureDirection};
 use crate::hid::{CrownConfig, Dpi, TouchpadConfig};
 use crate::smart_actions::SmartAction;
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if requires a reference predicate"
+)]
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 /// Current schema version for exported [`ProfileBundle`] documents.
 pub const PROFILE_BUNDLE_VERSION: u32 = 1;
@@ -67,19 +75,25 @@ pub struct DeviceProfileBundle {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub gshift_gesture_bindings: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
+    /// Free-hand 4-direction `DuoLink` `Fn` motion gestures.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fn_freehand_gestures: BTreeMap<GestureDirection, Action>,
+    /// Per-application free-hand `DuoLink` `Fn` motion gesture overrides.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_app_fn_freehand_gestures: BTreeMap<String, BTreeMap<GestureDirection, Action>>,
     /// Default Actions Ring layout when customized.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_ring: Option<ActionRingLayout>,
     /// Named nested sub-ring layouts.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sub_rings: BTreeMap<String, ActionRingLayout>,
-    /// Per-application button overrides.
+    /// Per-application button and gesture overrides.
     #[serde(
         default,
         deserialize_with = "deserialize_button_maps_by_app",
         skip_serializing_if = "BTreeMap::is_empty"
     )]
-    pub per_app_bindings: BTreeMap<String, BTreeMap<ButtonId, Action>>,
+    pub per_app_bindings: BTreeMap<String, BTreeMap<ButtonId, Binding>>,
     /// Per-application Actions Ring layouts.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_app_rings: BTreeMap<String, ActionRingLayout>,
@@ -89,6 +103,18 @@ pub struct DeviceProfileBundle {
     /// Per-application SmartShift wheel overrides.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_app_smartshift: BTreeMap<String, SmartShift>,
+    /// Device-wide horizontal thumbwheel inversion flag.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub invert_thumbwheel: bool,
+    /// Per-application vertical scroll inversion overrides.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_app_invert_scroll: BTreeMap<String, bool>,
+    /// Per-application thumbwheel sensitivity overrides.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_app_thumbwheel_sensitivity: BTreeMap<String, ThumbwheelSensitivity>,
+    /// Per-application horizontal thumbwheel inversion overrides.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_app_invert_thumbwheel: BTreeMap<String, bool>,
     /// Rotary Crown configuration when customized.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crown: Option<CrownConfig>,
@@ -104,12 +130,18 @@ impl DeviceProfileBundle {
         self.bindings.is_empty()
             && self.gshift_bindings.is_empty()
             && self.gshift_gesture_bindings.is_empty()
+            && self.fn_freehand_gestures.is_empty()
+            && self.per_app_fn_freehand_gestures.is_empty()
             && self.default_ring.is_none()
             && self.sub_rings.is_empty()
             && self.per_app_bindings.is_empty()
             && self.per_app_rings.is_empty()
             && self.per_app_dpi.is_empty()
             && self.per_app_smartshift.is_empty()
+            && !self.invert_thumbwheel
+            && self.per_app_invert_scroll.is_empty()
+            && self.per_app_thumbwheel_sensitivity.is_empty()
+            && self.per_app_invert_thumbwheel.is_empty()
             && self.crown.is_none()
             && self.touchpad.is_none()
     }
@@ -269,16 +301,40 @@ impl Config {
                 if let Some(&ss) = device.per_app_smartshift.get(filter) {
                     per_app_smartshift.insert(filter.to_string(), ss);
                 }
+                let mut per_app_fn_freehand_gestures = BTreeMap::new();
+                if let Some(fn_map) = device.per_app_fn_freehand_gestures.get(filter)
+                    && !fn_map.is_empty()
+                {
+                    per_app_fn_freehand_gestures.insert(filter.to_string(), fn_map.clone());
+                }
+                let mut per_app_invert_scroll = BTreeMap::new();
+                if let Some(&inv) = device.per_app_invert_scroll.get(filter) {
+                    per_app_invert_scroll.insert(filter.to_string(), inv);
+                }
+                let mut per_app_thumbwheel_sensitivity = BTreeMap::new();
+                if let Some(&sens) = device.per_app_thumbwheel_sensitivity.get(filter) {
+                    per_app_thumbwheel_sensitivity.insert(filter.to_string(), sens);
+                }
+                let mut per_app_invert_thumbwheel = BTreeMap::new();
+                if let Some(&inv_tw) = device.per_app_invert_thumbwheel.get(filter) {
+                    per_app_invert_thumbwheel.insert(filter.to_string(), inv_tw);
+                }
                 DeviceProfileBundle {
                     bindings: BTreeMap::new(),
                     gshift_bindings: BTreeMap::new(),
                     gshift_gesture_bindings: BTreeMap::new(),
+                    fn_freehand_gestures: BTreeMap::new(),
+                    per_app_fn_freehand_gestures,
                     default_ring: None,
                     sub_rings,
                     per_app_bindings,
                     per_app_rings,
                     per_app_dpi,
                     per_app_smartshift,
+                    invert_thumbwheel: false,
+                    per_app_invert_scroll,
+                    per_app_thumbwheel_sensitivity,
+                    per_app_invert_thumbwheel,
                     crown: None,
                     touchpad: None,
                 }
@@ -289,12 +345,18 @@ impl Config {
                     bindings: device.bindings.clone(),
                     gshift_bindings: device.gshift_bindings.clone(),
                     gshift_gesture_bindings: device.gshift_gesture_bindings.clone(),
+                    fn_freehand_gestures: device.fn_freehand_gestures.clone(),
+                    per_app_fn_freehand_gestures: device.per_app_fn_freehand_gestures.clone(),
                     default_ring,
                     sub_rings: device.action_ring.sub_rings.clone(),
                     per_app_bindings: device.per_app_bindings.clone(),
                     per_app_rings: device.action_ring.per_app.clone(),
                     per_app_dpi: device.per_app_dpi.clone(),
                     per_app_smartshift: device.per_app_smartshift.clone(),
+                    invert_thumbwheel: device.invert_thumbwheel,
+                    per_app_invert_scroll: device.per_app_invert_scroll.clone(),
+                    per_app_thumbwheel_sensitivity: device.per_app_thumbwheel_sensitivity.clone(),
+                    per_app_invert_thumbwheel: device.per_app_invert_thumbwheel.clone(),
                     crown: device.crown.clone(),
                     touchpad: device.touchpad.clone(),
                 }
@@ -415,6 +477,10 @@ impl Config {
         imported
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "imports every device binding, Fn free-hand gesture, ring layout, and per-app pointer/scroll override in one deterministic pass"
+    )]
     fn import_device_profile_slice(
         &mut self,
         device_key: &str,
@@ -444,6 +510,23 @@ impl Config {
                 device
                     .gshift_gesture_bindings
                     .insert(*button, gestures.clone());
+                imported += 1;
+            }
+        }
+        for (dir, act) in &slice.fn_freehand_gestures {
+            if overwrite || !device.fn_freehand_gestures.contains_key(dir) {
+                device.fn_freehand_gestures.insert(*dir, act.clone());
+                imported += 1;
+            }
+        }
+        for (app_key, fn_map) in &slice.per_app_fn_freehand_gestures {
+            if fn_map.is_empty() {
+                continue;
+            }
+            if overwrite || !device.per_app_fn_freehand_gestures.contains_key(app_key) {
+                device
+                    .per_app_fn_freehand_gestures
+                    .insert(app_key.clone(), fn_map.clone());
                 imported += 1;
             }
         }
@@ -502,6 +585,32 @@ impl Config {
         for (app_key, &ss) in &slice.per_app_smartshift {
             if overwrite || !device.per_app_smartshift.contains_key(app_key) {
                 device.per_app_smartshift.insert(app_key.clone(), ss);
+                imported += 1;
+            }
+        }
+        if slice.invert_thumbwheel && (overwrite || !device.invert_thumbwheel) {
+            device.invert_thumbwheel = true;
+            imported += 1;
+        }
+        for (app_key, &inv) in &slice.per_app_invert_scroll {
+            if overwrite || !device.per_app_invert_scroll.contains_key(app_key) {
+                device.per_app_invert_scroll.insert(app_key.clone(), inv);
+                imported += 1;
+            }
+        }
+        for (app_key, &sens) in &slice.per_app_thumbwheel_sensitivity {
+            if overwrite || !device.per_app_thumbwheel_sensitivity.contains_key(app_key) {
+                device
+                    .per_app_thumbwheel_sensitivity
+                    .insert(app_key.clone(), sens);
+                imported += 1;
+            }
+        }
+        for (app_key, &inv_tw) in &slice.per_app_invert_thumbwheel {
+            if overwrite || !device.per_app_invert_thumbwheel.contains_key(app_key) {
+                device
+                    .per_app_invert_thumbwheel
+                    .insert(app_key.clone(), inv_tw);
                 imported += 1;
             }
         }

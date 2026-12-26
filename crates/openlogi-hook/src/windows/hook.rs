@@ -22,8 +22,8 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F1, VK_LSHIFT, VK_LWIN, VK_MENU,
-    VK_RSHIFT, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, GetKeyState, VIRTUAL_KEY, VK_CAPITAL, VK_CONTROL, VK_ESCAPE, VK_F1,
+    VK_LSHIFT, VK_LWIN, VK_MENU, VK_NUMLOCK, VK_RSHIFT, VK_RWIN, VK_SCROLL, VK_SHIFT,
 };
 use windows_sys::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
@@ -536,13 +536,20 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         } else {
             previous.and_then(|prev| motion_delta(prev, data.pt))
         };
+        let mut suppress_move = locked;
         if let Some((delta_x, delta_y)) = delta {
             let callback = CALLBACK.lock().ok().and_then(|slot| slot.clone());
-            if let Some(cb) = callback.as_ref() {
-                let _ = cb(HookEvent::Mouse(MouseEvent::Moved { delta_x, delta_y }));
+            if let Some(cb) = callback.as_ref()
+                && cb(HookEvent::Mouse(MouseEvent::Moved { delta_x, delta_y }))
+                    == EventDisposition::Suppress
+            {
+                suppress_move = true;
             }
         }
-        if locked {
+        if suppress_move || crate::gesture_cursor_locked() {
+            if !locked {
+                LAST_POINT.set(previous);
+            }
             return 1;
         }
         return call_next(code, wparam, lparam);
@@ -726,6 +733,20 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         ) == EventDisposition::Suppress
         {
             return 1;
+        }
+        if !pressed {
+            let lock_key = match vk_code {
+                VK_CAPITAL => Some(openlogi_core::device::LockKey::CapsLock),
+                VK_NUMLOCK => Some(openlogi_core::device::LockKey::NumLock),
+                VK_SCROLL => Some(openlogi_core::device::LockKey::ScrollLock),
+                _ => None,
+            };
+            if let Some(key) = lock_key {
+                // SAFETY: `GetKeyState` reads the calling thread's virtual-key toggle bit;
+                // on `WM_KEYUP` Windows has already toggled bit 0 for this keystroke.
+                let engaged = (unsafe { GetKeyState(i32::from(vk_code)) } & 1) != 0;
+                crate::notify_lock_key_observer(key, engaged);
+            }
         }
     }
     let Some(event) = translate_key(wparam, data, current_modifiers) else {

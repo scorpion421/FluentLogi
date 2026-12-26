@@ -268,11 +268,10 @@ pub struct DeviceConfig {
     /// Per-application binding overlays (P1.4). Keyed by the application
     /// identifier defined by [`ForegroundApp::id`](crate::app::ForegroundApp::id).
     /// When the foreground app's id matches a key here, these bindings take
-    /// precedence. Other buttons use `bindings`. Deliberately `Action`-valued
-    /// (not `Binding`): a per-app override replaces the whole button with one
-    /// action, never a per-direction gesture overlay.
+    /// precedence over `bindings`, supporting full [`Binding`] shapes
+    /// (`Single`, `Gesture`, `LongPress`, and `WheelHold`) per application.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub per_app_bindings: BTreeMap<String, BTreeMap<ButtonId, Action>>,
+    pub per_app_bindings: BTreeMap<String, BTreeMap<ButtonId, Binding>>,
     /// Whether this physical device uses its own [`Self::action_ring`] override
     /// instead of the shared cross-device [`Config::action_ring`](crate::config::Config::action_ring).
     #[serde(default, skip_serializing_if = "is_false")]
@@ -480,6 +479,25 @@ pub struct DeviceConfig {
     /// `G-Shift` / `MX-Shift` (or `DuoLink` `Fn`) is held.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub gshift_gesture_bindings: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
+    /// Free-hand 4-direction mouse motion gestures triggered while keyboard
+    /// `DuoLink` `Fn` is held without pressing any mouse button.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fn_freehand_gestures: BTreeMap<GestureDirection, Action>,
+    /// Per-application free-hand `DuoLink` `Fn` motion gesture overrides.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_app_fn_freehand_gestures: BTreeMap<String, BTreeMap<GestureDirection, Action>>,
+    /// Invert this device's horizontal thumbwheel scroll direction.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub invert_thumbwheel: bool,
+    /// Per-application vertical scroll inversion overrides.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_app_invert_scroll: BTreeMap<String, bool>,
+    /// Per-application thumbwheel sensitivity overrides.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_app_thumbwheel_sensitivity: BTreeMap<String, ThumbwheelSensitivity>,
+    /// Per-application horizontal thumbwheel inversion overrides.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_app_invert_thumbwheel: BTreeMap<String, bool>,
 }
 
 impl DeviceConfig {
@@ -558,6 +576,76 @@ impl DeviceConfig {
                 crate::app::overlay_for(&self.per_app_smartshift, aliases, app).copied()
             })
             .or_else(|| self.effective_smartshift(route_key))
+    }
+
+    /// Free-hand `DuoLink` `Fn` motion gesture map for foreground application
+    /// `app_id`: returns a matching non-empty [`Self::per_app_fn_freehand_gestures`]
+    /// map when present, otherwise [`Self::fn_freehand_gestures`].
+    #[must_use]
+    pub fn effective_fn_freehand_gestures_for_app(
+        &self,
+        aliases: &crate::app::AppAliases,
+        app_id: Option<&str>,
+    ) -> &BTreeMap<GestureDirection, Action> {
+        if let Some(app) = app_id
+            && let Some(app_map) =
+                crate::app::overlay_for(&self.per_app_fn_freehand_gestures, aliases, app)
+            && !app_map.is_empty()
+        {
+            return app_map;
+        }
+        &self.fn_freehand_gestures
+    }
+
+    /// Vertical scroll inversion on `route_key` for foreground application
+    /// `app_id`: a matching [`Self::per_app_invert_scroll`] override takes
+    /// precedence over link and device scroll inversion.
+    #[must_use]
+    pub fn effective_invert_scroll_for_app(
+        &self,
+        aliases: &crate::app::AppAliases,
+        route_key: &str,
+        app_id: Option<&str>,
+    ) -> bool {
+        app_id
+            .and_then(|app| {
+                crate::app::overlay_for(&self.per_app_invert_scroll, aliases, app).copied()
+            })
+            .unwrap_or_else(|| self.effective_invert_scroll(route_key))
+    }
+
+    /// Thumbwheel sensitivity for foreground application `app_id`: a matching
+    /// [`Self::per_app_thumbwheel_sensitivity`] override takes precedence over
+    /// [`Self::thumbwheel_sensitivity`] and `fallback`.
+    #[must_use]
+    pub fn effective_thumbwheel_sensitivity_for_app(
+        &self,
+        aliases: &crate::app::AppAliases,
+        fallback: ThumbwheelSensitivity,
+        app_id: Option<&str>,
+    ) -> ThumbwheelSensitivity {
+        app_id
+            .and_then(|app| {
+                crate::app::overlay_for(&self.per_app_thumbwheel_sensitivity, aliases, app).copied()
+            })
+            .or(self.thumbwheel_sensitivity)
+            .unwrap_or(fallback)
+    }
+
+    /// Horizontal thumbwheel inversion for foreground application `app_id`: a
+    /// matching [`Self::per_app_invert_thumbwheel`] override takes precedence
+    /// over [`Self::invert_thumbwheel`].
+    #[must_use]
+    pub fn effective_invert_thumbwheel_for_app(
+        &self,
+        aliases: &crate::app::AppAliases,
+        app_id: Option<&str>,
+    ) -> bool {
+        app_id
+            .and_then(|app| {
+                crate::app::overlay_for(&self.per_app_invert_thumbwheel, aliases, app).copied()
+            })
+            .unwrap_or(self.invert_thumbwheel)
     }
 
     /// Effective smooth-wheel policy for this device, resolving legacy
@@ -662,6 +750,12 @@ impl Default for DeviceConfig {
             swap_left_right: false,
             fn_triggers_mx_shift: false,
             gshift_gesture_bindings: BTreeMap::new(),
+            fn_freehand_gestures: BTreeMap::new(),
+            per_app_fn_freehand_gestures: BTreeMap::new(),
+            invert_thumbwheel: false,
+            per_app_invert_scroll: BTreeMap::new(),
+            per_app_thumbwheel_sensitivity: BTreeMap::new(),
+            per_app_invert_thumbwheel: BTreeMap::new(),
         }
     }
 }
@@ -787,7 +881,7 @@ struct RawDeviceConfig {
     #[serde(default)]
     gesture_bindings: BTreeMap<GestureDirection, Action>,
     #[serde(default, deserialize_with = "deserialize_button_maps_by_app")]
-    per_app_bindings: BTreeMap<String, BTreeMap<ButtonId, Action>>,
+    per_app_bindings: BTreeMap<String, BTreeMap<ButtonId, Binding>>,
     #[serde(default)]
     use_custom_action_ring: bool,
     #[serde(default)]
@@ -874,6 +968,18 @@ struct RawDeviceConfig {
     fn_triggers_mx_shift: bool,
     #[serde(default, deserialize_with = "deserialize_button_map")]
     gshift_gesture_bindings: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
+    #[serde(default)]
+    fn_freehand_gestures: BTreeMap<GestureDirection, Action>,
+    #[serde(default)]
+    per_app_fn_freehand_gestures: BTreeMap<String, BTreeMap<GestureDirection, Action>>,
+    #[serde(default)]
+    invert_thumbwheel: bool,
+    #[serde(default)]
+    per_app_invert_scroll: BTreeMap<String, bool>,
+    #[serde(default)]
+    per_app_thumbwheel_sensitivity: BTreeMap<String, ThumbwheelSensitivity>,
+    #[serde(default)]
+    per_app_invert_thumbwheel: BTreeMap<String, bool>,
 }
 
 impl From<RawDeviceConfig> for DeviceConfig {
@@ -958,6 +1064,12 @@ impl From<RawDeviceConfig> for DeviceConfig {
             swap_left_right: raw.swap_left_right,
             fn_triggers_mx_shift: raw.fn_triggers_mx_shift,
             gshift_gesture_bindings: raw.gshift_gesture_bindings,
+            fn_freehand_gestures: raw.fn_freehand_gestures,
+            per_app_fn_freehand_gestures: raw.per_app_fn_freehand_gestures,
+            invert_thumbwheel: raw.invert_thumbwheel,
+            per_app_invert_scroll: raw.per_app_invert_scroll,
+            per_app_thumbwheel_sensitivity: raw.per_app_thumbwheel_sensitivity,
+            per_app_invert_thumbwheel: raw.per_app_invert_thumbwheel,
         }
     }
 }

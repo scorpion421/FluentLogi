@@ -1,6 +1,6 @@
 //! The action vocabulary a button can bind to, plus workflow steps.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::application_target::ApplicationTarget;
 use super::category::Category;
@@ -8,30 +8,144 @@ use super::effect::MouseButton;
 use super::key_combo::KeyCombo;
 use super::modifiers::BareModifiers;
 
+/// Number of mouse button clicks synthesized while holding modifiers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ClickCount {
+    /// One click (default).
+    #[default]
+    Single,
+    /// Two clicks (`Double Click`).
+    Double,
+    /// Three clicks (`Triple Click`).
+    Triple,
+}
+
+impl ClickCount {
+    /// All click counts in UI picker order.
+    pub const ALL: [Self; 3] = [Self::Single, Self::Double, Self::Triple];
+
+    /// Whether this count is [`Self::Single`].
+    #[must_use]
+    pub const fn is_single(self) -> bool {
+        matches!(self, Self::Single)
+    }
+
+    /// Numeric click count (`1`, `2`, or `3`).
+    #[must_use]
+    pub const fn taps(self) -> u8 {
+        match self {
+            Self::Single => 1,
+            Self::Double => 2,
+            Self::Triple => 3,
+        }
+    }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if requires a reference predicate"
+)]
+const fn is_single_click(count: &ClickCount) -> bool {
+    count.is_single()
+}
+
 /// A mouse button click paired with one or more held keyboard modifiers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ModifiedClick {
     /// Non-empty set of keyboard modifiers held around the click.
     pub modifiers: BareModifiers,
     /// Physical mouse button to click.
     pub button: MouseButton,
+    /// Number of clicks synthesized while holding `modifiers`.
+    pub count: ClickCount,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ModifiedClickHuman {
+    modifiers: BareModifiers,
+    button: MouseButton,
+    #[serde(default, skip_serializing_if = "is_single_click")]
+    count: ClickCount,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ModifiedClickWire {
+    modifiers: BareModifiers,
+    button: MouseButton,
+    count: ClickCount,
+}
+
+impl Serialize for ModifiedClick {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            ModifiedClickHuman {
+                modifiers: self.modifiers,
+                button: self.button,
+                count: self.count,
+            }
+            .serialize(serializer)
+        } else {
+            ModifiedClickWire {
+                modifiers: self.modifiers,
+                button: self.button,
+                count: self.count,
+            }
+            .serialize(serializer)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ModifiedClick {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if deserializer.is_human_readable() {
+            let human = ModifiedClickHuman::deserialize(deserializer)?;
+            Ok(Self {
+                modifiers: human.modifiers,
+                button: human.button,
+                count: human.count,
+            })
+        } else {
+            let wire = ModifiedClickWire::deserialize(deserializer)?;
+            Ok(Self {
+                modifiers: wire.modifiers,
+                button: wire.button,
+                count: wire.count,
+            })
+        }
+    }
 }
 
 impl ModifiedClick {
-    /// Construct a modified click from `modifiers` and `button`.
+    /// Construct a single modified click from `modifiers` and `button`.
     #[must_use]
     pub const fn new(modifiers: BareModifiers, button: MouseButton) -> Self {
-        Self { modifiers, button }
+        Self {
+            modifiers,
+            button,
+            count: ClickCount::Single,
+        }
     }
 
-    /// Canonical English display label (for example, `"Ctrl+Left Click"`).
+    /// Construct a modified click with an explicit [`ClickCount`].
+    #[must_use]
+    pub const fn with_count(modifiers: BareModifiers, button: MouseButton, count: ClickCount) -> Self {
+        Self {
+            modifiers,
+            button,
+            count,
+        }
+    }
+
+    /// Canonical English display label (for example, `"Ctrl+Left Click"` or `"Ctrl+Double Left Click"`).
     #[must_use]
     pub fn rendered_label(self) -> String {
-        format!(
-            "{}+{}",
-            self.modifiers.rendered_label(),
-            self.button.click_label()
-        )
+        let mods = self.modifiers.rendered_label();
+        let btn = self.button.click_label();
+        match self.count {
+            ClickCount::Single => format!("{mods}+{btn}"),
+            ClickCount::Double => format!("{mods}+Double {btn}"),
+            ClickCount::Triple => format!("{mods}+Triple {btn}"),
+        }
     }
 }
 
@@ -369,8 +483,32 @@ pub enum Action {
     /// Return from a nested Actions Ring sub-ring directly to the root Main Ring.
     OpenMainRing,
     /// Run a named reusable Smart Action from [`crate::config::Config::smart_actions`].
-    /// Appended last - variant order is wire format.
     RunSmartAction(String),
+    /// Quick-click toggles between two saved DPI slots; holding and dragging
+    /// horizontally scrubs live sensor DPI with a floating OSD slider.
+    InteractiveDpiControl,
+    /// Step through the active `0x4600 Crown` rotary `tool_cycle` and flash
+    /// the Crown touch preview HUD.
+    CycleCrownTool,
+    /// Launch or focus the FluentLogi desktop settings window.
+    OpenFluentLogi,
+    /// Open the keyboard context menu (`VK_APPS` / HID usage `0x65`).
+    ContextMenu,
+    /// Stop media playback (`VK_MEDIA_STOP`).
+    MediaStop,
+    /// Open the system default email client (`VK_LAUNCH_MAIL`).
+    OpenDefaultMail,
+    /// Open the system default media player (`VK_LAUNCH_MEDIA_SELECT`).
+    OpenMediaPlayer,
+    /// Minimize all open desktop windows (`Win+M`).
+    MinimizeAllWindows,
+    /// Sign out of the current desktop session (guarded against accidental clicks).
+    SignOut,
+    /// Hibernate the computer to disk.
+    Hibernate,
+    /// Shut down the computer cleanly (guarded against accidental clicks).
+    /// Appended last - variant order is wire format.
+    ShutDown,
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -506,13 +644,22 @@ macro_rules! for_each_unit_action {
             SnapWindowLeft "Snap Window Left" "actions.snap_window_left" Navigation PreviousDesktop,
             SnapWindowRight "Snap Window Right" "actions.snap_window_right" Navigation NextDesktop,
             MoveWindowNextMonitor "Move Window to Next Monitor" "actions.move_window_next_monitor" Navigation Monitor,
+            MinimizeAllWindows "Minimize All Windows" "actions.minimize_all_windows" Navigation Monitor,
             SwitchApplications "Switch Applications" "actions.switch_applications" Navigation Applications,
             // System
             None "Do Nothing" "pointer.do_nothing" System Ban,
+            OpenFluentLogi "Open FluentLogi" "actions.open_fluentlogi" System Settings,
+            ContextMenu "Context Menu" "actions.context_menu" System Applications,
+            OpenDefaultMail "Open Default Email" "actions.open_default_mail" System Folder,
+            OpenMediaPlayer "Open Media Player" "actions.open_media_player" System Play,
+            CycleCrownTool "Cycle Crown Tool" "actions.cycle_crown_tool" System Refresh,
             LockScreen "Lock Screen" "actions.lock_screen" System Lock,
             Screenshot "Screenshot" "actions.screenshot" System Camera,
             CaptureRegion "Capture Region" "actions.capture_region" System Camera,
             Sleep "Sleep" "actions.sleep" System Monitor,
+            SignOut "Sign Out" "actions.sign_out" System Lock,
+            Hibernate "Hibernate" "actions.hibernate" System Monitor,
+            ShutDown "Shut Down" "actions.shut_down" System Ban,
             BrightnessUp "Brightness Up" "actions.brightness_up" System Monitor,
             BrightnessDown "Brightness Down" "actions.brightness_down" System Monitor,
             CycleBacklightEffect "Cycle Backlight Effect" "actions.cycle_backlight_effect" System Star,
@@ -538,6 +685,7 @@ macro_rules! for_each_unit_action {
             FlowNextPeer "Flow: Next Computer" "actions.flow_next_peer" System NextDesktop,
             // Media
             PlayPause "Play / Pause" "actions.play_pause" Media Play,
+            MediaStop "Stop Media" "actions.media_stop" Media Ban,
             NextTrack "Next Track" "actions.next_track" Media NextTrack,
             PrevTrack "Previous Track" "actions.previous_track" Media PreviousTrack,
             VolumeUp "Volume Up" "actions.volume_up" Media Volume,
@@ -548,6 +696,7 @@ macro_rules! for_each_unit_action {
             UnmuteMic "Unmute Microphone" "actions.unmute_mic" Media Volume,
             // DPI
             CycleDpiPresets "Cycle DPI Presets" "pointer.cycle_dpi_presets" Dpi Gauge,
+            InteractiveDpiControl "Interactive Pointer Speed" "pointer.interactive_dpi_control" Dpi Gauge,
             NextDpiPreset "Next DPI Preset" "pointer.next_dpi_preset" Dpi ArrowUp,
             PreviousDpiPreset "Previous DPI Preset" "pointer.previous_dpi_preset" Dpi ArrowDown,
             DpiShift "DPI Shift (Hold)" "pointer.dpi_shift" Dpi Gauge not_pickable,
@@ -712,7 +861,7 @@ impl Action {
     }
 
     /// Every action [`Self::needs_firing_device`] holds for.
-    pub const NEEDS_FIRING_DEVICE: [Self; 7] = [
+    pub const NEEDS_FIRING_DEVICE: [Self; 9] = [
         Self::EasySwitchChannel1,
         Self::EasySwitchChannel2,
         Self::EasySwitchChannel3,
@@ -720,7 +869,25 @@ impl Action {
         Self::BacklightLevelUp,
         Self::BacklightLevelDown,
         Self::ToggleFnLock,
+        Self::InteractiveDpiControl,
+        Self::CycleCrownTool,
     ];
+
+    /// Whether executing this power action requires double-press or confirmation
+    /// protection against accidental mouse clicks (`SignOut` and `ShutDown`).
+    #[must_use]
+    pub const fn requires_power_confirmation(&self) -> bool {
+        matches!(self, Self::SignOut | Self::ShutDown)
+    }
+
+    /// Whether this action locks, suspends, logs off, or powers down the host session.
+    #[must_use]
+    pub const fn is_destructive_power_action(&self) -> bool {
+        matches!(
+            self,
+            Self::SignOut | Self::Hibernate | Self::ShutDown | Self::Sleep | Self::LockScreen
+        )
+    }
 
     /// Raw-XY step distance (in device travel units) for continuous proportional
     /// gesture scrubbing, or `None` when the action uses discrete swipe steps.

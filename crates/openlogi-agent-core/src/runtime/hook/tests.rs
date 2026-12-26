@@ -1483,3 +1483,96 @@ fn hook_shift_gestures_resolve_swipe_and_click_even_if_shift_releases_mid_hold()
     let _ = events.recv_timeout(Duration::from_secs(1));
     assert!(owner.shutdown());
 }
+
+#[test]
+fn freehand_fn_tracker_locks_cursor_past_18px_and_commits_4way_and_continuous_steps() {
+    let start = Instant::now();
+    let mut tracker = FreehandFnTracker::default();
+
+    // Below 18 px deadzone: cursor passes through and nothing commits.
+    let s1 = tracker.feed(1, 10, 2, start, |_| None);
+    assert_eq!(
+        s1,
+        FreehandFnStep {
+            suppress_cursor: false,
+            committed: None,
+        }
+    );
+
+    // Reaching 18 px deadzone freezes cursor drift before 42 px commit.
+    let s2 = tracker.feed(1, 12, 0, start + Duration::from_millis(8), |_| None);
+    assert_eq!(
+        s2,
+        FreehandFnStep {
+            suppress_cursor: true,
+            committed: None,
+        }
+    );
+
+    // Reaching 42 px commits discrete Right swipe once and suppresses subsequent drag.
+    let s3 = tracker.feed(1, 24, 0, start + Duration::from_millis(16), |_| None);
+    assert_eq!(
+        s3,
+        FreehandFnStep {
+            suppress_cursor: true,
+            committed: Some((GestureDirection::Right, 1)),
+        }
+    );
+    let s4 = tracker.feed(1, 35, 0, start + Duration::from_millis(24), |_| None);
+    assert_eq!(
+        s4,
+        FreehandFnStep {
+            suppress_cursor: true,
+            committed: None,
+        }
+    );
+
+    // New Fn hold epoch with continuous proportional action (e.g. VolumeUp step = 20 px):
+    let step_fn = |dir: GestureDirection| {
+        (dir == GestureDirection::Up)
+            .then(|| Action::VolumeUp.continuous_gesture_step())
+            .flatten()
+    };
+    let expected_step = Action::VolumeUp
+        .continuous_gesture_step()
+        .expect("VolumeUp has continuous step");
+    // Enter deadzone + cross 42 px upward -> initial commit of 1 step.
+    let c1 = tracker.feed(2, 0, -45, start + Duration::from_millis(40), step_fn);
+    assert_eq!(c1.committed, Some((GestureDirection::Up, 1)));
+    // Continue moving upward by 2 * expected_step -> emits 2 proportional repeats.
+    let c2 = tracker.feed(
+        2,
+        0,
+        -(expected_step * 2),
+        start + Duration::from_millis(55),
+        step_fn,
+    );
+    assert_eq!(c2.committed, Some((GestureDirection::Up, 2)));
+}
+
+#[test]
+fn freehand_fn_disarms_immediately_on_any_button_press_or_wheel_scroll() {
+    use crate::runtime::HidppSessionId;
+
+    let shift = crate::runtime::GlobalShiftState::default();
+    let kbd = HidppSessionId::with_epoch("mx-keys", 1);
+    let fn_key = ButtonId::control(0x0154);
+    shift.press(&kbd, fn_key);
+    let epoch_1 = shift.active_epoch().expect("Fn held");
+    assert!(!shift.is_freehand_disarmed());
+
+    // Any button press or wheel scroll disarms freehand for the rest of this Fn hold,
+    // while keeping MX-Shift active for Fn+Click and Fn+Button+Drag gestures!
+    shift.disarm_freehand();
+    assert!(shift.is_active());
+    assert!(shift.is_freehand_disarmed());
+    assert_eq!(shift.active_epoch(), Some(epoch_1));
+
+    // Releasing and pressing Fn again starts a fresh armed epoch.
+    assert!(shift.release(&kbd, fn_key));
+    assert!(!shift.is_active());
+    shift.press(&kbd, fn_key);
+    let epoch_2 = shift.active_epoch().expect("re-held Fn");
+    assert_ne!(epoch_1, epoch_2);
+    assert!(!shift.is_freehand_disarmed());
+}

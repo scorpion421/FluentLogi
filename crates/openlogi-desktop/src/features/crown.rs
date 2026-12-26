@@ -175,6 +175,11 @@ impl Render for CrownPanel {
         let effective_short_press = app_ovr
             .and_then(|o| o.short_press.clone())
             .unwrap_or_else(|| crown_cfg.short_press.clone());
+        let active_tool_cycle: Vec<RingAdjustSpec> = if editing_app.is_some() {
+            app_ovr.map_or_else(Vec::new, |o| o.tool_cycle.clone())
+        } else {
+            crown_cfg.tool_cycle.clone()
+        };
         let supports_touch = live_state.is_none_or(|s| s.supports_touch_tap)
             || !matches!(crown_cfg.tap, Action::None)
             || !matches!(crown_cfg.double_tap, Action::None);
@@ -327,7 +332,34 @@ impl Render for CrownPanel {
         )
         .fill();
 
-        let touch_card = supports_touch.then(|| {
+        let tool_cycle_card = render_tool_cycle_card(
+            &active_tool_cycle,
+            editing_app.as_deref(),
+            persistent,
+            pal,
+        );
+
+        let touch_hud_row = (editing_app.is_none()).then(|| {
+            toggle_row(
+                "crown-show-touch-hud-row",
+                pal,
+                tr!("crown.show_touch_hud"),
+                tr!("crown.show_touch_hud_description"),
+                Toggle::new("crown-show-touch-hud")
+                    .selected(crown_cfg.show_touch_hud)
+                    .disabled(!persistent)
+                    .on_change(|enabled, _, cx| {
+                        let on = *enabled;
+                        AppState::apply(cx, |state| {
+                            let mut cfg = state.current_crown_config();
+                            cfg.show_touch_hud = on;
+                            state.commit_crown_config(&cfg)
+                        });
+                    }),
+            )
+        });
+
+        let touch_card = (supports_touch || touch_hud_row.is_some()).then(|| {
             PanelCard::new(
                 tr!("crown.touch_card_title"),
                 Icon::empty().path("action-icons/dot.svg"),
@@ -340,24 +372,27 @@ impl Render for CrownPanel {
                             .text_color(pal.text_muted)
                             .child(tr!("crown.touch_card_description")),
                     )
-                    .child(self.render_action_slot(
-                        CrownActionSlot::SingleTap,
-                        tr!("crown.single_tap_label"),
-                        &crown_cfg.tap,
-                        None,
-                        persistent,
-                        pal,
-                        cx,
-                    ))
-                    .child(self.render_action_slot(
-                        CrownActionSlot::DoubleTap,
-                        tr!("crown.double_tap_label"),
-                        &crown_cfg.double_tap,
-                        None,
-                        persistent,
-                        pal,
-                        cx,
-                    )),
+                    .when_some(touch_hud_row, ParentElement::child)
+                    .when(supports_touch, |col| {
+                        col.child(self.render_action_slot(
+                            CrownActionSlot::SingleTap,
+                            tr!("crown.single_tap_label"),
+                            &crown_cfg.tap,
+                            None,
+                            persistent,
+                            pal,
+                            cx,
+                        ))
+                        .child(self.render_action_slot(
+                            CrownActionSlot::DoubleTap,
+                            tr!("crown.double_tap_label"),
+                            &crown_cfg.double_tap,
+                            None,
+                            persistent,
+                            pal,
+                            cx,
+                        ))
+                    }),
             )
             .fill()
         });
@@ -369,6 +404,7 @@ impl Render for CrownPanel {
             .child(app_profiles_bar)
             .child(tactile_card)
             .child(rotation_card)
+            .child(tool_cycle_card)
             .child(press_card)
             .when_some(touch_card, ParentElement::child)
             .child(
@@ -651,4 +687,201 @@ fn render_preset_group(
                 })
             }),
         ))
+}
+
+fn commit_crown_tool_cycle(
+    editing_app: Option<String>,
+    next_cycle: Vec<RingAdjustSpec>,
+    cx: &mut gpui::App,
+) {
+    AppState::apply(cx, |state| {
+        if let Some(app) = editing_app {
+            state.commit_crown_app_override(&app, |ovr| {
+                ovr.tool_cycle = next_cycle;
+            })
+        } else {
+            let mut cfg = state.current_crown_config();
+            cfg.tool_cycle = next_cycle;
+            state.commit_crown_config(&cfg)
+        }
+    });
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "multi-tool tap cycle card lays out ordered tool rows, reorder/remove controls, and preset add pills"
+)]
+fn render_tool_cycle_card(
+    cycle: &[RingAdjustSpec],
+    editing_app: Option<&str>,
+    persistent: bool,
+    pal: Palette,
+) -> PanelCard {
+    let app_owned = editing_app.map(str::to_owned);
+    let total = cycle.len();
+
+    PanelCard::new(
+        tr!("crown.tool_cycle_title"),
+        Icon::empty().path(CROWN_ICON),
+        v_flex()
+            .debug_selector(|| "crown-tool-cycle-card".into())
+            .w_full()
+            .gap_3()
+            .child(
+                div()
+                    .text_caption()
+                    .text_color(pal.text_muted)
+                    .child(tr!("crown.tool_cycle_description")),
+            )
+            .when(!cycle.is_empty(), |col| {
+                col.child(
+                    v_flex().w_full().gap_1p5().children(
+                        cycle
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, spec)| {
+                                let label = preset_label(Some(spec));
+                                let up_cycle = cycle.to_vec();
+                                let down_cycle = cycle.to_vec();
+                                let rm_cycle = cycle.to_vec();
+                                let up_app = app_owned.clone();
+                                let down_app = app_owned.clone();
+                                let rm_app = app_owned.clone();
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .px_2p5()
+                                    .py_1p5()
+                                    .rounded(pal.control_radius)
+                                    .border_1()
+                                    .border_color(pal.border)
+                                    .bg(pal.control)
+                                    .child(
+                                        h_flex()
+                                            .min_w_0()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_caption()
+                                                    .text_color(pal.text_muted)
+                                                    .child(format!("{}.", idx + 1)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_body()
+                                                    .text_color(pal.text_primary)
+                                                    .child(label),
+                                            ),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .flex_none()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                Button::new(("crown-cycle-up", idx))
+                                                    .ghost()
+                                                    .compact()
+                                                    .disabled(!persistent || idx == 0)
+                                                    .icon(IconName::ChevronUp)
+                                                    .on_click(move |_, _, cx| {
+                                                        if idx > 0 {
+                                                            let mut next = up_cycle.clone();
+                                                            next.swap(idx - 1, idx);
+                                                            commit_crown_tool_cycle(
+                                                                up_app.clone(),
+                                                                next,
+                                                                cx,
+                                                            );
+                                                        }
+                                                    }),
+                                            )
+                                            .child(
+                                                Button::new(("crown-cycle-down", idx))
+                                                    .ghost()
+                                                    .compact()
+                                                    .disabled(!persistent || idx + 1 >= total)
+                                                    .icon(IconName::ChevronDown)
+                                                    .on_click(move |_, _, cx| {
+                                                        if idx + 1 < total {
+                                                            let mut next = down_cycle.clone();
+                                                            next.swap(idx, idx + 1);
+                                                            commit_crown_tool_cycle(
+                                                                down_app.clone(),
+                                                                next,
+                                                                cx,
+                                                            );
+                                                        }
+                                                    }),
+                                            )
+                                            .child(
+                                                Button::new(("crown-cycle-remove", idx))
+                                                    .debug_selector(move || {
+                                                        format!("crown-cycle-remove-{idx}")
+                                                    })
+                                                    .ghost()
+                                                    .compact()
+                                                    .disabled(!persistent)
+                                                    .icon(IconName::Close)
+                                                    .label(tr!("crown.remove_cycle_tool"))
+                                                    .on_click(move |_, _, cx| {
+                                                        let mut next = rm_cycle.clone();
+                                                        if idx < next.len() {
+                                                            next.remove(idx);
+                                                            commit_crown_tool_cycle(
+                                                                rm_app.clone(),
+                                                                next,
+                                                                cx,
+                                                            );
+                                                        }
+                                                    }),
+                                            ),
+                                    )
+                            }),
+                    ),
+                )
+            })
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_caption()
+                            .text_color(pal.text_muted)
+                            .child(tr!("crown.add_cycle_tool")),
+                    )
+                    .child(
+                        h_flex().w_full().flex_wrap().gap_1().children(
+                            RingAdjustSpec::PRESETS
+                                .iter()
+                                .enumerate()
+                                .map(|(ix, spec)| {
+                                    let chosen = spec.clone();
+                                    let base_cycle = cycle.to_vec();
+                                    let add_app = app_owned.clone();
+                                    let pill_label = SharedString::from(format!(
+                                        "+ {}",
+                                        preset_label(Some(spec))
+                                    ));
+                                    Pill::new(("crown-add-cycle-tool", ix), pill_label)
+                                        .on_click(move |_, _, cx| {
+                                            if !persistent {
+                                                return;
+                                            }
+                                            let mut next = base_cycle.clone();
+                                            next.push(chosen.clone());
+                                            commit_crown_tool_cycle(add_app.clone(), next, cx);
+                                        })
+                                }),
+                        ),
+                    ),
+            ),
+    )
+    .fill()
 }

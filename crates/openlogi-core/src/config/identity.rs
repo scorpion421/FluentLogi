@@ -6,7 +6,7 @@
 //! known, so the entry's `links` table doubles as a route index.
 
 #[cfg(test)]
-use crate::binding::{Action, ButtonId};
+use crate::binding::{Action, Binding, ButtonId};
 use crate::config::{Config, DeviceConfig, GKeyOwner, GamingKeyMode};
 #[cfg(test)]
 use crate::config::{LightSettings, Lighting, LinkConfig};
@@ -312,6 +312,7 @@ pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_ke
     device.smooth_wheel |= legacy.smooth_wheel;
     device.swap_left_right |= legacy.swap_left_right;
     device.fn_triggers_mx_shift |= legacy.fn_triggers_mx_shift;
+    device.invert_thumbwheel |= legacy.invert_thumbwheel;
     // Handing the G-keys to OpenLogi is the same kind of bare opt-in.
     if legacy.g_key_owner == GKeyOwner::OpenLogi {
         device.g_key_owner = GKeyOwner::OpenLogi;
@@ -440,6 +441,13 @@ fn fold_maps(device: &mut DeviceConfig, legacy: &mut DeviceConfig, route_key: &s
     fold_map_field!(bindings);
     fold_map_field!(disabled_gestures);
     fold_map_field!(per_app_bindings);
+    fold_map_field!(fn_freehand_gestures);
+    fold_map_field!(per_app_fn_freehand_gestures);
+    fold_map_field!(per_app_dpi);
+    fold_map_field!(per_app_smartshift);
+    fold_map_field!(per_app_invert_scroll);
+    fold_map_field!(per_app_thumbwheel_sensitivity);
+    fold_map_field!(per_app_invert_thumbwheel);
     fold_map_field!(camera_profiles);
     fold_map_field!(g_key_profile_names);
 }
@@ -947,7 +955,10 @@ mod tests {
         let legacy = DeviceConfig {
             per_app_bindings: std::collections::BTreeMap::from([(
                 "com.example.App".to_string(),
-                std::collections::BTreeMap::from([(ButtonId::MiddleClick, Action::Copy)]),
+                std::collections::BTreeMap::from([(
+                    ButtonId::MiddleClick,
+                    Binding::Single(Action::Copy),
+                )]),
             )]),
             ..DeviceConfig::default()
         };
@@ -966,7 +977,7 @@ mod tests {
             device.per_app_bindings.get("com.example.App"),
             Some(&std::collections::BTreeMap::from([(
                 ButtonId::MiddleClick,
-                Action::Copy
+                Binding::Single(Action::Copy),
             )])),
             "the app overlay survives adoption"
         );

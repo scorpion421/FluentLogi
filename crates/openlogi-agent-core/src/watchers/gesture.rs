@@ -398,6 +398,7 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
         gesture_bindings,
         side_gesture_bindings,
         thumbwheel_sensitivity,
+        invert_thumbwheel,
         invert_wheel,
         momentum,
         smooth_wheel_verdict: _,
@@ -411,6 +412,7 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
         && *gesture_bindings == b.gesture_bindings
         && *side_gesture_bindings == b.side_gesture_bindings
         && *thumbwheel_sensitivity == b.thumbwheel_sensitivity
+        && *invert_thumbwheel == b.invert_thumbwheel
         && *invert_wheel == b.invert_wheel
         && *momentum == b.momentum
         && *shift_bindings == b.shift_bindings
@@ -580,7 +582,14 @@ impl GestureManagerState {
     }
 
     fn deadline(&self, requests: ReceiverRequestState, device_io_allowed: bool) -> Option<Instant> {
-        next_deadline(requests, device_io_allowed, &self.slots)
+        let recovery = next_deadline(requests, device_io_allowed, &self.slots);
+        let tap = self.input_dispatcher.next_thumbwheel_tap_deadline();
+        match (recovery, tap) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
     }
 
     fn expedite_pending_restores(&mut self) {
@@ -618,6 +627,7 @@ impl GestureManagerState {
             return;
         }
         let now = Instant::now();
+        self.input_dispatcher.flush_due_thumbwheel_taps(now);
         let wanted = if requests.any() {
             &[][..]
         } else {
@@ -653,7 +663,7 @@ impl GestureManagerState {
         });
 
         // Firmware ownership outlives the desired plan. Keep the strong lease
-        // through successor spawning so restore→rearm is uninterrupted.
+        // through successor spawning so restore->rearm is uninterrupted.
         let due_restore = self.slots.values().any(|slot| {
             slot.recovery()
                 .and_then(|recovery| recovery.pending_restore.as_ref())

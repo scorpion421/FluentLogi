@@ -44,8 +44,9 @@ use std::time::{Duration, Instant};
 
 use openlogi_core::hid::{
     BacklightState, CrownState, DeviceRoute, DisableKeysState, Dpi, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, HardwareResetReport, HardwareTelemetry, LightCommand, PersistentRemapSummary,
-    PointerSpeed, ReportRateInfo, SidetoneLevel, SolarDashboardStatus, TouchpadState, WriteError,
+    ForceSensingInfo, HardwareResetReport, HardwareTelemetry, LightCommand, OsLayoutState,
+    PersistentRemapSummary, PointerSpeed, ReportRateInfo, SidetoneLevel, SolarDashboardStatus,
+    TouchpadState, WriteError,
 };
 use openlogi_ipc::client::{self, ConnectError};
 use openlogi_ipc::{
@@ -82,14 +83,15 @@ pub use request::{
     OpenActionsRingPreview, PairDevice, PairFlowPeer, PreviewBatteryNotice, PreviewCustomToast,
     PreviewHudOverlay, QueryActionRingHotkeyConflict, QuerySmartActionStatus, ReadBacklight,
     ReadCrown, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadFnLock,
-    ReadForceSensing, ReadHardwareTelemetry, ReadOnboard, ReadPersistentRemaps, ReadPointerSpeed,
-    ReadReportRate, ReadSidetone, ReadSmartShift, ReadSolarStatus, ReadTouchpad, ReloadConfig,
-    RenameEasySwitchHost, RequestAccessibilityPrompt, ResetHardwareRemaps, ResetHardwareTelemetry,
-    ResetPersistentRemaps, ResumeFromPanic, RetryConnection, RunSmartAction, SetBacklight,
-    SetButtonSwap, SetCrownMode, SetDisableKeys, SetDpi, SetFnLock, SetForceSensing,
-    SetHotkeyRecording, SetLight, SetLightManualPower, SetLighting, SetPointerSpeed, SetReportRate,
-    SetSidetone, SetSmartShift, SetTouchpad, StartFlowPairing, StartPairing, StopFlowPairing,
-    StopSmartActions, TriggerSolarLightCheck, UnpairDevice,
+    ReadForceSensing, ReadHardwareTelemetry, ReadOnboard, ReadOsLayout, ReadPersistentRemaps,
+    ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift, ReadSolarStatus, ReadTouchpad,
+    ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt, ResetHardwareRemaps,
+    ResetHardwareTelemetry, ResetPersistentRemaps, ResumeFromPanic, RetryConnection,
+    RunSmartAction, SetBacklight, SetButtonSwap, SetCrownMode, SetDisableKeys, SetDpi, SetFnLock,
+    SetForceSensing, SetHotkeyRecording, SetLight, SetLightManualPower, SetLighting,
+    SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift, SetTouchpad, StartFlowPairing,
+    StartPairing, StopFlowPairing, StopSmartActions, SyncOsLayoutToHost, TriggerSolarLightCheck,
+    UnpairDevice,
 };
 
 /// Complete identity of one Disable Keys write/reload transaction.
@@ -337,6 +339,12 @@ pub enum GuiUpdate {
         key: DeviceKey,
         route: DeviceRoute,
         result: Result<bool, WriteError>,
+    },
+    /// Outcome of reading or syncing a keyboard's `0x4531` OS layout state.
+    OsLayoutLoaded {
+        key: DeviceKey,
+        route: DeviceRoute,
+        result: Result<OsLayoutState, WriteError>,
     },
 }
 
@@ -1537,7 +1545,23 @@ mod tests {
                         AgentRequest::SetButtonSwap { swapped, .. } => {
                             Ok(AgentResponse::SetButtonSwap(Ok(swapped)))
                         }
-                        AgentRequest::Observe { .. } => std::future::pending().await,
+                        AgentRequest::ReadOsLayout { .. } => {
+                            Ok(AgentResponse::ReadOsLayout(Ok(OsLayoutState {
+                                active_platform: openlogi_core::hid::HostOsPlatform::MacOs,
+                                matches_host: false,
+                                settable: true,
+                            })))
+                        }
+                        AgentRequest::SyncOsLayoutToHost { .. } => {
+                            Ok(AgentResponse::SyncOsLayoutToHost(Ok(OsLayoutState {
+                                active_platform: openlogi_core::hid::HostOsPlatform::Windows,
+                                matches_host: true,
+                                settable: true,
+                            })))
+                        }
+                        AgentRequest::ObserveDpiScrub { .. }
+                        | AgentRequest::ObserveCrownHud { .. }
+                        | AgentRequest::Observe { .. } => std::future::pending().await,
                         other => panic!("unexpected request: {other:?}"),
                     }
                 })
@@ -1580,37 +1604,79 @@ mod tests {
             .send(
                 SetButtonSwap {
                     key: key.clone(),
-                    route,
+                    route: route.clone(),
                     swapped: true,
                 }
                 .into(),
             )
             .unwrap();
-
-        let (read_lux, checked_lux, loaded_swap, written_swap) = tokio::select! {
-            () = observe_loop(&mut effects, &update_tx, &mut cmd_rx) => panic!("client stopped"),
-            outcomes = async {
-                let mut results = Vec::new();
-                while results.len() < 4 {
-                    if let Some(upd) = updates.recv().await {
-                        results.push(upd);
-                    }
+        commands
+            .send(
+                ReadOsLayout {
+                    key: key.clone(),
+                    route: route.clone(),
                 }
-                let GuiUpdate::SolarStatusLoaded { result: Ok(s1), .. } = &results[0] else {
-                    panic!("expected first SolarStatusLoaded");
-                };
-                let GuiUpdate::SolarStatusLoaded { result: Ok(s2), .. } = &results[1] else {
-                    panic!("expected second SolarStatusLoaded");
-                };
-                let GuiUpdate::ButtonSwapLoaded { result: Ok(b1), .. } = &results[2] else {
-                    panic!("expected ButtonSwapLoaded");
-                };
-                let GuiUpdate::ButtonSwapWritten { result: Ok(b2), .. } = &results[3] else {
-                    panic!("expected ButtonSwapWritten");
-                };
-                (s1.ambient_lux, s2.ambient_lux, *b1, *b2)
-            } => outcomes,
-        };
-        assert_eq!((read_lux, checked_lux, loaded_swap, written_swap), (160, 240, false, true));
+                .into(),
+            )
+            .unwrap();
+        commands
+            .send(
+                SyncOsLayoutToHost {
+                    key: key.clone(),
+                    route,
+                }
+                .into(),
+            )
+            .unwrap();
+
+        let (read_lux, checked_lux, loaded_swap, written_swap, layout_mismatch, layout_synced) =
+            tokio::select! {
+                () = observe_loop(&mut effects, &update_tx, &mut cmd_rx) => panic!("client stopped"),
+                outcomes = async {
+                    let mut results = Vec::new();
+                    while results.len() < 6 {
+                        if let Some(upd) = updates.recv().await {
+                            results.push(upd);
+                        }
+                    }
+                    let GuiUpdate::SolarStatusLoaded { result: Ok(s1), .. } = &results[0] else {
+                        panic!("expected first SolarStatusLoaded");
+                    };
+                    let GuiUpdate::SolarStatusLoaded { result: Ok(s2), .. } = &results[1] else {
+                        panic!("expected second SolarStatusLoaded");
+                    };
+                    let GuiUpdate::ButtonSwapLoaded { result: Ok(b1), .. } = &results[2] else {
+                        panic!("expected ButtonSwapLoaded");
+                    };
+                    let GuiUpdate::ButtonSwapWritten { result: Ok(b2), .. } = &results[3] else {
+                        panic!("expected ButtonSwapWritten");
+                    };
+                    let GuiUpdate::OsLayoutLoaded { result: Ok(l1), .. } = &results[4] else {
+                        panic!("expected first OsLayoutLoaded");
+                    };
+                    let GuiUpdate::OsLayoutLoaded { result: Ok(l2), .. } = &results[5] else {
+                        panic!("expected second OsLayoutLoaded");
+                    };
+                    (
+                        s1.ambient_lux,
+                        s2.ambient_lux,
+                        *b1,
+                        *b2,
+                        l1.matches_host,
+                        l2.matches_host,
+                    )
+                } => outcomes,
+            };
+        assert_eq!(
+            (
+                read_lux,
+                checked_lux,
+                loaded_swap,
+                written_swap,
+                layout_mismatch,
+                layout_synced,
+            ),
+            (160, 240, false, true, false, true)
+        );
     }
 }

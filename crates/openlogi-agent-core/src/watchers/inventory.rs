@@ -78,6 +78,7 @@ pub enum InventoryEvent {
         current_level: u8,
         levels: u8,
         visible: bool,
+        status: openlogi_core::hid::BacklightStatus,
     },
     /// A keyboard's `LockKeyState` feature (`0x4220`) reported a lock key
     /// turning on or off.
@@ -527,6 +528,7 @@ async fn forward_backlights(
                 current_level: update.current_level,
                 levels: update.levels,
                 visible: update.visible,
+                status: update.status,
             })
             .is_err()
         {
@@ -885,7 +887,7 @@ mod tests {
         );
         // Reported once, not on every later failure.
         assert!(state.classify(Err(enumerate_failed())).is_none());
-        // …and a later success recovers with a live snapshot.
+        // ...and a later success recovers with a live snapshot.
         assert_matches!(
             state.classify(Ok((vec![], vec![]))),
             Some(InventoryEvent::Snapshot { .. })

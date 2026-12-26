@@ -2,13 +2,13 @@
 
 use gpui::{
     App, AppContext as _, Context, Hsla, IntoElement, ParentElement, Render, Size, Styled, Window,
-    div, px,
+    div, prelude::FluentBuilder as _, px,
 };
 #[cfg(any(not(target_os = "windows"), test))]
 use gpui::{Bounds, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions};
 use openlogi_core::config::HudOverlaySettings;
 use openlogi_core::hid::backlight::max_backlight_level;
-use openlogi_ipc::BacklightObservation;
+use openlogi_ipc::{BacklightInhibitReason, BacklightObservation};
 use openlogi_ui::color;
 use tracing::debug;
 
@@ -20,6 +20,24 @@ use crate::platform::{self, IndicatorBackend};
 
 const WIDTH: f32 = 280.0;
 const HEIGHT: f32 = 88.0;
+const HEIGHT_INHIBITED: f32 = 108.0;
+
+#[must_use]
+pub(crate) const fn inhibit_reason_key(reason: BacklightInhibitReason) -> &'static str {
+    match reason {
+        BacklightInhibitReason::AmbientLightSaturated => "classic_gems.backlight_off_ambient",
+        BacklightInhibitReason::LowBatteryPowerSave => "classic_gems.backlight_off_low_battery",
+    }
+}
+
+#[must_use]
+pub(crate) const fn card_height(observation: &BacklightObservation) -> f32 {
+    if observation.inhibit_reason.is_some() {
+        HEIGHT_INHIBITED
+    } else {
+        HEIGHT
+    }
+}
 
 pub(crate) struct BacklightView {
     pub(crate) observation: BacklightObservation,
@@ -55,7 +73,8 @@ impl Render for BacklightView {
             .justify_center()
             .gap_2()
             .w(px(WIDTH))
-            .h(px(HEIGHT))
+            .h(px(card_height(&self.observation)))
+            .px(px(16.0))
             .rounded(px(fluent::OVERLAY_RADIUS))
             .bg(fluent::surface_dark(opacity))
             .border_1()
@@ -87,6 +106,17 @@ impl Render for BacklightView {
                             .bg(accent),
                     ),
             )
+            .when_some(self.observation.inhibit_reason, |card, reason| {
+                card.child(
+                    div()
+                        .max_w(px(248.0))
+                        .truncate()
+                        .text_xs()
+                        .font_weight(fluent::BODY_WEIGHT)
+                        .text_color(fluent::text_secondary_dark(opacity))
+                        .child(rust_i18n::t!(inhibit_reason_key(reason)).into_owned()),
+                )
+            })
     }
 }
 
@@ -142,24 +172,26 @@ pub(crate) fn open_window<H>(
 pub(crate) fn present(cx: &mut App, observation: &BacklightObservation) {
     let hud = crate::hud_config::current();
     let title = window_title();
+    let next_height = card_height(observation);
     for handle in cx.windows() {
         if let Some(view) = handle.downcast::<BacklightView>() {
-            let mut hud_changed = false;
+            let mut layout_changed = false;
             let _ = view.update(cx, |view, window, cx| {
+                let prev_height = card_height(&view.observation);
                 window.set_window_title(&title);
                 view.observation = observation.clone();
-                if view.hud != hud {
+                if view.hud != hud || (prev_height - next_height).abs() > f32::EPSILON {
                     view.hud = hud;
-                    hud_changed = true;
+                    layout_changed = true;
                 }
                 cx.notify();
             });
             #[cfg(all(target_os = "windows", not(test)))]
-            if hud_changed
+            if layout_changed
                 && observation.visible
                 && let Ok(placement) = NoticePlacement::capture_hud(
                     cx,
-                    Size::new(px(WIDTH), px(HEIGHT)),
+                    Size::new(px(WIDTH), px(next_height)),
                     Some("openlogi-backlight-osd"),
                     hud,
                     0.0,
@@ -170,7 +202,7 @@ pub(crate) fn present(cx: &mut App, observation: &BacklightObservation) {
                 });
             }
             #[cfg(not(all(target_os = "windows", not(test))))]
-            let _ = hud_changed;
+            let _ = layout_changed;
         }
     }
     if !observation.visible {
@@ -199,7 +231,7 @@ fn open_backlight_indicator(
 ) {
     let Ok(placement) = NoticePlacement::capture_hud(
         cx,
-        Size::new(px(WIDTH), px(HEIGHT)),
+        Size::new(px(WIDTH), px(card_height(observation))),
         Some("openlogi-backlight-osd"),
         hud,
         0.0,
@@ -305,5 +337,30 @@ mod tests {
     fn highest_reported_level_fills_the_bar() {
         assert_eq!(relative_level(7, max_backlight_level(8)), 1.0);
         assert_eq!(relative_level(0, max_backlight_level(8)), 0.0);
+    }
+
+    #[test]
+    fn inhibit_reason_keys_resolve_and_expand_card_height() {
+        for reason in [
+            BacklightInhibitReason::AmbientLightSaturated,
+            BacklightInhibitReason::LowBatteryPowerSave,
+        ] {
+            let key = inhibit_reason_key(reason);
+            assert_ne!(rust_i18n::t!(key, locale = "en"), key);
+        }
+
+        let normal = BacklightObservation {
+            generation: 1,
+            current_level: 2,
+            levels: 8,
+            visible: true,
+            inhibit_reason: None,
+        };
+        let mut inhibited = normal.clone();
+        inhibited.current_level = 0;
+        inhibited.inhibit_reason = Some(BacklightInhibitReason::AmbientLightSaturated);
+        assert_eq!(card_height(&normal), HEIGHT);
+        assert_eq!(card_height(&inhibited), HEIGHT_INHIBITED);
+        assert!(card_height(&inhibited) > card_height(&normal));
     }
 }

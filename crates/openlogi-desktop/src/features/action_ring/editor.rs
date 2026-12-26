@@ -17,8 +17,8 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _, v_flex,
 };
 use openlogi_core::binding::{
-    Action, ActionRingEntry, ActionRingIcon, ActionRingSlot, Category, MouseButton, RingAction,
-    RingAdjustSpec, RingSlotAccent, WorkflowStep,
+    Action, ActionRingEntry, ActionRingIcon, ActionRingSlot, Category, ClickCount, MouseButton,
+    RingAction, RingAdjustSpec, RingSlotAccent, WorkflowStep,
 };
 use openlogi_ui::action_icons::ACTIONS_RING_ICON;
 
@@ -58,6 +58,7 @@ pub(super) struct RingModifiedClickDraft {
     pub alt: bool,
     pub win: bool,
     pub button: MouseButton,
+    pub count: ClickCount,
 }
 
 impl Default for RingModifiedClickDraft {
@@ -68,6 +69,7 @@ impl Default for RingModifiedClickDraft {
             alt: false,
             win: false,
             button: MouseButton::Left,
+            count: ClickCount::Single,
         }
     }
 }
@@ -740,6 +742,14 @@ fn ring_type_text_editor(ctx: &SlotInspectorContext<'_>, pal: Palette) -> impl I
         })
 }
 
+fn click_count_label(count: ClickCount) -> SharedString {
+    match count {
+        ClickCount::Single => tr!("classic_gems.click_count_single"),
+        ClickCount::Double => tr!("classic_gems.click_count_double"),
+        ClickCount::Triple => tr!("classic_gems.click_count_triple"),
+    }
+}
+
 fn ring_modified_click_editor(ctx: &SlotInspectorContext<'_>, pal: Palette) -> impl IntoElement {
     let draft = ctx.modified_click;
     let modifiers = [
@@ -783,6 +793,28 @@ fn ring_modified_click_editor(ctx: &SlotInspectorContext<'_>, pal: Palette) -> i
                             );
                         });
                     })
+                })),
+        )
+        .child(
+            h_flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(tr!("classic_gems.click_count_label")),
+                )
+                .children(ClickCount::ALL.into_iter().enumerate().map(|(idx, count)| {
+                    let view = ctx.view.clone();
+                    Pill::new(("ring-modclick-count", idx), click_count_label(count))
+                        .selected(draft.count == count)
+                        .on_click(move |_, _, cx| {
+                            view.update(cx, |panel, cx| {
+                                panel.update_modified_click(|mc| mc.count = count, cx);
+                            });
+                        })
                 })),
         )
         .child(
