@@ -34,6 +34,7 @@ use tokio::sync::watch;
 use crate::backlight_overlay::BacklightOverlayManager;
 use crate::crown_hud_overlay::CrownHudIndicator;
 use crate::dpi_scrub_overlay::DpiScrubIndicator;
+use crate::flow_edge_flash::FlowEdgeFlashCell;
 use crate::lock_keys::LockKeyIndicator;
 use crate::notices::NoticeBoard;
 use crate::smooth_scroll_overlay::SmoothScrollIndicator;
@@ -50,6 +51,7 @@ pub struct ObservableState {
     tray_flyout: TrayFlyoutCell,
     dpi_scrub: DpiScrubIndicator,
     crown_hud: CrownHudIndicator,
+    flow_edge_flash: FlowEdgeFlashCell,
 }
 
 impl ObservableState {
@@ -106,6 +108,7 @@ impl ObservableState {
             tray_flyout: TrayFlyoutCell::default(),
             dpi_scrub: DpiScrubIndicator::default(),
             crown_hud: CrownHudIndicator::default(),
+            flow_edge_flash: FlowEdgeFlashCell::default(),
         }
     }
 
@@ -155,6 +158,12 @@ impl ObservableState {
     #[must_use]
     pub fn crown_hud(&self) -> &CrownHudIndicator {
         &self.crown_hud
+    }
+
+    /// Transient Flow screen-edge border highlight channel.
+    #[must_use]
+    pub fn flow_edge_flash(&self) -> &FlowEdgeFlashCell {
+        &self.flow_edge_flash
     }
 
     /// Clone the whole current state.

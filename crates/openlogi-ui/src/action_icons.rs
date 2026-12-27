@@ -33,6 +33,7 @@ use gpui::{AssetSource, Result, SharedString};
 #[rustfmt::skip]
 const ACTION_ICONS: &[(&str, &[u8])] = &[
     ("action-icons/actions-ring.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/actions-ring.svg"))),
+    ("action-icons/air-mouse.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/air-mouse.svg"))),
     ("action-icons/arrow-left-right.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/arrow-left-right.svg"))),
     ("action-icons/arrow-left.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/arrow-left.svg"))),
     ("action-icons/arrow-right.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/arrow-right.svg"))),
@@ -129,6 +130,12 @@ pub const CROWN_ICON: &str = "action-icons/crown.svg";
 /// The Touchpad (`0x6501` / `0x6100`) glyph used on the Touchpad device tab and device list.
 pub const TOUCHPAD_ICON: &str = "action-icons/touchpad.svg";
 
+/// The 2D free-angle pan/move glyph used in gesture and action pickers.
+pub const MOVE_2D_ICON: &str = "action-icons/move.svg";
+
+/// The `0x1a01` 3D gyro air-mouse presenter pointer glyph.
+pub const AIR_MOUSE_ICON: &str = "action-icons/air-mouse.svg";
+
 /// The glyph on the overlay's low-battery notice.
 pub const LOW_BATTERY_ICON: &str = "action-icons/battery-low.svg";
 
@@ -191,6 +198,18 @@ mod tests {
         assert!(
             embedded_icon(ACTIONS_RING_ICON).is_some(),
             "{ACTIONS_RING_ICON} is missing"
+        );
+    }
+
+    #[test]
+    fn the_move_2d_and_air_mouse_icons_are_embedded() {
+        assert!(
+            embedded_icon(MOVE_2D_ICON).is_some(),
+            "{MOVE_2D_ICON} is missing"
+        );
+        assert!(
+            embedded_icon(AIR_MOUSE_ICON).is_some(),
+            "{AIR_MOUSE_ICON} is missing"
         );
     }
 

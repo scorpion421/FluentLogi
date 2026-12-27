@@ -1915,6 +1915,7 @@ impl Agent for MockAgent {
             generation: since.max(1),
             shown: None,
             language: None,
+            unit: openlogi_ipc::DpiScrubUnit::Dpi,
         }
     }
 
@@ -1952,6 +1953,24 @@ impl Agent for MockAgent {
             matches_host: true,
             settable: true,
         })
+    }
+
+    async fn observe_flow_edge_flash(
+        self,
+        _: Context,
+        last_revision: Option<u64>,
+    ) -> openlogi_ipc::Observed<openlogi_ipc::FlowEdgeFlashObservation> {
+        if last_revision == Some(1) {
+            tokio::time::sleep(openlogi_ipc::OBSERVE_HOLD).await;
+        }
+        openlogi_ipc::Observed::new(1, openlogi_ipc::FlowEdgeFlashObservation { flash: None })
+    }
+
+    async fn crown_plugin_server_status(
+        self,
+        _: Context,
+    ) -> openlogi_ipc::CrownPluginServerStatus {
+        openlogi_ipc::CrownPluginServerStatus::default()
     }
 }
 

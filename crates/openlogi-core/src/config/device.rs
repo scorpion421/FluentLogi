@@ -498,6 +498,13 @@ pub struct DeviceConfig {
     /// Per-application horizontal thumbwheel inversion overrides.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_app_invert_thumbwheel: BTreeMap<String, bool>,
+    /// Two saved `0x2205` pointer-speed preset slots cycled or scrubbed by
+    /// [`Action::InteractiveDpiControl`] on DPI-less pointing devices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer_speed_presets: Option<[PointerSpeed; 2]>,
+    /// Per-application `0x2205` pointer-speed overrides, keyed by application selector.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_app_pointer_speed: BTreeMap<String, PointerSpeed>,
 }
 
 impl DeviceConfig {
@@ -559,6 +566,22 @@ impl DeviceConfig {
         app_id
             .and_then(|app| crate::app::overlay_for(&self.per_app_dpi, aliases, app).copied())
             .or_else(|| self.effective_dpi(route_key))
+    }
+
+    /// Pointer motion scaling speed (`0x2205`) for foreground application
+    /// `app_id`: a matching [`Self::per_app_pointer_speed`] override takes
+    /// precedence over [`Self::pointer_speed`].
+    #[must_use]
+    pub fn effective_pointer_speed_for_app(
+        &self,
+        aliases: &crate::app::AppAliases,
+        app_id: Option<&str>,
+    ) -> Option<PointerSpeed> {
+        app_id
+            .and_then(|app| {
+                crate::app::overlay_for(&self.per_app_pointer_speed, aliases, app).copied()
+            })
+            .or(self.pointer_speed)
     }
 
     /// SmartShift on `route_key` for foreground application `app_id`: a
@@ -756,6 +779,8 @@ impl Default for DeviceConfig {
             per_app_invert_scroll: BTreeMap::new(),
             per_app_thumbwheel_sensitivity: BTreeMap::new(),
             per_app_invert_thumbwheel: BTreeMap::new(),
+            pointer_speed_presets: None,
+            per_app_pointer_speed: BTreeMap::new(),
         }
     }
 }
@@ -980,6 +1005,10 @@ struct RawDeviceConfig {
     per_app_thumbwheel_sensitivity: BTreeMap<String, ThumbwheelSensitivity>,
     #[serde(default)]
     per_app_invert_thumbwheel: BTreeMap<String, bool>,
+    #[serde(default)]
+    pointer_speed_presets: Option<[PointerSpeed; 2]>,
+    #[serde(default)]
+    per_app_pointer_speed: BTreeMap<String, PointerSpeed>,
 }
 
 impl From<RawDeviceConfig> for DeviceConfig {
@@ -1070,6 +1099,8 @@ impl From<RawDeviceConfig> for DeviceConfig {
             per_app_invert_scroll: raw.per_app_invert_scroll,
             per_app_thumbwheel_sensitivity: raw.per_app_thumbwheel_sensitivity,
             per_app_invert_thumbwheel: raw.per_app_invert_thumbwheel,
+            pointer_speed_presets: raw.pointer_speed_presets,
+            per_app_pointer_speed: raw.per_app_pointer_speed,
         }
     }
 }

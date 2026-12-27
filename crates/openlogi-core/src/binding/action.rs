@@ -507,8 +507,26 @@ pub enum Action {
     /// Hibernate the computer to disk.
     Hibernate,
     /// Shut down the computer cleanly (guarded against accidental clicks).
-    /// Appended last - variant order is wire format.
     ShutDown,
+    /// Continuous 2D free-angle wheel pan while held.
+    Pan2D,
+    /// Continuous Windows Touch Injection (`0x1002a`) pan while held.
+    PanTouch,
+    /// Creative Hand-tool (`0x10087`) `Space + Left Drag` pan while held.
+    PanSpaceDrag,
+    /// Counter-clockwise or left rotation step.
+    RotateLeft,
+    /// Clockwise or right rotation step.
+    RotateRight,
+    /// Dual-axis (`0x10029`) vertical zoom and horizontal rotate while held.
+    ZoomRotate2D,
+    /// Media playback seek fast-forward.
+    MediaFastForward,
+    /// Media playback seek rewind.
+    MediaRewind,
+    /// 3D IMU gyro (`0x1a01`) presenter air-mouse pointer control while held.
+    /// Appended last - variant order is wire format.
+    PresenterAirMouse,
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -607,6 +625,7 @@ macro_rules! for_each_unit_action {
             MouseForward "Forward (Button 5)" "actions.forward_button_5" Mouse MouseForward,
             DoubleClick "Double Click" "actions.double_click" Mouse Pointer,
             TripleClick "Triple Click" "actions.triple_click" Mouse Pointer,
+            PresenterAirMouse "Air Mouse Pointer (3D Gyro)" "actions.presenter_air_mouse" Mouse Pointer,
             GShift "MX-Shift / G-Shift (Hold)" "actions.g_shift_hold" Mouse Layers not_pickable,
             // Editing
             Copy "Copy" "common.copy" Editing Copy,
@@ -622,6 +641,10 @@ macro_rules! for_each_unit_action {
             ZoomReset "Reset Zoom" "actions.zoom_reset" Editing Search,
             BrushSizeUp "Increase Brush Size" "actions.brush_size_up" Editing Palette,
             BrushSizeDown "Decrease Brush Size" "actions.brush_size_down" Editing Palette,
+            RotateLeft "Rotate Left" "actions.rotate_left" Editing Undo,
+            RotateRight "Rotate Right" "actions.rotate_right" Editing Redo,
+            ZoomRotate2D "Zoom & Rotate (2D)" "actions.zoom_rotate_2d" Editing Search,
+            PanSpaceDrag "Hand Tool Pan (Space + Drag)" "actions.pan_space_drag" Editing Palette,
             // Browser
             BrowserBack "Browser Back" "actions.browser_back" Browser ArrowLeft,
             BrowserForward "Browser Forward" "actions.browser_forward" Browser ArrowRight,
@@ -688,6 +711,8 @@ macro_rules! for_each_unit_action {
             MediaStop "Stop Media" "actions.media_stop" Media Ban,
             NextTrack "Next Track" "actions.next_track" Media NextTrack,
             PrevTrack "Previous Track" "actions.previous_track" Media PreviousTrack,
+            MediaFastForward "Fast Forward" "actions.media_fast_forward" Media NextTrack,
+            MediaRewind "Rewind" "actions.media_rewind" Media PreviousTrack,
             VolumeUp "Volume Up" "actions.volume_up" Media Volume,
             VolumeDown "Volume Down" "actions.volume_down" Media VolumeDown,
             MuteVolume "Mute" "actions.mute" Media Mute,
@@ -707,6 +732,8 @@ macro_rules! for_each_unit_action {
             ScrollDown "Scroll Down" "actions.scroll_down" Scroll ArrowDown,
             HorizontalScrollLeft "Scroll Left" "actions.scroll_left" Scroll ScrollLeft,
             HorizontalScrollRight "Scroll Right" "actions.scroll_right" Scroll ScrollRight,
+            Pan2D "Pan (2D Wheel)" "actions.pan_2d" Scroll Grid,
+            PanTouch "Touch Pan (2D)" "actions.pan_touch" Scroll Grid,
             ToggleSmoothScroll "Toggle Smooth Scrolling" "pointer.toggle_smooth_scrolling" Scroll Refresh,
         }
     };
@@ -903,6 +930,7 @@ impl Action {
             | Self::HorizontalScrollRight
             | Self::BrushSizeUp
             | Self::BrushSizeDown => Some(45),
+            Self::RotateLeft | Self::RotateRight => Some(60),
             Self::ZoomIn
             | Self::ZoomOut
             | Self::PrevTab
@@ -935,6 +963,29 @@ impl Action {
             Self::HoldModifier(mods) => Some(*mods),
             _ => None,
         }
+    }
+
+    /// Whether holding this action drives continuous 2D cursor, wheel, or touch
+    /// motion (`Pan2D`, `PanTouch`, `PanSpaceDrag`, or `ZoomRotate2D`).
+    #[must_use]
+    pub const fn is_continuous_2d_hold(&self) -> bool {
+        matches!(
+            self,
+            Self::Pan2D | Self::PanTouch | Self::PanSpaceDrag | Self::ZoomRotate2D
+        )
+    }
+
+    /// Whether holding this action drives the `0x1a01` 3D IMU gyro air-mouse pointer.
+    #[must_use]
+    pub const fn is_presenter_air_mouse(&self) -> bool {
+        matches!(self, Self::PresenterAirMouse)
+    }
+
+    /// Whether holding this media track action (`NextTrack` / `PrevTrack`) can
+    /// transition into hold-to-seek (`MediaFastForward` / `MediaRewind`).
+    #[must_use]
+    pub const fn is_hold_seek_media_track(&self) -> bool {
+        matches!(self, Self::NextTrack | Self::PrevTrack)
     }
 
     /// Whether the action lasts as long as its press. Only a source that

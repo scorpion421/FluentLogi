@@ -735,6 +735,11 @@ pub struct AppSettings {
     /// and optional full-charge notification.
     #[serde(default, skip_serializing_if = "BatteryAlertSettings::is_default")]
     pub battery_alerts: BatteryAlertSettings,
+    /// When `true` (default), holding a physical `NextTrack` or `PrevTrack`
+    /// button/key past the hold threshold repeats media seek (`FastForward` /
+    /// `Rewind`), while a quick tap skips tracks normally.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub media_hold_to_seek: bool,
 }
 
 const SENSITIVITY_MIN: u8 = 1;
@@ -1007,6 +1012,7 @@ impl Default for AppSettings {
             allow_device_layout_studio: true,
             log_level: LogLevel::default(),
             battery_alerts: BatteryAlertSettings::default(),
+            media_hold_to_seek: true,
         }
     }
 }

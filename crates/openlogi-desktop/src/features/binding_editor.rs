@@ -12,6 +12,9 @@ use gpui_kit::component::{
     scroll::ScrollableElement, v_flex,
 };
 use openlogi_core::binding::{Action, ApplicationTarget, Category, GestureDirection};
+use openlogi_ui::action_icons::{
+    ACTIONS_RING_ICON, AIR_MOUSE_ICON, CROWN_ICON, MOVE_2D_ICON, SMART_ACTIONS_ICON,
+};
 
 pub(crate) use self::shortcut_recorder::{Recording, RecordsShortcut, ShortcutRecorder};
 use crate::ui::action::localized_action_label;
@@ -28,12 +31,35 @@ pub(crate) const EDITOR_LIST_MAX_H: f32 = 360.;
 /// Commit callback invoked when an action row is clicked.
 pub(crate) type PickFn = Rc<dyn Fn(Action, &mut Window, &mut App)>;
 
+/// UI picker category for `action`, grouping continuous 2D pan and rotation
+/// actions under Scroll / Navigation while keeping all other categories intact.
+pub(crate) fn ui_action_category(action: &Action) -> Category {
+    match action {
+        Action::Pan2D
+        | Action::PanTouch
+        | Action::PanSpaceDrag
+        | Action::RotateLeft
+        | Action::RotateRight
+        | Action::ZoomRotate2D => Category::Scroll,
+        _ => action.category(),
+    }
+}
+
+/// Whether the currently selected device reports `0x1a01` 3D gyro/air-mouse
+/// support (`Capabilities::sensor_3d`).
+pub(crate) fn current_device_has_sensor_3d(cx: &App) -> bool {
+    crate::state::AppState::try_read(cx)
+        .and_then(crate::state::AppState::current_record)
+        .and_then(|record| record.capabilities)
+        .is_some_and(|caps| caps.sensor_3d)
+}
+
 /// The action catalog grouped by [`Category`], preserving catalog order within
 /// each group and first-seen order across groups.
 pub(crate) fn grouped_catalog() -> Vec<(Category, Vec<Action>)> {
     let mut sections: Vec<(Category, Vec<Action>)> = Vec::new();
     for action in Action::catalog() {
-        let category = action.category();
+        let category = ui_action_category(&action);
         if let Some(section) = sections
             .iter_mut()
             .find(|(existing, _)| *existing == category)
@@ -84,8 +110,10 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         Action::SelectAll | Action::ContextMenu | Action::Workflow(_) => {
             "action-icons/list-checks.svg"
         }
-        Action::RunSmartAction(_) => openlogi_ui::action_icons::SMART_ACTIONS_ICON,
-        Action::CycleCrownTool => openlogi_ui::action_icons::CROWN_ICON,
+        Action::RunSmartAction(_) => SMART_ACTIONS_ICON,
+        Action::CycleCrownTool => CROWN_ICON,
+        Action::Pan2D | Action::PanTouch | Action::PanSpaceDrag => MOVE_2D_ICON,
+        Action::PresenterAirMouse => AIR_MOUSE_ICON,
         Action::Find
         | Action::ZoomIn
         | Action::ZoomOut
@@ -97,14 +125,12 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         Action::BrowserForward => "action-icons/arrow-right.svg",
         Action::NewTab => "action-icons/square-plus.svg",
         Action::CloseTab | Action::CloseWindow | Action::MediaStop => "action-icons/square-x.svg",
-        Action::ReopenTab => "action-icons/rotate-ccw.svg",
+        Action::ReopenTab | Action::RotateLeft => "action-icons/rotate-ccw.svg",
         Action::NextTab | Action::NextKeypadPage => "action-icons/chevron-right.svg",
         Action::PrevTab | Action::PreviousKeypadPage => "action-icons/chevron-left.svg",
-        Action::ReloadPage => "action-icons/rotate-cw.svg",
+        Action::ReloadPage | Action::RotateRight => "action-icons/rotate-cw.svg",
         Action::MissionControl => "action-icons/layout-grid.svg",
-        Action::ShowActionsRing | Action::OpenMainRing => {
-            openlogi_ui::action_icons::ACTIONS_RING_ICON
-        }
+        Action::ShowActionsRing | Action::OpenMainRing => ACTIONS_RING_ICON,
         Action::OpenSubRing(_) | Action::OpenFileExplorer => "action-icons/folder.svg",
         Action::AppExpose | Action::GShift => "action-icons/layers.svg",
         Action::PreviousDesktop | Action::SnapWindowLeft => "action-icons/square-arrow-left.svg",
@@ -136,8 +162,8 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         Action::SwitchInputLanguage => "action-icons/globe.svg",
         Action::OpenWindowsSettings | Action::OpenFluentLogi => "action-icons/settings.svg",
         Action::PlayPause => "action-icons/play.svg",
-        Action::NextTrack => "action-icons/skip-forward.svg",
-        Action::PrevTrack => "action-icons/skip-back.svg",
+        Action::NextTrack | Action::MediaFastForward => "action-icons/skip-forward.svg",
+        Action::PrevTrack | Action::MediaRewind => "action-icons/skip-back.svg",
         Action::VolumeUp | Action::UnmuteMic | Action::VoiceTyping => "action-icons/volume-2.svg",
         Action::VolumeDown => "action-icons/volume-1.svg",
         Action::MuteVolume | Action::ToggleMicMute | Action::MuteMic => "action-icons/volume-x.svg",
@@ -146,7 +172,9 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         | Action::TogglePrecisionMode
         | Action::DpiShift
         | Action::InteractiveDpiControl => "action-icons/gauge.svg",
-        Action::ToggleSmartShift | Action::ToggleSmoothScroll => "action-icons/refresh-cw.svg",
+        Action::ToggleSmartShift | Action::ToggleSmoothScroll | Action::ZoomRotate2D => {
+            "action-icons/refresh-cw.svg"
+        }
         Action::EasySwitchChannel1 => "action-icons/square-1.svg",
         Action::EasySwitchChannel2 => "action-icons/square-2.svg",
         Action::EasySwitchChannel3 => "action-icons/square-3.svg",
@@ -221,6 +249,15 @@ pub(crate) fn action_shortcut_search_hint(action: &Action) -> &'static str {
         Action::OpenWindowsSettings => "win+i",
         Action::MinimizeAllWindows => "win+m",
         Action::ContextMenu => "shift+f10",
+        Action::Pan2D => "pan 2d drag scroll move middle drag",
+        Action::PanTouch => "pan touch two finger trackpad surface drag",
+        Action::PanSpaceDrag => "space+drag hand tool canvas pan photoshop figma",
+        Action::RotateLeft => "rotate left counter-clockwise ccw",
+        Action::RotateRight => "rotate right clockwise cw",
+        Action::ZoomRotate2D => "zoom rotate 2d pinch spin gesture",
+        Action::MediaFastForward => "fast forward ffwd scrub seek media",
+        Action::MediaRewind => "rewind rwd scrub seek media",
+        Action::PresenterAirMouse => "air mouse presenter spotlight gyro 3d pointer",
         _ => "",
     }
 }
@@ -268,10 +305,13 @@ pub(crate) fn action_rows_with(
             offer
                 .extra
                 .iter()
-                .filter(|a| a.category() == category)
+                .filter(|a| ui_action_category(a) == category)
                 .cloned(),
         );
-        actions.retain(|action| !offer.hidden.contains(action));
+        actions.retain(|action| {
+            !offer.hidden.contains(action)
+                || (action.is_presenter_air_mouse() && current == Some(action))
+        });
         let category_label = rust_i18n::t!(category.translation_key());
         let category_matches = category_label.to_lowercase().contains(&query);
         // Number the full catalog before filtering so typing in the search box
@@ -547,6 +587,87 @@ mod tests {
             .flat_map(|(_, actions)| actions)
             .collect::<Vec<_>>();
         assert!(actions.contains(&Action::ShowActionsRing));
+    }
+
+    #[test]
+    fn classic_secrets_actions_have_icons_categories_search_hints_and_sensor_3d_filter() {
+        assert_eq!(
+            action_icon_path(&Action::Pan2D),
+            openlogi_ui::action_icons::MOVE_2D_ICON
+        );
+        assert_eq!(
+            action_icon_path(&Action::PanTouch),
+            openlogi_ui::action_icons::MOVE_2D_ICON
+        );
+        assert_eq!(
+            action_icon_path(&Action::PanSpaceDrag),
+            openlogi_ui::action_icons::MOVE_2D_ICON
+        );
+        assert_eq!(
+            action_icon_path(&Action::PresenterAirMouse),
+            openlogi_ui::action_icons::AIR_MOUSE_ICON
+        );
+        for scroll_act in [
+            Action::Pan2D,
+            Action::PanTouch,
+            Action::PanSpaceDrag,
+            Action::RotateLeft,
+            Action::RotateRight,
+            Action::ZoomRotate2D,
+        ] {
+            assert_eq!(ui_action_category(&scroll_act), Category::Scroll);
+            assert!(!action_shortcut_search_hint(&scroll_act).is_empty());
+        }
+        for media_act in [Action::MediaFastForward, Action::MediaRewind] {
+            assert_eq!(ui_action_category(&media_act), Category::Media);
+            assert!(!action_shortcut_search_hint(&media_act).is_empty());
+        }
+        assert_eq!(
+            ui_action_category(&Action::PresenterAirMouse),
+            Category::Mouse
+        );
+        assert!(action_shortcut_search_hint(&Action::PresenterAirMouse).contains("air mouse"));
+    }
+
+    #[gpui::test]
+    fn presenter_air_mouse_hides_without_sensor_3d_unless_currently_bound(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let pal = cx.update(|cx| crate::ui::theme::palette(cx));
+        let noop_pick: PickFn = Rc::new(|_, _, _| {});
+        let hidden_rows = action_rows_with(
+            "test-air",
+            Some(&Action::Copy),
+            "air mouse",
+            ActionOffer {
+                extra: &[],
+                hidden: &[Action::PresenterAirMouse],
+            },
+            &noop_pick,
+            pal,
+        );
+        assert!(
+            hidden_rows.is_empty(),
+            "PresenterAirMouse must be hidden when device lacks sensor_3d and is not currently bound"
+        );
+
+        let preserved_rows = action_rows_with(
+            "test-air",
+            Some(&Action::PresenterAirMouse),
+            "air mouse",
+            ActionOffer {
+                extra: &[],
+                hidden: &[Action::PresenterAirMouse],
+            },
+            &noop_pick,
+            pal,
+        );
+        assert_eq!(
+            preserved_rows.len(),
+            1,
+            "existing PresenterAirMouse binding must remain visible while editing"
+        );
     }
 
     #[test]

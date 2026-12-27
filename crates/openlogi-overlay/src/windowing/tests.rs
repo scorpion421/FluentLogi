@@ -60,6 +60,25 @@ fn a_connection_that_opens_nothing_is_still_let_go(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui::test]
+fn release_if_idle_schedules_only_when_no_windows_are_open(cx: &mut TestAppContext) {
+    cx.update(|cx| install_with(cx, AFTER));
+    let win = open(cx);
+    cx.update(release_if_idle);
+    assert!(
+        !release_scheduled(cx),
+        "an open window must prevent idle display release"
+    );
+
+    close(cx, win);
+    let _ = release_scheduled(cx);
+    cx.update(release_if_idle);
+    assert!(
+        release_scheduled(cx),
+        "idle overlay must schedule display release when asked"
+    );
+}
+
 /// The test platform refuses every switch, so a connection that asked for
 /// one would fail. A switch to windowed would put a macOS overlay in the Dock.
 #[cfg(not(target_os = "windows"))]

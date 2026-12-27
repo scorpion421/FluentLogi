@@ -11,7 +11,7 @@ use super::button_map::{deserialize_button_map, deserialize_button_maps_by_app};
 use super::{Config, SmartShift, ThumbwheelSensitivity};
 use crate::app::{AppAlias, AppAliasName, AppAliases};
 use crate::binding::{Action, ActionRingLayout, Binding, ButtonId, GestureDirection};
-use crate::hid::{CrownConfig, Dpi, TouchpadConfig};
+use crate::hid::{CrownConfig, Dpi, PointerSpeed, TouchpadConfig};
 use crate::smart_actions::SmartAction;
 
 #[expect(
@@ -100,6 +100,12 @@ pub struct DeviceProfileBundle {
     /// Per-application sensor DPI overrides.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_app_dpi: BTreeMap<String, Dpi>,
+    /// Two saved `0x2205` pointer-speed preset slots (omitted for single-app exports).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer_speed_presets: Option<[PointerSpeed; 2]>,
+    /// Per-application `0x2205` pointer-speed overrides.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_app_pointer_speed: BTreeMap<String, PointerSpeed>,
     /// Per-application SmartShift wheel overrides.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_app_smartshift: BTreeMap<String, SmartShift>,
@@ -137,6 +143,8 @@ impl DeviceProfileBundle {
             && self.per_app_bindings.is_empty()
             && self.per_app_rings.is_empty()
             && self.per_app_dpi.is_empty()
+            && self.pointer_speed_presets.is_none()
+            && self.per_app_pointer_speed.is_empty()
             && self.per_app_smartshift.is_empty()
             && !self.invert_thumbwheel
             && self.per_app_invert_scroll.is_empty()
@@ -297,6 +305,10 @@ impl Config {
                 if let Some(&dpi) = device.per_app_dpi.get(filter) {
                     per_app_dpi.insert(filter.to_string(), dpi);
                 }
+                let mut per_app_pointer_speed = BTreeMap::new();
+                if let Some(&speed) = device.per_app_pointer_speed.get(filter) {
+                    per_app_pointer_speed.insert(filter.to_string(), speed);
+                }
                 let mut per_app_smartshift = BTreeMap::new();
                 if let Some(&ss) = device.per_app_smartshift.get(filter) {
                     per_app_smartshift.insert(filter.to_string(), ss);
@@ -328,6 +340,8 @@ impl Config {
                     per_app_bindings,
                     per_app_rings,
                     per_app_dpi,
+                    pointer_speed_presets: None,
+                    per_app_pointer_speed,
                     per_app_smartshift,
                     invert_thumbwheel: false,
                     per_app_invert_scroll,
@@ -350,6 +364,8 @@ impl Config {
                     per_app_bindings: device.per_app_bindings.clone(),
                     per_app_rings: device.action_ring.per_app.clone(),
                     per_app_dpi: device.per_app_dpi.clone(),
+                    pointer_speed_presets: device.pointer_speed_presets,
+                    per_app_pointer_speed: device.per_app_pointer_speed.clone(),
                     per_app_smartshift: device.per_app_smartshift.clone(),
                     invert_thumbwheel: device.invert_thumbwheel,
                     per_app_invert_scroll: device.per_app_invert_scroll.clone(),
@@ -574,6 +590,18 @@ impl Config {
         for (app_key, &dpi) in &slice.per_app_dpi {
             if overwrite || !device.per_app_dpi.contains_key(app_key) {
                 device.per_app_dpi.insert(app_key.clone(), dpi);
+                imported += 1;
+            }
+        }
+        if let Some(presets) = slice.pointer_speed_presets
+            && (overwrite || device.pointer_speed_presets.is_none())
+        {
+            device.pointer_speed_presets = Some(presets);
+            imported += 1;
+        }
+        for (app_key, &speed) in &slice.per_app_pointer_speed {
+            if overwrite || !device.per_app_pointer_speed.contains_key(app_key) {
+                device.per_app_pointer_speed.insert(app_key.clone(), speed);
                 imported += 1;
             }
         }

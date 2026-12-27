@@ -714,6 +714,7 @@ mod tests {
                         touchpad: false,
                         solar_dashboard: false,
                         button_swap: false,
+                        sensor_3d: false,
                     }),
                     dpi: Some("1600 dpi (range 200-8000, 5 steps)".to_string()),
                     config_key: "4082d".to_string(),

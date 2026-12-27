@@ -91,6 +91,10 @@ const CARD_EDGE_INSET: f32 = SIDE_GAP;
 const HOTSPOT_DOT: f32 = 12.;
 /// Left out for a device without an Actions Ring tab.
 const NO_ACTIONS_RING: &[Action] = &[Action::ShowActionsRing];
+/// Left out for a device without a `0x1a01` 3D motion sensor.
+const NO_AIR_MOUSE: &[Action] = &[Action::PresenterAirMouse];
+/// Left out for a device with neither Actions Ring nor `0x1a01` 3D motion sensor.
+const NO_RING_OR_AIR_MOUSE: &[Action] = &[Action::ShowActionsRing, Action::PresenterAirMouse];
 
 /// The held actions, which only a button press can run.
 fn held_actions(offer_gshift: bool) -> &'static [Action] {
@@ -147,6 +151,7 @@ struct MouseWorkspaceData<'a> {
     overridden: Option<&'a BTreeMap<ButtonId, Action>>,
     has_custom_bindings: bool,
     has_app_profiles: bool,
+    divertable_cids: &'a [u16],
     /// Actions the picker offers beyond the catalog.
     extra_actions: &'static [Action],
     /// Catalog actions the picker leaves out.
@@ -217,11 +222,19 @@ impl<'a> MouseWorkspaceData<'a> {
                 overridden: state.editing_app_overrides(),
                 has_custom_bindings: state.has_custom_bindings_in_current_scope(false),
                 has_app_profiles: state.app_profiles().next().is_some(),
+                divertable_cids: record.map_or(&[][..], |r| r.divertable_cids.as_slice()),
                 extra_actions: held_actions(state.binding_layer() == BindingLayer::Normal),
-                hidden_actions: if record.is_none_or(crate::app::offers_actions_ring) {
-                    &[]
-                } else {
-                    NO_ACTIONS_RING
+                hidden_actions: {
+                    let has_ring = record.is_none_or(crate::app::offers_actions_ring);
+                    let has_sensor_3d = record
+                        .and_then(|r| r.capabilities)
+                        .is_some_and(|caps| caps.sensor_3d);
+                    match (has_ring, has_sensor_3d) {
+                        (true, true) => &[],
+                        (true, false) => NO_AIR_MOUSE,
+                        (false, true) => NO_ACTIONS_RING,
+                        (false, false) => NO_RING_OR_AIR_MOUSE,
+                    }
                 },
             }
         })
@@ -252,8 +265,9 @@ impl<'a> MouseWorkspaceData<'a> {
             overridden: None,
             has_custom_bindings: false,
             has_app_profiles: false,
+            divertable_cids: &[],
             extra_actions: &[],
-            hidden_actions: &[],
+            hidden_actions: NO_AIR_MOUSE,
         }
     }
 }
@@ -859,6 +873,15 @@ impl MouseModelView {
             return;
         }
         if self.current_binding_scope.as_ref() != Some(&binding_scope) {
+            if binding_scope.1 != BindingLayer::GShift
+                && self
+                    .mode
+                    .selection()
+                    .and_then(super::editor_mode::Selection::button)
+                    .is_some_and(|(btn, _)| btn.is_shift_only_main_wheel())
+            {
+                self.mode = EditorMode::Idle;
+            }
             self.current_binding_scope = Some(binding_scope);
             self.freehand_direction = None;
             self.workflow_steps.clear();
@@ -1630,6 +1653,7 @@ impl Render for MouseModelView {
             overridden,
             has_custom_bindings,
             has_app_profiles,
+            divertable_cids,
             extra_actions,
             hidden_actions,
         } = MouseWorkspaceData::read(cx).unwrap_or_else(MouseWorkspaceData::empty);
@@ -1789,6 +1813,7 @@ impl Render for MouseModelView {
                     overridden,
                     has_custom_bindings,
                     has_app_profiles,
+                    divertable_cids,
                     press_force: PressForce::of(force_sensing.as_ref(), self.press_force()),
                     extra_actions,
                     hidden_actions,

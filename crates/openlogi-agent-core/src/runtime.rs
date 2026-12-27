@@ -6,11 +6,16 @@
 //! in [`hook`]; the button state machine remains an internal implementation.
 
 pub(crate) mod button;
+pub mod continuous_2d;
 pub mod hook;
 mod pointer;
 pub mod scroll;
 pub mod shift;
 
+pub use continuous_2d::{
+    AirMouseHoldRegistry, Continuous2dBridge, DivertedHookGestureBridge, ROTATE_2D_STEP_PX,
+    ZOOM_2D_STEP_PX, air_mouse_holds, continuous_2d_bridge, diverted_hook_gesture_bridge,
+};
 pub use shift::{
     DIVERTED_LEFT_SHIFT_BIT, DIVERTED_RIGHT_SHIFT_BIT, GlobalShiftState, clear_diverted_shift_bits,
     diverted_shift_mask, global_shift, set_diverted_shift_bit,
@@ -251,6 +256,14 @@ pub enum ActionRequest {
         key: openlogi_core::device::LockKey,
         /// Post-press OS toggle state (`true` = engaged).
         engaged: bool,
+    },
+    /// Physical hold started on [`Action::PresenterAirMouse`]: start volatile
+    /// `0x1a01 Sensor3D` gyroscope streaming until [`air_mouse_holds`] stops `hold_id`.
+    PresenterAirMouseBegin {
+        /// Firing presenter device config key, when known.
+        device_key: Option<String>,
+        /// Monotonic hold ticket registered in [`air_mouse_holds`].
+        hold_id: u64,
     },
 }
 
@@ -1097,6 +1110,10 @@ struct ButtonEventHandler {
     smart_action_holds: HashMap<PressToken, String>,
     /// Presses holding [`Action::InteractiveDpiControl`].
     interactive_dpi_holds: HashSet<PressToken>,
+    /// Presses holding continuous 2D actions (`Pan2D`, `PanTouch`, `PanSpaceDrag`, `ZoomRotate2D`).
+    continuous_2d_holds: HashSet<PressToken>,
+    /// Presses holding [`Action::PresenterAirMouse`] (`0x1a01`).
+    air_mouse_holds: HashSet<PressToken>,
 }
 
 impl ButtonEventHandler {
@@ -1108,6 +1125,8 @@ impl ButtonEventHandler {
             ring_triggers: HashSet::new(),
             smart_action_holds: HashMap::new(),
             interactive_dpi_holds: HashSet::new(),
+            continuous_2d_holds: HashSet::new(),
+            air_mouse_holds: HashSet::new(),
         }
     }
 
@@ -1143,6 +1162,12 @@ impl ButtonEventHandler {
             ButtonRuntimeEvent::Ended { press, reason } => {
                 self.held.end(press.token());
                 self.held_dpi.end(&self.executor, press.token());
+                if self.continuous_2d_holds.remove(press.token()) {
+                    continuous_2d_bridge().end_press(press.token());
+                }
+                if self.air_mouse_holds.remove(press.token()) {
+                    air_mouse_holds().stop_press(press.token());
+                }
                 if self.interactive_dpi_holds.remove(press.token()) {
                     if reason == EndReason::Released {
                         interactive_dpi_bridge().end();
@@ -1201,6 +1226,24 @@ impl ButtonEventHandler {
             interactive_dpi_bridge().begin(device_key, &self.executor.requests);
             return;
         }
+        if action.is_continuous_2d_hold() {
+            if continuous_2d_bridge().begin_press(press.clone(), action) {
+                self.continuous_2d_holds.insert(press.clone());
+            }
+            return;
+        }
+        if action.is_presenter_air_mouse() {
+            let hold_id = air_mouse_holds().register(press.clone());
+            self.air_mouse_holds.insert(press.clone());
+            let _ = self
+                .executor
+                .requests
+                .send(ActionRequest::PresenterAirMouseBegin {
+                    device_key: device_key.map(str::to_owned),
+                    hold_id,
+                });
+            return;
+        }
         if !self.held.start(press, action) {
             self.executor.dispatch_to(action, device_key, target);
         }
@@ -1232,6 +1275,23 @@ impl ActionRuntime {
         access: DeviceAccess,
         requests: tokio::sync::mpsc::UnboundedSender<ActionRequest>,
     ) -> io::Result<Self> {
+        Self::with_media_hold_to_seek(
+            dpi_cycle,
+            pointer_speeds,
+            access,
+            requests,
+            Arc::new(AtomicBool::new(true)),
+        )
+    }
+
+    /// Build the action executor sharing a live `media_hold_to_seek` setting flag.
+    pub fn with_media_hold_to_seek(
+        dpi_cycle: Arc<RwLock<DpiCycles>>,
+        pointer_speeds: Arc<PointerSpeeds>,
+        access: DeviceAccess,
+        requests: tokio::sync::mpsc::UnboundedSender<ActionRequest>,
+        media_hold_to_seek: Arc<AtomicBool>,
+    ) -> io::Result<Self> {
         interactive_dpi_bridge().attach_sender(requests.clone());
         let executor = ActionExecutor {
             dpi_cycle,
@@ -1240,7 +1300,10 @@ impl ActionRuntime {
             requests,
         };
         let mut button_handler = ButtonEventHandler::new(executor.clone());
-        let buttons = ButtonRuntimeOwner::spawn(move |event| button_handler.handle(event))?;
+        let buttons = ButtonRuntimeOwner::spawn_with_media_hold_to_seek(
+            media_hold_to_seek,
+            move |event| button_handler.handle(event),
+        )?;
         let input = buttons.input();
         Ok(Self {
             dispatcher: ActionDispatcher {
@@ -1259,6 +1322,9 @@ impl ActionRuntime {
 
     /// Reject new button input, emit terminal cancellation, and join the worker.
     pub fn shutdown(&mut self) {
+        continuous_2d_bridge().cancel_all();
+        diverted_hook_gesture_bridge().cancel_all();
+        air_mouse_holds().stop_all();
         let _ = self.buttons.shutdown();
     }
 }
@@ -1406,6 +1472,9 @@ impl ActionDispatcher {
     pub fn cancel_all_buttons(&self) {
         global_shift().clear_all();
         interactive_dpi_bridge().cancel_for(&self.executor.requests);
+        continuous_2d_bridge().cancel_all();
+        diverted_hook_gesture_bridge().cancel_all();
+        air_mouse_holds().stop_all();
         self.buttons.invalidate_all();
     }
 

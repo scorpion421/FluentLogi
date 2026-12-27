@@ -1505,3 +1505,97 @@ fn a_press_says_whether_the_os_hook_captured_it() {
     assert!(!hidpp.captured_by_os_hook());
     assert!(owner.shutdown());
 }
+
+#[test]
+fn media_hold_to_seek_taps_before_380ms_seeks_every_150ms_after_380ms_and_pulses_at_0ms() {
+    let pressed_at = Instant::now();
+    let next_binding = Binding::Single(Action::NextTrack);
+    let prev_binding = Binding::Single(Action::PrevTrack);
+
+    // 1. Short physical press (< 380 ms): fires NextTrack on release only.
+    {
+        let mut state = ButtonState::default();
+        let press = ActivePress {
+            token: PressToken::hook_for_test(10, ButtonId::Forward),
+            behavior: PressBehavior::new_with_seek(Some(&next_binding), pressed_at, true),
+            target: ActionDispatchTarget::Keyboard,
+        };
+        assert_eq!(press.start_action(), None);
+        state.press(press.clone());
+        let mut events = Vec::new();
+        process_input(
+            &mut state,
+            ButtonInput::Up {
+                key: press.token.key.clone(),
+                released_at: pressed_at + Duration::from_millis(379),
+            },
+            &mut |ev| events.push(ev),
+        );
+        assert_eq!(triggered(&events), [&Action::NextTrack]);
+    }
+
+    // 2. Held >= 380 ms: fires MediaRewind at 380 ms and every 150 ms without firing PrevTrack on release.
+    {
+        let mut state = ButtonState::default();
+        let press = ActivePress {
+            token: PressToken::hook_for_test(11, ButtonId::Back),
+            behavior: PressBehavior::new_with_seek(Some(&prev_binding), pressed_at, true),
+            target: ActionDispatchTarget::Keyboard,
+        };
+        state.press(press.clone());
+        let mut events = Vec::new();
+        emit_due_long_presses(&mut state, pressed_at + MEDIA_HOLD_SEEK_DELAY, &mut |ev| {
+            events.push(ev);
+        });
+        emit_due_long_presses(
+            &mut state,
+            pressed_at + MEDIA_HOLD_SEEK_DELAY + MEDIA_HOLD_SEEK_REPEAT,
+            &mut |ev| events.push(ev),
+        );
+        emit_due_long_presses(
+            &mut state,
+            pressed_at + MEDIA_HOLD_SEEK_DELAY + MEDIA_HOLD_SEEK_REPEAT * 2,
+            &mut |ev| events.push(ev),
+        );
+        process_input(
+            &mut state,
+            ButtonInput::Up {
+                key: press.token.key.clone(),
+                released_at: pressed_at + Duration::from_millis(710),
+            },
+            &mut |ev| events.push(ev),
+        );
+        assert_eq!(
+            triggered(&events),
+            [
+                &Action::MediaRewind,
+                &Action::MediaRewind,
+                &Action::MediaRewind,
+            ]
+        );
+    }
+
+    // 3. One-shot HID++ ButtonPulse fires NextTrack immediately with 0 ms delay.
+    {
+        let (sent, received) = mpsc::channel();
+        let mut owner = ButtonRuntimeOwner::spawn_with_media_hold_to_seek(
+            Arc::new(AtomicBool::new(true)),
+            move |ev| {
+                sent.send(ev).expect("receiver");
+            },
+        )
+        .expect("worker");
+        let session = HidppSessionId::with_epoch("mouse-a", 99);
+        assert!(owner.input().try_hidpp_pulse(
+            &session,
+            ButtonId::Thumbwheel,
+            Some(&next_binding),
+            ActionDispatchTarget::Keyboard,
+        ));
+        let ButtonRuntimeEvent::Started(started) = recv_event(&received) else {
+            panic!("expected immediate Started on ButtonPulse");
+        };
+        assert_eq!(started.start_action(), Some(&Action::NextTrack));
+        assert!(owner.shutdown());
+    }
+}

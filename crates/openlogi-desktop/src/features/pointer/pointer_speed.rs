@@ -10,15 +10,19 @@
 //! so, because the slider keeps showing the saved speed.
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Window, div};
-use gpui_kit::component::slider::Slider;
+use gpui::{
+    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Styled, Window, div,
+};
+use gpui_kit::component::{h_flex, slider::Slider, v_flex};
 use openlogi_core::hid::PointerSpeed;
 
+use crate::features::profiles::profile_name;
 use crate::state::{AppState, DeviceKey, PointerSpeedLoad};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
+use crate::ui::components::Pill;
 use crate::ui::slider_row::SliderRow;
 use crate::ui::status::{retry_line, status_line};
-use crate::ui::theme::Palette;
+use crate::ui::theme::{self, Palette, Typography as _};
 
 /// What the row needs about the selected mouse.
 pub(super) struct PointerSpeedFacts {
@@ -29,6 +33,10 @@ pub(super) struct PointerSpeedFacts {
     reachable: bool,
     /// The mouse refused the last write and does not read the saved speed.
     refused: bool,
+    /// Display name of the open per-application profile, if any.
+    editing_app: Option<String>,
+    /// Active per-application pointer-speed override when editing an app profile.
+    app_override: Option<PointerSpeed>,
 }
 
 impl PointerSpeedFacts {
@@ -46,6 +54,8 @@ impl PointerSpeedFacts {
             speed: state.current_pointer_speed(),
             reachable: record.route.is_some(),
             refused: state.current_pointer_speed_refused(),
+            editing_app: state.editing_app().map(|app| profile_name(state, app)),
+            app_override: state.editing_app_pointer_speed_override(),
         })
     }
 
@@ -53,6 +63,9 @@ impl PointerSpeedFacts {
     /// show: the mouse is offline, or its reading has not landed.
     fn slider_speed(&self) -> Option<PointerSpeed> {
         let ready = matches!(self.load, PointerSpeedLoad::Ready(_));
+        if self.editing_app.is_some() && self.app_override.is_some() && !self.reachable {
+            return None;
+        }
         self.speed.filter(|_| self.reachable && ready)
     }
 }
@@ -100,6 +113,58 @@ impl PointerSpeedSlider {
     }
 }
 
+fn pointer_speed_override_banner(
+    editing_app: Option<&str>,
+    has_override: bool,
+    pal: Palette,
+) -> Option<gpui::Div> {
+    let app = editing_app?;
+    Some(
+        h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .flex_wrap()
+            .child(
+                div()
+                    .debug_selector(|| "pointer-speed-app-override-badge".into())
+                    .px_2()
+                    .py_0p5()
+                    .rounded(pal.control_radius)
+                    .border_1()
+                    .border_color(if has_override { pal.accent } else { pal.border })
+                    .bg(if has_override {
+                        theme::accent_tint_for(pal.accent)
+                    } else {
+                        pal.muted
+                    })
+                    .text_caption()
+                    .text_color(if has_override {
+                        pal.text_primary
+                    } else {
+                        pal.text_muted
+                    })
+                    .child(if has_override {
+                        tr!("actions.overridden_in_app", app => app.to_owned())
+                    } else {
+                        tr!("profiles.inherited_from_default")
+                    }),
+            )
+            .when(has_override, |row| {
+                row.child(
+                    Pill::new(
+                        "pointer-speed-use-default-profile",
+                        tr!("profiles.use_the_default_profile"),
+                    )
+                    .on_click(|_, _, cx| {
+                        AppState::apply(cx, AppState::clear_app_pointer_speed);
+                    }),
+                )
+            }),
+    )
+}
+
 /// The row: the speed as a percent and what the setting does, then the
 /// slider or a status line, and a note when the mouse refused the speed.
 pub(super) fn pointer_speed_section(
@@ -115,6 +180,8 @@ pub(super) fn pointer_speed_section(
         load,
         reachable,
         refused,
+        editing_app,
+        app_override,
         ..
     } = facts;
     let body: AnyElement = match (load, slider) {
@@ -148,17 +215,25 @@ pub(super) fn pointer_speed_section(
             percent => speed.slider_percent()
         )
     };
-    SliderRow::new(tr!("pointer.pointer_speed"), body)
+    let override_banner =
+        pointer_speed_override_banner(editing_app.as_deref(), app_override.is_some(), pal);
+    let shown_value = shown.or(app_override);
+    let slider_row = SliderRow::new(tr!("pointer.pointer_speed"), body)
         .description(tr!("pointer.pointer_speed_description"))
-        .when_some(shown, |row, speed| {
+        .when_some(shown_value, |row, speed| {
             row.value(percent(speed), [percent(PointerSpeed::MAX)])
         })
-        .when(refused && reachable, |row| {
+        .when(refused && reachable && app_override.is_none(), |row| {
             row.hint(
                 div()
                     .debug_selector(|| "pointer-speed-refusal".into())
                     .child(tr!("pointer.pointer_speed_not_applied")),
             )
-        })
+        });
+    v_flex()
+        .gap_3()
+        .w_full()
+        .children(override_banner)
+        .child(slider_row)
         .into_any_element()
 }

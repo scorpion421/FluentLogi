@@ -503,6 +503,26 @@ impl Config {
             .pointer_speed = Some(speed);
     }
 
+    /// Two saved `0x2205` pointer-speed preset slots for `device_key`, if configured.
+    #[must_use]
+    pub fn pointer_speed_presets(&self, device_key: &str) -> Option<[PointerSpeed; 2]> {
+        self.devices
+            .get(device_key)
+            .and_then(|d| d.pointer_speed_presets)
+    }
+
+    /// Set or clear the two `0x2205` pointer-speed preset slots for `device_key`.
+    pub fn set_pointer_speed_presets(
+        &mut self,
+        device_key: &str,
+        presets: Option<[PointerSpeed; 2]>,
+    ) {
+        self.devices
+            .entry(device_key.to_string())
+            .or_default()
+            .pointer_speed_presets = presets;
+    }
+
     /// The persisted press force for `device_key`'s force-sensing button, or
     /// `None` when the user never chose one (the device keeps its own force).
     #[must_use]

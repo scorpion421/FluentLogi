@@ -64,6 +64,7 @@ use crate::{
         },
         rgb_effects::RgbEffectsFeature,
         root::RootFeature,
+        sensor_3d::Sensor3dFeature,
         sidetone::SidetoneFeature,
         smartshift::SmartShiftFeature,
         smartshift_enhanced::SmartShiftEnhancedFeature,
@@ -210,7 +211,7 @@ static KNOWN_FEATURES: LazyLock<HashMap<u16, KnownFeature>> = LazyLock::new(|| {
     0x19b0 "HapticFeedback" => HapticFeedbackFeature,
     0x19c0 "ForceSensingButton" => ForceSensingButtonFeature,
     0x1a00 "PresenterControl" => PresenterControlFeature,
-    0x1a01 "Sensor3D",
+    0x1a01 "Sensor3D" => Sensor3dFeature,
     0x1b00 "ReprogControls",
     0x1b01 "ReprogControls2",
     0x1b02 "ReprogControls3" => ReprogControlsV2Feature,
@@ -317,7 +318,7 @@ mod tests {
     #[test]
     fn legacy_options_features_have_registered_producers() {
         for id in [
-            0x1981, 0x1983, 0x1a00, 0x1b02, 0x1b03, 0x2001, 0x2005, 0x2120, 0x2130, 0x6010,
+            0x1981, 0x1983, 0x1a00, 0x1a01, 0x1b02, 0x1b03, 0x2001, 0x2005, 0x2120, 0x2130, 0x6010,
             0x6011, 0x6020,
         ] {
             let Some(versions) = super::lookup_version(id, 0) else {

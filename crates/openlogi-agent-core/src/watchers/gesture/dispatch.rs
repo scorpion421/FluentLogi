@@ -206,6 +206,7 @@ pub(super) struct InputDispatcher {
     outputs: GestureOutputs,
     wheels: SessionWheels,
     main_wheel_notches: HashMap<HidppSessionId, MainWheelNotchAccumulator>,
+    shift_wheel_notches: HashMap<HidppSessionId, MainWheelNotchAccumulator>,
     thumbwheel_notches: HashMap<HidppSessionId, ThumbwheelNotchAccumulator>,
     pending_thumbwheel_taps: HashMap<HidppSessionId, PendingThumbwheelTap>,
     held_presses: HeldPresses,
@@ -220,6 +221,7 @@ impl InputDispatcher {
             outputs,
             wheels: SessionWheels::default(),
             main_wheel_notches: HashMap::new(),
+            shift_wheel_notches: HashMap::new(),
             thumbwheel_notches: HashMap::new(),
             pending_thumbwheel_taps: HashMap::new(),
             held_presses: HeldPresses::default(),
@@ -277,9 +279,11 @@ impl InputDispatcher {
         self.outputs.cancel_session(session);
         self.wheels.cancel_session(session);
         self.main_wheel_notches.remove(session);
+        self.shift_wheel_notches.remove(session);
         self.thumbwheel_notches.remove(session);
         self.pending_thumbwheel_taps.remove(session);
         self.held_presses.cancel_session(session);
+        crate::runtime::diverted_hook_gesture_bridge().cancel_session(session);
         self.shift_held.0.remove(session);
         crate::runtime::global_shift().cancel_session(session);
         self.publish_shift(session);
@@ -392,11 +396,32 @@ impl InputDispatcher {
             CapturedInput::Gesture(button, direction) => {
                 self.dispatch_gesture(session, plan, button, direction);
             }
-            CapturedInput::RawXy { button, dx, .. } => {
-                let is_gesture = self
-                    .held_presses
-                    .get(session, button)
-                    .is_some_and(|held| held.is_gesture);
+            CapturedInput::RawXy { button, dx, dy } => {
+                crate::runtime::diverted_hook_gesture_bridge().note_hardware_raw_xy(session, button);
+                if crate::runtime::continuous_2d_bridge().is_active() {
+                    let _ = crate::runtime::continuous_2d_bridge().on_motion(
+                        i32::from(dx),
+                        i32::from(dy),
+                        true,
+                    );
+                    return;
+                }
+                let held = self.held_presses.get(session, button);
+                let is_gesture = held.is_some_and(|h| h.is_gesture);
+                if is_gesture
+                    && let Some(held) = held
+                    && let Some(action_2d) =
+                        Self::gesture_2d_action(plan, button, held.started_shifted)
+                {
+                    let _ = crate::runtime::continuous_2d_bridge()
+                        .begin_press(held.press.clone(), &action_2d);
+                    let _ = crate::runtime::continuous_2d_bridge().on_motion(
+                        i32::from(dx),
+                        i32::from(dy),
+                        true,
+                    );
+                    return;
+                }
                 if !is_gesture && dx != 0 && crate::runtime::interactive_dpi_bridge().is_active() {
                     let _ = crate::runtime::interactive_dpi_bridge().on_motion(i32::from(dx));
                 }
@@ -408,6 +433,14 @@ impl InputDispatcher {
             CapturedInput::ButtonUp(button) => {
                 if self.end_gshift(session, button) {
                     return;
+                }
+                if let Some((press_tok, click_action)) =
+                    crate::runtime::diverted_hook_gesture_bridge().end_on_button_up(session, button)
+                {
+                    let _ = self
+                        .outputs
+                        .actions
+                        .try_dispatch_while_pressed(&press_tok, &click_action);
                 }
                 self.outputs.actions.try_hidpp_button_up(session, button);
                 self.held_presses.end(session, button);
@@ -454,6 +487,21 @@ impl InputDispatcher {
         }
     }
 
+    fn gesture_2d_action(
+        plan: &DispatchPlan,
+        button: ButtonId,
+        started_shifted: bool,
+    ) -> Option<Action> {
+        let map = if started_shifted {
+            plan.shift_gestures.get(&button)
+        } else {
+            plan.gesture_bindings
+                .get(&button)
+                .or_else(|| plan.side_gesture_bindings.get(&button))
+        }?;
+        map.values().find(|a| a.is_continuous_2d_hold()).cloned()
+    }
+
     fn dispatch_gesture(
         &self,
         session: &HidppSessionId,
@@ -470,6 +518,11 @@ impl InputDispatcher {
             debug!(key, %button, ?direction, "gesture from a non-gesture or canceled button lifecycle - ignored");
             return;
         };
+        if Self::gesture_2d_action(plan, button, held.started_shifted).is_some()
+            && direction != openlogi_core::binding::GestureDirection::Click
+        {
+            return;
+        }
         let gesture_map = if held.started_shifted {
             plan.shift_gestures.get(&button)
         } else {
@@ -532,6 +585,23 @@ impl InputDispatcher {
             .try_hidpp_button_down(session, button, binding, pointer);
         if tracks_hold {
             if let Some(press) = press {
+                if is_gesture && button.is_tilt_button() {
+                    let gesture_map = if started_shifted {
+                        plan.shift_gestures.get(&button)
+                    } else {
+                        plan.gesture_bindings
+                            .get(&button)
+                            .or_else(|| plan.side_gesture_bindings.get(&button))
+                    };
+                    if let Some(map) = gesture_map {
+                        crate::runtime::diverted_hook_gesture_bridge().begin(
+                            session,
+                            button,
+                            press.clone(),
+                            map.clone(),
+                        );
+                    }
+                }
                 self.held_presses
                     .start(session, button, press, is_gesture, started_shifted);
             } else {
@@ -541,7 +611,8 @@ impl InputDispatcher {
     }
 
     /// Route one diverted `0x2121` main-wheel report according to the active
-    /// target window's smooth-wheel verdict.
+    /// target window's smooth-wheel verdict (or the bonus `Fn` / `MX-Shift`
+    /// `MainWheelUp` / `MainWheelDown` layer when active).
     fn dispatch_main_wheel(
         &mut self,
         session: &HidppSessionId,
@@ -549,6 +620,34 @@ impl InputDispatcher {
         delta: i16,
         per_notch: NonZeroU8,
     ) {
+        let shifted = self.shift_held.active(session) || crate::runtime::global_shift().is_active();
+        if shifted && delta != 0 {
+            let wheel_button = if delta > 0 {
+                ButtonId::MainWheelUp
+            } else {
+                ButtonId::MainWheelDown
+            };
+            if let Some(binding) = plan.shift_bindings.get(&wheel_button) {
+                let action = binding.click_action();
+                if action != Action::None {
+                    let notches = self
+                        .shift_wheel_notches
+                        .entry(session.clone())
+                        .or_default()
+                        .accumulate(delta, per_notch);
+                    for _ in 0..notches.unsigned_abs() {
+                        self.outputs.actions.dispatch_pointer_action(
+                            &action,
+                            Some(session.device_key()),
+                            plan.pointer.as_ref().map(crate::runtime::PointerSelection::unscoped_press),
+                        );
+                    }
+                    return;
+                }
+            }
+        } else if !shifted {
+            self.shift_wheel_notches.remove(session);
+        }
         let natural = openlogi_inject::natural_scrolling();
         let verdict = if self.outputs.is_ring_showing() {
             SmoothVerdict::Standard120

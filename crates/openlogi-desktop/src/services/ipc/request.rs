@@ -26,9 +26,9 @@ use openlogi_core::hid::{
     WriteError,
 };
 use openlogi_ipc::{
-    AgentClient, ChosenLight, ConfigReloadError, FlowPairTarget, FlowPairingCommandError,
-    PairingCommandError, PairingFailure, SavedConfig, SavedConfigVerdict, SmartActionRuntimeStatus,
-    StatusToastPayload,
+    AgentClient, ChosenLight, ConfigReloadError, CrownPluginServerStatus, FlowPairTarget,
+    FlowPairingCommandError, PairingCommandError, PairingFailure, SavedConfig, SavedConfigVerdict,
+    SmartActionRuntimeStatus, StatusToastPayload,
 };
 use tarpc::client::RpcError;
 use tarpc::context;
@@ -1604,6 +1604,23 @@ impl Request for QuerySmartActionStatus {
     }
 }
 
+/// Query live runtime status of the opt-in localhost Logi Craft SDK WebSocket server.
+pub struct QueryCrownPluginServerStatus;
+
+impl Request for QueryCrownPluginServerStatus {
+    type Answer = CrownPluginServerStatus;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client.crown_plugin_server_status(context::current()).await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        if let Ok(status) = outcome {
+            let _ = updates.send(GuiUpdate::CrownPluginServerStatusLoaded(status));
+        }
+    }
+}
+
 /// Preview a low, critical, or fully-charged battery notice card on screen.
 pub struct PreviewBatteryNotice {
     pub critical: bool,
@@ -1865,6 +1882,7 @@ commands! {
     RunSmartAction,
     StopSmartActions,
     QuerySmartActionStatus,
+    QueryCrownPluginServerStatus,
     PreviewBatteryNotice,
     ReadSolarStatus,
     TriggerSolarLightCheck,

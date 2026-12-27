@@ -186,7 +186,7 @@ fn control_legend_for_layout(
     {
         return rust_i18n::t!(tkey).into_owned();
     }
-    let name = rust_i18n::t!(button.translation_key());
+    let name = rust_i18n::t!(crate::ui::action::button_translation_key(button));
     match button.cid().filter(|cid| cid.known().is_none()) {
         Some(cid) => format!("{name} {}", cid.hex()),
         None => name.into_owned(),

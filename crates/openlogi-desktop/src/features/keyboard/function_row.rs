@@ -4145,12 +4145,14 @@ impl FunctionRowView {
         }
 
         let flow_peer_actions = crate::features::binding_editor::paired_flow_peer_actions(cx);
+        let has_sensor_3d = crate::features::binding_editor::current_device_has_sensor_3d(cx);
         let catalog_rows = panel_action_rows(
             &target,
             current.as_ref(),
             &query,
             normal_layer,
             active_long_press.is_some(),
+            has_sensor_3d,
             &flow_peer_actions,
             &on_pick,
             view,
@@ -4830,7 +4832,7 @@ fn power_user_catalog(
 /// The action rows + a Power User section, filtered live by `query`.
 #[expect(
     clippy::too_many_arguments,
-    reason = "catalog rows need target, active layer, long-press context, search query, and callbacks"
+    reason = "catalog rows need target, active layer, long-press context, sensor_3d capability, search query, and callbacks"
 )]
 fn panel_action_rows(
     target: &KeyTarget,
@@ -4838,6 +4840,7 @@ fn panel_action_rows(
     query: &str,
     normal_layer: bool,
     in_long_press: bool,
+    has_sensor_3d: bool,
     flow_peer_actions: &[Action],
     on_pick: &PickFn,
     view: &Entity<FunctionRowView>,
@@ -4846,10 +4849,13 @@ fn panel_action_rows(
     // A function key binds globally, so the agent cannot tell which keyboard
     // pressed it; every other target belongs to its device.
     let is_device_target = matches!(target.stored_as(), StoredAs::Device(_));
-    let hidden: &[Action] = match target {
-        KeyTarget::FunctionKey(_) => &Action::NEEDS_FIRING_DEVICE,
-        _ => &[],
+    let mut hidden: Vec<Action> = match target {
+        KeyTarget::FunctionKey(_) => Action::NEEDS_FIRING_DEVICE.to_vec(),
+        _ => Vec::new(),
     };
+    if !has_sensor_3d && !hidden.contains(&Action::PresenterAirMouse) {
+        hidden.push(Action::PresenterAirMouse);
+    }
     let mut combined_extra =
         keyboard_held_actions(is_device_target, normal_layer, in_long_press).to_vec();
     for peer_action in flow_peer_actions {
@@ -4863,7 +4869,7 @@ fn panel_action_rows(
         query,
         ActionOffer {
             extra: &combined_extra,
-            hidden,
+            hidden: &hidden,
         },
         on_pick,
         *pal,

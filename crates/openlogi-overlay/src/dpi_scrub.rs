@@ -12,7 +12,7 @@ use gpui::{
     WindowKind, WindowOptions, div, prelude::FluentBuilder as _, px, svg,
 };
 use openlogi_core::config::HudOverlaySettings;
-use openlogi_ipc::DpiScrubPayload;
+use openlogi_ipc::{DpiScrubPayload, DpiScrubUnit};
 use openlogi_ui::color::{self, neutral};
 use tracing::warn;
 
@@ -65,6 +65,39 @@ pub(crate) fn slot_badge_label(active_slot: u8) -> String {
     }
 }
 
+/// Format the live value readout according to `unit`.
+#[must_use]
+pub(crate) fn format_readout(value: u16, unit: DpiScrubUnit) -> String {
+    match unit {
+        DpiScrubUnit::Dpi => format!("{value} DPI"),
+        DpiScrubUnit::PointerSpeedPercent => fluent::tr_overlay_with(
+            "classic_secrets.pointer_speed_unit_percent",
+            &[("value", &value.to_string())],
+        ),
+    }
+}
+
+/// Localized preset slot badge for `payload` and `unit`.
+#[must_use]
+pub(crate) fn slot_badge_for_unit(payload: &DpiScrubPayload, unit: DpiScrubUnit) -> String {
+    let base = slot_badge_label(payload.active_slot);
+    match unit {
+        DpiScrubUnit::Dpi => base,
+        DpiScrubUnit::PointerSpeedPercent => {
+            let preset_pct = match payload.active_slot {
+                0 => Some(payload.slot_1_dpi),
+                1 => Some(payload.slot_2_dpi),
+                _ => None,
+            };
+            if let Some(pct) = preset_pct {
+                format!("{base} ({pct}%)")
+            } else {
+                base
+            }
+        }
+    }
+}
+
 fn badge_fill(dark: bool, opacity_percent: u8) -> Hsla {
     let alpha = 0.08 * (f32::from(opacity_percent.clamp(30, 100)) / 100.0);
     if dark {
@@ -95,6 +128,7 @@ fn marker_fill(dark: bool, opacity_percent: u8) -> Hsla {
 /// Non-activating Fluent 2 HUD view for interactive DPI scrubbing.
 pub(crate) struct DpiScrubView {
     payload: DpiScrubPayload,
+    unit: DpiScrubUnit,
     hud: HudOverlaySettings,
     dark_mode: bool,
 }
@@ -191,8 +225,8 @@ impl Render for DpiScrubView {
             a: fluent::content_alpha(opacity),
             ..color::accent()
         };
-        let readout = format!("{} DPI", self.payload.current_dpi);
-        let badge = slot_badge_label(self.payload.active_slot);
+        let readout = format_readout(self.payload.current_dpi, self.unit);
+        let badge = slot_badge_for_unit(&self.payload, self.unit);
 
         fluent::apply_overlay_font(div())
             .flex()
@@ -292,7 +326,7 @@ pub(crate) fn close_open(cx: &mut App) {
 }
 
 /// Show `shown`, update the open DPI scrub HUD in place, or close it when `None`.
-pub(crate) fn present(cx: &mut App, shown: Option<DpiScrubPayload>) {
+pub(crate) fn present(cx: &mut App, shown: Option<DpiScrubPayload>, unit: DpiScrubUnit) {
     let open: Vec<WindowHandle<DpiScrubView>> = cx
         .windows()
         .iter()
@@ -312,7 +346,7 @@ pub(crate) fn present(cx: &mut App, shown: Option<DpiScrubPayload>) {
     let dark_mode = crate::hud_config::is_dark_mode();
     let title = window_title();
     if open.is_empty() {
-        open_hud_window(cx, &title, payload, hud, dark_mode);
+        open_hud_window(cx, &title, payload, unit, hud, dark_mode);
         return;
     }
     let next_size = hud_size(&payload);
@@ -322,6 +356,7 @@ pub(crate) fn present(cx: &mut App, shown: Option<DpiScrubPayload>) {
             let prev_size = hud_size(&view.payload);
             window.set_window_title(&title);
             view.payload = payload.clone();
+            view.unit = unit;
             view.dark_mode = dark_mode;
             if view.hud != hud || prev_size != next_size {
                 view.hud = hud;
@@ -339,6 +374,7 @@ fn open_hud_window(
     cx: &mut App,
     title: &str,
     payload: DpiScrubPayload,
+    unit: DpiScrubUnit,
     hud: HudOverlaySettings,
     dark_mode: bool,
 ) {
@@ -349,6 +385,7 @@ fn open_hud_window(
             window.set_window_title(title);
             cx.new(|_| DpiScrubView {
                 payload,
+                unit,
                 hud,
                 dark_mode,
             })
@@ -378,6 +415,7 @@ fn open_hud_window(
         window.set_window_title(title);
         cx.new(|_| DpiScrubView {
             payload,
+            unit,
             hud,
             dark_mode,
         })
@@ -484,7 +522,7 @@ mod tests {
         assert_eq!(scrubbing.height, px(HEIGHT_SCRUBBING));
     }
 
-    fn shown_dpis(cx: &mut gpui::TestAppContext) -> Vec<(u16, u8, bool)> {
+    fn shown_dpis(cx: &mut gpui::TestAppContext) -> Vec<(u16, u8, bool, DpiScrubUnit)> {
         cx.update(|cx| {
             cx.windows()
                 .iter()
@@ -495,6 +533,7 @@ mod tests {
                             view.payload.current_dpi,
                             view.payload.active_slot,
                             view.payload.scrubbing,
+                            view.unit,
                         )
                     })
                 })
@@ -502,19 +541,53 @@ mod tests {
         })
     }
 
+    #[test]
+    fn pointer_speed_percent_formats_localized_percentage_while_dpi_stays_unchanged() {
+        let _lock = crate::tests::LOCALE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        openlogi_core::locale::activate(Some("en"));
+        assert_eq!(format_readout(1600, DpiScrubUnit::Dpi), "1600 DPI");
+        let speed_readout = format_readout(65, DpiScrubUnit::PointerSpeedPercent);
+        assert_eq!(speed_readout, "65% speed");
+
+        let mut trackball = sample_payload(false, 65, 0);
+        trackball.slot_1_dpi = 35;
+        trackball.slot_2_dpi = 75;
+        assert_eq!(slot_badge_for_unit(&trackball, DpiScrubUnit::Dpi), "Speed 1");
+        assert_eq!(
+            slot_badge_for_unit(&trackball, DpiScrubUnit::PointerSpeedPercent),
+            "Speed 1 (35%)"
+        );
+        trackball.active_slot = 1;
+        assert_eq!(
+            slot_badge_for_unit(&trackball, DpiScrubUnit::PointerSpeedPercent),
+            "Speed 2 (75%)"
+        );
+    }
+
     #[gpui::test]
     fn dpi_scrub_hud_opens_updates_in_place_and_closes(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| present(cx, None));
+        cx.update(|cx| present(cx, None, DpiScrubUnit::Dpi));
         assert!(shown_dpis(cx).is_empty());
 
-        cx.update(|cx| present(cx, Some(sample_payload(false, 1000, 0))));
-        assert_eq!(shown_dpis(cx), [(1000, 0, false)]);
+        cx.update(|cx| present(cx, Some(sample_payload(false, 1000, 0)), DpiScrubUnit::Dpi));
+        assert_eq!(shown_dpis(cx), [(1000, 0, false, DpiScrubUnit::Dpi)]);
 
-        cx.update(|cx| present(cx, Some(sample_payload(true, 1850, 1))));
+        cx.update(|cx| {
+            present(
+                cx,
+                Some(sample_payload(true, 60, 1)),
+                DpiScrubUnit::PointerSpeedPercent,
+            );
+        });
         cx.run_until_parked();
-        assert_eq!(shown_dpis(cx), [(1850, 1, true)]);
+        assert_eq!(
+            shown_dpis(cx),
+            [(60, 1, true, DpiScrubUnit::PointerSpeedPercent)]
+        );
 
-        cx.update(|cx| present(cx, None));
+        cx.update(|cx| present(cx, None, DpiScrubUnit::Dpi));
         cx.run_until_parked();
         assert!(shown_dpis(cx).is_empty());
     }

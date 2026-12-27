@@ -13,7 +13,7 @@ categories = ["hardware-support", "os"]
 [dependencies]
 shellexpand.workspace = true
 opener.workspace = true
-openlogi-core = { path = "../openlogi-core", version = "0.15.0-beta.3" }
+openlogi-core = { path = "../openlogi-core", version = "0.16.0-beta.1" }
 tracing = { workspace = true }
 
 [dev-dependencies]
@@ -65,6 +65,7 @@ windows-sys = { workspace = true, features = [
     # console window.
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_Pointer",
     "Win32_UI_Shell",
     # The foreground window's thread, whose keyboard layout translates the
     # keys `SendInput` posts.

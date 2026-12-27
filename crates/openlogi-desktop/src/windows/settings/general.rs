@@ -73,7 +73,8 @@ pub(super) fn general_page(
             thumbwheel,
             ThumbwheelSensitivity::MAX,
             ThumbwheelSensitivity::DEFAULT,
-        ));
+        ))
+        .item(media_hold_to_seek_item());
     // Only macOS animates a desktop switch, so only macOS shows the switch.
     // `cfg!` keeps the item and its setter compiled, and used, everywhere.
     let group = if cfg!(target_os = "macos") {
@@ -791,6 +792,20 @@ fn smooth_scrolling_item(smooth_policy: Entity<SmoothPolicyEditor>) -> SettingIt
         tr!("pointer.smooth_enabled_apps"),
         tr!("pointer.smooth_disabled_apps"),
     ])
+}
+
+/// The switch for holding Next/Previous Track controls to seek smoothly.
+fn media_hold_to_seek_item() -> SettingItem {
+    SettingItem::new(
+        tr!("classic_secrets.media_hold_to_seek_title"),
+        SettingField::switch(
+            |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().media_hold_to_seek),
+            |enabled, cx| {
+                AppState::apply(cx, |state| state.commit_media_hold_to_seek(enabled));
+            },
+        ),
+    )
+    .description(tr!("classic_secrets.media_hold_to_seek_description"))
 }
 
 /// The switch for the Previous/Next Desktop slide.

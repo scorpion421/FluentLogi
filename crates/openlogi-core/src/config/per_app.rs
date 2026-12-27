@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Config, SmartShift, ThumbwheelSensitivity};
 use crate::app::{overlay_for, profile_key_for};
 use crate::binding::{Action, Binding, ButtonId, GestureDirection};
-use crate::hid::Dpi;
+use crate::hid::{Dpi, PointerSpeed};
 
 impl Config {
     /// Resolve the effective binding map for `device_key`, overlaying the
@@ -138,6 +138,51 @@ impl Config {
     #[must_use]
     pub fn per_app_dpi_override(&self, device_key: &str, app: &str) -> Option<Dpi> {
         self.devices.get(device_key)?.per_app_dpi.get(app).copied()
+    }
+
+    /// Set or clear a per-application `0x2205` pointer-speed override for `device_key`.
+    pub fn set_per_app_pointer_speed(
+        &mut self,
+        device_key: &str,
+        bundle_id: &str,
+        speed: Option<PointerSpeed>,
+    ) {
+        let device = self.devices.entry(device_key.to_owned()).or_default();
+        match speed {
+            Some(val) => {
+                device.per_app_pointer_speed.insert(bundle_id.to_owned(), val);
+            }
+            None => {
+                device.per_app_pointer_speed.remove(bundle_id);
+            }
+        }
+    }
+
+    /// Exact-key lookup for a device's per-application `0x2205` pointer-speed override.
+    #[must_use]
+    pub fn per_app_pointer_speed_override(
+        &self,
+        device_key: &str,
+        app: &str,
+    ) -> Option<PointerSpeed> {
+        self.devices
+            .get(device_key)?
+            .per_app_pointer_speed
+            .get(app)
+            .copied()
+    }
+
+    /// Effective `0x2205` pointer speed for `device_key` when `active_app` has
+    /// focus/hover: resolves any matching [`DeviceConfig::per_app_pointer_speed`]
+    /// override before falling back to [`DeviceConfig::pointer_speed`].
+    #[must_use]
+    pub fn effective_pointer_speed(
+        &self,
+        device_key: &str,
+        active_app: Option<&str>,
+    ) -> Option<PointerSpeed> {
+        let device = self.devices.get(device_key)?;
+        device.effective_pointer_speed_for_app(&self.apps, active_app)
     }
 
     /// Set or clear a per-application SmartShift override for `device_key`.
@@ -382,6 +427,39 @@ impl Config {
         }
     }
 
+    /// Persist an interactively toggled or scrubbed [`PointerSpeed`] value (and
+    /// optional updated 2-slot presets) into the active scope without clobbering
+    /// unrelated profiles:
+    ///
+    /// - When `active_app` matches an authored [`DeviceConfig::per_app_pointer_speed`]
+    ///   entry for `device_key`, updates that per-application pointer speed
+    ///   override and leaves the device-wide pointer speed and presets untouched.
+    /// - Otherwise updates the device-wide [`DeviceConfig::pointer_speed`] (and
+    ///   [`DeviceConfig::pointer_speed_presets`] when `updated_presets` is `Some`).
+    pub fn persist_interactive_pointer_speed(
+        &mut self,
+        device_key: &str,
+        active_app: Option<&str>,
+        speed: PointerSpeed,
+        updated_presets: Option<[PointerSpeed; 2]>,
+    ) {
+        let matched_app_key = active_app.and_then(|app| {
+            let device = self.devices.get(device_key)?;
+            profile_key_for(&device.per_app_pointer_speed, &self.apps, app).map(str::to_owned)
+        });
+        if let Some(app_key) = matched_app_key {
+            self.set_per_app_pointer_speed(device_key, &app_key, Some(speed));
+            return;
+        }
+        self.set_pointer_speed(device_key, speed);
+        if let Some(presets) = updated_presets {
+            self.devices
+                .entry(device_key.to_owned())
+                .or_default()
+                .pointer_speed_presets = Some(presets);
+        }
+    }
+
     /// Persist a hardware-toggled [`SmartShift`] state into the active scope so
     /// subsequent cold restarts, wireless wakes (`0x1d4b`), and confirmation
     /// passes preserve the user's chosen wheel mode instead of reverting it.
@@ -454,6 +532,7 @@ impl Config {
                     .keys()
                     .chain(device.per_app_fn_freehand_gestures.keys())
                     .chain(device.per_app_dpi.keys())
+                    .chain(device.per_app_pointer_speed.keys())
                     .chain(device.per_app_smartshift.keys())
                     .chain(device.per_app_invert_scroll.keys())
                     .chain(device.per_app_thumbwheel_sensitivity.keys())
@@ -472,6 +551,7 @@ impl Config {
             device.per_app_bindings.remove(app);
             device.per_app_fn_freehand_gestures.remove(app);
             device.per_app_dpi.remove(app);
+            device.per_app_pointer_speed.remove(app);
             device.per_app_smartshift.remove(app);
             device.per_app_invert_scroll.remove(app);
             device.per_app_thumbwheel_sensitivity.remove(app);
@@ -489,6 +569,7 @@ impl Config {
                 .is_some_and(|overlay| !overlay.is_empty())
                 || overlay_for(&d.per_app_fn_freehand_gestures, &self.apps, app).is_some()
                 || overlay_for(&d.per_app_dpi, &self.apps, app).is_some()
+                || overlay_for(&d.per_app_pointer_speed, &self.apps, app).is_some()
                 || overlay_for(&d.per_app_smartshift, &self.apps, app).is_some()
                 || overlay_for(&d.per_app_invert_scroll, &self.apps, app).is_some()
                 || overlay_for(&d.per_app_thumbwheel_sensitivity, &self.apps, app).is_some()
@@ -505,6 +586,7 @@ impl Config {
         profile_key_for(&device.per_app_bindings, &self.apps, app)
             .or_else(|| profile_key_for(&device.per_app_fn_freehand_gestures, &self.apps, app))
             .or_else(|| profile_key_for(&device.per_app_dpi, &self.apps, app))
+            .or_else(|| profile_key_for(&device.per_app_pointer_speed, &self.apps, app))
             .or_else(|| profile_key_for(&device.per_app_smartshift, &self.apps, app))
             .or_else(|| profile_key_for(&device.per_app_invert_scroll, &self.apps, app))
             .or_else(|| profile_key_for(&device.per_app_thumbwheel_sensitivity, &self.apps, app))
@@ -525,6 +607,7 @@ impl Config {
                     .chain(device.per_app_fn_freehand_gestures.keys())
                     .chain(device.action_ring.per_app.keys())
                     .chain(device.per_app_dpi.keys())
+                    .chain(device.per_app_pointer_speed.keys())
                     .chain(device.per_app_smartshift.keys())
                     .chain(device.per_app_invert_scroll.keys())
                     .chain(device.per_app_thumbwheel_sensitivity.keys())
@@ -769,6 +852,72 @@ mod tests {
         assert_eq!(
             cfg.devices[dev].dpi_presets,
             vec![Dpi::new(1800), Dpi::new(3200)]
+        );
+    }
+
+    #[test]
+    fn persist_interactive_pointer_speed_and_bundle_roundtrip_default_and_per_app_scopes() {
+        let mut cfg = Config::default();
+        let dev = "unit:m590";
+        let slow = PointerSpeed::clamped(160);
+        let normal = PointerSpeed::DEFAULT;
+        let fast = PointerSpeed::clamped(480);
+
+        // 1. Default scope: updates device.pointer_speed and pointer_speed_presets.
+        cfg.persist_interactive_pointer_speed(
+            dev,
+            Some("exe:notepad.exe"),
+            fast,
+            Some([normal, fast]),
+        );
+        assert_eq!(cfg.effective_pointer_speed(dev, None), Some(fast));
+        assert_eq!(
+            cfg.effective_pointer_speed(dev, Some("exe:notepad.exe")),
+            Some(fast)
+        );
+        assert_eq!(cfg.pointer_speed_presets(dev), Some([normal, fast]));
+
+        // 2. Per-app scope: updates per_app_pointer_speed without clobbering global pointer_speed.
+        cfg.set_per_app_pointer_speed(dev, "exe:Photoshop.exe", Some(slow));
+        assert!(cfg.has_app_override(dev, r"C:\Adobe\Photoshop.exe"));
+        assert_eq!(
+            cfg.effective_pointer_speed(dev, Some(r"C:\Adobe\Photoshop.exe")),
+            Some(slow)
+        );
+
+        let refined = PointerSpeed::clamped(200);
+        cfg.persist_interactive_pointer_speed(
+            dev,
+            Some(r"C:\Adobe\Photoshop.exe"),
+            refined,
+            Some([slow, refined]),
+        );
+        assert_eq!(
+            cfg.per_app_pointer_speed_override(dev, "exe:Photoshop.exe"),
+            Some(refined)
+        );
+        assert_eq!(cfg.pointer_speed(dev), Some(fast));
+        assert_eq!(cfg.pointer_speed_presets(dev), Some([normal, fast]));
+
+        // 3. ProfileBundle full & single-app export/import round-trip.
+        let full_bundle = cfg.export_profile_bundle(None);
+        let full_json = full_bundle.to_json().expect("serialize full bundle");
+        let parsed_full = ProfileBundle::from_json(&full_json).expect("parse full bundle");
+        let mut imported_cfg = Config::default();
+        assert!(imported_cfg.import_profile_bundle(&parsed_full, false) >= 2);
+        assert_eq!(
+            imported_cfg.pointer_speed_presets(dev),
+            Some([normal, fast])
+        );
+        assert_eq!(
+            imported_cfg.per_app_pointer_speed_override(dev, "exe:Photoshop.exe"),
+            Some(refined)
+        );
+
+        cfg.remove_app_profile(dev, "exe:Photoshop.exe");
+        assert_eq!(
+            cfg.per_app_pointer_speed_override(dev, "exe:Photoshop.exe"),
+            None
         );
     }
 

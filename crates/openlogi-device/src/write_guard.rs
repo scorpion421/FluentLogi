@@ -23,10 +23,11 @@ use crate::reprog_controls::CidReportingChange;
 pub const NVM_WRITE_MIN_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Explicitly audited reverse-engineered end-user features that Logitech
-/// firmware marks with `FeatureType::HIDDEN` on some models (`MX Master 3S/4`).
-const AUDITED_HIDDEN_END_USER_FEATURES: [u16; 4] = [
+/// firmware marks with `FeatureType::HIDDEN` on some models (`MX Master 3S/4`, `Spotlight`).
+const AUDITED_HIDDEN_END_USER_FEATURES: [u16; 5] = [
     0x19b0, // HapticFeedback (MX Master 4)
     0x19c0, // ForceSensingButton (MX Master 4)
+    0x1a01, // Sensor3D (Spotlight volatile air-mouse gyro; gated to func <= 0x01)
     0x2250, // XyStats (local optical odometer)
     0x2251, // WheelStats (local wheel revolution odometer)
 ];
@@ -49,6 +50,23 @@ pub fn assert_writable_feature(
         {
             return Err(WriteError::ForbiddenFeature { feature_id });
         }
+    }
+    Ok(())
+}
+
+/// Reject forbidden features and enforce per-feature function-ID whitelists
+/// (specifically restricting `0x1a01 Sensor3D` to volatile read/reporting
+/// functions `<= 0x01` and blocking calibration/flash functions `>= 0x02`).
+pub fn assert_writable_feature_function(
+    feature_id: u16,
+    feature_type: Option<FeatureType>,
+    function_id: u8,
+) -> Result<(), WriteError> {
+    assert_writable_feature(feature_id, feature_type)?;
+    if feature_id == hidpp::feature::sensor_3d::FEATURE_ID
+        && !hidpp::feature::sensor_3d::is_volatile_safe_function(function_id)
+    {
+        return Err(WriteError::ForbiddenFeature { feature_id });
     }
     Ok(())
 }
@@ -189,5 +207,24 @@ mod tests {
         assert_eq!(d1, Duration::from_millis(400));
         // Independent devices do not block each other.
         assert_eq!(limiter.reserve_delay("dev-b", t0), Duration::ZERO);
+    }
+
+    #[test]
+    fn firewall_allows_only_volatile_safe_sensor_3d_functions() {
+        for typ in [Some(FeatureType::empty()), Some(FeatureType::HIDDEN), None] {
+            assert_eq!(assert_writable_feature_function(0x1a01, typ, 0x00), Ok(()));
+            assert_eq!(assert_writable_feature_function(0x1a01, typ, 0x01), Ok(()));
+            for forbidden_fn in 0x02..=0x0f {
+                assert_eq!(
+                    assert_writable_feature_function(0x1a01, typ, forbidden_fn),
+                    Err(WriteError::ForbiddenFeature { feature_id: 0x1a01 }),
+                    "0x1a01 function {forbidden_fn:#04x} must be blocked"
+                );
+            }
+        }
+        assert_eq!(
+            assert_writable_feature_function(0x1a01, Some(FeatureType::ENGINEERING), 0x01),
+            Err(WriteError::ForbiddenFeature { feature_id: 0x1a01 })
+        );
     }
 }

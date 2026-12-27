@@ -7,6 +7,7 @@ use gpui::{
     WindowKind, WindowOptions, point, size,
 };
 use openlogi_core::config::HudPosition;
+use openlogi_ipc::{FlowEdgeFlash, FlowEdgeSide};
 
 #[cfg(test)]
 use crate::notice::BOTTOM_MARGIN;
@@ -17,6 +18,8 @@ use crate::ring::{Placement, ring_window_options};
 mod native;
 #[cfg(all(target_os = "windows", not(test)))]
 pub(crate) use native::RingClickAwayDetector;
+#[cfg(target_os = "windows")]
+pub(crate) use native::system_accent_color;
 
 /// One native cursor/monitor snapshot, kept through bootstrap-window creation.
 pub(crate) struct RingPlacement {
@@ -168,6 +171,127 @@ pub(crate) fn anchored_work_bounds(
         (work.bottom() - window_size.height).max(work.top()),
     );
     Bounds::new(point(x, y).clamp(&work.origin, &max), window_size)
+}
+
+/// Thickness in physical pixels of the transient Flow screen-edge accent line.
+pub(crate) const FLOW_EDGE_THICKNESS_PX: i32 = 3;
+
+/// Clamp `[start_px, end_px]` within `[0, axis_len]`, preserving a non-empty
+/// (`>= 1 px`) segment flush inside the target monitor's border.
+#[must_use]
+pub(crate) fn clamp_edge_segment(start_px: i32, end_px: i32, axis_len: i32) -> (i32, i32) {
+    let axis_len = axis_len.max(1);
+    let (lo, hi) = if start_px <= end_px {
+        (start_px, end_px)
+    } else {
+        (end_px, start_px)
+    };
+    let clamped_start = lo.clamp(0, axis_len - 1);
+    let clamped_end = hi.clamp(clamped_start + 1, axis_len);
+    (clamped_start, clamped_end)
+}
+
+/// Compute the physical virtual-desktop window rectangle for `flash`,
+/// positioned flush along the crossed monitor edge segment (`Left`, `Right`,
+/// `Top`, or `Bottom`) at `3 px` thickness.
+#[must_use]
+pub(crate) fn flow_edge_flash_bounds(flash: &FlowEdgeFlash) -> Bounds<DevicePixels> {
+    let mon_w = i32::try_from(flash.monitor_width)
+        .unwrap_or(i32::MAX)
+        .max(1);
+    let mon_h = i32::try_from(flash.monitor_height)
+        .unwrap_or(i32::MAX)
+        .max(1);
+    match flash.side {
+        FlowEdgeSide::Left => {
+            let thickness = FLOW_EDGE_THICKNESS_PX.min(mon_w);
+            let (seg_start, seg_end) =
+                clamp_edge_segment(flash.segment_start_px, flash.segment_end_px, mon_h);
+            Bounds::new(
+                point(
+                    DevicePixels(flash.monitor_x),
+                    DevicePixels(flash.monitor_y.saturating_add(seg_start)),
+                ),
+                size(DevicePixels(thickness), DevicePixels(seg_end - seg_start)),
+            )
+        }
+        FlowEdgeSide::Right => {
+            let thickness = FLOW_EDGE_THICKNESS_PX.min(mon_w);
+            let (seg_start, seg_end) =
+                clamp_edge_segment(flash.segment_start_px, flash.segment_end_px, mon_h);
+            let right_x = flash
+                .monitor_x
+                .saturating_add(mon_w)
+                .saturating_sub(thickness);
+            Bounds::new(
+                point(
+                    DevicePixels(right_x),
+                    DevicePixels(flash.monitor_y.saturating_add(seg_start)),
+                ),
+                size(DevicePixels(thickness), DevicePixels(seg_end - seg_start)),
+            )
+        }
+        FlowEdgeSide::Top => {
+            let thickness = FLOW_EDGE_THICKNESS_PX.min(mon_h);
+            let (seg_start, seg_end) =
+                clamp_edge_segment(flash.segment_start_px, flash.segment_end_px, mon_w);
+            Bounds::new(
+                point(
+                    DevicePixels(flash.monitor_x.saturating_add(seg_start)),
+                    DevicePixels(flash.monitor_y),
+                ),
+                size(DevicePixels(seg_end - seg_start), DevicePixels(thickness)),
+            )
+        }
+        FlowEdgeSide::Bottom => {
+            let thickness = FLOW_EDGE_THICKNESS_PX.min(mon_h);
+            let (seg_start, seg_end) =
+                clamp_edge_segment(flash.segment_start_px, flash.segment_end_px, mon_w);
+            let bottom_y = flash
+                .monitor_y
+                .saturating_add(mon_h)
+                .saturating_sub(thickness);
+            Bounds::new(
+                point(
+                    DevicePixels(flash.monitor_x.saturating_add(seg_start)),
+                    DevicePixels(bottom_y),
+                ),
+                size(DevicePixels(seg_end - seg_start), DevicePixels(thickness)),
+            )
+        }
+    }
+}
+
+/// Native monitor snapshot for the transient `3 px` Flow screen-edge accent window.
+#[derive(Clone, Copy)]
+pub(crate) struct FlowEdgePlacement {
+    display_id: DisplayId,
+    display: Bounds<DevicePixels>,
+    dpi: u32,
+    bounds: Bounds<DevicePixels>,
+}
+
+impl FlowEdgePlacement {
+    /// Non-activating 1px bootstrap window options on the target monitor.
+    pub(crate) fn window_options(&self) -> WindowOptions {
+        WindowOptions {
+            display_id: Some(self.display_id),
+            window_bounds: Some(WindowBounds::Windowed(bootstrap_bounds(
+                self.display,
+                self.dpi,
+            ))),
+            titlebar: None,
+            focus: false,
+            show: true,
+            kind: WindowKind::PopUp,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: WindowBackgroundAppearance::Transparent,
+            app_id: Some(crate::flow_edge_flash::FLOW_EDGE_APP_ID.to_owned()),
+            ..WindowOptions::default()
+        }
+    }
 }
 
 /// Logical clearance kept between a tray flyout window and the monitor's

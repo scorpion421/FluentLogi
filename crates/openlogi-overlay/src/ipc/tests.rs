@@ -1,7 +1,8 @@
 use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus, DeviceKind, LockKey};
 use openlogi_ipc::testing::in_memory_agent;
 use openlogi_ipc::{
-    AgentRequest, AgentResponse, LockKeyChange, Notice, NoticeKind, RingObservation,
+    AgentRequest, AgentResponse, FlowEdgeFlash, FlowEdgeSide, LockKeyChange, Notice, NoticeKind,
+    RingObservation,
 };
 
 use super::*;
@@ -289,6 +290,78 @@ fn losing_the_agent_hides_dpi_scrub_and_crown_huds() {
         .lost
         .expect("losing the agent must hide the Crown HUD");
     assert!(crown_lost().shown.is_none());
+
+    let flow_lost = FLOW_EDGE_FLASH
+        .lost
+        .expect("losing the agent must hide any open Flow edge highlight");
+    assert!(flow_lost().value.flash.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn flow_edge_flash_observer_delivers_flash_and_clears_when_agent_disconnects() {
+    let sample_flash = FlowEdgeFlash {
+        side: FlowEdgeSide::Right,
+        monitor_x: 0,
+        monitor_y: 0,
+        monitor_width: 2560,
+        monitor_height: 1440,
+        segment_start_px: 100,
+        segment_end_px: 1300,
+        sequence: 1,
+    };
+    let expected = sample_flash.clone();
+    let (hang_up, agent_gone) = tokio::sync::oneshot::channel::<()>();
+    let agent = in_memory_agent(
+        move |request| {
+            let sample_flash = sample_flash.clone();
+            Box::pin(async move {
+                let AgentRequest::ObserveFlowEdgeFlash { last_revision } = request else {
+                    panic!("the flow-edge-flash loop sent an unexpected request: {request:?}");
+                };
+                if last_revision.is_some() {
+                    return std::future::pending().await;
+                }
+                Ok(AgentResponse::ObserveFlowEdgeFlash(Observed::new(
+                    1,
+                    FlowEdgeFlashObservation {
+                        flash: Some(sample_flash),
+                    },
+                )))
+            })
+        },
+        async move {
+            let _ = agent_gone.await;
+        },
+    );
+    let mut agents = Some(agent);
+    let connect = move || {
+        let agent = agents.take();
+        async move {
+            match agent {
+                Some(agent) => Some(agent),
+                None => std::future::pending().await,
+            }
+        }
+    };
+    let mut hang_up = Some(hang_up);
+    let mut delivered = Vec::new();
+    let observing = observe(
+        connect,
+        FLOW_EDGE_FLASH,
+        |observed: Observed<FlowEdgeFlashObservation>| {
+            let has_flash = observed.value.flash.is_some();
+            delivered.push(observed.value.flash);
+            if let Some(hang_up) = hang_up.take() {
+                let _ = hang_up.send(());
+            }
+            has_flash
+        },
+    );
+
+    tokio::time::timeout(Duration::from_secs(5), observing)
+        .await
+        .expect("a lost agent's flow edge highlight is cleared");
+    assert_eq!(delivered, [Some(expected), None]);
 }
 
 /// A notice the agent is showing.

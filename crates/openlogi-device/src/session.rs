@@ -15,4 +15,5 @@ pub mod hidpp10;
 pub mod host_switch;
 pub mod keyboard;
 pub mod restore;
+pub mod sensor_3d;
 pub mod touchpad;

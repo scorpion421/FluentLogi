@@ -187,6 +187,17 @@ impl AppState {
         self.persist_config("device view mode");
         StateEvent::SettingsChanged.into()
     }
+    /// Persist whether holding a Next/Previous Track binding seeks smoothly
+    /// through active media instead of firing a single skip on press.
+    pub fn commit_media_hold_to_seek(&mut self, enabled: bool) -> StateEvents {
+        if self.config.app_settings.media_hold_to_seek == enabled {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.media_hold_to_seek = enabled);
+        self.persist_and_reload("media hold-to-seek setting");
+        StateEvent::SettingsChanged.into()
+    }
     /// Persist whether Developer settings (pack management, live HID++
     /// inspector, and optional device Design Editor permission) are enabled.
     pub fn commit_developer_mode(&mut self, enabled: bool) -> StateEvents {

@@ -48,6 +48,7 @@ fn device_identity_roundtrips_and_is_iterable() {
             touchpad: false,
             solar_dashboard: false,
             button_swap: false,
+            sensor_3d: false,
         },
         light_capabilities: None,
         driver_id: None,

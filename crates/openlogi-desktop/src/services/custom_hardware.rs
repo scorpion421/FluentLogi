@@ -389,6 +389,8 @@ pub fn encode_mouse_control(id: MouseControlId) -> String {
             ButtonId::G7 => "g7".to_owned(),
             ButtonId::G8 => "g8".to_owned(),
             ButtonId::G9 => "g9".to_owned(),
+            ButtonId::MainWheelUp => "main_wheel_up".to_owned(),
+            ButtonId::MainWheelDown => "main_wheel_down".to_owned(),
             ButtonId::Control(cid) => format!("cid:0x{:04x}", cid.raw()),
             other => format!("button:{other:?}"),
         },
@@ -417,6 +419,8 @@ pub fn decode_mouse_control(key: &str) -> Option<MouseControlId> {
         "g7" => Some(MouseControlId::Button(ButtonId::G7)),
         "g8" => Some(MouseControlId::Button(ButtonId::G8)),
         "g9" => Some(MouseControlId::Button(ButtonId::G9)),
+        "main_wheel_up" => Some(MouseControlId::Button(ButtonId::MainWheelUp)),
+        "main_wheel_down" => Some(MouseControlId::Button(ButtonId::MainWheelDown)),
         other => other
             .strip_prefix("cid:0x")
             .and_then(|hex| u16::from_str_radix(hex, 16).ok())

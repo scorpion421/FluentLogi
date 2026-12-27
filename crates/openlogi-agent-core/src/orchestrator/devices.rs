@@ -80,10 +80,27 @@ pub(super) fn main_wheel_divert(
             .is_some_and(|d| {
                 d.effective_invert_scroll_for_app(&config.apps, &stable_id(dev).route_key(), app_id)
             });
+    let has_shift_main_wheel_binding = config
+        .devices
+        .get(dev.config_key.as_str())
+        .is_some_and(|d| {
+            [
+                openlogi_core::binding::ButtonId::MainWheelUp,
+                openlogi_core::binding::ButtonId::MainWheelDown,
+            ]
+            .into_iter()
+            .any(|btn| {
+                d.gshift_bindings
+                    .get(&btn)
+                    .is_some_and(|a| *a != openlogi_core::binding::Action::None)
+            })
+        });
     let wanted = os_mouse_hook_available
         && config.app_settings.capture_mouse_events
         && config.device_enabled(&dev.config_key)
-        && (config.smooth_wheel(&dev.config_key) || needs_windows_software_inversion)
+        && (config.smooth_wheel(&dev.config_key)
+            || needs_windows_software_inversion
+            || has_shift_main_wheel_binding)
         && dev.capabilities.is_some_and(|caps| caps.hires_wheel);
     if !wanted {
         return None;
@@ -191,8 +208,7 @@ pub(super) fn saved_speed(config: &Config, dev: &AgentDevice) -> Option<SavedSpe
 }
 
 /// Resolve the saved pointer-speed mode for `dev`, honoring any active
-/// per-application DPI override for `app_id` so reconnect reapply and
-/// precision-mode restore return to the foreground app's effective DPI.
+/// per-application DPI or `0x2205` `per_app_pointer_speed` override for `app_id`.
 pub(super) fn saved_speed_for_app(
     config: &Config,
     dev: &AgentDevice,
@@ -202,10 +218,30 @@ pub(super) fn saved_speed_for_app(
     if caps.pointer {
         Some(SavedSpeed::Dpi(configured_dpi_for_app(config, dev, app_id)))
     } else if caps.pointer_scaling {
-        Some(SavedSpeed::Scaled(config.pointer_speed(&dev.config_key)))
+        Some(SavedSpeed::Scaled(configured_pointer_speed_for_app(
+            config, dev, app_id,
+        )))
     } else {
         None
     }
+}
+
+/// The effective `0x2205` `PointerSpeed` for `dev` given active application
+/// `app_id` (honoring `per_app_pointer_speed` overrides).
+pub(super) fn configured_pointer_speed_for_app(
+    config: &Config,
+    dev: &AgentDevice,
+    app_id: Option<&str>,
+) -> Option<openlogi_core::hid::PointerSpeed> {
+    if !is_hidpp_device(dev)
+        || dev.kind.is_keyboard_family()
+        || dev
+            .capabilities
+            .is_some_and(|caps| caps.pointer || !caps.pointer_scaling)
+    {
+        return None;
+    }
+    config.effective_pointer_speed(&dev.config_key, app_id)
 }
 
 /// The DPI saved for `dev` on its current link: what the volatile reapply

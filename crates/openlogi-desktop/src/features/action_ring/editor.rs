@@ -26,7 +26,7 @@ use super::action_icons::action_icon_path;
 use super::{ActionRingPanel, accent_preview_color, entry_caption, entry_tooltip_caption};
 use crate::features::binding_editor::{
     PickFn, action_shortcut_search_hint, application_editor, command_editor, compact_panel,
-    editor_section, paired_flow_peer_actions,
+    current_device_has_sensor_3d, editor_section, paired_flow_peer_actions, ui_action_category,
 };
 use crate::features::workflow_editor::{
     MOUSE_BUTTONS, WorkflowDraft, WorkflowEditorCallbacks, mouse_button_short_label,
@@ -402,10 +402,12 @@ fn unified_action_picker_section(
     ) {
         rows.push(nav_section);
     }
+    let has_sensor_3d = current_device_has_sensor_3d(cx);
     rows.extend(action_sections(
         slot,
         current_action,
         &flow_extra,
+        has_sensor_3d,
         &query,
         pal,
     ));
@@ -1464,6 +1466,7 @@ fn action_sections(
     slot: ActionRingSlot,
     current: Option<&Action>,
     extra_actions: &[Action],
+    has_sensor_3d: bool,
     query: &str,
     pal: Palette,
 ) -> Vec<gpui::Div> {
@@ -1476,6 +1479,9 @@ fn action_sections(
                 || category.label().to_lowercase().contains(query));
         let matching: Vec<(usize, Action, SharedString)> = actions
             .into_iter()
+            .filter(|action| {
+                has_sensor_3d || !action.is_presenter_air_mouse() || current == Some(action)
+            })
             .map(|action| {
                 let row_index = index;
                 index += 1;
@@ -1538,7 +1544,7 @@ fn ring_catalog_with_extra(extra: &[Action]) -> Vec<(Category, Vec<Action>)> {
         if RingAction::new(action.clone()).is_err() {
             continue;
         }
-        let category = action.category();
+        let category = ui_action_category(&action);
         if let Some((_, actions)) = sections
             .iter_mut()
             .find(|(candidate, _)| *candidate == category)

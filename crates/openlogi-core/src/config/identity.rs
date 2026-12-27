@@ -402,6 +402,7 @@ fn fold_scalars(device: &mut DeviceConfig, legacy: &mut DeviceConfig, route_key:
     fold_option_field!(onboard_memory);
     fold_option_field!(report_rate);
     fold_option_field!(pointer_speed);
+    fold_option_field!(pointer_speed_presets);
     fold_option_field!(force_sensing);
     fold_option_field!(disabled_keys);
     fold_option_field!(custom_name);
@@ -444,6 +445,7 @@ fn fold_maps(device: &mut DeviceConfig, legacy: &mut DeviceConfig, route_key: &s
     fold_map_field!(fn_freehand_gestures);
     fold_map_field!(per_app_fn_freehand_gestures);
     fold_map_field!(per_app_dpi);
+    fold_map_field!(per_app_pointer_speed);
     fold_map_field!(per_app_smartshift);
     fold_map_field!(per_app_invert_scroll);
     fold_map_field!(per_app_thumbwheel_sensitivity);

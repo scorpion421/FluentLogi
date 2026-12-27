@@ -158,6 +158,8 @@ fn dispatch_media(key: MediaKey) {
         MediaKey::Stop => mpris_command("Stop"),
         MediaKey::NextTrack => mpris_command("Next"),
         MediaKey::PrevTrack => mpris_command("Previous"),
+        MediaKey::FastForward => press_key(&[], KeyCode::KEY_FASTFORWARD),
+        MediaKey::Rewind => press_key(&[], KeyCode::KEY_REWIND),
         MediaKey::VolumeUp => press_key(&[], KeyCode::KEY_VOLUMEUP),
         MediaKey::VolumeDown => press_key(&[], KeyCode::KEY_VOLUMEDOWN),
         MediaKey::Mute => press_key(&[], KeyCode::KEY_MUTE),
@@ -663,6 +665,7 @@ const KEY_CAPABILITIES: &[KeyCode] = &[
     KeyCode::KEY_SYSRQ, KeyCode::KEY_SCROLLLOCK, KeyCode::KEY_PAUSE, KeyCode::KEY_COMPOSE,
     // Multimedia
     KeyCode::KEY_PLAYPAUSE, KeyCode::KEY_NEXTSONG, KeyCode::KEY_PREVIOUSSONG,
+    KeyCode::KEY_FASTFORWARD, KeyCode::KEY_REWIND,
     KeyCode::KEY_VOLUMEUP,  KeyCode::KEY_VOLUMEDOWN, KeyCode::KEY_MUTE,
     KeyCode::KEY_BRIGHTNESSUP, KeyCode::KEY_BRIGHTNESSDOWN, KeyCode::KEY_CALC,
     // Mouse buttons (injected as EV_KEY with BTN_* codes). The side pair

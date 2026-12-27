@@ -3,6 +3,7 @@
 //! per-application rotary profiles, 2-way Turn and Press + Turn presets, open
 //! Actions Ring adjustment, and Short/Long Press + Capacitive Tap bindings.
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui::{
@@ -20,11 +21,12 @@ use gpui_kit::component::{
 };
 use openlogi_core::binding::{Action, RingAdjustSpec};
 use openlogi_core::hid::{CrownConfig, CrownTactileMode};
+use openlogi_ipc::CrownPluginServerStatus;
 use openlogi_ui::action_icons::CROWN_ICON;
 
 use crate::features::binding_editor::{
     ActionOffer, PickFn, action_icon_path, action_rows_with, compact_panel,
-    paired_flow_peer_actions,
+    current_device_has_sensor_3d, paired_flow_peer_actions,
 };
 use crate::state::{AppState, Load, StateEvent};
 use crate::ui::action::localized_action_label_with_state;
@@ -89,6 +91,9 @@ pub struct CrownPanel {
 impl CrownPanel {
     /// Construct the Crown settings panel.
     pub fn new(cx: &mut Context<Self>) -> Self {
+        if let Some(state) = AppState::try_read(cx) {
+            state.refresh_crown_plugin_server_status();
+        }
         let state_obs = AppState::repaint_on(cx, |event| {
             matches!(
                 event,
@@ -137,9 +142,18 @@ impl Render for CrownPanel {
         }
 
         let pal = theme::palette(cx);
-        let (crown_cfg, editing_app, live_state, persistent, recent_apps) = AppState::try_read(cx)
-            .map_or_else(
-                || (CrownConfig::default(), None, None, false, Vec::new()),
+        let (crown_cfg, editing_app, live_state, persistent, recent_apps, plugin_status) =
+            AppState::try_read(cx).map_or_else(
+                || {
+                    (
+                        CrownConfig::default(),
+                        None,
+                        None,
+                        false,
+                        Vec::new(),
+                        CrownPluginServerStatus::default(),
+                    )
+                },
                 |state| {
                     let live = match state.current_crown_load() {
                         Some(Load::Ready(info)) => Some(**info),
@@ -156,6 +170,7 @@ impl Render for CrownPanel {
                         live,
                         state.current_device_is_persistent(),
                         recents,
+                        state.crown_plugin_server_status().clone(),
                     )
                 },
             );
@@ -179,6 +194,12 @@ impl Render for CrownPanel {
             app_ovr.map_or_else(Vec::new, |o| o.tool_cycle.clone())
         } else {
             crown_cfg.tool_cycle.clone()
+        };
+        let active_tool_tactile_modes: BTreeMap<usize, CrownTactileMode> = if editing_app.is_some()
+        {
+            app_ovr.map_or_else(BTreeMap::new, |o| o.tool_tactile_modes.clone())
+        } else {
+            crown_cfg.tool_tactile_modes.clone()
         };
         let supports_touch = live_state.is_none_or(|s| s.supports_touch_tap)
             || !matches!(crown_cfg.tap, Action::None)
@@ -334,11 +355,19 @@ impl Render for CrownPanel {
 
         let tool_cycle_card = render_tool_cycle_card(
             &active_tool_cycle,
+            &active_tool_tactile_modes,
             &crown_cfg.tap,
             editing_app.as_deref(),
             persistent,
             pal,
             cx,
+        );
+
+        let plugin_server_card = render_plugin_server_card(
+            crown_cfg.enable_plugin_websocket,
+            &plugin_status,
+            persistent,
+            pal,
         );
 
         let touch_card = (editing_app.is_none()).then(|| {
@@ -423,6 +452,7 @@ impl Render for CrownPanel {
             .child(tool_cycle_card)
             .child(press_card)
             .when_some(touch_card, ParentElement::child)
+            .child(plugin_server_card)
             .child(
                 h_flex().w_full().justify_end().child(
                     control_button("crown-reset-defaults")
@@ -525,13 +555,18 @@ impl CrownPanel {
                     ),
             )
             .when(expanded, |col| {
+                let hidden_actions: &[Action] = if current_device_has_sensor_3d(cx) {
+                    &[]
+                } else {
+                    &[Action::PresenterAirMouse]
+                };
                 let rows = action_rows_with(
                     "crown-pick",
                     Some(current),
                     &query,
                     ActionOffer {
                         extra: &extra,
-                        hidden: &[],
+                        hidden: hidden_actions,
                     },
                     &on_pick,
                     pal,
@@ -705,6 +740,188 @@ fn render_preset_group(
         ))
 }
 
+fn swap_tool_tactile_modes(
+    modes: &mut BTreeMap<usize, CrownTactileMode>,
+    a: usize,
+    b: usize,
+) {
+    let mode_a = modes.remove(&a);
+    let mode_b = modes.remove(&b);
+    if let Some(m) = mode_a {
+        modes.insert(b, m);
+    }
+    if let Some(m) = mode_b {
+        modes.insert(a, m);
+    }
+}
+
+fn commit_crown_tool_swap(
+    editing_app: Option<String>,
+    a: usize,
+    b: usize,
+    cx: &mut gpui::App,
+) {
+    AppState::apply(cx, |state| {
+        if let Some(app) = editing_app {
+            state.commit_crown_app_override(&app, |ovr| {
+                if a < ovr.tool_cycle.len() && b < ovr.tool_cycle.len() {
+                    ovr.tool_cycle.swap(a, b);
+                    swap_tool_tactile_modes(&mut ovr.tool_tactile_modes, a, b);
+                }
+            })
+        } else {
+            let mut cfg = state.current_crown_config();
+            if a < cfg.tool_cycle.len() && b < cfg.tool_cycle.len() {
+                cfg.tool_cycle.swap(a, b);
+                swap_tool_tactile_modes(&mut cfg.tool_tactile_modes, a, b);
+            }
+            state.commit_crown_config(&cfg)
+        }
+    });
+}
+
+fn commit_crown_tool_remove(editing_app: Option<String>, idx: usize, cx: &mut gpui::App) {
+    AppState::apply(cx, |state| {
+        if let Some(app) = editing_app {
+            state.commit_crown_app_override(&app, |ovr| {
+                let _ = ovr.remove_tool_at(idx);
+            })
+        } else {
+            let mut cfg = state.current_crown_config();
+            let _ = cfg.remove_tool_at(idx);
+            state.commit_crown_config(&cfg)
+        }
+    });
+}
+
+fn commit_crown_tool_tactile_mode(
+    editing_app: Option<String>,
+    idx: usize,
+    mode: Option<CrownTactileMode>,
+    cx: &mut gpui::App,
+) {
+    AppState::apply(cx, |state| {
+        if let Some(app) = editing_app {
+            state.commit_crown_app_override(&app, |ovr| {
+                if let Some(m) = mode {
+                    ovr.tool_tactile_modes.insert(idx, m);
+                } else {
+                    ovr.tool_tactile_modes.remove(&idx);
+                }
+                ovr.prune_tool_tactile_modes();
+            })
+        } else {
+            let mut cfg = state.current_crown_config();
+            if let Some(m) = mode {
+                cfg.tool_tactile_modes.insert(idx, m);
+            } else {
+                cfg.tool_tactile_modes.remove(&idx);
+            }
+            cfg.prune_tool_tactile_modes();
+            state.commit_crown_config(&cfg)
+        }
+    });
+}
+
+fn render_tool_tactile_selector(
+    idx: usize,
+    current_mode: Option<CrownTactileMode>,
+    editing_app: Option<&str>,
+    persistent: bool,
+    cx: &gpui::App,
+) -> ButtonGroup {
+    let options: [(Option<CrownTactileMode>, &'static str, SharedString); 3] = [
+        (None, "default", tr!("crown.tool_tactile_default")),
+        (
+            Some(CrownTactileMode::Ratchet),
+            "ratchet",
+            tr!("crown.mode_ratchet"),
+        ),
+        (
+            Some(CrownTactileMode::FreeSpin),
+            "freespin",
+            tr!("crown.mode_free_spin"),
+        ),
+    ];
+    ButtonGroup::new(("crown-tool-tactile-group", idx))
+        .outline()
+        .disabled(!persistent)
+        .children(options.into_iter().map(|(opt_mode, slug, label)| {
+            let selected = current_mode == opt_mode;
+            let app_target = editing_app.map(str::to_owned);
+            let selector = format!("crown-tool-tactile-{idx}-{slug}");
+            Button::new(SharedString::from(selector.clone()))
+                .debug_selector(move || selector.clone())
+                .compact()
+                .label(label)
+                .selected(selected)
+                .selected_segment(persistent && selected, cx)
+                .on_click(move |_, _, cx| {
+                    commit_crown_tool_tactile_mode(app_target.clone(), idx, opt_mode, cx);
+                })
+        }))
+}
+
+fn render_plugin_server_card(
+    enabled: bool,
+    status: &CrownPluginServerStatus,
+    persistent: bool,
+    pal: Palette,
+) -> PanelCard {
+    let status_caption: SharedString = if !enabled || !status.listening {
+        tr!("crown.plugin_server_status_off")
+    } else if status.connected_clients == 0 {
+        tr!("crown.plugin_server_status_idle")
+    } else {
+        let base = tr!(
+            "crown.plugin_server_status_connected",
+            count => status.connected_clients.to_string()
+        );
+        match status
+            .active_plugin_app
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(app) => SharedString::from(format!("{base} ({app})")),
+            None => base,
+        }
+    };
+
+    PanelCard::new(
+        tr!("crown.plugin_server_title"),
+        Icon::empty().path(CROWN_ICON),
+        v_flex()
+            .debug_selector(|| "crown-plugin-server-card".into())
+            .w_full()
+            .gap_3()
+            .child(
+                div()
+                    .text_caption()
+                    .text_color(pal.text_muted)
+                    .child(tr!("crown.plugin_server_description")),
+            )
+            .child(toggle_row(
+                "crown-plugin-server-enable-row",
+                pal,
+                tr!("crown.plugin_server_enable"),
+                status_caption,
+                Toggle::new("crown-plugin-server-enable")
+                    .selected(enabled)
+                    .disabled(!persistent)
+                    .on_change(|checked, _, cx| {
+                        let on = *checked;
+                        AppState::apply(cx, |state| {
+                            let mut cfg = state.current_crown_config();
+                            cfg.enable_plugin_websocket = on;
+                            state.commit_crown_config(&cfg)
+                        });
+                    }),
+            )),
+    )
+    .fill()
+}
+
 fn commit_crown_tool_cycle(
     editing_app: Option<String>,
     next_cycle: Vec<RingAdjustSpec>,
@@ -772,10 +989,11 @@ fn render_tap_cycle_conflict_bar(
 
 #[expect(
     clippy::too_many_lines,
-    reason = "multi-tool tap cycle card lays out ordered tool rows, reorder/remove controls, tap-cycle conflict hint, and preset add pills"
+    reason = "multi-tool tap cycle card lays out ordered tool rows, tactile selectors, reorder/remove controls, tap-cycle conflict hint, and preset add pills"
 )]
 fn render_tool_cycle_card(
     cycle: &[RingAdjustSpec],
+    tool_tactile_modes: &BTreeMap<usize, CrownTactileMode>,
     crown_tap: &Action,
     editing_app: Option<&str>,
     persistent: bool,
@@ -800,6 +1018,13 @@ fn render_tool_cycle_card(
                     .text_color(pal.text_muted)
                     .child(tr!("crown.tool_cycle_description")),
             )
+            .child(
+                div()
+                    .debug_selector(|| "crown-shift-tap-reverse-hint".into())
+                    .text_caption()
+                    .text_color(pal.text_muted)
+                    .child(tr!("crown.shift_tap_reverse_hint")),
+            )
             .when(tap_overrides_cycle, |col| {
                 col.child(render_tap_cycle_conflict_bar(
                     "crown-cycle-switch-tap-to-cycle",
@@ -817,14 +1042,13 @@ fn render_tool_cycle_card(
                             .enumerate()
                             .map(|(idx, spec)| {
                                 let label = preset_label(Some(spec));
-                                let up_cycle = cycle.to_vec();
-                                let down_cycle = cycle.to_vec();
-                                let rm_cycle = cycle.to_vec();
+                                let tool_mode = tool_tactile_modes.get(&idx).copied();
                                 let up_app = app_owned.clone();
                                 let down_app = app_owned.clone();
                                 let rm_app = app_owned.clone();
                                 h_flex()
                                     .w_full()
+                                    .flex_wrap()
                                     .items_center()
                                     .justify_between()
                                     .gap_2()
@@ -856,9 +1080,16 @@ fn render_tool_cycle_card(
                                     )
                                     .child(
                                         h_flex()
-                                            .flex_none()
+                                            .flex_wrap()
                                             .items_center()
-                                            .gap_1()
+                                            .gap_1p5()
+                                            .child(render_tool_tactile_selector(
+                                                idx,
+                                                tool_mode,
+                                                editing_app,
+                                                persistent,
+                                                cx,
+                                            ))
                                             .child(
                                                 Button::new(("crown-cycle-up", idx))
                                                     .ghost()
@@ -867,11 +1098,10 @@ fn render_tool_cycle_card(
                                                     .icon(IconName::ChevronUp)
                                                     .on_click(move |_, _, cx| {
                                                         if idx > 0 {
-                                                            let mut next = up_cycle.clone();
-                                                            next.swap(idx - 1, idx);
-                                                            commit_crown_tool_cycle(
+                                                            commit_crown_tool_swap(
                                                                 up_app.clone(),
-                                                                next,
+                                                                idx - 1,
+                                                                idx,
                                                                 cx,
                                                             );
                                                         }
@@ -885,11 +1115,10 @@ fn render_tool_cycle_card(
                                                     .icon(IconName::ChevronDown)
                                                     .on_click(move |_, _, cx| {
                                                         if idx + 1 < total {
-                                                            let mut next = down_cycle.clone();
-                                                            next.swap(idx, idx + 1);
-                                                            commit_crown_tool_cycle(
+                                                            commit_crown_tool_swap(
                                                                 down_app.clone(),
-                                                                next,
+                                                                idx,
+                                                                idx + 1,
                                                                 cx,
                                                             );
                                                         }
@@ -906,15 +1135,11 @@ fn render_tool_cycle_card(
                                                     .icon(IconName::Close)
                                                     .label(tr!("crown.remove_cycle_tool"))
                                                     .on_click(move |_, _, cx| {
-                                                        let mut next = rm_cycle.clone();
-                                                        if idx < next.len() {
-                                                            next.remove(idx);
-                                                            commit_crown_tool_cycle(
-                                                                rm_app.clone(),
-                                                                next,
-                                                                cx,
-                                                            );
-                                                        }
+                                                        commit_crown_tool_remove(
+                                                            rm_app.clone(),
+                                                            idx,
+                                                            cx,
+                                                        );
                                                     }),
                                             ),
                                     )
@@ -989,9 +1214,11 @@ mod tests {
                     inventories: &[kb_inv],
                     ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
                 });
-                let mut cfg = CrownConfig::default();
-                cfg.tool_cycle = vec![RingAdjustSpec::BrushSize, RingAdjustSpec::Zoom];
-                cfg.tap = Action::PlayPause;
+                let cfg = CrownConfig {
+                    tool_cycle: vec![RingAdjustSpec::BrushSize, RingAdjustSpec::Zoom],
+                    tap: Action::PlayPause,
+                    ..CrownConfig::default()
+                };
                 let _ = state.commit_crown_config(&cfg);
                 state
             });
@@ -1039,5 +1266,79 @@ mod tests {
         drop(panel);
         vcx.update(|window, _| window.remove_window());
         vcx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn crown_panel_renders_shift_tap_hint_tool_tactile_modes_remove_shift_and_plugin_server(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        cx.update(gpui_kit::init);
+
+        let mut kb_inv = keyboard_inventory(true);
+        if let Some(caps) = kb_inv.paired[0].capabilities.as_mut() {
+            caps.crown = true;
+        }
+        let mut rx_opt = None;
+        cx.update(|cx| {
+            let resolver = AssetResolver::new();
+            let (commands, rx) = tokio::sync::mpsc::unbounded_channel();
+            rx_opt = Some(rx);
+            let state = cx.new(|_| {
+                let mut state = AppState::new(Sources {
+                    inventories: &[kb_inv],
+                    ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+                });
+                let cfg = CrownConfig {
+                    tool_cycle: vec![
+                        RingAdjustSpec::BrushSize,
+                        RingAdjustSpec::Zoom,
+                        RingAdjustSpec::SystemVolume,
+                    ],
+                    tool_tactile_modes: BTreeMap::from([
+                        (0, CrownTactileMode::Ratchet),
+                        (2, CrownTactileMode::FreeSpin),
+                    ]),
+                    enable_plugin_websocket: true,
+                    ..CrownConfig::default()
+                };
+                let _ = state.commit_crown_config(&cfg);
+                let _ = state.apply_crown_plugin_server_status(CrownPluginServerStatus {
+                    listening: true,
+                    connected_clients: 1,
+                    active_plugin_app: Some("Blender".into()),
+                });
+                state
+            });
+            AppState::set_global(state, cx);
+        });
+
+        let (panel, vcx) = cx.add_window_view(|_, cx| CrownPanel::new(cx));
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert!(vcx.debug_bounds("crown-shift-tap-reverse-hint").is_some());
+        assert!(vcx.debug_bounds("crown-tool-tactile-0-ratchet").is_some());
+        assert!(vcx.debug_bounds("crown-tool-tactile-2-freespin").is_some());
+        assert!(vcx.debug_bounds("crown-plugin-server-card").is_some());
+
+        // Removing tool 0 shifts tool 2's FreeSpin override down to index 1.
+        vcx.update(|_, cx| {
+            commit_crown_tool_remove(None, 0, cx);
+            let cfg = AppState::try_read(cx).unwrap().current_crown_config();
+            assert_eq!(
+                cfg.tool_cycle,
+                vec![RingAdjustSpec::Zoom, RingAdjustSpec::SystemVolume]
+            );
+            assert_eq!(cfg.tool_tactile_modes.get(&0), None);
+            assert_eq!(
+                cfg.tool_tactile_modes.get(&1),
+                Some(&CrownTactileMode::FreeSpin)
+            );
+        });
+
+        drop(panel);
+        vcx.update(|window, _| window.remove_window());
+        vcx.run_until_parked();
+        drop(rx_opt);
     }
 }

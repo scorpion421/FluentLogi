@@ -1858,27 +1858,29 @@ fn map_node_to_binding(node: &XmlNode) -> Option<Binding> {
     let raw_task = node.attr_any(&["taskid", "task"]);
     let task_id = raw_task.and_then(parse_u32_auto);
 
-    let is_gesture_task = matches!(
-        task_id,
-        Some(
-            0x9c
-                | 0xa8
-                | 0xa9
-                | 0xad
-                | 0x1_0013
-                | 0x1_0019
-                | 0x1_0020
-                | 0x1_0029
-                | 0x1_002a
-                | 0x1_002c
-                | 0x1_0030
-                | 0x1_0035
-                | 0x1_0038
-                | 0x1_0047
-                | 0x1_0056
-                | 0x1_0200
-        )
-    ) || (task_id.is_none() && node.attr_any(&["actiongroup", "gesture"]).is_some());
+    let has_gesture_group_attr = node
+        .attr_any(&["actiongroup", "gesture", "selectedgesturecard"])
+        .is_some();
+    let is_gesture_task = has_gesture_group_attr
+        || matches!(
+            task_id,
+            Some(
+                0x9c
+                    | 0xa8
+                    | 0xa9
+                    | 0xad
+                    | 0x1_0013
+                    | 0x1_0019
+                    | 0x1_0020
+                    | 0x1_002c
+                    | 0x1_0030
+                    | 0x1_0035
+                    | 0x1_0038
+                    | 0x1_0047
+                    | 0x1_0056
+                    | 0x1_0200
+            )
+        );
     if is_gesture_task && let Some(preset_map) = map_preset_gesture_group(node, task_id) {
         return Some(Binding::Gesture(preset_map));
     }
@@ -2005,7 +2007,7 @@ fn map_preset_gesture_group(
             | "duolinkgestureappnavigation",
             _,
         )
-        | (_, Some(0x1_0019 | 0x1_0020 | 0x1_002a | 0x1_0035 | 0x1_0200)) => {
+        | (_, Some(0x1_0019 | 0x1_0020 | 0x1_0035 | 0x1_0200)) => {
             Some(BTreeMap::from([
                 (GestureDirection::Click, Action::MissionControl),
                 (GestureDirection::Up, Action::MissionControl),
@@ -2021,7 +2023,7 @@ fn map_preset_gesture_group(
             (GestureDirection::Left, Action::HorizontalScrollLeft),
             (GestureDirection::Right, Action::HorizontalScrollRight),
         ])),
-        ("zoomrotate" | "zoom_rotate", _) | (_, Some(0x1_0029)) => Some(BTreeMap::from([
+        ("zoomrotate" | "zoom_rotate", _) => Some(BTreeMap::from([
             (GestureDirection::Click, Action::ZoomReset),
             (GestureDirection::Up, Action::ZoomIn),
             (GestureDirection::Down, Action::ZoomOut),
@@ -2138,6 +2140,9 @@ fn map_static_task_id(tid: u32) -> Option<Action> {
         0x33 => Some(Action::ZoomIn),
         0x35 => Some(Action::ZoomOut),
         0x37 => Some(Action::ZoomReset),
+        0x1_0029 => Some(Action::ZoomRotate2D),
+        0x1_002a => Some(Action::PanTouch),
+        0x1_0087 => Some(Action::PanSpaceDrag),
         // Media, Volume, Mic, Dictation, Emoji, Screen Capture.
         0x01 => Some(Action::VolumeUp),
         0x02 => Some(Action::VolumeDown),
@@ -2178,8 +2183,8 @@ fn map_static_task_id(tid: u32) -> Option<Action> {
         0xef | 0x9001 => "PageUp".parse().ok().map(Action::CustomShortcut),
         0xf0 | 0x9002 => "PageDown".parse().ok().map(Action::CustomShortcut),
         // Pointer DPI, Interactive DPI Scrub, Precision Mode, SmartShift, Smooth Scroll.
-        0x9a | 0x1_006f => Some(Action::InteractiveDpiControl),
-        0xd2 | 0x1_0037 | 0x1_0110 | 0x1_0111 | 0x1_0137 => Some(Action::CycleDpiPresets),
+        0x9a | 0x1_006f | 0x1_0110 => Some(Action::InteractiveDpiControl),
+        0xd2 | 0x1_0037 | 0x1_0111 | 0x1_0137 => Some(Action::CycleDpiPresets),
         0xc4 => Some(Action::TogglePrecisionMode),
         0x9d => Some(Action::ToggleSmartShift),
         0x1_0041 => Some(Action::ToggleSmoothScroll),
@@ -3543,6 +3548,7 @@ fn apply_crown_node(
             tactile_mode: tactile,
             turn_adjust: turn,
             tool_cycle,
+            tool_tactile_modes: BTreeMap::new(),
             press_turn_adjust: press_turn,
             short_press,
         };
@@ -4264,6 +4270,104 @@ mod tests {
                 RingAdjustSpec::Zoom,
                 RingAdjustSpec::HorizontalScroll,
             ]
+        );
+    }
+
+    #[test]
+    fn imports_v17_pan_touch_space_drag_zoom_rotate_interactive_dpi_and_tilt_gestures() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+        <profiles>
+            <profile id="default" isdefault="1">
+                <device modelid="0x6b023">
+                    <controlids>
+                        <control id="0x0052" taskid="0x10087" />
+                        <control id="0x0053" taskid="0x1002a" />
+                        <control id="0x0056" taskid="0x10029" />
+                        <control id="0x00c4" taskid="0x10110" />
+                        <control id="0x00c3" actiongroup="win8nav" taskid="0x1002a" />
+                        <control id="0x01a0" actiongroup="zoomrotate" taskid="0x10029" />
+                        <control id="0x005b">
+                            <actions>
+                                <action id="click" taskid="0x3f" />
+                                <action id="up" taskid="0x01" />
+                                <action id="down" taskid="0x02" />
+                                <action id="left" taskid="0x06" />
+                                <action id="right" taskid="0x05" />
+                            </actions>
+                        </control>
+                        <control id="0x005d" actiongroup="mediagestures" />
+                    </controlids>
+                </device>
+            </profile>
+        </profiles>"#;
+
+        let bundle = LegacyOptionsXmlBundle {
+            options_xml: None,
+            apptable_xml: None,
+            profile_xmls: vec![("profiles/default.xml".into(), xml.into())],
+        };
+        let plan = scan_legacy_options_bundle(&bundle, &Config::default()).expect("scan");
+        let mut cfg = Config::default();
+        plan.apply_to_config(&mut cfg, true);
+
+        let mouse = &cfg.devices["model:6b023"];
+        assert_eq!(
+            mouse.bindings.get(&ButtonId::MiddleClick),
+            Some(&Binding::Single(Action::PanSpaceDrag))
+        );
+        assert_eq!(
+            mouse.bindings.get(&ButtonId::Back),
+            Some(&Binding::Single(Action::PanTouch))
+        );
+        assert_eq!(
+            mouse.bindings.get(&ButtonId::Forward),
+            Some(&Binding::Single(Action::ZoomRotate2D))
+        );
+        assert_eq!(
+            mouse.bindings.get(&ButtonId::DpiToggle),
+            Some(&Binding::Single(Action::InteractiveDpiControl))
+        );
+
+        // Named preset gesture groups (`win8nav` and `zoomrotate`) remain intact.
+        let Some(Binding::Gesture(win8_map)) = mouse.bindings.get(&ButtonId::GestureButton) else {
+            panic!("expected win8nav Binding::Gesture on GestureButton");
+        };
+        assert_eq!(
+            win8_map.get(&GestureDirection::Left),
+            Some(&Action::SwitchApplications)
+        );
+        let Some(Binding::Gesture(zr_map)) = mouse.bindings.get(&ButtonId::HapticPanel) else {
+            panic!("expected zoomrotate Binding::Gesture on HapticPanel");
+        };
+        assert_eq!(zr_map.get(&GestureDirection::Up), Some(&Action::ZoomIn));
+        assert_eq!(
+            zr_map.get(&GestureDirection::Click),
+            Some(&Action::ZoomReset)
+        );
+
+        // Tilt switches (`0x005b` and `0x005d`) store 4-way/5-way Binding::Gesture maps.
+        let Some(Binding::Gesture(tilt_left)) = mouse.bindings.get(&ButtonId::WheelTiltLeft) else {
+            panic!("expected 5-way Binding::Gesture on WheelTiltLeft (0x005b)");
+        };
+        assert_eq!(
+            tilt_left.get(&GestureDirection::Click),
+            Some(&Action::HorizontalScrollLeft)
+        );
+        assert_eq!(
+            tilt_left.get(&GestureDirection::Up),
+            Some(&Action::VolumeUp)
+        );
+        let Some(Binding::Gesture(tilt_right)) = mouse.bindings.get(&ButtonId::WheelTiltRight)
+        else {
+            panic!("expected preset Binding::Gesture on WheelTiltRight (0x005d)");
+        };
+        assert_eq!(
+            tilt_right.get(&GestureDirection::Click),
+            Some(&Action::PlayPause)
+        );
+        assert_eq!(
+            tilt_right.get(&GestureDirection::Right),
+            Some(&Action::NextTrack)
         );
     }
 }

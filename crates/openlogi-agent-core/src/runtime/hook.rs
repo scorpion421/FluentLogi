@@ -676,14 +676,20 @@ thread_local! {
     /// matching key-up ends the lifecycle. A button's repeated press is the
     /// opposite, a lost release, which is why keys stay out of `PRESSES`.
     static HELD_KEYS: RefCell<HashSet<u16>> = RefCell::new(HashSet::new());
+    /// Fractional wheel-tick accumulator for un-diverted / legacy OS-hook
+    /// `Fn` / `MX-Shift` + `MainWheelUp` / `MainWheelDown` bindings.
+    static SHIFT_HOOK_WHEEL_RESIDUAL: RefCell<f64> = const { RefCell::new(0.0) };
 }
 
 fn disarm_freehand_on_hook_thread() {
     super::global_shift().disarm_freehand();
+    super::continuous_2d_bridge().end_freehand_fn();
     let was_active = FREEHAND_FN.with_borrow_mut(FreehandFnTracker::take_active_or_suppressing);
     if was_active
         && !PRESSES.with_borrow(ButtonPresses::has_gesture_hold)
         && !super::interactive_dpi_bridge().is_active()
+        && !super::continuous_2d_bridge().is_active()
+        && !super::diverted_hook_gesture_bridge().is_active()
     {
         openlogi_hook::set_gesture_cursor_locked(false);
         openlogi_hook::set_gesture_hold_active(false);
@@ -1023,6 +1029,23 @@ fn try_handle_freehand_fn_move(
 ) -> Option<EventDisposition> {
     let shift = super::global_shift();
     if let Some(epoch) = shift.active_epoch().filter(|_| !shift.is_freehand_disarmed()) {
+        if let Some(action_2d) = hooks.try_read().ok().and_then(|maps| {
+            maps.fn_freehand_gestures
+                .values()
+                .find(|a| a.is_continuous_2d_hold())
+                .cloned()
+        }) && let Some(suppress) = super::continuous_2d_bridge().on_freehand_fn_motion(
+            epoch,
+            &action_2d,
+            delta_x,
+            delta_y,
+        ) {
+            return Some(if suppress {
+                EventDisposition::Suppress
+            } else {
+                EventDisposition::PassThrough
+            });
+        }
         let freehand_step = hooks.try_read().ok().and_then(|maps| {
             let has_bound = maps
                 .fn_freehand_gestures
@@ -1075,15 +1098,79 @@ fn try_handle_freehand_fn_move(
             });
         }
     }
+    super::continuous_2d_bridge().end_freehand_fn();
     let was_active = FREEHAND_FN.with_borrow_mut(FreehandFnTracker::take_active_or_suppressing);
     if was_active
         && !PRESSES.with_borrow(ButtonPresses::has_gesture_hold)
         && !super::interactive_dpi_bridge().is_active()
+        && !super::continuous_2d_bridge().is_active()
+        && !super::diverted_hook_gesture_bridge().is_active()
     {
         openlogi_hook::set_gesture_cursor_locked(false);
         openlogi_hook::set_gesture_hold_active(false);
     }
     None
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "wheel ticks are clamped to [-32.0, 32.0] before integer truncation"
+)]
+fn accumulate_shifted_hook_wheel_ticks(residual: &mut f64, delta_y: f64) -> i32 {
+    if !delta_y.is_finite() || delta_y == 0.0 {
+        return 0;
+    }
+    if (*residual > 0.0 && delta_y < 0.0) || (*residual < 0.0 && delta_y > 0.0) {
+        *residual = 0.0;
+    }
+    let total = (*residual + delta_y).clamp(-32.0, 32.0);
+    let ticks = total.trunc() as i32;
+    *residual = total - f64::from(ticks);
+    ticks
+}
+
+fn try_handle_shifted_hook_wheel(
+    delta: openlogi_core::scroll::ScrollDelta,
+    from_trackpad: bool,
+    device: Option<&EventDevice>,
+    hooks: &SharedHookMaps,
+    dispatcher: &ActionDispatcher,
+    action_tx: Option<&mpsc::SyncSender<QueuedAction>>,
+) -> Option<EventDisposition> {
+    if !scroll_source_may_intercept(from_trackpad, device) || delta.y() == 0.0 {
+        return None;
+    }
+    let resolved = hooks.try_read().ok().and_then(|maps| {
+        if !maps.is_shifted() {
+            return None;
+        }
+        let button = if delta.y() > 0.0 {
+            ButtonId::MainWheelUp
+        } else {
+            ButtonId::MainWheelDown
+        };
+        let action = maps.shift_bindings.get(&button)?.click_action();
+        (action != Action::None).then(|| (button, action, maps.selected_device.clone()))
+    });
+    let Some((button, action, selected_device)) = resolved else {
+        SHIFT_HOOK_WHEEL_RESIDUAL.with_borrow_mut(|r| *r = 0.0);
+        return None;
+    };
+    let ticks = SHIFT_HOOK_WHEEL_RESIDUAL
+        .with_borrow_mut(|r| accumulate_shifted_hook_wheel_ticks(r, delta.y()));
+    for _ in 0..ticks.unsigned_abs() {
+        if let Some(tx) = action_tx {
+            let _ = try_queue_action(
+                tx,
+                action.clone(),
+                ActionDispatchTarget::Keyboard,
+                PressControl::Button(button),
+            );
+        } else {
+            dispatcher.dispatch(&action, selected_device.as_deref());
+        }
+    }
+    Some(EventDisposition::Suppress)
 }
 
 fn handle_moved_with_queue(
@@ -1096,12 +1183,61 @@ fn handle_moved_with_queue(
     if super::interactive_dpi_bridge().on_motion(delta_x) {
         return EventDisposition::Suppress;
     }
+    if let Some(suppress) = super::continuous_2d_bridge().on_motion(delta_x, delta_y, false) {
+        return if suppress {
+            EventDisposition::Suppress
+        } else {
+            EventDisposition::PassThrough
+        };
+    }
+    if super::diverted_hook_gesture_bridge().is_active() {
+        let (suppress, committed) =
+            super::diverted_hook_gesture_bridge().on_hook_motion(delta_x, delta_y);
+        if let Some((press, action, count)) = committed {
+            for _ in 0..count {
+                dispatcher.try_dispatch_while_pressed(&press, &action);
+            }
+        }
+        if suppress {
+            return EventDisposition::Suppress;
+        }
+    }
 
     if !PRESSES.with_borrow(ButtonPresses::has_gesture_hold)
         && let Some(disposition) =
             try_handle_freehand_fn_move(delta_x, delta_y, hooks, dispatcher, action_tx)
     {
         return disposition;
+    }
+
+    let held_2d = {
+        let maps = hooks.try_read().ok();
+        PRESSES.with_borrow(|presses| {
+            presses.phases.iter().find_map(|(&(button, _), phase)| {
+                let PressPhase::HeldAsGesture { hold } = phase else {
+                    return None;
+                };
+                let map = maps.as_ref().and_then(|m| {
+                    if hold.started_shifted {
+                        m.shift_gestures.get(&button)
+                    } else {
+                        m.gestures.get(&button)
+                    }
+                })?;
+                let action_2d = map.values().find(|a| a.is_continuous_2d_hold())?.clone();
+                Some((hold.press.clone(), action_2d))
+            })
+        })
+    };
+    if let Some((press, action_2d)) = held_2d {
+        let _ = super::continuous_2d_bridge().begin_press(press, &action_2d);
+        if let Some(suppress) = super::continuous_2d_bridge().on_motion(delta_x, delta_y, false) {
+            return if suppress {
+                EventDisposition::Suppress
+            } else {
+                EventDisposition::PassThrough
+            };
+        }
     }
 
     let commit = {
@@ -1256,8 +1392,11 @@ pub fn start(
                 MouseEvent::CaptureInterrupted => {
                     PRESSES.with_borrow_mut(ButtonPresses::interrupt);
                     FREEHAND_FN.with_borrow_mut(FreehandFnTracker::reset);
+                    SHIFT_HOOK_WHEEL_RESIDUAL.with_borrow_mut(|r| *r = 0.0);
                     openlogi_hook::set_os_button_gesture_hold(false);
                     super::interactive_dpi_bridge().cancel();
+                    super::continuous_2d_bridge().cancel_all();
+                    super::diverted_hook_gesture_bridge().cancel_all();
                     openlogi_hook::set_gesture_hold_active(false);
                     HELD_KEYS.with_borrow_mut(HashSet::clear);
                     dispatcher.cancel_hook_thread_buttons();
@@ -1270,6 +1409,16 @@ pub fn start(
                     device,
                 } => {
                     disarm_freehand_on_hook_thread();
+                    if let Some(disposition) = try_handle_shifted_hook_wheel(
+                        delta,
+                        from_trackpad,
+                        device.as_ref(),
+                        &hooks,
+                        &dispatcher,
+                        Some(&action_tx),
+                    ) {
+                        return disposition;
+                    }
                     // No thumb-wheel binding is resolved here. A rebound thumb
                     // wheel is diverted over `0x2150`, so its HID++ capture
                     // session dispatches it and the wheel sends no native

@@ -210,6 +210,10 @@ pub enum MediaKey {
     NextTrack,
     /// Go back to the previous track.
     PrevTrack,
+    /// Seek forward within the current media stream.
+    FastForward,
+    /// Seek backward within the current media stream.
+    Rewind,
     /// Increase system volume.
     VolumeUp,
     /// Decrease system volume.
@@ -397,6 +401,8 @@ impl Action {
             Action::MediaStop => Effect::Media(MediaKey::Stop),
             Action::NextTrack => Effect::Media(MediaKey::NextTrack),
             Action::PrevTrack => Effect::Media(MediaKey::PrevTrack),
+            Action::MediaFastForward => Effect::Media(MediaKey::FastForward),
+            Action::MediaRewind => Effect::Media(MediaKey::Rewind),
             Action::VolumeUp => Effect::Media(MediaKey::VolumeUp),
             Action::VolumeDown => Effect::Media(MediaKey::VolumeDown),
             Action::MuteVolume => Effect::Media(MediaKey::Mute),
@@ -436,7 +442,14 @@ impl Action {
             | Action::RunSmartAction(_)
             | Action::InteractiveDpiControl
             | Action::CycleCrownTool
-            | Action::OpenFluentLogi => Effect::AgentSide,
+            | Action::OpenFluentLogi
+            | Action::Pan2D
+            | Action::PanTouch
+            | Action::PanSpaceDrag
+            | Action::RotateLeft
+            | Action::RotateRight
+            | Action::ZoomRotate2D
+            | Action::PresenterAirMouse => Effect::AgentSide,
 
             Action::ScrollUp => Effect::Scroll { dx: 0, dy: 1 },
             Action::ScrollDown => Effect::Scroll { dx: 0, dy: -1 },

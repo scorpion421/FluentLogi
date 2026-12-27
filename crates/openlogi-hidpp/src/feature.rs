@@ -63,6 +63,7 @@ pub mod report_rate;
 pub mod reprog_controls;
 pub mod rgb_effects;
 pub mod root;
+pub mod sensor_3d;
 pub mod sidetone;
 pub mod smartshift;
 pub mod smartshift_enhanced;

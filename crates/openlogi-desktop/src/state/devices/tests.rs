@@ -392,6 +392,7 @@ fn mouse_identity(name: &str) -> DeviceIdentity {
             touchpad: false,
             solar_dashboard: false,
             button_swap: false,
+            sensor_3d: false,
         },
         light_capabilities: None,
         model_info: None,

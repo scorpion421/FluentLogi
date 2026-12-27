@@ -83,6 +83,9 @@ pub use session::keyboard::{
     GamingWanted, KeyboardWanted, RESERVED_KEYBOARD_CONTROLS, is_reserved_keyboard_control,
     run_keyboard_capture_session,
 };
+pub use session::sensor_3d::{
+    AIR_MOUSE_GYRO_DEADZONE, AirMouseScaler, apply_gyro_deadzone, run_sensor_3d_air_mouse_session,
+};
 pub use session::touchpad::{TouchpadMultifingerDecoder, run_touchpad_gesture_session};
 pub use write::{
     ButtonSpyError, ButtonSpyWatch, DisableKeysMask, DisableKeysState, Dpi, DpiCapabilities,

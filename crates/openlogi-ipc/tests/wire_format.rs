@@ -62,11 +62,12 @@ use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
     AgentResponse, AgentSnapshot, AgentStatus, BacklightInhibitReason, BacklightObservation,
     ChosenLight, ClientKind, ConfigReloadError, CrownHudObservation, CrownHudPayload,
-    DpiScrubObservation, DpiScrubPayload, FlowIdentity, FlowLinkState, FlowPairTarget,
+    CrownPluginServerStatus, DpiScrubObservation, DpiScrubPayload, DpiScrubUnit, FlowEdgeFlash,
+    FlowEdgeFlashObservation, FlowEdgeSide, FlowIdentity, FlowLinkState, FlowPairTarget,
     FlowPairingCommandError, FlowPairingFailure, FlowPairingPeer, FlowPairingPhase, FlowPeerStatus,
     FlowPlatform, FlowStatus, ForegroundApps, FoundDevice, HostOsPlatform, Identity,
     InventoryHealth, LockKeyChange, LockKeyObservation, MonitorEvent, Notice, NoticeKind,
-    NoticeObservation, Observation, ObservedLight, OsLayoutState, PROTOCOL_VERSION,
+    NoticeObservation, Observation, Observed, ObservedLight, OsLayoutState, PROTOCOL_VERSION,
     PairingCommandError, PairingFailure, PairingPhase, PairingUpdate, RingObservation, SavedConfig,
     SavedConfigVerdict, SecureInput, SmoothScrollObservation, StatusToastAccent, StatusToastIcon,
     StatusToastObservation, StatusToastPayload, TrayFlyoutIcon, TrayFlyoutInvocation,
@@ -126,7 +127,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 64);
+    assert_eq!(PROTOCOL_VERSION, 65);
 }
 
 #[test]
@@ -1148,6 +1149,7 @@ fn device_inventory() {
                 touchpad: false,
                 solar_dashboard: false,
                 button_swap: false,
+                sensor_3d: false,
             }),
             settings_revision: 7,
             hidpp10: false,
@@ -1157,7 +1159,7 @@ fn device_inventory() {
     }];
     assert_wire(
         &inventory,
-        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b010101000001010101010001010101010101000000010000000001010101010000000000070001fb17010103",
+        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b01010100000101010101000101010101010100000001000000000101010101000000000000070001fb17010103",
     );
 }
 
@@ -1976,8 +1978,9 @@ fn v63_classic_gems_observations_os_layout_and_rpcs_wire_roundtrip() {
                 scrubbing: true,
             }),
             language: Some("en".into()),
+            unit: DpiScrubUnit::Dpi,
         },
-        "0201024d5801fb2003fb4006fb4006c8fb401f32010102656e",
+        "0201024d5801fb2003fb4006fb4006c8fb401f32010102656e00",
     );
     assert_wire(
         &CrownHudObservation {
@@ -2013,4 +2016,81 @@ fn v63_classic_gems_observations_os_layout_and_rpcs_wire_roundtrip() {
         &AgentRequest::SyncOsLayoutToHost { route },
         "660008463030444341464501",
     );
+}
+
+#[test]
+fn v65_classic_secrets_actions_buttons_capabilities_and_rpcs_wire_roundtrip() {
+    // 1. Nine appended Action variants (`0x73..=0x7b`).
+    assert_wire(&Action::Pan2D, "73");
+    assert_wire(&Action::PanTouch, "74");
+    assert_wire(&Action::PanSpaceDrag, "75");
+    assert_wire(&Action::RotateLeft, "76");
+    assert_wire(&Action::RotateRight, "77");
+    assert_wire(&Action::ZoomRotate2D, "78");
+    assert_wire(&Action::MediaFastForward, "79");
+    assert_wire(&Action::MediaRewind, "7a");
+    assert_wire(&Action::PresenterAirMouse, "7b");
+
+    // 2. Appended ButtonId variants (`MainWheelUp`, `MainWheelDown`).
+    assert_wire(&ButtonId::MainWheelUp, "0b4d61696e576865656c5570");
+    assert_wire(&ButtonId::MainWheelDown, "0d4d61696e576865656c446f776e");
+
+    // 3. DpiScrubUnit on DpiScrubObservation.
+    assert_wire(&DpiScrubUnit::Dpi, "00");
+    assert_wire(&DpiScrubUnit::PointerSpeedPercent, "01");
+    assert_wire(
+        &DpiScrubObservation {
+            generation: 5,
+            shown: None,
+            language: None,
+            unit: DpiScrubUnit::PointerSpeedPercent,
+        },
+        "05000001",
+    );
+
+    // 4. FlowEdgeSide, FlowEdgeFlash, FlowEdgeFlashObservation, and Observed<T>.
+    assert_wire(&FlowEdgeSide::Left, "00");
+    assert_wire(&FlowEdgeSide::Right, "01");
+    assert_wire(&FlowEdgeSide::Top, "02");
+    assert_wire(&FlowEdgeSide::Bottom, "03");
+    let flash_obs = Observed::new(
+        7,
+        FlowEdgeFlashObservation {
+            flash: Some(FlowEdgeFlash {
+                side: FlowEdgeSide::Right,
+                monitor_x: 0,
+                monitor_y: 0,
+                monitor_width: 2560,
+                monitor_height: 1440,
+                segment_start_px: 120,
+                segment_end_px: 1320,
+                sequence: 3,
+            }),
+        },
+    );
+    let encoded_flash = wire_bytes(&flash_obs);
+    assert_wire(&flash_obs, &encoded_flash);
+
+    // 5. CrownPluginServerStatus.
+    let plugin_status = CrownPluginServerStatus {
+        listening: true,
+        connected_clients: 2,
+        active_plugin_app: Some("Photoshop".into()),
+    };
+    assert_wire(&plugin_status, "0102010950686f746f73686f70");
+
+    // 6. Appended Agent RPC methods (`0x67..=0x68`).
+    assert_wire(
+        &AgentRequest::ObserveFlowEdgeFlash {
+            last_revision: None,
+        },
+        "6700",
+    );
+    assert_wire(
+        &AgentRequest::ObserveFlowEdgeFlash {
+            last_revision: Some(9),
+        },
+        "670109",
+    );
+    assert_wire(&AgentRequest::CrownPluginServerStatus {}, "68");
 }

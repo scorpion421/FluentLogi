@@ -19,6 +19,7 @@ mod dpi;
 pub mod dpi_scrub_overlay;
 pub mod event_monitor;
 pub mod flow;
+pub mod flow_edge_flash;
 pub mod hardware;
 pub mod lock_keys;
 pub mod macro_runner;

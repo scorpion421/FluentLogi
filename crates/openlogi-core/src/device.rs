@@ -296,6 +296,11 @@ pub struct Capabilities {
     /// button swap. Appended: crosses the IPC and the persisted identity.
     #[serde(default)]
     pub button_swap: bool,
+    /// Onboard 3D IMU gyro/accelerometer sensor (`Logitech Spotlight` air-mouse
+    /// pointer) - HID++ `0x1a01 3DSensor`. Appended: crosses the IPC and the
+    /// persisted identity.
+    #[serde(default)]
+    pub sensor_3d: bool,
 }
 
 impl Capabilities {
@@ -375,11 +380,14 @@ impl Capabilities {
             disable_keys_by_usage: ids.contains(&0x4522),
             crown: ids.contains(&0x4600),
             touchpad: ids.contains(&0x6100)
+                || ids.contains(&0x6110)
+                || ids.contains(&0x6120)
                 || ids.contains(&0x6010)
                 || ids.contains(&0x6011)
                 || ids.contains(&0x6020),
             solar_dashboard: ids.contains(&0x4301),
             button_swap: ids.contains(&0x2001) || ids.contains(&0x2005),
+            sensor_3d: ids.contains(&0x1a01),
         }
     }
 
@@ -1245,6 +1253,7 @@ mod tests {
                     touchpad: false,
                     solar_dashboard: false,
                     button_swap: false,
+                    sensor_3d: false,
                 }),
                 settings_revision: 0,
                 hidpp10: false,
@@ -1390,6 +1399,7 @@ mod tests {
                 touchpad: false,
                 solar_dashboard: false,
                 button_swap: false,
+                sensor_3d: false,
             }
         );
         assert!(!Capabilities::from_feature_ids(&[0x0003, 0x1b04]).thumbwheel);
@@ -1433,6 +1443,7 @@ mod tests {
                 touchpad: false,
                 solar_dashboard: false,
                 button_swap: false,
+                sensor_3d: false,
             }
         );
         // A G713: the gaming-key features and onboard profiles, no
@@ -1460,9 +1471,12 @@ mod tests {
         assert!(Capabilities::from_feature_ids(&[0x0001, 0x6010]).touchpad);
         assert!(Capabilities::from_feature_ids(&[0x0001, 0x6011]).touchpad);
         assert!(Capabilities::from_feature_ids(&[0x0001, 0x6020]).touchpad);
+        assert!(Capabilities::from_feature_ids(&[0x0001, 0x6110]).touchpad);
+        assert!(Capabilities::from_feature_ids(&[0x0001, 0x6120]).touchpad);
         assert!(Capabilities::from_feature_ids(&[0x0001, 0x4301]).solar_dashboard);
         assert!(Capabilities::from_feature_ids(&[0x0001, 0x2001]).button_swap);
         assert!(Capabilities::from_feature_ids(&[0x0001, 0x2005]).button_swap);
+        assert!(Capabilities::from_feature_ids(&[0x0001, 0x1a01]).sensor_3d);
         // 0x1815 HostsInfo offers the Easy-Switch hosts; 0x1814 ChangeHost
         // alone switches channels but cannot name them.
         assert!(Capabilities::from_feature_ids(&[0x0001, 0x1815]).easy_switch);

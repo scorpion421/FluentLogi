@@ -21,12 +21,36 @@ impl AppState {
         if !record.capabilities_or_presumed().crown {
             return;
         }
+        self.refresh_crown_plugin_server_status();
         let Some(route) = record.route.clone() else {
             return;
         };
         let key = record.device_key();
         let commands = self.ipc_commands.clone();
         self.pointer.reads.ensure_crown(key, route, commands, cx);
+    }
+
+    /// Cached runtime status of the opt-in localhost Logi Craft SDK WebSocket server.
+    #[must_use]
+    pub fn crown_plugin_server_status(&self) -> &openlogi_ipc::CrownPluginServerStatus {
+        &self.crown_plugin_server_status
+    }
+
+    /// Request an immediate status refresh for the localhost Logi Craft SDK WebSocket server.
+    pub fn refresh_crown_plugin_server_status(&self) {
+        let _ = self.send_ipc(crate::services::ipc::QueryCrownPluginServerStatus);
+    }
+
+    /// Store the latest runtime status of the localhost Logi Craft SDK WebSocket server.
+    pub(crate) fn apply_crown_plugin_server_status(
+        &mut self,
+        status: openlogi_ipc::CrownPluginServerStatus,
+    ) -> StateEvents {
+        if self.crown_plugin_server_status == status {
+            return StateEvents::none();
+        }
+        self.crown_plugin_server_status = status;
+        self.for_current_device(StateEvent::CrownChanged)
     }
 
     /// Subscribe to the selected device's `0x6501` / `0x6100 Touchpad` read when supported.
@@ -138,19 +162,25 @@ impl AppState {
             return StateEvent::CrownChanged(device_key).into();
         }
         let mode_changed = prev.as_ref().map(|c| c.tactile_mode) != Some(crown.tactile_mode);
+        let plugin_ws_changed = prev
+            .as_ref()
+            .is_some_and(|c| c.enable_plugin_websocket)
+            != crown.enable_plugin_websocket;
         self.config.edit(|config| {
             let entry = config.devices.entry(config_key).or_default();
             entry.crown = stored;
         });
-        if self.persist_and_reload("Crown configuration")
-            && mode_changed
-            && let Some(route) = route
-        {
-            self.send_ipc(crate::services::ipc::SetCrownMode {
-                key: device_key.clone(),
-                route,
-                mode: crown.tactile_mode,
-            });
+        if self.persist_and_reload("Crown configuration") {
+            if mode_changed && let Some(route) = route {
+                self.send_ipc(crate::services::ipc::SetCrownMode {
+                    key: device_key.clone(),
+                    route,
+                    mode: crown.tactile_mode,
+                });
+            }
+            if plugin_ws_changed {
+                self.refresh_crown_plugin_server_status();
+            }
         }
         StateEvent::CrownChanged(device_key).into()
     }

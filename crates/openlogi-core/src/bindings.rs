@@ -162,7 +162,7 @@ pub fn hidpp_gesture_maps_for(
     ButtonId::ALL
         .iter()
         .copied()
-        .filter(|button| button.is_hidpp_gesture_source())
+        .filter(|button| button.is_hidpp_gesture_source() || button.is_tilt_button())
         .filter_map(|button| {
             // The stored shape (or the button's canonical default) IS gesture
             // mode - a Single-shaped source simply drops out.
@@ -672,6 +672,40 @@ mod tests {
         assert_eq!(
             gaming_press(ButtonId::Back, GamingKeyMode::Profiles, GKeyProfile::M2),
             GamingPress::Dispatch(ButtonId::Back)
+        );
+    }
+
+    #[test]
+    fn wheel_tilt_gesture_mode_projects_through_hidpp_maps_only_when_enabled() {
+        let mut cfg = Config::default();
+        let initial = hidpp_gesture_maps_for(&cfg, Some("2b042"), None);
+        assert!(!initial.contains_key(&ButtonId::WheelTiltLeft));
+        assert!(!initial.contains_key(&ButtonId::WheelTiltRight));
+
+        cfg.set_gesture_mode("2b042", ButtonId::WheelTiltLeft, true);
+        cfg.set_gesture_direction(
+            "2b042",
+            ButtonId::WheelTiltLeft,
+            GestureDirection::Up,
+            Action::VolumeUp,
+        );
+        let promoted = hidpp_gesture_maps_for(&cfg, Some("2b042"), None);
+        let left_map = promoted
+            .get(&ButtonId::WheelTiltLeft)
+            .expect("promoted tilt-left gesture map must project");
+        assert_eq!(
+            left_map.get(&GestureDirection::Click),
+            Some(&Action::HorizontalScrollLeft)
+        );
+        assert_eq!(
+            left_map.get(&GestureDirection::Up),
+            Some(&Action::VolumeUp)
+        );
+
+        cfg.set_gesture_mode("2b042", ButtonId::WheelTiltLeft, false);
+        assert!(
+            !hidpp_gesture_maps_for(&cfg, Some("2b042"), None)
+                .contains_key(&ButtonId::WheelTiltLeft)
         );
     }
 }

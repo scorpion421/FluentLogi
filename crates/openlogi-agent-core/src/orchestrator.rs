@@ -11,7 +11,7 @@
 //! (still valid) values - exactly the GUI's "window never opened" behaviour.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use openlogi_core::app::{ForegroundApp, SmoothVerdict};
@@ -294,6 +294,8 @@ pub struct SharedHandles {
     pub crown_touchpad_specs: crate::watchers::crown_touchpad::SharedCrownTouchpadSpecs,
     /// Active legacy HID++ 1.0 notification capture specs (`0x00` / `0x01`).
     pub hidpp10_specs: crate::watchers::hidpp10::SharedHidpp10Specs,
+    /// Live `app_settings.media_hold_to_seek` flag shared with the button runtime.
+    pub media_hold_to_seek: Arc<AtomicBool>,
 }
 
 impl SharedHandles {
@@ -577,6 +579,15 @@ impl SharedHandles {
     #[must_use]
     pub fn pointer_speeds(&self) -> Arc<PointerSpeeds> {
         Arc::clone(&self.pointer_speeds)
+    }
+
+    /// Read the current `0x2205` pointer speed of the scaled mouse at `route`.
+    pub async fn read_pointer_speed(&self, route: &DeviceRoute) -> Result<PointerSpeed, WriteError> {
+        self.device(route)
+            .run(HidppOperation::ReadPointerScaling, |c| async move {
+                openlogi_hid::get_pointer_speed_on(&c).await
+            })
+            .await
     }
 
     /// Write `speed` to the mouse at `route` and return what it reads back.
@@ -1020,6 +1031,23 @@ impl SharedHandles {
     }
 }
 
+/// Hardware speed domain targeted by [`InteractiveDpiContext`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InteractiveSpeedKind {
+    /// Optical sensor DPI (`0x2201` / `0x2202` / HID++ 1.0 `0x63`).
+    Dpi {
+        /// Configured DPI presets (`[0]` = Speed 1, `[1]` = Speed 2 when present).
+        presets: Vec<Dpi>,
+    },
+    /// `0x2205` pointer-motion scaling (`0..=100%` slider percentage).
+    PointerSpeed {
+        /// Optional two-slot pointer speed presets (`Speed 1`, `Speed 2`).
+        presets: Option<[PointerSpeed; 2]>,
+        /// Effective configured `PointerSpeed` for the active app or device, if any.
+        configured: Option<PointerSpeed>,
+    },
+}
+
 /// Resolved target mouse snapshot for [`Action::InteractiveDpiControl`].
 #[derive(Clone, Debug)]
 pub struct InteractiveDpiContext {
@@ -1035,6 +1063,8 @@ pub struct InteractiveDpiContext {
     pub device_name: String,
     /// Configured DPI presets (`[0]` = Speed 1, `[1]` = Speed 2 when present).
     pub presets: Vec<Dpi>,
+    /// Hardware speed domain (`Dpi` vs `0x2205` `PointerSpeed`).
+    pub kind: InteractiveSpeedKind,
     /// Last active slot (`0` or `1`) selected during this session, when any.
     pub remembered_slot: Option<u8>,
     /// Configured UI language override.
@@ -1359,6 +1389,7 @@ impl Orchestrator {
             telemetry: crate::telemetry::HardwareTelemetryStore::in_memory(),
             crown_touchpad_specs,
             hidpp10_specs,
+            media_hold_to_seek: Arc::new(AtomicBool::new(config.app_settings.media_hold_to_seek)),
         };
         let orch = Self {
             config,
@@ -2184,21 +2215,43 @@ impl Orchestrator {
     }
 
     /// Resolve the active [`openlogi_core::hid::CrownConfig`] for `device_key`,
-    /// overlaying any matching `per_app` rotary overrides for the frontmost app.
+    /// overlaying any matching `per_app` rotary overrides and the active tool's
+    /// per-tool electromagnet tactile mode (`effective_tactile_mode_for_tool`).
     #[must_use]
     pub fn effective_crown_for(&self, device_key: &str) -> openlogi_core::hid::CrownConfig {
-        let mut base = self
+        let raw = self
             .config
             .devices
             .get(device_key)
             .and_then(|d| d.crown.clone())
             .unwrap_or_default();
-        if let Some(app_id) = self.current_app.as_deref()
+        let active_app = self.current_app.as_deref();
+        let tools = raw.effective_tools_for_app(&self.config.apps, active_app);
+        let matched_profile = active_app
+            .and_then(|app| {
+                openlogi_core::app::profile_key_for(&raw.per_app, &self.config.apps, app)
+            })
+            .map(str::to_owned);
+        let scope_key = (device_key.to_owned(), matched_profile);
+        let tool_idx = if tools.is_empty() {
+            0
+        } else {
+            self.crown_tool_indices
+                .get(&scope_key)
+                .copied()
+                .unwrap_or(0)
+                % tools.len()
+        };
+        let mut base = raw.clone();
+        if let Some(app_id) = active_app
             && let Some(ovr) =
                 openlogi_core::app::overlay_for(&base.per_app, &self.config.apps, app_id).cloned()
         {
             if let Some(mode) = ovr.tactile_mode {
                 base.tactile_mode = mode;
+            }
+            if !ovr.tool_tactile_modes.is_empty() {
+                base.tool_tactile_modes = ovr.tool_tactile_modes;
             }
             if !ovr.tool_cycle.is_empty() {
                 base.tool_cycle = ovr.tool_cycle;
@@ -2213,6 +2266,8 @@ impl Orchestrator {
                 base.short_press = short;
             }
         }
+        base.tactile_mode =
+            raw.effective_tactile_mode_for_tool(&self.config.apps, active_app, tool_idx);
         base
     }
 
@@ -2335,13 +2390,26 @@ impl Orchestrator {
         }
     }
 
-    /// Advance `crown_tool_index = (crown_tool_index + 1) % tools.len()` for
-    /// `device_key` (or the active Crown device) and refresh [`crate::crown_hud_overlay::CrownHudIndicator`].
+    /// Cycle `crown_tool_index` for `device_key` (stepping `-1` when `Shift` is
+    /// held, `+1` otherwise), republishing any per-tool electromagnet tactile
+    /// mode change and refreshing [`crate::crown_hud_overlay::CrownHudIndicator`].
     pub fn cycle_crown_tool(&mut self, device_key: Option<&str>) -> Option<usize> {
+        self.cycle_crown_tool_step(device_key, openlogi_inject::is_shift_pressed())
+    }
+
+    /// Cycle `crown_tool_index` forward (`reverse = false`) or backward
+    /// (`reverse = true`, `Shift + Tap` / `Shift + CycleCrownTool`), immediately
+    /// updating the `0x4600` electromagnet spec when the newly selected tool
+    /// uses a different [`openlogi_core::hid::CrownTactileMode`].
+    pub fn cycle_crown_tool_step(
+        &mut self,
+        device_key: Option<&str>,
+        reverse: bool,
+    ) -> Option<usize> {
         let target_key = self
             .resolve_default_crown_device_key(device_key)
             .or_else(|| device_key.map(str::to_owned))?;
-        let (crown, tools, scope_key, app_name) = self.resolve_crown_scope(&target_key);
+        let (_, tools, scope_key, app_name) = self.resolve_crown_scope(&target_key);
         if tools.is_empty() {
             return None;
         }
@@ -2351,13 +2419,22 @@ impl Orchestrator {
             .copied()
             .unwrap_or(0)
             % tools.len();
-        let next = (current + 1) % tools.len();
+        let next = if reverse {
+            (current + tools.len() - 1) % tools.len()
+        } else {
+            (current + 1) % tools.len()
+        };
         self.crown_tool_indices.insert(scope_key, next);
-        if crown.show_touch_hud
+        let updated_crown = self.effective_crown_for(&target_key);
+        publish_arc_if_changed(
+            &self.crown_touchpad_specs_tx,
+            self.crown_touchpad_specs_for(),
+        );
+        if updated_crown.show_touch_hud
             && let Some(payload) = crate::crown_hud_overlay::build_crown_hud_payload(
                 &tools,
                 next,
-                crown.tactile_mode,
+                updated_crown.tactile_mode,
                 app_name,
             )
         {
@@ -2375,6 +2452,57 @@ impl Orchestrator {
             }
         }
         Some(next)
+    }
+
+    /// Whether at least one enabled device in `config.toml` opts into the
+    /// localhost `127.0.0.1:10134` Logi Craft SDK WebSocket bridge.
+    #[must_use]
+    pub fn any_crown_plugin_websocket_enabled(&self) -> bool {
+        !self.panic_safe_mode
+            && self.config.devices.iter().any(|(key, dev)| {
+                self.config.device_enabled(key)
+                    && dev
+                        .crown
+                        .as_ref()
+                        .is_some_and(|crown| crown.enable_plugin_websocket)
+            })
+    }
+
+    /// Current foreground application identifier, if any.
+    #[must_use]
+    pub fn foreground_app_id(&self) -> Option<String> {
+        self.current_app.clone()
+    }
+
+    /// Resolve an online `0x1a01 Sensor3D`-capable presenter device `(config_key, route)`.
+    #[must_use]
+    pub fn resolve_sensor_3d_target(
+        &self,
+        device_key: Option<&str>,
+    ) -> Option<(String, DeviceRoute)> {
+        let dev = device_key
+            .and_then(|key| {
+                self.devices.iter().find(|d| {
+                    d.config_key == key
+                        && d.online
+                        && d.route.is_some()
+                        && d.capabilities.is_some_and(|c| c.sensor_3d)
+                })
+            })
+            .or_else(|| {
+                self.current_device().filter(|d| {
+                    d.online && d.route.is_some() && d.capabilities.is_some_and(|c| c.sensor_3d)
+                })
+            })
+            .or_else(|| {
+                self.devices.iter().find(|d| {
+                    d.online
+                        && self.config.device_enabled(&d.config_key)
+                        && d.route.is_some()
+                        && d.capabilities.is_some_and(|c| c.sensor_3d)
+                })
+            })?;
+        Some((dev.config_key.clone(), dev.route.clone()?))
     }
 
     /// Whether a capacitive single `Tap` on `device_key`'s Crown should cycle
@@ -3675,29 +3803,64 @@ impl Orchestrator {
         false
     }
 
-    /// Snapshot device context for starting an [`Action::InteractiveDpiControl`] press.
+    /// Snapshot device context for starting an [`Action::InteractiveDpiControl`] press
+    /// (supporting both optical-sensor DPI mice and `0x2205` pointer-scaling mice).
     #[must_use]
     pub fn resolve_interactive_dpi_context(
         &self,
         device_key: Option<&str>,
     ) -> Option<InteractiveDpiContext> {
-        let (key, route) = self.resolve_mouse_dpi_target(device_key)?;
-        let route_key = self
-            .devices
-            .iter()
-            .find(|d| d.config_key == key && d.route.as_ref() == Some(&route))
-            .map_or_else(
-                || DeviceStableId::from_parts(Some(&route), 0, None, [0; 4]).route_key(),
-                |d| stable_id(d).route_key(),
-            );
+        let supports_interactive_speed =
+            |d: &AgentDevice| d.capabilities.is_some_and(|c| c.pointer || c.pointer_scaling);
+        let dev = device_key
+            .and_then(|key| {
+                self.devices.iter().find(|d| {
+                    d.config_key == key
+                        && d.online
+                        && d.route.is_some()
+                        && supports_interactive_speed(d)
+                })
+            })
+            .or_else(|| {
+                self.current_device()
+                    .filter(|d| d.online && d.route.is_some() && supports_interactive_speed(d))
+            })
+            .or_else(|| {
+                self.devices.iter().find(|d| {
+                    d.online
+                        && self.config.device_enabled(&d.config_key)
+                        && d.route.is_some()
+                        && supports_interactive_speed(d)
+                })
+            })?;
+        let key = dev.config_key.clone();
+        let route = dev.route.clone()?;
+        let route_key = stable_id(dev).route_key();
         let active_app = self.mouse_context().0.map(str::to_owned);
         let name = self.display_name_for_key(&key);
+        let caps = dev.capabilities?;
         let presets = self
             .config
             .devices
             .get(&key)
             .map(|d| d.dpi_presets.clone())
             .unwrap_or_default();
+        let kind = if caps.pointer {
+            InteractiveSpeedKind::Dpi {
+                presets: presets.clone(),
+            }
+        } else {
+            InteractiveSpeedKind::PointerSpeed {
+                presets: self
+                    .config
+                    .devices
+                    .get(&key)
+                    .and_then(|d| d.pointer_speed_presets),
+                configured: self
+                    .config
+                    .effective_pointer_speed(&key, active_app.as_deref()),
+            }
+        };
         let remembered_slot = self.interactive_dpi_slots.get(&key).copied();
         let language = self.config.app_settings.language.clone();
         Some(InteractiveDpiContext {
@@ -3707,6 +3870,7 @@ impl Orchestrator {
             active_app,
             device_name: name,
             presets,
+            kind,
             remembered_slot,
             language,
         })
@@ -4955,6 +5119,9 @@ impl Orchestrator {
     fn replace_config_from(&mut self, config: Config, source: ConfigSource<'_>) -> Vec<LightWrite> {
         let previous_lights = self.effective_online_lights();
         let previous = std::mem::replace(&mut self.config, config);
+        self.shared
+            .media_hold_to_seek
+            .store(self.config.app_settings.media_hold_to_seek, Ordering::Release);
         self.forget_saved_light_changes(&previous, source);
         // Parameter-only edits must not erase a transient manual choice while
         // the light remains camera-linked. Changing the policy invalidates it.
@@ -5113,8 +5280,18 @@ impl Orchestrator {
             })
             .map(|dev| dev.config_key.as_str())
             .collect();
+        let scaled_changed: HashSet<&str> = self
+            .devices
+            .iter()
+            .filter(|dev| {
+                devices::configured_pointer_speed_for_app(previous, dev, app)
+                    != devices::configured_pointer_speed_for_app(&self.config, dev, app)
+            })
+            .map(|dev| dev.config_key.as_str())
+            .collect();
         let change = |key: &str| ReloadChange {
             speed: self.config.pointer_speed(key) != previous.pointer_speed(key)
+                || scaled_changed.contains(key)
                 || dpi_changed.contains(key),
             assignments: assignments_changed(previous, &self.config, key),
         };
@@ -5126,6 +5303,22 @@ impl Orchestrator {
             .iter()
             .filter(|dev| dev.online && self.config.device_enabled(&dev.config_key))
         {
+            if devices::configured_pointer_speed_for_app(previous, dev, app).is_some()
+                && devices::configured_pointer_speed_for_app(&self.config, dev, app).is_none()
+                && let Some(route) = dev.route.clone()
+            {
+                let app_write = self
+                    .shared
+                    .pointer_speeds
+                    .app_write(&route, SavedSpeed::Scaled(None));
+                self.write_pointer_speed(SpeedWrite {
+                    route,
+                    target: crate::pointer_speed::SpeedTarget::Scaled(PointerSpeed::default()),
+                    ticket: app_write.ticket,
+                    restore: app_write.restore,
+                    led: None,
+                });
+            }
             if configured_dpi_for_app(previous, dev, app).is_some()
                 && configured_dpi_for_app(&self.config, dev, app).is_none()
                 && let Some(route) = dev.route.clone()
@@ -5174,6 +5367,24 @@ impl Orchestrator {
                     );
                     self.write_pointer_speed(write);
                 }
+            }
+            let prev_scaled =
+                devices::configured_pointer_speed_for_app(&self.config, dev, previous_app);
+            let next_scaled =
+                devices::configured_pointer_speed_for_app(&self.config, dev, next_app);
+            if prev_scaled != next_scaled {
+                let target_speed = next_scaled.unwrap_or_default();
+                let app_write = self
+                    .shared
+                    .pointer_speeds
+                    .app_write(&route, SavedSpeed::Scaled(next_scaled));
+                self.write_pointer_speed(SpeedWrite {
+                    route: route.clone(),
+                    target: crate::pointer_speed::SpeedTarget::Scaled(target_speed),
+                    ticket: app_write.ticket,
+                    restore: app_write.restore,
+                    led: None,
+                });
             }
             let prev_ss = configured_smartshift_for_app(&self.config, dev, previous_app);
             let next_ss = configured_smartshift_for_app(&self.config, dev, next_app);
@@ -5935,5 +6146,179 @@ mod popup_trigger_tests {
                 Some(WheelMode::Free)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn crown_shift_tap_reverses_tool_cycle_and_updates_per_tool_tactile_mode() {
+        use openlogi_core::binding::RingAdjustSpec;
+        use openlogi_core::hid::{CrownConfig, CrownTactileMode};
+
+        let mut crown_caps = Capabilities::presumed_from_kind(DeviceKind::Keyboard);
+        crown_caps.crown = true;
+        let inv = DeviceInventory {
+            receiver: ReceiverInfo {
+                name: "CRAFT".into(),
+                vendor_id: 0x046d,
+                product_id: 0xb350,
+                unique_id: None,
+            },
+            paired: vec![PairedDevice {
+                slot: DIRECT_DEVICE_INDEX,
+                codename: Some("CRAFT".into()),
+                wpid: None,
+                kind: DeviceKind::Keyboard,
+                online: true,
+                battery: None,
+                model_info: Some(DeviceModelInfo {
+                    entity_count: 1,
+                    serial_number: Some("CRAFT01".into()),
+                    unit_id: [0xaa, 0xbb, 0xcc, 0xdd],
+                    transports: DeviceTransports::default(),
+                    model_ids: [0xb350, 0, 0],
+                    extended_model_id: 0,
+                }),
+                capabilities: Some(crown_caps),
+                divertable_cids: Vec::new(),
+                settings_revision: 0,
+                hidpp10: false,
+                physical_layout: None,
+            }],
+        };
+
+        let mut crown_cfg = CrownConfig {
+            tactile_mode: CrownTactileMode::Ratchet,
+            tool_cycle: vec![
+                RingAdjustSpec::SystemVolume,
+                RingAdjustSpec::Zoom,
+                RingAdjustSpec::DisplayBrightness,
+            ],
+            ..CrownConfig::default()
+        };
+        crown_cfg
+            .tool_tactile_modes
+            .insert(1, CrownTactileMode::FreeSpin);
+
+        let mut config = Config::default();
+        config
+            .devices
+            .entry("serial:craft01".into())
+            .or_default()
+            .crown = Some(crown_cfg);
+
+        let observable = Arc::new(ObservableState::new("test".into()));
+        let mut orch = Orchestrator::new(config, observable);
+        orch.refresh_inventory(&[inv], &[], false);
+
+        // Tool 0 inherits base Ratchet mode.
+        assert_eq!(
+            orch.effective_crown_for("serial:craft01").tactile_mode,
+            CrownTactileMode::Ratchet
+        );
+
+        // Forward step (0 -> 1) switches electromagnet spec to FreeSpin.
+        assert_eq!(
+            orch.cycle_crown_tool_step(Some("serial:craft01"), false),
+            Some(1)
+        );
+        assert_eq!(
+            orch.effective_crown_for("serial:craft01").tactile_mode,
+            CrownTactileMode::FreeSpin
+        );
+        let published = orch.shared().crown_touchpad_specs.borrow().clone();
+        assert_eq!(
+            published[0].crown.as_ref().expect("crown spec").tactile_mode,
+            CrownTactileMode::FreeSpin
+        );
+
+        // Shift + Tap reverse step (1 -> 0 -> 2) wraps backward cleanly.
+        assert_eq!(
+            orch.cycle_crown_tool_step(Some("serial:craft01"), true),
+            Some(0)
+        );
+        assert_eq!(
+            orch.effective_crown_for("serial:craft01").tactile_mode,
+            CrownTactileMode::Ratchet
+        );
+        assert_eq!(
+            orch.cycle_crown_tool_step(Some("serial:craft01"), true),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn pointer_scaling_0x2205_mouse_resolves_pointer_speed_interactive_context_and_per_app_speed() {
+        use openlogi_core::app::ForegroundApp;
+        use openlogi_core::hid::PointerSpeed;
+
+        use super::InteractiveSpeedKind;
+
+        let mut ergo_caps = Capabilities::presumed_from_kind(DeviceKind::Trackball);
+        ergo_caps.pointer = false;
+        ergo_caps.pointer_scaling = true;
+        let inv = DeviceInventory {
+            receiver: ReceiverInfo {
+                name: "MX ERGO".into(),
+                vendor_id: 0x046d,
+                product_id: 0xb01d,
+                unique_id: None,
+            },
+            paired: vec![PairedDevice {
+                slot: DIRECT_DEVICE_INDEX,
+                codename: Some("MX ERGO".into()),
+                wpid: None,
+                kind: DeviceKind::Trackball,
+                online: true,
+                battery: None,
+                model_info: Some(DeviceModelInfo {
+                    entity_count: 1,
+                    serial_number: Some("ERGO01".into()),
+                    unit_id: [0x22, 0x05, 0x00, 0x01],
+                    transports: DeviceTransports::default(),
+                    model_ids: [0xb01d, 0, 0],
+                    extended_model_id: 0,
+                }),
+                capabilities: Some(ergo_caps),
+                divertable_cids: Vec::new(),
+                settings_revision: 0,
+                hidpp10: false,
+                physical_layout: None,
+            }],
+        };
+
+        let base_speed = PointerSpeed::from_slider(0.40);
+        let cad_speed = PointerSpeed::from_slider(0.20);
+        let mut config = Config::default();
+        config.set_pointer_speed("serial:ergo01", base_speed);
+        config.set_per_app_pointer_speed("serial:ergo01", "exe:blender.exe", Some(cad_speed));
+
+        let observable = Arc::new(ObservableState::new("test".into()));
+        let mut orch = Orchestrator::new(config, observable);
+        orch.refresh_inventory(&[inv], &[], false);
+
+        let ctx_default = orch
+            .resolve_interactive_dpi_context(Some("serial:ergo01"))
+            .expect("0x2205 interactive context");
+        assert!(matches!(
+            ctx_default.kind,
+            InteractiveSpeedKind::PointerSpeed {
+                presets: None,
+                configured: Some(s),
+            } if s == base_speed
+        ));
+
+        let _ = orch.set_current_app(Some(ForegroundApp {
+            id: "exe:blender.exe".into(),
+            display_name: "Blender".into(),
+        }));
+        let ctx_app = orch
+            .resolve_interactive_dpi_context(Some("serial:ergo01"))
+            .expect("0x2205 per-app interactive context");
+        assert!(matches!(
+            ctx_app.kind,
+            InteractiveSpeedKind::PointerSpeed {
+                configured: Some(s),
+                ..
+            } if s == cad_speed
+        ));
     }
 }

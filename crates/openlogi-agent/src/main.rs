@@ -19,6 +19,7 @@
 mod activity_macos;
 mod autostart;
 mod binary_watch;
+mod crown_ws;
 #[cfg(target_os = "windows")]
 mod hotkey_windows;
 #[cfg(target_os = "macos")]

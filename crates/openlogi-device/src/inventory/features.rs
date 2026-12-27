@@ -629,6 +629,13 @@ async fn probe_hidpp20(
             );
         }
     };
+    // `0x0005` reports the device's own marketing type and name. The type is
+    // the authoritative kind signal; the marketing name matters especially on
+    // Windows Bluetooth, where the OS HID collection is often just `"Mouse"`.
+    // Read before `probe_extra_capabilities` so touch-mouse surface detection
+    // on `0x6501` (`T620`, `T630`, `T400`) knows `DeviceKind::Mouse`.
+    let (kind, marketing_name) = read_marketing_identity(&device, slot).await;
+
     let mut capabilities_incomplete = false;
     let mut divertable_cids = Vec::new();
     if let Some(caps) = capabilities.as_mut() {
@@ -636,6 +643,7 @@ async fn probe_hidpp20(
             .map(|index| crate::thumbwheel::Thumbwheel::new(Arc::clone(channel), slot, index));
         capabilities_incomplete = probe_extra_capabilities(
             &device,
+            kind,
             caps,
             &mut divertable_cids,
             probe_haptic_controls,
@@ -649,11 +657,6 @@ async fn probe_hidpp20(
         resolve_battery_capability(channel, slot, battery_probe).await;
     capabilities_incomplete |= battery_capability_unknown;
     let (model_info, identity_incomplete) = read_device_model_info(&device, slot).await;
-
-    // `0x0005` reports the device's own marketing type and name. The type is
-    // the authoritative kind signal; the marketing name matters especially on
-    // Windows Bluetooth, where the OS HID collection is often just `"Mouse"`.
-    let (kind, marketing_name) = read_marketing_identity(&device, slot).await;
     let physical_layout = read_physical_keyboard_layout(&device, slot).await;
 
     (
@@ -871,6 +874,28 @@ async fn resolve_legacy_mileage(
     }
 }
 
+/// Whether `0x6501` descriptors advertise a touchpad or touch-mouse (`T620`,
+/// `T630`, `T400`) surface gesture table while strictly keeping lone mouse
+/// thumbwheel gesture `46` (`MX Master 2S`) at `false`.
+pub(super) fn gestures2_indicates_touch_surface(
+    descriptors: &[hidpp::feature::gestures2::GestureDescriptor],
+    kind: Option<DeviceKind>,
+) -> bool {
+    use hidpp::feature::gestures2::THUMBWHEEL_GESTURE_ID;
+
+    let is_mouse = matches!(kind, Some(DeviceKind::Mouse) | None);
+    descriptors.iter().any(|desc| {
+        desc.is_touchpad_gesture()
+            || (is_mouse
+                && desc.gesture_id != THUMBWHEEL_GESTURE_ID
+                && is_touch_mouse_surface_gesture(desc.gesture_id))
+    })
+}
+
+const fn is_touch_mouse_surface_gesture(gesture_id: u8) -> bool {
+    matches!(gesture_id, 1..=45 | 47..=99)
+}
+
 /// Fill in the capabilities the feature table alone can't answer, each of which
 /// costs its own round-trips.
 ///
@@ -879,6 +904,7 @@ async fn resolve_legacy_mileage(
 /// "no" is not an error: only an unanswered read is.
 async fn probe_extra_capabilities(
     device: &Device,
+    kind: Option<DeviceKind>,
     caps: &mut Capabilities,
     divertable_cids: &mut Vec<u16>,
     probe_haptic_controls: bool,
@@ -903,22 +929,22 @@ async fn probe_extra_capabilities(
         }
     }
     // Older MX mice (notably MX Master 2S) expose the horizontal wheel as
-    // Gestures2 gesture id 46 instead of the newer dedicated 0x2150
-    // Thumbwheel feature. Inspect the descriptor table so a generic 0x6501
-    // touch device does not become a false-positive thumbwheel device.
-    if !caps.thumbwheel
+    // Gestures2 gesture id 46 instead of `0x2150`, while integrated touchpad
+    // keyboards (`K400 Plus`, `K830`), standalone touchpads (`T650`), and
+    // touch-surface mice (`T620`, `T630`, `T400`) expose surface scroll/swipe
+    // descriptors in `0x6501` beyond lone gesture `46`.
+    if (!caps.thumbwheel || !caps.touchpad)
         && let Some(feature) = device.get_feature::<Gestures2Feature>()
+        && let Ok(descriptors) = feature.descriptors().await
     {
-        caps.thumbwheel = feature.has_thumbwheel().await.unwrap_or(false);
-    }
-    // Integrated touchpad keyboards (`K400 Plus`, `K400 Pro`, `K830`, `Casa`)
-    // and standalone touchpads (`T650`) expose touchpad surface gestures in
-    // `0x6501` even when `0x6100` is absent. Strictly exclude mouse-only
-    // thumbwheel gesture `46` (`MX Master 2S`).
-    if !caps.touchpad
-        && let Some(feature) = device.get_feature::<Gestures2Feature>()
-    {
-        caps.touchpad = feature.has_touchpad_gestures().await.unwrap_or(false);
+        if !caps.thumbwheel {
+            caps.thumbwheel = descriptors
+                .iter()
+                .any(|d| d.gesture_id == hidpp::feature::gestures2::THUMBWHEEL_GESTURE_ID);
+        }
+        if !caps.touchpad {
+            caps.touchpad = gestures2_indicates_touch_surface(&descriptors, kind);
+        }
     }
     // Logi Options+ writes a keyboard's platform only when `0x4531` lets
     // software set it, so a keyboard that does not is offered no setting.
@@ -2156,5 +2182,48 @@ mod tests {
         assert!(caps.buttons);
         assert!(caps.dpi_gestures);
         assert_eq!(probe.divertable_cids, vec![0x00c3, 0x00ed]);
+    }
+
+    #[test]
+    fn touch_mouse_6501_surface_gestures_enable_touchpad_while_mx_master_2s_46_stays_false() {
+        use hidpp::feature::gestures2::{
+            GestureDescriptor, SCROLL_1_FINGER_GESTURE_ID, SCROLL_2_FINGER_VERTICAL_GESTURE_ID,
+            TAP_1_FINGER_GESTURE_ID, THUMBWHEEL_GESTURE_ID,
+        };
+        use openlogi_core::device::DeviceKind;
+
+        let desc = |gesture_id: u8| GestureDescriptor {
+            gesture_id,
+            enable_index: Some(0),
+            diversion_index: Some(0),
+            default_enabled: true,
+        };
+
+        // MX Master 2S exposes lone gesture 46 under 0x6501 -> touchpad MUST remain false.
+        assert!(!super::gestures2_indicates_touch_surface(
+            &[desc(THUMBWHEEL_GESTURE_ID)],
+            Some(DeviceKind::Mouse),
+        ));
+        assert!(!super::gestures2_indicates_touch_surface(
+            &[],
+            Some(DeviceKind::Mouse),
+        ));
+
+        // T620 / T630 / T400 touch mice expose surface scroll/swipe/tap descriptors -> touchpad = true.
+        assert!(super::gestures2_indicates_touch_surface(
+            &[desc(SCROLL_1_FINGER_GESTURE_ID), desc(41)],
+            Some(DeviceKind::Mouse),
+        ));
+        assert!(super::gestures2_indicates_touch_surface(
+            &[desc(31), desc(32)],
+            Some(DeviceKind::Mouse),
+        ));
+        assert!(super::gestures2_indicates_touch_surface(
+            &[
+                desc(TAP_1_FINGER_GESTURE_ID),
+                desc(SCROLL_2_FINGER_VERTICAL_GESTURE_ID),
+            ],
+            Some(DeviceKind::Mouse),
+        ));
     }
 }

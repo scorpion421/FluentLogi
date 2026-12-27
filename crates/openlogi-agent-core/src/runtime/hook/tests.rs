@@ -1685,3 +1685,85 @@ fn regression_2b_one_shot_interactive_dpi_control_queues_quick_toggle_from_fkey_
 
     runtime.shutdown();
 }
+
+#[test]
+fn shifted_hook_wheel_suppresses_scroll_and_dispatches_main_wheel_up_down() {
+    use openlogi_core::scroll::ScrollDelta;
+
+    let (dispatcher, mut owner, _events) = test_dispatcher();
+    let hooks = Arc::new(RwLock::new(HookMaps {
+        selected_device: Some("usb-mouse".into()),
+        shift_held: BTreeSet::from(["usb-mouse".into()]),
+        shift_bindings: BTreeMap::from([
+            (ButtonId::MainWheelUp, Binding::Single(Action::VolumeUp)),
+            (ButtonId::MainWheelDown, Binding::Single(Action::VolumeDown)),
+        ]),
+        ..HookMaps::default()
+    }));
+    let mouse = EventDevice {
+        vendor_id: Some(openlogi_hook::LOGITECH_VENDOR_ID),
+        product_name: Some("Logitech USB Mouse".into()),
+        ..EventDevice::default()
+    };
+    let (actions_tx, actions_rx) = mpsc::sync_channel(8);
+
+    // Sub-notch +0.6 + +0.6 = 1.2 -> suppresses both events and queues 1 MainWheelUp action.
+    assert_eq!(
+        try_handle_shifted_hook_wheel(
+            ScrollDelta::wheel_ticks(0.0, 0.6),
+            false,
+            Some(&mouse),
+            &hooks,
+            &dispatcher,
+            Some(&actions_tx),
+        ),
+        Some(EventDisposition::Suppress)
+    );
+    assert!(actions_rx.try_recv().is_err());
+    assert_eq!(
+        try_handle_shifted_hook_wheel(
+            ScrollDelta::wheel_ticks(0.0, 0.6),
+            false,
+            Some(&mouse),
+            &hooks,
+            &dispatcher,
+            Some(&actions_tx),
+        ),
+        Some(EventDisposition::Suppress)
+    );
+    let (act_up, _, ctrl_up) = actions_rx.try_recv().expect("MainWheelUp queued");
+    assert_eq!(act_up, Action::VolumeUp);
+    assert_eq!(ctrl_up, PressControl::Button(ButtonId::MainWheelUp));
+
+    // Reversal (-1.0) resets +0.2 residual and fires 1 MainWheelDown immediately.
+    assert_eq!(
+        try_handle_shifted_hook_wheel(
+            ScrollDelta::wheel_ticks(0.0, -1.0),
+            false,
+            Some(&mouse),
+            &hooks,
+            &dispatcher,
+            Some(&actions_tx),
+        ),
+        Some(EventDisposition::Suppress)
+    );
+    let (act_down, _, ctrl_down) = actions_rx.try_recv().expect("MainWheelDown queued");
+    assert_eq!(act_down, Action::VolumeDown);
+    assert_eq!(ctrl_down, PressControl::Button(ButtonId::MainWheelDown));
+
+    // Releasing shift returns None so normal OS wheel scrolling passes through.
+    hooks.write().expect("maps").shift_held.clear();
+    assert_eq!(
+        try_handle_shifted_hook_wheel(
+            ScrollDelta::wheel_ticks(0.0, 1.0),
+            false,
+            Some(&mouse),
+            &hooks,
+            &dispatcher,
+            Some(&actions_tx),
+        ),
+        None
+    );
+
+    assert!(owner.shutdown());
+}

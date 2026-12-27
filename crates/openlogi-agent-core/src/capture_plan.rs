@@ -551,6 +551,7 @@ pub fn plan_for_device(
         .filter(|(_, button)| !hardware_remaps.contains_key(button))
         .filter(|(_, button)| !oshook.contains_key(button))
         .filter(|entry| !divert_wheel_buttons.contains(entry))
+        .filter(|entry| !divert_gesture_buttons.contains(entry))
         .filter(|(_, button)| {
             bindings.get(button).is_some_and(|binding| {
                 // Both decide on release whether the click runs, which only
@@ -681,6 +682,17 @@ fn diverted_gesture_buttons(
                 .into_iter()
                 .map(|cid| (cid, ButtonId::DpiToggle)),
         );
+    }
+    for (cid, tilt_button) in [
+        (0x005b_u16, ButtonId::WheelTiltLeft),
+        (0x005d_u16, ButtonId::WheelTiltRight),
+    ] {
+        if (gesture_bindings.contains_key(&tilt_button)
+            || shift_gestures.contains_key(&tilt_button))
+            && !buttons.contains(&(cid, tilt_button))
+        {
+            buttons.push((cid, tilt_button));
+        }
     }
     buttons
 }

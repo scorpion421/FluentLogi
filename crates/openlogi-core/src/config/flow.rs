@@ -425,6 +425,8 @@ pub struct FlowConfig {
     pub virtual_keyboard_kvm: bool,
     /// Allow waking sleeping peers via UDP Wake-on-LAN Magic Packets.
     pub wake_on_lan_enabled: bool,
+    /// Flash an accent highlight along the active screen edge during a Flow handoff.
+    pub edge_highlight: bool,
     /// Monotonic Lamport revision for shared 2D topology synchronization.
     pub topology_revision: u64,
     peers: Vec<FlowPeer>,
@@ -454,6 +456,7 @@ impl Default for FlowConfig {
             transition_buffer_ms: DEFAULT_TRANSITION_BUFFER_MS,
             virtual_keyboard_kvm: false,
             wake_on_lan_enabled: true,
+            edge_highlight: true,
             topology_revision: 0,
             peers: Vec::new(),
             layout: Vec::new(),
@@ -664,6 +667,7 @@ impl FlowConfig {
             transition_buffer_ms: self.transition_buffer_ms,
             virtual_keyboard_kvm: self.virtual_keyboard_kvm,
             wake_on_lan_enabled: self.wake_on_lan_enabled,
+            edge_highlight: self.edge_highlight,
             topology_revision: self.topology_revision,
             peers: self.peers,
             layout: self.layout,
@@ -697,6 +701,7 @@ impl TryFrom<FlowConfigParts> for FlowConfig {
             transition_buffer_ms: parts.transition_buffer_ms,
             virtual_keyboard_kvm: parts.virtual_keyboard_kvm,
             wake_on_lan_enabled: parts.wake_on_lan_enabled,
+            edge_highlight: parts.edge_highlight,
             topology_revision: parts.topology_revision,
             peers: parts.peers,
             layout: parts.layout,
@@ -868,6 +873,9 @@ pub struct FlowConfigParts {
     /// Allow waking sleeping peers via UDP Wake-on-LAN Magic Packets.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub wake_on_lan_enabled: bool,
+    /// Flash an accent highlight along the active screen edge during a Flow handoff.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub edge_highlight: bool,
     /// Monotonic Lamport revision for shared 2D topology synchronization.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub topology_revision: u64,
@@ -1128,26 +1136,33 @@ mod tests {
         assert!(cfg.transition_key_buffer);
         assert_eq!(cfg.transition_buffer_ms, 1_500);
         assert!(!cfg.virtual_keyboard_kvm);
+        assert!(cfg.edge_highlight);
         assert!(cfg.is_default());
 
         let parsed: FlowConfig = toml::from_str("").expect("empty flow table parses");
         assert!(parsed.clipboard_sync);
+        assert!(parsed.edge_highlight);
         assert!(parsed.is_default());
         assert!(
             !toml::to_string(&parsed)
                 .expect("serializes")
                 .contains("clipboard_sync")
         );
+        assert!(
+            !toml::to_string(&parsed)
+                .expect("serializes")
+                .contains("edge_highlight")
+        );
 
         let mut parts = cfg.into_parts();
         parts.clipboard_sync = false;
+        parts.edge_highlight = false;
         let disabled = FlowConfig::try_from(parts).expect("valid flow config");
         assert!(!disabled.is_default());
-        assert!(
-            toml::to_string(&disabled)
-                .expect("serializes")
-                .contains("clipboard_sync = false")
-        );
+        assert!(!disabled.edge_highlight);
+        let serialized = toml::to_string(&disabled).expect("serializes");
+        assert!(serialized.contains("clipboard_sync = false"));
+        assert!(serialized.contains("edge_highlight = false"));
     }
 
     #[test]

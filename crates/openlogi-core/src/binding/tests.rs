@@ -503,6 +503,8 @@ fn persisted_action_variant_names_are_stable() {
         "LeftClick",
         "LockScreen",
         "MaximizeWindow",
+        "MediaFastForward",
+        "MediaRewind",
         "MediaStop",
         "MiddleClick",
         "MinimizeAllWindows",
@@ -531,8 +533,12 @@ fn persisted_action_variant_names_are_stable() {
         "OpenMediaPlayer",
         "OpenSubRing",
         "OpenWindowsSettings",
+        "Pan2D",
+        "PanSpaceDrag",
+        "PanTouch",
         "Paste",
         "PlayPause",
+        "PresenterAirMouse",
         "PrevTab",
         "PrevTrack",
         "PreviousDesktop",
@@ -542,6 +548,8 @@ fn persisted_action_variant_names_are_stable() {
         "ReloadPage",
         "ReopenTab",
         "RightClick",
+        "RotateLeft",
+        "RotateRight",
         "RunAppleScript",
         "RunShellCommand",
         "RunSmartAction",
@@ -578,6 +586,7 @@ fn persisted_action_variant_names_are_stable() {
         "ZoomIn",
         "ZoomOut",
         "ZoomReset",
+        "ZoomRotate2D",
     ];
     expected.sort_unstable();
     assert_eq!(actual, expected);
@@ -758,6 +767,8 @@ fn gesture_mode_includes_middle_click_but_excludes_primary_clicks_and_wheel_moti
         supported,
         vec![
             ButtonId::MiddleClick,
+            ButtonId::WheelTiltLeft,
+            ButtonId::WheelTiltRight,
             ButtonId::Back,
             ButtonId::Forward,
             ButtonId::DpiToggle,
@@ -1266,4 +1277,79 @@ fn v0150_thumbwheel_double_tap_click_counts_and_classic_actions_roundtrip() {
         Action::MinimizeAllWindows.effect(),
         Effect::Native(NativeAction::MinimizeAllWindows)
     );
+}
+
+#[test]
+fn v0160_classic_secrets_actions_shift_wheel_and_tilt_gestures_roundtrip() {
+    for wheel in [ButtonId::MainWheelUp, ButtonId::MainWheelDown] {
+        assert!(wheel.is_shift_only_main_wheel());
+        assert!(!ButtonId::ALL.contains(&wheel));
+        assert!(!ButtonId::G_BUTTONS.contains(&wheel));
+        assert!(!wheel.supports_gesture_mode());
+        assert!(!wheel.is_tilt_button());
+        assert_eq!(wheel.config_name().parse::<ButtonId>(), Ok(wheel));
+        assert!(!wheel.to_string().is_empty());
+    }
+    assert_eq!(default_binding(ButtonId::MainWheelUp), Action::ScrollUp);
+    assert_eq!(default_binding(ButtonId::MainWheelDown), Action::ScrollDown);
+
+    assert!(ButtonId::WheelTiltLeft.is_tilt_button());
+    assert!(ButtonId::WheelTiltRight.is_tilt_button());
+    assert!(!ButtonId::MiddleClick.is_tilt_button());
+    assert!(ButtonId::supports_diverted_tilt_gestures(
+        &[0x0052, 0x005b],
+        ButtonId::WheelTiltLeft
+    ));
+    assert!(!ButtonId::supports_diverted_tilt_gestures(
+        &[0x0052, 0x005b],
+        ButtonId::WheelTiltRight
+    ));
+    assert!(ButtonId::supports_diverted_tilt_gestures(
+        &[0x005d],
+        ButtonId::WheelTiltRight
+    ));
+    assert!(ButtonId::WheelTiltLeft.supports_gesture_mode_with_cids(&[0x005b]));
+    assert!(!ButtonId::WheelTiltLeft.supports_gesture_mode_with_cids(&[0x0052]));
+    assert!(ButtonId::MiddleClick.supports_gesture_mode_with_cids(&[]));
+
+    for hold_2d in [
+        Action::Pan2D,
+        Action::PanTouch,
+        Action::PanSpaceDrag,
+        Action::ZoomRotate2D,
+    ] {
+        assert!(hold_2d.is_continuous_2d_hold());
+        assert!(!hold_2d.is_presenter_air_mouse());
+        assert_eq!(roundtrip(&hold_2d), hold_2d);
+        assert_eq!(hold_2d.effect(), Effect::AgentSide);
+    }
+    assert!(!Action::RotateLeft.is_continuous_2d_hold());
+    assert!(Action::PresenterAirMouse.is_presenter_air_mouse());
+    assert_eq!(Action::PresenterAirMouse.effect(), Effect::AgentSide);
+    assert_eq!(
+        roundtrip(&Action::PresenterAirMouse),
+        Action::PresenterAirMouse
+    );
+
+    assert_eq!(Action::RotateLeft.continuous_gesture_step(), Some(60));
+    assert_eq!(Action::RotateRight.continuous_gesture_step(), Some(60));
+    assert_eq!(roundtrip(&Action::RotateLeft), Action::RotateLeft);
+    assert_eq!(roundtrip(&Action::RotateRight), Action::RotateRight);
+
+    assert!(Action::NextTrack.is_hold_seek_media_track());
+    assert!(Action::PrevTrack.is_hold_seek_media_track());
+    assert!(!Action::PlayPause.is_hold_seek_media_track());
+    assert_eq!(
+        Action::MediaFastForward.effect(),
+        Effect::Media(MediaKey::FastForward)
+    );
+    assert_eq!(
+        Action::MediaRewind.effect(),
+        Effect::Media(MediaKey::Rewind)
+    );
+    assert_eq!(
+        roundtrip(&Action::MediaFastForward),
+        Action::MediaFastForward
+    );
+    assert_eq!(roundtrip(&Action::MediaRewind), Action::MediaRewind);
 }

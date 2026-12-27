@@ -224,7 +224,7 @@ fn gshift_gesture_maps_for(
         .iter()
         .map(|(&button, stored_map)| {
             let mut map = stored_map.clone();
-            if button.is_hidpp_gesture_source() {
+            if button.is_hidpp_gesture_source() || button.is_tilt_button() {
                 let mut binding = Binding::Gesture(map);
                 binding.fill_gesture_defaults();
                 map = match binding {
@@ -320,6 +320,7 @@ impl AppState {
             .unwrap_or_else(|| self.dpi_for_current());
         self.for_current_device(StateEvent::BindingsChanged)
             .and(self.for_current_device(StateEvent::DpiChanged))
+            .and(self.for_current_device(StateEvent::PointerSpeedChanged))
             .and(self.for_current_device(StateEvent::SmartShiftChanged))
     }
 
@@ -1116,6 +1117,10 @@ impl AppState {
         !device.disabled_gestures.is_empty()
             || !device.fn_freehand_gestures.is_empty()
             || device
+                .gshift_bindings
+                .iter()
+                .any(|(btn, act)| btn.is_shift_only_main_wheel() && !matches!(act, Action::None))
+            || device
                 .bindings
                 .iter()
                 .any(|(&button, binding)| is_stored_binding_customized(layout, button, binding))
@@ -1206,15 +1211,23 @@ impl AppState {
             let Some(device) = config.devices.get_mut(&key) else {
                 return false;
             };
+            let has_shift_wheel = device
+                .gshift_bindings
+                .keys()
+                .any(|btn| btn.is_shift_only_main_wheel());
             if device.bindings.is_empty()
                 && device.disabled_gestures.is_empty()
                 && device.fn_freehand_gestures.is_empty()
+                && !has_shift_wheel
             {
                 return false;
             }
             device.bindings.clear();
             device.disabled_gestures.clear();
             device.fn_freehand_gestures.clear();
+            device
+                .gshift_bindings
+                .retain(|btn, _| !btn.is_shift_only_main_wheel());
             true
         });
         if changed {
@@ -1287,6 +1300,10 @@ impl AppState {
     /// Restore live default inheritance without leaving the application's editor.
     pub fn reset_app_profile(&mut self, key: &DeviceKey, app: &str) -> StateEvents {
         let had_dpi = self.config.per_app_dpi_override(key.as_str(), app).is_some();
+        let had_pointer_speed = self
+            .config
+            .per_app_pointer_speed_override(key.as_str(), app)
+            .is_some();
         let had_smartshift = self
             .config
             .per_app_smartshift_override(key.as_str(), app)
@@ -1298,6 +1315,9 @@ impl AppState {
         let mut events = StateEvents::from(StateEvent::BindingsChanged(key.clone()));
         if had_dpi {
             events = events.and(StateEvent::DpiChanged(key.clone()));
+        }
+        if had_pointer_speed {
+            events = events.and(StateEvent::PointerSpeedChanged(key.clone()));
         }
         if had_smartshift {
             events = events.and(StateEvent::SmartShiftChanged(key.clone()));
@@ -1340,6 +1360,10 @@ impl AppState {
     /// confirmation completes. Only leave its editor after a successful save.
     pub fn remove_app_profile(&mut self, key: &DeviceKey, app: &str) -> StateEvents {
         let had_dpi = self.config.per_app_dpi_override(key.as_str(), app).is_some();
+        let had_pointer_speed = self
+            .config
+            .per_app_pointer_speed_override(key.as_str(), app)
+            .is_some();
         let had_smartshift = self
             .config
             .per_app_smartshift_override(key.as_str(), app)
@@ -1363,6 +1387,9 @@ impl AppState {
         let mut events = StateEvents::from(StateEvent::BindingsChanged(key.clone()));
         if had_dpi {
             events = events.and(StateEvent::DpiChanged(key.clone()));
+        }
+        if had_pointer_speed {
+            events = events.and(StateEvent::PointerSpeedChanged(key.clone()));
         }
         if had_smartshift {
             events = events.and(StateEvent::SmartShiftChanged(key.clone()));
@@ -1545,7 +1572,10 @@ impl AppState {
     /// Default, open per-application, or `MX-Shift` (`BindingLayer::GShift`) layer.
     pub fn commit_gesture_mode(&mut self, button: ButtonId, enabled: bool) -> StateEvents {
         let events = self.for_current_device(StateEvent::BindingsChanged);
-        if enabled && !button.supports_gesture_mode() {
+        let divertable_cids = self
+            .current_record()
+            .map_or(&[][..], |record| record.divertable_cids.as_slice());
+        if enabled && !button.supports_gesture_mode_with_cids(divertable_cids) {
             debug!(?button, "gesture mode is not supported for this control");
             return events;
         }
@@ -1735,8 +1765,12 @@ impl AppState {
         } else {
             self.config.is_gesture_mode(&key, button)
         };
-        let is_stored_os_hook_gesture = button.is_os_hook_button() && is_gesture_mode;
-        if !button.supports_gesture_mode() && !is_stored_os_hook_gesture {
+        let divertable_cids = self
+            .current_record()
+            .map_or(&[][..], |record| record.divertable_cids.as_slice());
+        let is_stored_gesture = (button.is_os_hook_button() || button.is_tilt_button())
+            && is_gesture_mode;
+        if !button.supports_gesture_mode_with_cids(divertable_cids) && !is_stored_gesture {
             debug!(?button, "gestures are not supported for this control");
             return events;
         }

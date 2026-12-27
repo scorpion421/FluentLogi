@@ -192,6 +192,74 @@ impl TrayPlacement {
     }
 }
 
+/// Captured placement for the transient `3 px` Flow screen-edge accent window
+/// on non-Windows targets.
+#[derive(Clone, Copy)]
+pub(crate) struct FlowEdgePlacement {
+    bounds: Bounds<Pixels>,
+}
+
+impl FlowEdgePlacement {
+    #[expect(
+        clippy::unnecessary_wraps,
+        clippy::cast_precision_loss,
+        reason = "matches the fallible Windows FlowEdgePlacement::capture signature; screen coordinates fit f32"
+    )]
+    pub(crate) fn capture(
+        _cx: &mut gpui::App,
+        flash: &openlogi_ipc::FlowEdgeFlash,
+    ) -> anyhow::Result<Self> {
+        let (x, y, w, h) = crate::flow_edge_flash::edge_window_rect_px(flash);
+        Ok(Self {
+            bounds: Bounds::new(
+                point(px(x as f32), px(y as f32)),
+                Size::new(px(w as f32), px(h as f32)),
+            ),
+        })
+    }
+
+    pub(crate) fn window_options(&self) -> WindowOptions {
+        WindowOptions {
+            titlebar: None,
+            focus: false,
+            show: true,
+            kind: gpui::WindowKind::PopUp,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
+            app_id: Some(crate::flow_edge_flash::FLOW_EDGE_APP_ID.to_owned()),
+            window_bounds: Some(WindowBounds::Windowed(self.bounds)),
+            ..WindowOptions::default()
+        }
+    }
+
+    #[expect(
+        clippy::unnecessary_wraps,
+        clippy::unused_self,
+        reason = "matches the fallible Windows FlowEdgePlacement::show signature"
+    )]
+    pub(crate) fn show(&self, _window: &mut gpui::Window) -> anyhow::Result<()> {
+        super::configure_windows();
+        Ok(())
+    }
+
+    #[expect(
+        clippy::unnecessary_wraps,
+        clippy::unused_self,
+        reason = "matches the fallible Windows FlowEdgePlacement::reposition signature"
+    )]
+    pub(crate) fn reposition(&self, _window: &mut gpui::Window) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+/// System accent fallback on non-Windows targets.
+#[must_use]
+pub(crate) fn system_accent_color(_dark_mode: bool) -> gpui::Hsla {
+    openlogi_ui::color::accent()
+}
+
 /// The display under the cursor, in the space GPUI positions its windows in.
 struct CursorScreen {
     display_id: Option<DisplayId>,

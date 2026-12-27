@@ -163,7 +163,15 @@ pub(crate) const BODY_WEIGHT: FontWeight = FontWeight::NORMAL;
 /// falling back to the compiled-in `rust_i18n` catalog.
 #[must_use]
 pub(crate) fn tr_overlay(key: &str) -> String {
-    openlogi_core::locale::lookup(key, &[]).unwrap_or_else(|| rust_i18n::t!(key).into_owned())
+    tr_overlay_with(key, &[])
+}
+
+/// Look up `key` with `%{name}` placeholder substitutions in external
+/// `locales/*.toml` overrides before falling back to the compiled-in catalog.
+#[must_use]
+pub(crate) fn tr_overlay_with(key: &str, vars: &[(&str, &str)]) -> String {
+    openlogi_core::locale::lookup(key, vars)
+        .unwrap_or_else(|| openlogi_core::locale::interpolate(&rust_i18n::t!(key), vars))
 }
 
 /// Apply the Fluent 2 overlay font family on Windows while preserving native
@@ -251,6 +259,7 @@ mod tests {
             ("status_toast.rs", include_str!("status_toast.rs")),
             ("dpi_scrub.rs", include_str!("dpi_scrub.rs")),
             ("crown_hud.rs", include_str!("crown_hud.rs")),
+            ("flow_edge_flash.rs", include_str!("flow_edge_flash.rs")),
             ("tray_flyout.rs", include_str!("tray_flyout.rs")),
             ("backlight.rs", include_str!("backlight.rs")),
             ("ring.rs", include_str!("ring.rs")),
@@ -281,5 +290,8 @@ mod tests {
         assert_ne!(de_backlight, en_backlight);
         assert_ne!(en_ambient, "classic_gems.backlight_off_ambient");
         assert_ne!(de_ambient, en_ambient);
+        let pct = tr_overlay_with("classic_secrets.pointer_speed_unit_percent", &[("value", "65")]);
+        assert!(pct.contains("65"), "interpolated speed label missing value: {pct}");
+        assert!(!pct.contains("%{value}"), "unreplaced placeholder in {pct}");
     }
 }

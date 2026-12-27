@@ -102,6 +102,17 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// persisted shape or enum vocabulary changes; readers inspect this value
 /// before consuming the rest of the file.
 ///
+/// v17 adds nine classic continuous/media/presenter `Action` variants
+/// (`Pan2D`, `PanTouch`, `PanSpaceDrag`, `RotateLeft`, `RotateRight`,
+/// `ZoomRotate2D`, `MediaFastForward`, `MediaRewind`, `PresenterAirMouse`),
+/// `MX-Shift` main-wheel rotation targets (`MainWheelUp`, `MainWheelDown`),
+/// diverted tilt-wheel 4-way/5-way gesture bindings (`WheelTiltLeft`,
+/// `WheelTiltRight`), `Capabilities::sensor_3d` (`0x1a01`) and `0x6110`/`0x6120`
+/// touchpad detection, per-tool `Crown` tactile overrides (`tool_tactile_modes`)
+/// and plugin WebSocket opt-in (`enable_plugin_websocket`), 2-slot
+/// `pointer_speed_presets` and `per_app_pointer_speed`,
+/// `AppSettings::media_hold_to_seek`, and `FlowConfig::edge_highlight`.
+///
 /// v16 widens `per_app_bindings` from `Action` to full [`Binding`] shapes
 /// (`Single`, `Gesture`, `LongPress`, `WheelHold`), adds `ThumbwheelDoubleTap`,
 /// `ClickCount` on `ModifiedClick`, 11 classic `Logitech Options` actions
@@ -196,7 +207,7 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// next save; [`Config::load_from_path`] accepts supported versions `1` through
 /// [`SCHEMA_VERSION`] so an invalid or forward file fails loudly instead of
 /// silently losing bindings.
-pub const SCHEMA_VERSION: u32 = 16;
+pub const SCHEMA_VERSION: u32 = 17;
 
 /// Top-level config document.
 #[derive(Debug, Clone, Serialize, Deserialize)]

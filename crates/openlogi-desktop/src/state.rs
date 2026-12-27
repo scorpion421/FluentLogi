@@ -227,6 +227,8 @@ pub struct AppState {
     copied_action_ring_slot: Option<ActionRingEntry>,
     /// Per-device active application profile key selected in `DetailTab::Crown`.
     crown_editing_apps: BTreeMap<String, String>,
+    /// Latest runtime status of the opt-in localhost Logi Craft SDK WebSocket server.
+    crown_plugin_server_status: openlogi_ipc::CrownPluginServerStatus,
     /// Latest running Smart Actions and `RegisterHotKey` conflict map from the agent.
     smart_action_status: openlogi_ipc::SmartActionRuntimeStatus,
     /// DPI/SmartShift reads and the active pointer editor value.
@@ -377,6 +379,7 @@ impl AppState {
             action_ring_hotkey_conflict: None,
             copied_action_ring_slot: None,
             crown_editing_apps: BTreeMap::new(),
+            crown_plugin_server_status: openlogi_ipc::CrownPluginServerStatus::default(),
             smart_action_status: openlogi_ipc::SmartActionRuntimeStatus::default(),
             pointer: PointerState::default(),
             lights: LightSession::default(),

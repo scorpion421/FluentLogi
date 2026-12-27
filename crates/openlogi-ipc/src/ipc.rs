@@ -276,7 +276,15 @@ pub use succession::Identity;
 /// v64: `BacklightObservation::language` appended so transient keyboard
 ///      backlight indicators and inhibit banners localize with the active UI
 ///      language.
-pub const PROTOCOL_VERSION: u32 = 64;
+/// v65: Classic Logitech Options Secrets parity: 9 appended `Action` variants
+///      (`Pan2D`, `PanTouch`, `PanSpaceDrag`, `RotateLeft`, `RotateRight`,
+///      `ZoomRotate2D`, `MediaFastForward`, `MediaRewind`, `PresenterAirMouse`),
+///      `ButtonId::{MainWheelUp, MainWheelDown}`, `Capabilities::sensor_3d`,
+///      `DpiScrubUnit` + `DpiScrubObservation::unit`, `Observed<T>`,
+///      `FlowEdgeSide`, `FlowEdgeFlash`, `FlowEdgeFlashObservation`,
+///      `CrownPluginServerStatus`, and `Agent::{observe_flow_edge_flash,
+///      crown_plugin_server_status}` appended.
+pub const PROTOCOL_VERSION: u32 = 65;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -1098,6 +1106,16 @@ pub struct DpiScrubPayload {
     pub scrubbing: bool,
 }
 
+/// Unit displayed on the interactive [`DpiScrubObservation`] overlay.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DpiScrubUnit {
+    /// Hardware optical sensor resolution in dots per inch (`DPI`).
+    #[default]
+    Dpi,
+    /// Pointer motion scaling (`0x2205`) slider percentage (`0..=100%`).
+    PointerSpeedPercent,
+}
+
 /// One observation from [`Agent::observe_dpi_scrub`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DpiScrubObservation {
@@ -1107,6 +1125,81 @@ pub struct DpiScrubObservation {
     pub shown: Option<DpiScrubPayload>,
     /// Configured UI locale, or `None` to follow the overlay host's system locale.
     pub language: Option<String>,
+    /// Display unit (`Dpi` vs `PointerSpeedPercent`).
+    #[serde(default)]
+    pub unit: DpiScrubUnit,
+}
+
+/// Generic revision-stamped observation envelope returned by long-poll RPCs
+/// taking `last_revision: Option<u64>`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Observed<T> {
+    /// Monotonic revision of this observed state (`1..`).
+    pub revision: u64,
+    /// Complete state snapshot at `revision`.
+    pub value: T,
+}
+
+impl<T> Observed<T> {
+    /// Construct a revision-stamped observation envelope.
+    #[must_use]
+    pub const fn new(revision: u64, value: T) -> Self {
+        Self { revision, value }
+    }
+}
+
+/// Screen border along which a [`FlowEdgeFlash`] highlight renders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FlowEdgeSide {
+    /// Left border of the target monitor.
+    Left,
+    /// Right border of the target monitor.
+    Right,
+    /// Top border of the target monitor.
+    Top,
+    /// Bottom border of the target monitor.
+    Bottom,
+}
+
+/// Transient screen-edge accent flash triggered when Flow hands pointer focus
+/// off across or onto a monitor border.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlowEdgeFlash {
+    /// Which side of the target monitor to illuminate.
+    pub side: FlowEdgeSide,
+    /// Virtual-desktop X coordinate of the target monitor's top-left corner.
+    pub monitor_x: i32,
+    /// Virtual-desktop Y coordinate of the target monitor's top-left corner.
+    pub monitor_y: i32,
+    /// Width of the target monitor in pixels.
+    pub monitor_width: u32,
+    /// Height of the target monitor in pixels.
+    pub monitor_height: u32,
+    /// Start offset along `side` in monitor-local pixels.
+    pub segment_start_px: i32,
+    /// End offset along `side` in monitor-local pixels.
+    pub segment_end_px: i32,
+    /// Monotonic handoff event sequence number so back-to-back crossings re-animate.
+    pub sequence: u64,
+}
+
+/// Payload observed via [`Agent::observe_flow_edge_flash`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlowEdgeFlashObservation {
+    /// Active Flow screen-edge flash, or `None` when idle/dismissed.
+    pub flash: Option<FlowEdgeFlash>,
+}
+
+/// Live runtime status of the opt-in localhost Logi Craft SDK WebSocket server
+/// (`127.0.0.1:10134`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrownPluginServerStatus {
+    /// Whether the localhost WebSocket listener is bound and accepting plugin sessions.
+    pub listening: bool,
+    /// Number of currently connected Craft SDK plugin WebSocket sessions.
+    pub connected_clients: usize,
+    /// Foreground/registered creative plugin application name currently controlling the Crown, if any.
+    pub active_plugin_app: Option<String>,
 }
 
 /// Live state of the `0x4600 Crown` capacitive touch preview HUD.
@@ -1921,4 +2014,10 @@ pub trait Agent {
     /// Switch the keyboard on `route` (`0x4531 MultiPlatform`) to match the host OS
     /// and return the read-back layout state.
     async fn sync_os_layout_to_host(route: DeviceRoute) -> Result<OsLayoutState, WriteError>;
+    /// Long-poll transient Flow screen-edge handoff highlights.
+    async fn observe_flow_edge_flash(
+        last_revision: Option<u64>,
+    ) -> Observed<FlowEdgeFlashObservation>;
+    /// Query the live status of the opt-in localhost Logi Craft SDK WebSocket server.
+    async fn crown_plugin_server_status() -> CrownPluginServerStatus;
 }

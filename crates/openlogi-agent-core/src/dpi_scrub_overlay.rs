@@ -3,9 +3,16 @@
 
 use std::time::{Duration, Instant};
 
-use openlogi_core::hid::{Dpi, DpiCapabilities};
-use openlogi_ipc::{DpiScrubObservation, DpiScrubPayload, Generation, OBSERVE_HOLD};
+use openlogi_core::hid::{Dpi, DpiCapabilities, PointerSpeed};
+use openlogi_ipc::{DpiScrubObservation, DpiScrubPayload, DpiScrubUnit, Generation, OBSERVE_HOLD};
 use tokio::sync::watch;
+
+/// Slider percentage step (`0..=100%`) per [`SCRUB_PIXELS_PER_STEP`] drag on `0x2205` scaled mice.
+pub const POINTER_SPEED_SCRUB_STEP_PERCENT: u16 = 2;
+/// Default secondary (`Speed 2`) slider percentage for `0x2205` scaled mice.
+pub const DEFAULT_POINTER_SPEED_SLOT_1_PERCENT: u16 = 35;
+/// Alternate secondary (`Speed 2`) slider percentage when current speed is already `35%`.
+pub const DEFAULT_POINTER_SPEED_SLOT_2_PERCENT: u16 = 75;
 
 /// Hold threshold at or beyond which a press enters interactive DPI scrub mode
 /// even before horizontal pointer motion crosses [`SCRUB_DRAG_THRESHOLD_PX`].
@@ -42,29 +49,52 @@ impl Default for DpiScrubIndicator {
             generation: 1,
             shown: None,
             language: None,
+            unit: DpiScrubUnit::Dpi,
         });
         Self { published }
     }
 }
 
 impl DpiScrubIndicator {
-    /// Publish or update a live interactive DPI scrub state without starting an
-    /// auto-hide timer (cancelling any earlier hide timer by advancing `generation`).
+    /// Publish or update a live interactive DPI scrub state (`DpiScrubUnit::Dpi`).
     pub fn show_live(&self, payload: DpiScrubPayload, language: Option<String>) {
+        self.show_live_with_unit(payload, DpiScrubUnit::Dpi, language);
+    }
+
+    /// Publish or update a live interactive speed scrub state with explicit `unit`.
+    pub fn show_live_with_unit(
+        &self,
+        payload: DpiScrubPayload,
+        unit: DpiScrubUnit,
+        language: Option<String>,
+    ) {
         self.published.send_modify(|observation| {
             observation.generation = observation.generation.wrapping_add(1);
             observation.shown = Some(payload);
             observation.language = language;
+            observation.unit = unit;
         });
     }
 
-    /// Publish `payload` and dismiss it after `duration` unless superseded.
+    /// Publish `payload` (`DpiScrubUnit::Dpi`) and dismiss it after `duration` unless superseded.
     pub fn show_for(&self, payload: DpiScrubPayload, language: Option<String>, duration: Duration) {
+        self.show_for_with_unit(payload, DpiScrubUnit::Dpi, language, duration);
+    }
+
+    /// Publish `payload` with explicit `unit` and dismiss it after `duration` unless superseded.
+    pub fn show_for_with_unit(
+        &self,
+        payload: DpiScrubPayload,
+        unit: DpiScrubUnit,
+        language: Option<String>,
+        duration: Duration,
+    ) {
         let mut generation = 0;
         self.published.send_modify(|observation| {
             observation.generation = observation.generation.wrapping_add(1);
             observation.shown = Some(payload);
             observation.language = language;
+            observation.unit = unit;
             generation = observation.generation;
         });
         let published = self.published.clone();
@@ -178,11 +208,52 @@ pub enum InteractiveDpiRelease {
     },
 }
 
-/// Pure, deterministic state machine for one held `Action::InteractiveDpiControl` press.
+/// Convert a `0..=100` slider percentage back to a hardware [`PointerSpeed`] (`32..=768`).
+#[must_use]
+pub fn pointer_speed_from_percent(pct: u16) -> PointerSpeed {
+    let clamped = pct.min(100);
+    PointerSpeed::from_slider((f32::from(clamped) / 100.0).clamp(0.0, 1.0))
+}
+
+/// Resolve `(slot_1_pct, slot_2_pct, active_slot)` for a `0x2205` `PointerSpeed` device.
+#[must_use]
+pub fn resolve_pointer_speed_slots(
+    presets: Option<[PointerSpeed; 2]>,
+    current_speed: PointerSpeed,
+    remembered_slot: Option<u8>,
+) -> (u16, u16, u8) {
+    let current_pct = u16::from(current_speed.slider_percent()).min(100);
+    let (slot_1, slot_2) = match presets {
+        Some([p1, p2]) => (
+            u16::from(p1.slider_percent()).min(100),
+            u16::from(p2.slider_percent()).min(100),
+        ),
+        None => {
+            if current_pct == DEFAULT_POINTER_SPEED_SLOT_1_PERCENT {
+                (
+                    DEFAULT_POINTER_SPEED_SLOT_1_PERCENT,
+                    DEFAULT_POINTER_SPEED_SLOT_2_PERCENT,
+                )
+            } else {
+                (current_pct, DEFAULT_POINTER_SPEED_SLOT_1_PERCENT)
+            }
+        }
+    };
+    let active_slot = match remembered_slot {
+        Some(slot @ (0 | 1)) => slot,
+        _ if current_pct == slot_2 && current_pct != slot_1 => 1,
+        _ => 0,
+    };
+    (slot_1, slot_2, active_slot)
+}
+
+/// Pure, deterministic state machine for one held `Action::InteractiveDpiControl` press
+/// (supporting both optical sensor `Dpi` and `0x2205` `PointerSpeedPercent` `0..=100%`).
 #[derive(Clone, Debug)]
 pub struct InteractiveDpiSession {
     device_name: String,
-    capabilities: DpiCapabilities,
+    unit: DpiScrubUnit,
+    capabilities: Option<DpiCapabilities>,
     started_at: Instant,
     active_slot: u8,
     slot_1_dpi: u16,
@@ -199,7 +270,7 @@ pub struct InteractiveDpiSession {
 }
 
 impl InteractiveDpiSession {
-    /// Start a new press session at `now`.
+    /// Start a new optical-sensor DPI press session at `now`.
     #[must_use]
     pub fn new(
         device_name: String,
@@ -218,7 +289,8 @@ impl InteractiveDpiSession {
         };
         Self {
             device_name,
-            capabilities,
+            unit: DpiScrubUnit::Dpi,
+            capabilities: Some(capabilities),
             started_at: now,
             active_slot,
             slot_1_dpi,
@@ -232,6 +304,65 @@ impl InteractiveDpiSession {
             scrubbing: false,
             last_written_dpi: current_dpi,
             last_write_at: None,
+        }
+    }
+
+    /// Start a new `0x2205` `PointerSpeedPercent` (`0..=100%`) press session at `now`.
+    #[must_use]
+    pub fn new_pointer_speed(
+        device_name: String,
+        presets: Option<[PointerSpeed; 2]>,
+        current_speed: PointerSpeed,
+        remembered_slot: Option<u8>,
+        now: Instant,
+    ) -> Self {
+        let current_pct = u16::from(current_speed.slider_percent()).min(100);
+        let (slot_1_pct, slot_2_pct, active_slot) =
+            resolve_pointer_speed_slots(presets, current_speed, remembered_slot);
+        let initial_slot_pct = if active_slot == 0 {
+            slot_1_pct
+        } else {
+            slot_2_pct
+        };
+        Self {
+            device_name,
+            unit: DpiScrubUnit::PointerSpeedPercent,
+            capabilities: None,
+            started_at: now,
+            active_slot,
+            slot_1_dpi: slot_1_pct,
+            slot_2_dpi: slot_2_pct,
+            current_dpi: initial_slot_pct,
+            min_dpi: 0,
+            max_dpi: 100,
+            step_dpi: POINTER_SPEED_SCRUB_STEP_PERCENT,
+            total_dx: 0,
+            scrub_residual_px: 0,
+            scrubbing: false,
+            last_written_dpi: current_pct,
+            last_write_at: None,
+        }
+    }
+
+    /// Display unit (`Dpi` vs `PointerSpeedPercent`) for this session.
+    #[must_use]
+    pub const fn unit(&self) -> DpiScrubUnit {
+        self.unit
+    }
+
+    fn snap_value(&self, raw: u16) -> u16 {
+        let clamped = raw.clamp(self.min_dpi, self.max_dpi);
+        if let Some(ref caps) = self.capabilities {
+            caps.nearest(Dpi::new(clamped)).into_inner()
+        } else {
+            clamped
+        }
+    }
+
+    fn effective_scrub_step(&self) -> i32 {
+        match self.unit {
+            DpiScrubUnit::Dpi => i32::from(self.step_dpi.max(MIN_SCRUB_STEP_DPI)),
+            DpiScrubUnit::PointerSpeedPercent => i32::from(self.step_dpi.max(1)),
         }
     }
 
@@ -294,7 +425,7 @@ impl InteractiveDpiSession {
         let steps = self.scrub_residual_px / SCRUB_PIXELS_PER_STEP;
         self.scrub_residual_px %= SCRUB_PIXELS_PER_STEP;
         if steps != 0 {
-            let effective_step = i32::from(self.step_dpi.max(MIN_SCRUB_STEP_DPI));
+            let effective_step = self.effective_scrub_step();
             let raw_next = i32::from(self.current_dpi)
                 .saturating_add(steps.saturating_mul(effective_step))
                 .clamp(i32::from(self.min_dpi), i32::from(self.max_dpi));
@@ -303,10 +434,7 @@ impl InteractiveDpiSession {
                 clippy::cast_sign_loss,
                 reason = "clamped to u16 min_dpi..=max_dpi"
             )]
-            let snapped = self
-                .capabilities
-                .nearest(Dpi::new(raw_next as u16))
-                .into_inner();
+            let snapped = self.snap_value(raw_next as u16);
             self.current_dpi = snapped;
             if self.active_slot == 0 {
                 self.slot_1_dpi = snapped;
@@ -353,7 +481,7 @@ impl InteractiveDpiSession {
             } else {
                 self.slot_2_dpi
             };
-            let target_dpi = self.capabilities.nearest(Dpi::new(target_raw)).into_inner();
+            let target_dpi = self.snap_value(target_raw);
             self.current_dpi = target_dpi;
             if self.active_slot == 0 {
                 self.slot_1_dpi = target_dpi;
@@ -531,5 +659,61 @@ mod tests {
             }
             other => panic!("80 ms tap must toggle slots even after slow read_dpi, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn pointer_speed_percent_session_toggles_and_scrubs_0_to_100_at_25hz() {
+        let start = Instant::now();
+        let default_speed = PointerSpeed::default();
+        let default_pct = u16::from(default_speed.slider_percent());
+
+        // Quick tap toggles from default_pct (Speed 1) to 35% (Speed 2).
+        let tap_session = InteractiveDpiSession::new_pointer_speed(
+            "MX Ergo".into(),
+            None,
+            default_speed,
+            Some(0),
+            start,
+        );
+        assert_eq!(tap_session.unit(), DpiScrubUnit::PointerSpeedPercent);
+        match tap_session.finish(start + Duration::from_millis(60)) {
+            InteractiveDpiRelease::Toggled {
+                active_slot,
+                dpi,
+                slots,
+                ..
+            } => {
+                assert_eq!(active_slot, 1);
+                assert_eq!(dpi, 35);
+                assert_eq!(slots, (default_pct, 35));
+            }
+            other => panic!("expected pointer speed quick toggle, got {other:?}"),
+        }
+
+        // Hold + drag scrubs in 2% increments over 0..=100% with 40 ms (25 Hz) throttling.
+        let p1 = pointer_speed_from_percent(40);
+        let p2 = pointer_speed_from_percent(80);
+        let mut scrub = InteractiveDpiSession::new_pointer_speed(
+            "MX Ergo".into(),
+            Some([p1, p2]),
+            p1,
+            Some(0),
+            start,
+        );
+        let base_pct = u16::from(p1.slider_percent());
+        // +36 px = 12 px deadzone + 24 px (+1 step = +2%).
+        let (hud1, w1) = scrub.on_motion(36, start + Duration::from_millis(10));
+        assert_eq!(hud1.expect("scrub hud").current_dpi, base_pct + 2);
+        assert_eq!(w1, Some(base_pct + 2));
+
+        // +48 px (+2 steps = +4%) 10 ms later -> throttled hardware write, live HUD update.
+        let (hud2, w2) = scrub.on_motion(48, start + Duration::from_millis(20));
+        assert_eq!(hud2.expect("live hud").current_dpi, base_pct + 6);
+        assert_eq!(w2, None);
+
+        assert_eq!(
+            scrub.take_due_write(start + Duration::from_millis(55)),
+            Some(base_pct + 6)
+        );
     }
 }

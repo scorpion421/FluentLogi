@@ -22,6 +22,9 @@ use openlogi_core::binding::{Script, WorkflowStep};
 use openlogi_core::config::{SequenceEvent, SequenceModifier, SequenceTiming, WindowManagementOp};
 use openlogi_core::scroll::ScrollDelta;
 
+mod pan;
+pub use pan::{SPACE_DRAG_DEADZONE_PX, SpaceDragEvent, SpaceDragSession, TouchPanSession};
+
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -750,9 +753,20 @@ fn open_application_target(target: &ApplicationTarget) {
 /// bind a button to any action in the GUI and confirm the expected system event
 /// fires when the button is pressed (or use the `inject_action` example).
 pub fn execute(action: &Action) {
-    if let Action::OpenApplication(target) = action {
-        open_application_target(target);
-        return;
+    match action {
+        Action::OpenApplication(target) => {
+            open_application_target(target);
+            return;
+        }
+        Action::RotateLeft => {
+            post_rotate_step(false);
+            return;
+        }
+        Action::RotateRight => {
+            post_rotate_step(true);
+            return;
+        }
+        _ => {}
     }
 
     cfg_select! {
@@ -1266,6 +1280,74 @@ pub fn is_input_desktop_accessible() -> bool {
     #[cfg(not(target_os = "windows"))]
     {
         true
+    }
+}
+
+/// Return whether either `Shift` key is currently held down.
+#[must_use]
+pub fn is_shift_pressed() -> bool {
+    cfg_select! {
+        target_os = "windows" => {
+            windows::is_shift_pressed()
+        }
+        _ => {
+            false
+        }
+    }
+}
+
+/// Move the OS cursor by relative `(dx, dy)` pixels (`SendInput` `MOUSEEVENTF_MOVE` on Windows).
+pub fn move_cursor_relative(dx: i32, dy: i32) {
+    if dx == 0 && dy == 0 {
+        return;
+    }
+    cfg_select! {
+        target_os = "windows" => {
+            windows::move_cursor_relative(dx, dy);
+        }
+        _ => {
+            let _ = (dx, dy);
+        }
+    }
+}
+
+/// Synthesise one discrete rotation step (`clockwise = true` for [`Action::RotateRight`],
+/// `false` for [`Action::RotateLeft`]).
+pub fn post_rotate_step(clockwise: bool) {
+    cfg_select! {
+        target_os = "windows" => {
+            windows::post_rotate_step(clockwise);
+        }
+        target_os = "linux" => {
+            let chord = if clockwise { "Ctrl+Shift+=" } else { "Ctrl+Shift+-" };
+            linux::press_combo(&parse_shortcut(chord));
+        }
+        target_os = "macos" => {
+            let chord = if clockwise { "Cmd+R" } else { "Cmd+L" };
+            macos::press_combo(&parse_shortcut(chord));
+        }
+        _ => {
+            let _ = clockwise;
+        }
+    }
+}
+
+/// Synthesise simultaneous vertical (`-dy`) and horizontal (`dx`) high-resolution
+/// 2D wheel panning in a single OS batch.
+pub fn post_pan_2d(dx: i32, dy: i32) {
+    if dx == 0 && dy == 0 {
+        return;
+    }
+    cfg_select! {
+        target_os = "windows" => {
+            windows::post_pan_2d(dx, dy);
+        }
+        _ => {
+            post_scroll(ScrollDelta::wheel_ticks(
+                f64::from(dx) * 4.0 / 120.0,
+                f64::from(dy.saturating_neg()) * 4.0 / 120.0,
+            ));
+        }
     }
 }
 

@@ -75,6 +75,8 @@ pub struct AgentServer {
     pub macro_runner: MacroRunner,
     pub ring_haptics: RingHapticPlayer,
     pub backlight_overlay: BacklightOverlayManager,
+    /// Opt-in `127.0.0.1:10134` Logi Craft SDK WebSocket bridge for native Crown plugins.
+    pub(crate) crown_ws: Arc<crate::crown_ws::CrownPluginBridge>,
     /// Rate-limits rapid 2-way analog scrubbing haptics to at most ~28 Hz (`35 ms`).
     pub last_adjust_haptic: Arc<std::sync::Mutex<Option<Instant>>>,
     /// Forwards each connection's [`ClientKind`] declaration to the
@@ -102,6 +104,7 @@ impl AgentServer {
     ) -> (Self, tokio::sync::mpsc::UnboundedReceiver<ClientKind>) {
         action_ring.attach_scroll_preferences(Arc::clone(&shared.scroll_preferences));
         let ring_haptics = RingHapticPlayer::spawn(shared.clone());
+        let crown_ws = crate::crown_ws::CrownPluginBridge::new(Arc::clone(&observable));
         let (demand, declarations) = tokio::sync::mpsc::unbounded_channel();
         (
             Self {
@@ -116,6 +119,7 @@ impl AgentServer {
                 macro_runner: MacroRunner::default(),
                 ring_haptics,
                 backlight_overlay,
+                crown_ws,
                 last_adjust_haptic: Arc::new(std::sync::Mutex::new(None)),
                 demand,
             },
@@ -164,6 +168,12 @@ impl AgentServer {
                         .await
                         .reload_saved_config(config, revision, saved),
                 }
+                let crown_ws_enabled = self
+                    .orchestrator
+                    .lock()
+                    .await
+                    .any_crown_plugin_websocket_enabled();
+                self.crown_ws.reconcile(crown_ws_enabled).await;
                 #[cfg(target_os = "windows")]
                 {
                     let smart_hotkeys =
@@ -212,6 +222,7 @@ impl AgentServer {
     pub(crate) async fn trigger_panic_reset_all(&self) -> Vec<DeviceRoute> {
         self.dispatcher.cancel_all_buttons();
         self.action_ring.cancel_any();
+        self.crown_ws.reconcile(false).await;
         let routes = {
             let mut orch = self.orchestrator.lock().await;
             orch.set_panic_safe_mode(true);
@@ -244,12 +255,16 @@ impl AgentServer {
     /// Exit emergency panic safe mode and re-publish active remaps and capture
     /// plans.
     pub(crate) async fn exit_panic_safe_mode(&self) {
-        let mut orch = self.orchestrator.lock().await;
-        if orch.is_panic_safe_mode() {
-            orch.set_panic_safe_mode(false);
-            orch.announce_panic_safe_mode(false);
-            info!("exited emergency panic safe mode");
-        }
+        let crown_ws_enabled = {
+            let mut orch = self.orchestrator.lock().await;
+            if orch.is_panic_safe_mode() {
+                orch.set_panic_safe_mode(false);
+                orch.announce_panic_safe_mode(false);
+                info!("exited emergency panic safe mode");
+            }
+            orch.any_crown_plugin_websocket_enabled()
+        };
+        self.crown_ws.reconcile(crown_ws_enabled).await;
     }
 
     /// Open the Actions Ring directly without a held physical trigger (used by
@@ -1432,6 +1447,25 @@ impl Agent for AgentServer {
         route: DeviceRoute,
     ) -> Result<openlogi_core::hid::OsLayoutState, WriteError> {
         self.shared.sync_os_layout_to_host(&route).await
+    }
+
+    async fn observe_flow_edge_flash(
+        self,
+        _: Context,
+        last_revision: Option<u64>,
+    ) -> openlogi_ipc::Observed<openlogi_ipc::FlowEdgeFlashObservation> {
+        self.observable
+            .flow_edge_flash()
+            .observe(last_revision)
+            .await
+    }
+
+    async fn crown_plugin_server_status(
+        self,
+        _: Context,
+    ) -> openlogi_ipc::CrownPluginServerStatus {
+        let fg = self.orchestrator.lock().await.foreground_app_id();
+        self.crown_ws.status(fg.as_deref())
     }
 }
 

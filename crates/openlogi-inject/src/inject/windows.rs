@@ -7,10 +7,13 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::os::windows::process::CommandExt;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, OnceLock};
 
-use windows_sys::Win32::Foundation::{CloseHandle, FreeLibrary, HANDLE, HWND, LUID, POINT};
-use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
+use windows_sys::Win32::Foundation::{CloseHandle, FreeLibrary, HANDLE, HWND, LUID, POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+    MonitorFromPoint,
+};
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
     TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
@@ -32,15 +35,20 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE,
     MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
-    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL,
-    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput,
+    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+    MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput,
+};
+use windows_sys::Win32::UI::Input::Pointer::{
+    InitializeTouchInjection, InjectTouchInput, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT,
+    POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE, POINTER_TOUCH_INFO,
+    TOUCH_FEEDBACK_NONE,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GA_ROOT, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SC_MAXIMIZE, SC_MINIMIZE,
-    SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, WM_CLOSE, WM_SYSCOMMAND, XBUTTON1,
-    XBUTTON2,
+    GetShellWindow, GetWindowThreadProcessId, HWND_BROADCAST, IsIconic, IsWindowVisible, PT_TOUCH,
+    PostMessageW, SC_MAXIMIZE, SC_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow,
+    ShowWindow, WM_APPCOMMAND, WM_CLOSE, WM_SYSCOMMAND, XBUTTON1, XBUTTON2,
 };
 
 use openlogi_core::binding::{
@@ -1032,12 +1040,51 @@ fn adjust_wmi_brightness_fallback(delta_percent: i32) {
     let _ = super::finish(&mut command);
 }
 
+const APPCOMMAND_MEDIA_FAST_FORWARD: u16 = 49;
+const APPCOMMAND_MEDIA_REWIND: u16 = 50;
+const PAN_2D_WHEEL_SCALE: i32 = 4;
+
+fn appcommand_lparam(cmd: u16) -> isize {
+    isize::try_from(u32::from(cmd) << 16).unwrap_or(0)
+}
+
+fn post_media_appcommand(cmd: u16) {
+    let lparam = appcommand_lparam(cmd);
+    // SAFETY: `GetForegroundWindow` and `GetShellWindow` take no parameters and return HWNDs or null.
+    let target = unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_null() {
+            let shell = GetShellWindow();
+            if shell.is_null() {
+                HWND_BROADCAST
+            } else {
+                shell
+            }
+        } else {
+            fg
+        }
+    };
+    let wparam = if target == HWND_BROADCAST {
+        0
+    } else {
+        target.addr()
+    };
+    // SAFETY: `PostMessageW` queues `WM_APPCOMMAND` asynchronously to `target` or `HWND_BROADCAST`.
+    let posted = unsafe { PostMessageW(target, WM_APPCOMMAND, wparam, lparam) };
+    if posted == 0 && target != HWND_BROADCAST {
+        // SAFETY: fallback broadcast when a transient or elevated foreground HWND rejects `PostMessageW`.
+        let _ = unsafe { PostMessageW(HWND_BROADCAST, WM_APPCOMMAND, 0, lparam) };
+    }
+}
+
 fn dispatch_media(key: MediaKey) {
     match key {
         MediaKey::PlayPause => post_vk(VK_MEDIA_PLAY_PAUSE, &[]),
         MediaKey::Stop => post_vk(VK_MEDIA_STOP, &[]),
         MediaKey::NextTrack => post_vk(VK_MEDIA_NEXT_TRACK, &[]),
         MediaKey::PrevTrack => post_vk(VK_MEDIA_PREV_TRACK, &[]),
+        MediaKey::FastForward => post_media_appcommand(APPCOMMAND_MEDIA_FAST_FORWARD),
+        MediaKey::Rewind => post_media_appcommand(APPCOMMAND_MEDIA_REWIND),
         MediaKey::VolumeUp => post_vk(VK_VOLUME_UP, &[]),
         MediaKey::VolumeDown => post_vk(VK_VOLUME_DOWN, &[]),
         MediaKey::Mute => post_vk(VK_VOLUME_MUTE, &[]),
@@ -1698,6 +1745,255 @@ pub(super) fn is_input_desktop_accessible() -> bool {
     // SAFETY: `desktop` was just returned by OpenInputDesktop and is non-null.
     let _ = unsafe { CloseDesktop(desktop) };
     true
+}
+
+pub(super) fn is_shift_pressed() -> bool {
+    async_key_down(VK_SHIFT)
+}
+
+fn relative_move_input(dx: i32, dy: i32) -> Option<INPUT> {
+    if dx == 0 && dy == 0 {
+        return None;
+    }
+    Some(INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: 0,
+                dwFlags: MOUSEEVENTF_MOVE,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    })
+}
+
+pub(super) fn move_cursor_relative(dx: i32, dy: i32) {
+    if let Some(input) = relative_move_input(dx, dy) {
+        send_inputs(&[input]);
+    }
+}
+
+fn pan_2d_inputs(dx: i32, dy: i32) -> Vec<INPUT> {
+    let mut inputs = Vec::with_capacity(2);
+    if dy != 0 {
+        inputs.push(mouse_input(
+            MOUSEEVENTF_WHEEL,
+            dy.saturating_neg().saturating_mul(PAN_2D_WHEEL_SCALE),
+        ));
+    }
+    if dx != 0 {
+        inputs.push(mouse_input(
+            MOUSEEVENTF_HWHEEL,
+            dx.saturating_mul(PAN_2D_WHEEL_SCALE),
+        ));
+    }
+    inputs
+}
+
+pub(super) fn post_pan_2d(dx: i32, dy: i32) {
+    let inputs = pan_2d_inputs(dx, dy);
+    if !inputs.is_empty() {
+        send_inputs(&inputs);
+    }
+}
+
+fn rotate_step_inputs(
+    clockwise: bool,
+    layout: ForegroundLayout,
+    down: &ModifiersDown,
+) -> Vec<INPUT> {
+    let wheel_delta = if clockwise { -WHEEL_DELTA } else { WHEEL_DELTA };
+    let mut mods = Vec::with_capacity(2);
+    if !down.contains(VK_CONTROL) {
+        mods.push(Key::for_vk(VK_CONTROL, layout));
+    }
+    if !down.contains(VK_SHIFT) {
+        mods.push(Key::for_vk(VK_SHIFT, layout));
+    }
+    let mut inputs = Vec::with_capacity(mods.len() * 2 + 1);
+    inputs.extend(mods.iter().map(|&k| key_input(k, false)));
+    inputs.push(mouse_input(MOUSEEVENTF_WHEEL, wheel_delta));
+    inputs.extend(mods.iter().rev().map(|&k| key_input(k, true)));
+    inputs
+}
+
+pub(super) fn post_rotate_step(clockwise: bool) {
+    let layout = ForegroundLayout::current();
+    super::with_held_output(|held| {
+        let down = ModifiersDown::current(held);
+        send_inputs(&rotate_step_inputs(clockwise, layout, &down));
+    });
+}
+
+pub(super) fn emit_space_drag_event(event: super::pan::SpaceDragEvent) {
+    let layout = ForegroundLayout::current();
+    let space = Key::for_vk(VK_SPACE, layout);
+    match event {
+        super::pan::SpaceDragEvent::SpaceDown => send_inputs(&[key_input(space, false)]),
+        super::pan::SpaceDragEvent::SettleBeforeLeftDown => {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        super::pan::SpaceDragEvent::LeftDown => send_inputs(&[mouse_input(MOUSEEVENTF_LEFTDOWN, 0)]),
+        super::pan::SpaceDragEvent::LeftUp => send_inputs(&[mouse_input(MOUSEEVENTF_LEFTUP, 0)]),
+        super::pan::SpaceDragEvent::SpaceUp => send_inputs(&[key_input(space, true)]),
+    }
+}
+
+static TOUCH_INJECTION_READY: OnceLock<bool> = OnceLock::new();
+
+fn ensure_touch_injection_initialized() -> bool {
+    *TOUCH_INJECTION_READY.get_or_init(|| {
+        // SAFETY: `InitializeTouchInjection` initializes per-process Win32 touch synthesis
+        // with 1 contact slot and suppressed visual touch-feedback rings.
+        (unsafe { InitializeTouchInjection(1, TOUCH_FEEDBACK_NONE) }) != 0
+    })
+}
+
+fn query_cursor_and_monitor_bounds() -> ((i32, i32), (i32, i32, i32, i32)) {
+    let mut cursor = POINT { x: 400, y: 300 };
+    // SAFETY: `cursor` points to valid stack storage.
+    let _ = unsafe { GetCursorPos(&raw mut cursor) };
+    // SAFETY: `MonitorFromPoint` accepts any screen coordinate and returns the nearest monitor handle.
+    let hmon = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) };
+    if !hmon.is_null() {
+        let mut info = MONITORINFO {
+            cbSize: u32::try_from(size_of::<MONITORINFO>()).unwrap_or(40),
+            rcMonitor: RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+            rcWork: RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+            dwFlags: 0,
+        };
+        // SAFETY: `info.cbSize` is initialized to `sizeof(MONITORINFO)` and `hmon` is non-null.
+        if unsafe { GetMonitorInfoW(hmon, &raw mut info) } != 0 {
+            let r = info.rcMonitor;
+            if r.right > r.left && r.bottom > r.top {
+                return ((cursor.x, cursor.y), (r.left, r.top, r.right, r.bottom));
+            }
+        }
+    }
+    (
+        (cursor.x, cursor.y),
+        (
+            cursor.x.saturating_sub(500),
+            cursor.y.saturating_sub(400),
+            cursor.x.saturating_add(500),
+            cursor.y.saturating_add(400),
+        ),
+    )
+}
+
+fn inject_touch_frame(x: i32, y: i32, pointer_flags: u32) -> bool {
+    const TOUCH_MASK_CONTACTAREA_FLAG: u32 = 0x0000_0001;
+    const TOUCH_MASK_PRESSURE_FLAG: u32 = 0x0000_0004;
+    // SAFETY: `POINTER_TOUCH_INFO` is a plain C POD struct whose unused fields must be zeroed.
+    let mut contact: POINTER_TOUCH_INFO = unsafe { std::mem::zeroed() };
+    contact.pointerInfo.pointerType = PT_TOUCH;
+    contact.pointerInfo.pointerId = 0;
+    contact.pointerInfo.ptPixelLocation = POINT { x, y };
+    contact.pointerInfo.pointerFlags = pointer_flags;
+    contact.touchMask = TOUCH_MASK_CONTACTAREA_FLAG | TOUCH_MASK_PRESSURE_FLAG;
+    contact.rcContact = RECT {
+        left: x.saturating_sub(2),
+        top: y.saturating_sub(2),
+        right: x.saturating_add(2),
+        bottom: y.saturating_add(2),
+    };
+    contact.pressure = 512;
+    // SAFETY: `contact` points to 1 valid initialized `POINTER_TOUCH_INFO` element.
+    (unsafe { InjectTouchInput(1, &raw const contact) }) != 0
+}
+
+#[derive(Debug, Default)]
+pub(super) struct WindowsTouchPanState {
+    x: i32,
+    y: i32,
+    bounds: (i32, i32, i32, i32),
+    contact_down: bool,
+    fallback_to_wheel: bool,
+    finished: bool,
+}
+
+impl WindowsTouchPanState {
+    pub(super) fn update(&mut self, dx: i32, dy: i32) {
+        if self.finished {
+            return;
+        }
+        if self.fallback_to_wheel || !ensure_touch_injection_initialized() {
+            self.fallback_to_wheel = true;
+            post_pan_2d(dx, dy);
+            return;
+        }
+        if !self.contact_down {
+            let ((cx, cy), bounds) = query_cursor_and_monitor_bounds();
+            let (left, top, right, bottom) = bounds;
+            let mx = ((right.saturating_sub(left)) / 8).clamp(24, 96);
+            let my = ((bottom.saturating_sub(top)) / 8).clamp(24, 96);
+            self.x = cx.clamp(left.saturating_add(mx), right.saturating_sub(mx).max(left.saturating_add(mx)));
+            self.y = cy.clamp(top.saturating_add(my), bottom.saturating_sub(my).max(top.saturating_add(my)));
+            self.bounds = bounds;
+            if !inject_touch_frame(
+                self.x,
+                self.y,
+                POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
+            ) {
+                self.fallback_to_wheel = true;
+                post_pan_2d(dx, dy);
+                return;
+            }
+            self.contact_down = true;
+        }
+        let (recenter, anchor_x, anchor_y) =
+            super::pan::recenter_if_near_edge(self.x, self.y, dx, dy, self.bounds);
+        if recenter {
+            let _ = inject_touch_frame(self.x, self.y, POINTER_FLAG_UP);
+            self.x = anchor_x;
+            self.y = anchor_y;
+            if !inject_touch_frame(
+                self.x,
+                self.y,
+                POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
+            ) {
+                self.contact_down = false;
+                self.fallback_to_wheel = true;
+                post_pan_2d(dx, dy);
+                return;
+            }
+        }
+        self.x = self.x.saturating_add(dx);
+        self.y = self.y.saturating_add(dy);
+        if !inject_touch_frame(
+            self.x,
+            self.y,
+            POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
+        ) {
+            self.contact_down = false;
+            self.fallback_to_wheel = true;
+            post_pan_2d(dx, dy);
+        }
+    }
+
+    pub(super) fn finish(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        if self.contact_down {
+            self.contact_down = false;
+            let _ = inject_touch_frame(self.x, self.y, POINTER_FLAG_UP);
+        }
+    }
 }
 
 pub(super) fn post_sequence_key_edge(usage: KeyboardUsage, down: bool) {
@@ -2982,5 +3278,37 @@ mod tests {
         assert_eq!(super::coalesce_brightness_delta(90, 40), 100);
         assert_eq!(super::coalesce_brightness_delta(-85, -40), -100);
         assert_eq!(super::coalesce_brightness_delta(20, -20), 0);
+    }
+
+    #[test]
+    fn pan_2d_relative_move_rotate_and_media_seek_appcommands_encode_cleanly() {
+        use super::{
+            APPCOMMAND_MEDIA_FAST_FORWARD, APPCOMMAND_MEDIA_REWIND, INPUT_MOUSE,
+            MOUSEEVENTF_HWHEEL, MOUSEEVENTF_MOVE, MOUSEEVENTF_WHEEL, PAN_2D_WHEEL_SCALE,
+            appcommand_lparam, pan_2d_inputs, relative_move_input, rotate_step_inputs,
+        };
+
+        assert_eq!(appcommand_lparam(APPCOMMAND_MEDIA_FAST_FORWARD), 49 << 16);
+        assert_eq!(appcommand_lparam(APPCOMMAND_MEDIA_REWIND), 50 << 16);
+
+        assert!(relative_move_input(0, 0).is_none());
+        let mv = relative_move_input(14, -9).expect("non-zero relative move");
+        assert_eq!(mv.r#type, INPUT_MOUSE);
+        // SAFETY: `relative_move_input` initializes the `mi` union arm.
+        let mi = unsafe { mv.Anonymous.mi };
+        assert_eq!((mi.dx, mi.dy, mi.dwFlags), (14, -9, MOUSEEVENTF_MOVE));
+
+        let pan = pan_2d_inputs(10, 5);
+        assert_eq!(pan.len(), 2);
+        // SAFETY: `pan_2d_inputs` builds two mouse wheel INPUTs.
+        let (vert, horiz) = unsafe { (pan[0].Anonymous.mi, pan[1].Anonymous.mi) };
+        assert_eq!(vert.dwFlags, MOUSEEVENTF_WHEEL);
+        assert_eq!(vert.mouseData.cast_signed(), -5 * PAN_2D_WHEEL_SCALE);
+        assert_eq!(horiz.dwFlags, MOUSEEVENTF_HWHEEL);
+        assert_eq!(horiz.mouseData.cast_signed(), 10 * PAN_2D_WHEEL_SCALE);
+
+        let layout = ForegroundLayout::current();
+        let rot = rotate_step_inputs(true, layout, &ModifiersDown::default());
+        assert_eq!(rot.len(), 5);
     }
 }

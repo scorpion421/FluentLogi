@@ -19,6 +19,7 @@ rust_i18n::i18n!("../openlogi-ui/locales", fallback = "en");
 mod backlight;
 mod crown_hud;
 mod dpi_scrub;
+mod flow_edge_flash;
 mod fluent;
 mod hud_config;
 mod ipc;
@@ -75,6 +76,7 @@ fn main() -> Result<()> {
         mut status_toasts,
         mut dpi_scrubs,
         mut crown_huds,
+        mut flow_edge_flashes,
         mut tray_flyouts,
         commands,
     } = ipc::spawn();
@@ -173,7 +175,25 @@ fn main() -> Result<()> {
                     warn!(%error, "could not connect to the display for the DPI scrub HUD");
                     continue;
                 }
-                cx.update(|cx| dpi_scrub::present(cx, observed.shown));
+                let unit = observed.unit;
+                cx.update(|cx| dpi_scrub::present(cx, observed.shown, unit));
+            }
+        })
+        .detach();
+        cx.spawn(async move |cx| {
+            let mut last_sequence: Option<u64> = None;
+            while let Some(observed) = flow_edge_flashes.recv().await {
+                if let Some(flash) = &observed.flash {
+                    if last_sequence == Some(flash.sequence) {
+                        continue;
+                    }
+                    if let Err(error) = cx.update(windowing::connect).await {
+                        warn!(%error, "could not connect to the display for a Flow edge highlight");
+                        continue;
+                    }
+                    last_sequence = Some(flash.sequence);
+                }
+                cx.update(|cx| flow_edge_flash::present(cx, observed.flash));
             }
         })
         .detach();

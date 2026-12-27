@@ -26,6 +26,7 @@ use openlogi_core::binding::{
 
 use super::editor_mode::{Selection, ThumbwheelTapTarget};
 use super::force_sensing::{PressForce, force_sensing_row};
+use super::hotspots::MouseControlId;
 use super::thumbwheel::{ThumbwheelDirection, ThumbwheelPreset, custom_pair_label};
 use super::view::MouseModelView;
 use crate::features::binding_editor::{
@@ -37,7 +38,7 @@ use crate::features::workflow_editor::{
     render_workflow_editor,
 };
 use crate::state::AppState;
-use crate::ui::action::localized_action_label;
+use crate::ui::action::{button_icon_path, button_translation_key, localized_action_label};
 use crate::ui::components::{MenuRow, Pill, Toggle, control_button, control_input, toggle_row};
 use crate::ui::theme::{
     self, ACCENT_BLUE, Palette, PressableStyle as _, SelectableStyle as _, Typography as _,
@@ -78,6 +79,8 @@ pub(super) struct BindingInspectorData<'a> {
     pub has_custom_bindings: bool,
     /// Whether the active device has at least one configured per-app profile.
     pub has_app_profiles: bool,
+    /// Measured `0x1b04` divertable control IDs on the selected device.
+    pub divertable_cids: &'a [u16],
     /// The haptic panel's press-force row, present only while
     /// [`ForceSensingFacts::current`](super::force_sensing::ForceSensingFacts::current)
     /// says it shows.
@@ -350,6 +353,7 @@ pub(super) fn binding_inspector(
                 v_flex()
                     .gap_4()
                     .child(panel)
+                    .child(mx_shift_main_wheel_card(&data, picker, pal))
                     .child(freehand_fn_motion_card(&data, picker, pal, cx))
             } else {
                 panel
@@ -425,7 +429,9 @@ fn empty_inspector(
         ))
         .child(div().text_body().text_color(pal.text_muted).child(summary))
         .when(data.editing_gshift, |panel| {
-            panel.child(freehand_fn_motion_card(data, picker, pal, cx))
+            panel
+                .child(mx_shift_main_wheel_card(data, picker, pal))
+                .child(freehand_fn_motion_card(data, picker, pal, cx))
         })
         .when(data.supports_primary_clicks, |panel| {
             panel
@@ -547,7 +553,7 @@ fn button_inspector(
         .children(crate::ui::safety::last_left_click_blocked_banner(pal, cx))
         .children(crate::ui::safety::pending_safety_revert_banner(pal, cx))
         .child(inspector_heading(
-            tr!(button.translation_key()),
+            tr!(button_translation_key(button)),
             Some(button_status(button, &action, data, overridden)),
             pal,
         ))
@@ -630,7 +636,13 @@ fn button_inspector(
             },
         )
         .when(
-            can_enable_gestures(button, data.editing_app, data.editing_gshift),
+            can_enable_gestures(
+                button,
+                data.divertable_cids,
+                data.gesture_maps.contains_key(&button),
+                data.editing_app,
+                data.editing_gshift,
+            ),
             |panel| {
                 let observer = picker.view.clone();
                 let unavailable = button == ButtonId::DpiToggle && !data.dpi_gestures;
@@ -898,6 +910,134 @@ const FREEHAND_DIRECTIONS: [GestureDirection; 4] = [
     GestureDirection::Left,
     GestureDirection::Right,
 ];
+
+fn mx_shift_main_wheel_row(
+    row_id: &'static str,
+    btn: ButtonId,
+    is_selected: bool,
+    current_action: &Action,
+    view: Entity<MouseModelView>,
+    pal: Palette,
+) -> MenuRow {
+    let action_label = localized_action_label(current_action);
+    let action_icon = action_icon_path(current_action);
+    MenuRow::new(row_id)
+        .debug_selector(move || row_id.into())
+        .selected(is_selected)
+        .role(Role::Button)
+        .child(
+            h_flex()
+                .min_w_0()
+                .gap_2()
+                .child(
+                    svg()
+                        .path(button_icon_path(btn))
+                        .size_4()
+                        .flex_none()
+                        .text_color(pal.text_muted),
+                )
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .child(div().text_body().child(tr!(button_translation_key(btn))))
+                        .child(
+                            h_flex()
+                                .min_w_0()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    svg()
+                                        .path(action_icon)
+                                        .size_3p5()
+                                        .flex_none()
+                                        .text_color(pal.text_muted),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_caption()
+                                        .text_color(pal.text_muted)
+                                        .child(action_label),
+                                ),
+                        ),
+                ),
+        )
+        .when(is_selected, |row| {
+            row.child(
+                Icon::new(IconName::Check)
+                    .size_3()
+                    .text_color(rgb(ACCENT_BLUE)),
+            )
+        })
+        .on_click(move |_, window, cx| {
+            view.update(cx, |this, cx| {
+                this.select(MouseControlId::Button(btn));
+                if is_selected {
+                    this.open_action_picker(window, cx);
+                }
+                cx.notify();
+            });
+        })
+}
+
+fn mx_shift_main_wheel_card(
+    data: &BindingInspectorData<'_>,
+    picker: ActionPickerContext<'_>,
+    pal: Palette,
+) -> gpui::Div {
+    let selected_button = data.selected.and_then(Selection::button).map(|(b, _)| b);
+    let wheel_controls = [
+        ("mx-shift-main-wheel-up", ButtonId::MainWheelUp),
+        ("mx-shift-main-wheel-down", ButtonId::MainWheelDown),
+    ];
+
+    v_flex()
+        .debug_selector(|| "mx-shift-main-wheel-card".into())
+        .w_full()
+        .gap_2p5()
+        .p_3()
+        .rounded(pal.card_radius)
+        .border_1()
+        .border_color(pal.border)
+        .bg(pal.control)
+        .child(
+            v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .text_body()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text_primary)
+                        .child(tr!("classic_secrets.mx_shift_main_wheel_title")),
+                )
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(tr!("classic_secrets.mx_shift_main_wheel_description")),
+                ),
+        )
+        .child(
+            v_flex()
+                .w_full()
+                .gap_1()
+                .children(wheel_controls.into_iter().map(|(row_id, btn)| {
+                    let current_action = data
+                        .bindings
+                        .get(&btn)
+                        .cloned()
+                        .unwrap_or_else(|| default_binding_on(data.layout, btn));
+                    mx_shift_main_wheel_row(
+                        row_id,
+                        btn,
+                        selected_button == Some(btn),
+                        &current_action,
+                        picker.view.clone(),
+                        pal,
+                    )
+                })),
+        )
+}
 
 #[expect(
     clippy::too_many_lines,
@@ -1256,7 +1396,7 @@ fn gesture_inspector(
     v_flex()
         .gap_3()
         .child(inspector_heading(
-            tr!(button.translation_key()),
+            tr!(button_translation_key(button)),
             Some(status),
             pal,
         ))
@@ -1395,10 +1535,12 @@ fn gesture_directions(
 /// the Default, per-application, or `MX-Shift` (`G-Shift`) scope.
 fn can_enable_gestures(
     button: ButtonId,
+    divertable_cids: &[u16],
+    has_stored_gesture: bool,
     _editing_app: Option<&str>,
     _editing_gshift: bool,
 ) -> bool {
-    button.supports_gesture_mode()
+    button.supports_gesture_mode_with_cids(divertable_cids) || has_stored_gesture
 }
 
 fn thumbwheel_body(
@@ -3155,7 +3297,7 @@ mod tests {
     fn default_profile_offers_gestures_for_every_supported_button() {
         let supported: Vec<_> = ButtonId::ALL
             .into_iter()
-            .filter(|button| can_enable_gestures(*button, None, false))
+            .filter(|button| can_enable_gestures(*button, &[], false, None, false))
             .collect();
 
         assert_eq!(
@@ -3169,17 +3311,44 @@ mod tests {
                 ButtonId::HapticPanel,
             ]
         );
+
+        let with_tilt_cids: Vec<_> = ButtonId::ALL
+            .into_iter()
+            .filter(|button| {
+                can_enable_gestures(*button, &[0x005b, 0x005d], false, None, false)
+            })
+            .collect();
+        assert!(with_tilt_cids.contains(&ButtonId::WheelTiltLeft));
+        assert!(with_tilt_cids.contains(&ButtonId::WheelTiltRight));
+        assert!(can_enable_gestures(
+            ButtonId::WheelTiltLeft,
+            &[],
+            true,
+            None,
+            false
+        ));
+        assert!(can_enable_gestures(
+            ButtonId::WheelTiltRight,
+            &[0x005d],
+            false,
+            Some("MX-Shift"),
+            true
+        ));
     }
 
     #[test]
     fn per_app_profile_and_gshift_both_offer_forward_gesture_mode() {
         assert!(can_enable_gestures(
             ButtonId::Forward,
+            &[],
+            false,
             Some("com.apple.Safari"),
             false
         ));
         assert!(can_enable_gestures(
             ButtonId::Forward,
+            &[],
+            false,
             Some("MX-Shift"),
             true
         ));
@@ -3208,6 +3377,7 @@ mod tests {
             overridden: None,
             has_custom_bindings: false,
             has_app_profiles: false,
+            divertable_cids: &[],
             press_force: None,
         }
     }
@@ -3403,5 +3573,104 @@ mod tests {
         assert!(FreehandFnPreset::Custom.map().is_none());
         let custom = std::collections::BTreeMap::from([(GestureDirection::Up, Action::Screenshot)]);
         assert_eq!(FreehandFnPreset::recognize(&custom), FreehandFnPreset::Custom);
+    }
+
+    #[test]
+    fn tilt_gestures_shift_main_wheel_per_app_pointer_speed_and_settings_roundtrip() {
+        use crate::services::assets::AssetResolver;
+        use crate::state::tests::direct_inventory;
+        use crate::state::{BindingLayer, ConfigPersistence, Sources};
+        use openlogi_core::config::Config;
+        use openlogi_core::hid::PointerSpeed;
+
+        let resolver = AssetResolver::new();
+        let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let mut inv = direct_inventory([0xb1, 0x60, 0x01, 0x60]);
+        inv.paired[0].divertable_cids = vec![0x005b, 0x005d];
+        if let Some(caps) = inv.paired[0].capabilities.as_mut() {
+            caps.pointer = false;
+            caps.pointer_scaling = true;
+        }
+        let mut state = AppState::new(Sources {
+            inventories: &[inv],
+            persistence: ConfigPersistence::MemoryOnly,
+            ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        });
+
+        // 1. Diverted WheelTiltLeft / WheelTiltRight enter 4-way+click gesture mode
+        //    on both Normal and MX-Shift layers.
+        let _ = state.commit_gesture_mode(ButtonId::WheelTiltLeft, true);
+        assert!(state.gesture_bindings().contains_key(&ButtonId::WheelTiltLeft));
+        let _ = state.commit_gesture_binding(
+            ButtonId::WheelTiltLeft,
+            GestureDirection::Up,
+            Action::MissionControl,
+        );
+        assert_eq!(
+            state
+                .gesture_bindings()
+                .get(&ButtonId::WheelTiltLeft)
+                .and_then(|m| m.get(&GestureDirection::Up)),
+            Some(&Action::MissionControl)
+        );
+
+        let _ = state.set_binding_layer(BindingLayer::GShift);
+        let _ = state.commit_gesture_mode(ButtonId::WheelTiltRight, true);
+        assert!(
+            state
+                .gesture_bindings()
+                .contains_key(&ButtonId::WheelTiltRight)
+        );
+
+        // 2. Shift-only MainWheelUp / MainWheelDown update gshift_bindings and reset cleanly
+        //    from both Default and MX-Shift scopes.
+        let _ = state.commit_binding(ButtonId::MainWheelUp, Action::VolumeUp);
+        let _ = state.commit_binding(ButtonId::MainWheelDown, Action::VolumeDown);
+        assert_eq!(
+            state.button_bindings().get(&ButtonId::MainWheelUp),
+            Some(&Action::VolumeUp)
+        );
+        assert!(state.has_custom_bindings_in_current_scope(false));
+
+        // Resetting Default scope clears MainWheelUp/MainWheelDown too.
+        let _ = state.set_binding_layer(BindingLayer::Normal);
+        assert!(state.has_custom_bindings_in_current_scope(false));
+        let _ = state.reset_current_scope_bindings(false);
+        assert!(!state.has_custom_bindings_in_current_scope(false));
+        let _ = state.set_binding_layer(BindingLayer::GShift);
+        assert_eq!(state.button_bindings().get(&ButtonId::MainWheelUp), None);
+        assert_eq!(default_binding(ButtonId::MainWheelUp), Action::ScrollUp);
+
+        // Re-bind on MX-Shift and reset MX-Shift scope directly.
+        let _ = state.commit_binding(ButtonId::MainWheelDown, Action::BrightnessDown);
+        assert!(state.has_custom_bindings_in_current_scope(false));
+        let _ = state.reset_current_scope_bindings(false);
+        assert!(!state.has_custom_bindings_in_current_scope(false));
+        let _ = state.set_binding_layer(BindingLayer::Normal);
+
+        // 3. Per-application 0x2205 pointer_speed on trackball (!pointer && pointer_scaling).
+        let default_speed = PointerSpeed::from_slider(0.5);
+        let app_speed = PointerSpeed::from_slider(0.25);
+        let _ = state.commit_pointer_speed(default_speed);
+        assert_eq!(state.current_pointer_speed(), Some(default_speed));
+        let _ = state.set_editing_app(Some("exe:Photoshop.exe".into()));
+        assert_eq!(state.editing_app_pointer_speed_override(), None);
+        assert_eq!(state.current_pointer_speed(), Some(default_speed));
+        let _ = state.commit_pointer_speed(app_speed);
+        assert_eq!(state.editing_app_pointer_speed_override(), Some(app_speed));
+        assert_eq!(state.current_pointer_speed(), Some(app_speed));
+        let _ = state.clear_app_pointer_speed();
+        assert_eq!(state.editing_app_pointer_speed_override(), None);
+        assert_eq!(state.current_pointer_speed(), Some(default_speed));
+        let _ = state.set_editing_app(None);
+
+        // 4. Flow edge highlight & Media hold-to-seek toggles persist cleanly.
+        assert!(state.flow_config().edge_highlight);
+        let _ = state.commit_flow_edge_highlight(false);
+        assert!(!state.flow_config().edge_highlight);
+
+        assert!(state.app_settings().media_hold_to_seek);
+        let _ = state.commit_media_hold_to_seek(false);
+        assert!(!state.app_settings().media_hold_to_seek);
     }
 }

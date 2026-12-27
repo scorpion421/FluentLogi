@@ -292,6 +292,10 @@ fn detail_navigation(
                     this.active_tab = tab;
                     if tab == DetailTab::Pointer {
                         AppState::refresh_onboard(cx);
+                    } else if tab == DetailTab::Crown {
+                        if let Some(state) = AppState::try_read(cx) {
+                            state.refresh_crown_plugin_server_status();
+                        }
                     } else if tab == DetailTab::Device {
                         AppState::apply(cx, |state| {
                             state

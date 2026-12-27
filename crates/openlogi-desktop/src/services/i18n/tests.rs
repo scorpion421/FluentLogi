@@ -4,7 +4,7 @@ use openlogi_core::binding::{
 use openlogi_core::hid::TelemetrySwitch;
 
 use crate::features::mouse::thumbwheel::ThumbwheelPreset;
-use crate::ui::action::localized_action_label;
+use crate::ui::action::{button_translation_key, localized_action_label};
 
 /// Typed dynamic keys are the part catalog parity cannot inspect: a typo in
 /// one of these methods compiles and renders the key at runtime. Resolve every
@@ -19,12 +19,13 @@ fn typed_translation_keys_resolve() {
 
     for b in ButtonId::ALL
         .into_iter()
+        .chain([ButtonId::MainWheelUp, ButtonId::MainWheelDown])
         .chain(KNOWN_CONTROLS.iter().map(|control| ButtonId::Control(control.id)))
         // A control with no catalog row resolves to the one generic key.
         .chain([ButtonId::control(0xffff)])
     {
         assert!(
-            covered(b.translation_key()),
+            covered(button_translation_key(b)),
             "no catalog key for ButtonId::{b:?}"
         );
     }

@@ -105,6 +105,8 @@ const NX_KEYTYPE_MUTE: i32 = 7;
 const NX_KEYTYPE_PLAY: i32 = 16;
 const NX_KEYTYPE_NEXT: i32 = 17;
 const NX_KEYTYPE_PREVIOUS: i32 = 18;
+const NX_KEYTYPE_FAST: i32 = 19;
+const NX_KEYTYPE_REWIND: i32 = 20;
 
 /// macOS implementation: classify `action` into an [`Effect`] and dispatch
 /// to the appropriate event helper.
@@ -339,6 +341,8 @@ fn nx_key(key: MediaKey) -> i32 {
         MediaKey::PlayPause | MediaKey::Stop => NX_KEYTYPE_PLAY,
         MediaKey::NextTrack => NX_KEYTYPE_NEXT,
         MediaKey::PrevTrack => NX_KEYTYPE_PREVIOUS,
+        MediaKey::FastForward => NX_KEYTYPE_FAST,
+        MediaKey::Rewind => NX_KEYTYPE_REWIND,
         MediaKey::VolumeUp => NX_KEYTYPE_SOUND_UP,
         MediaKey::VolumeDown => NX_KEYTYPE_SOUND_DOWN,
         MediaKey::Mute => NX_KEYTYPE_MUTE,

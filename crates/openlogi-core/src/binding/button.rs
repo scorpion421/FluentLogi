@@ -119,6 +119,12 @@ pub enum ButtonId {
     /// (HID++ `0x8020`) or MR (`0x8030`). OpenLogi only listens to them; their
     /// bindings run when the cluster is set to nine independent keys.
     ModeKey(ModeKey),
+    /// Rotating the main scroll wheel up while `MX-Shift` / `G-Shift` is active.
+    /// Excluded from [`ButtonId::ALL`] so primary mouse button layouts stay untouched.
+    MainWheelUp,
+    /// Rotating the main scroll wheel down while `MX-Shift` / `G-Shift` is active.
+    /// Excluded from [`ButtonId::ALL`] so primary mouse button layouts stay untouched.
+    MainWheelDown,
 }
 
 impl ButtonId {
@@ -248,20 +254,58 @@ impl ButtonId {
         )
     }
 
-    /// Whether OpenLogi offers gesture mode for this logical control. Wheel
-    /// rotation and tilt, the primary clicks and keyboard keys stay single-action by
-    /// product policy; device-specific HID++ capability checks may further
-    /// narrow this set at capture time.
+    /// Whether this control represents a secondary `MX-Shift`-only main-wheel
+    /// rotation direction (`MainWheelUp` or `MainWheelDown`).
+    #[must_use]
+    pub const fn is_shift_only_main_wheel(self) -> bool {
+        matches!(self, Self::MainWheelUp | Self::MainWheelDown)
+    }
+
+    /// Whether this button is one of the main wheel's left/right tilt switches
+    /// (`WheelTiltLeft` / `WheelTiltRight`).
+    #[must_use]
+    pub const fn is_tilt_button(self) -> bool {
+        matches!(self, Self::WheelTiltLeft | Self::WheelTiltRight)
+    }
+
+    /// Whether the hardware's `divertable_cids` list advertises HID++ `0x1b04`
+    /// diversion for the given tilt button (`0x005b` for `WheelTiltLeft`,
+    /// `0x005d` for `WheelTiltRight`).
+    #[must_use]
+    pub fn supports_diverted_tilt_gestures(divertable_cids: &[u16], button: ButtonId) -> bool {
+        match button {
+            Self::WheelTiltLeft => divertable_cids.contains(&0x005b),
+            Self::WheelTiltRight => divertable_cids.contains(&0x005d),
+            _ => false,
+        }
+    }
+
+    /// Whether OpenLogi offers gesture mode for this logical control. Primary
+    /// clicks, wheel rotation, and keyboard keys stay single-action by product
+    /// policy; tilt switches (`0x005b` / `0x005d`) can store 4-way/5-way
+    /// gesture maps and are further gated against `divertable_cids` when online
+    /// (see [`Self::supports_gesture_mode_with_cids`]).
     #[must_use]
     pub fn supports_gesture_mode(self) -> bool {
-        self.is_os_hook_gesture_source() || self.is_hidpp_gesture_source()
+        self.is_os_hook_gesture_source() || self.is_hidpp_gesture_source() || self.is_tilt_button()
+    }
+
+    /// Whether `self` supports 4-way/5-way gesture mode on a connected device
+    /// advertising `divertable_cids`.
+    #[must_use]
+    pub fn supports_gesture_mode_with_cids(self, divertable_cids: &[u16]) -> bool {
+        if self.is_tilt_button() {
+            Self::supports_diverted_tilt_gestures(divertable_cids, self)
+        } else {
+            self.supports_gesture_mode()
+        }
     }
 
     /// The persisted name of every mouse button. Both directions of the
     /// string form read this one table; `unit_name` is a match without a
     /// wildcard over the unit variants, so a new variant that is missing here
     /// fails to compile rather than failing to parse.
-    const UNIT_NAMES: [(ButtonId, &'static str); 18] = [
+    const UNIT_NAMES: [(ButtonId, &'static str); 20] = [
         (ButtonId::LeftClick, "LeftClick"),
         (ButtonId::RightClick, "RightClick"),
         (ButtonId::MiddleClick, "MiddleClick"),
@@ -280,6 +324,8 @@ impl ButtonId {
         (ButtonId::G7, "G7"),
         (ButtonId::G8, "G8"),
         (ButtonId::G9, "G9"),
+        (ButtonId::MainWheelUp, "MainWheelUp"),
+        (ButtonId::MainWheelDown, "MainWheelDown"),
     ];
 
     /// The name a mouse button is persisted under. Keyboard controls have no
@@ -304,6 +350,8 @@ impl ButtonId {
             ButtonId::G7 => Self::UNIT_NAMES[15].1,
             ButtonId::G8 => Self::UNIT_NAMES[16].1,
             ButtonId::G9 => Self::UNIT_NAMES[17].1,
+            ButtonId::MainWheelUp => Self::UNIT_NAMES[18].1,
+            ButtonId::MainWheelDown => Self::UNIT_NAMES[19].1,
             // Grid keys, keyboard controls and gaming keys have no fixed name
             // in this table; see [`GridKey::config_name`],
             // [`Cid::config_name`], [`GKeySlot::config_name`] and
@@ -348,6 +396,8 @@ impl ButtonId {
             ButtonId::G7 => "G7",
             ButtonId::G8 => "G8",
             ButtonId::G9 => "G9",
+            ButtonId::MainWheelUp => "Main Wheel Up",
+            ButtonId::MainWheelDown => "Main Wheel Down",
             ButtonId::Grid(slot) => return slot.label(),
             ButtonId::Control(cid) => return cid.label(),
             ButtonId::GKey(slot) => return slot.label(),
@@ -377,6 +427,8 @@ impl ButtonId {
             ButtonId::G7 => "actions.g7",
             ButtonId::G8 => "actions.g8",
             ButtonId::G9 => "actions.g9",
+            ButtonId::MainWheelUp => "pointer.main_wheel_up",
+            ButtonId::MainWheelDown => "pointer.main_wheel_down",
             // The page is context the caller shows beside the key, not part
             // of the key's name.
             ButtonId::Grid(slot) => slot.key.translation_key(),

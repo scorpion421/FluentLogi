@@ -19,8 +19,9 @@ use openlogi_core::binding::ActionRingSlot;
 use openlogi_ipc::client::{self, ConnectError, Observer, Stamped};
 use openlogi_ipc::{
     ActionRingInvocation, AgentClient, BacklightObservation, ClientKind, CrownHudObservation,
-    DpiScrubObservation, LockKeyObservation, NoticeObservation, RingObservation,
-    SmoothScrollObservation, StatusToastObservation, TrayFlyoutInvocation, TrayFlyoutObservation,
+    DpiScrubObservation, DpiScrubUnit, FlowEdgeFlashObservation, LockKeyObservation,
+    NoticeObservation, Observed, RingObservation, SmoothScrollObservation, StatusToastObservation,
+    TrayFlyoutInvocation, TrayFlyoutObservation,
 };
 use succession::Standing;
 use tarpc::context;
@@ -107,6 +108,8 @@ pub(crate) struct Handle {
     pub(crate) dpi_scrubs: mpsc::UnboundedReceiver<DpiScrubObservation>,
     /// `0x4600 Crown` capacitive touch preview HUD state.
     pub(crate) crown_huds: mpsc::UnboundedReceiver<CrownHudObservation>,
+    /// Transient Flow screen-edge handoff highlight state.
+    pub(crate) flow_edge_flashes: mpsc::UnboundedReceiver<FlowEdgeFlashObservation>,
     /// The Windows 11 Fluent 2 tray flyout popup (`None` closes it).
     pub(crate) tray_flyouts: mpsc::UnboundedReceiver<Option<TrayFlyoutInvocation>>,
     /// Where the view reports hover, activation, and cancellation.
@@ -124,6 +127,7 @@ pub(crate) fn spawn() -> Handle {
     let (status_toast_tx, status_toasts) = mpsc::unbounded_channel();
     let (dpi_scrub_tx, dpi_scrubs) = mpsc::unbounded_channel();
     let (crown_hud_tx, crown_huds) = mpsc::unbounded_channel();
+    let (flow_edge_flash_tx, flow_edge_flashes) = mpsc::unbounded_channel();
     let (tray_flyout_tx, tray_flyouts) = mpsc::unbounded_channel();
     let (commands, mut command_rx) = mpsc::unbounded_channel();
     let started = openlogi_core::worker::spawn("openlogi-overlay-ipc", move |runtime| {
@@ -153,6 +157,9 @@ pub(crate) fn spawn() -> Handle {
                 observe(connect, CROWN_HUD, |observed| crown_hud_tx
                     .send(observed)
                     .is_ok()),
+                observe(connect, FLOW_EDGE_FLASH, |observed| flow_edge_flash_tx
+                    .send(observed.value)
+                    .is_ok()),
                 observe(connect, TRAY_FLYOUT, |observed| tray_flyout_tx
                     .send(observed.invocation)
                     .is_ok()),
@@ -172,6 +179,7 @@ pub(crate) fn spawn() -> Handle {
         status_toasts,
         dpi_scrubs,
         crown_huds,
+        flow_edge_flashes,
         tray_flyouts,
         commands,
     }
@@ -247,6 +255,13 @@ const CROWN_HUD: Cell<CrownHudObservation> = Cell {
     lost: Some(no_crown_hud),
 };
 
+/// Transient Flow screen-edge highlight, dismissed if the agent disconnects.
+const FLOW_EDGE_FLASH: Cell<Observed<FlowEdgeFlashObservation>> = Cell {
+    open: Observer::flow_edge_flash,
+    what: "flow-edge-flash",
+    lost: Some(no_flow_edge_flash),
+};
+
 /// Windows 11 Fluent 2 tray flyout popup, closed automatically if the agent disconnects.
 const TRAY_FLYOUT: Cell<TrayFlyoutObservation> = Cell {
     open: Observer::tray_flyout,
@@ -309,6 +324,7 @@ const fn no_dpi_scrub() -> DpiScrubObservation {
         generation: 0,
         shown: None,
         language: None,
+        unit: DpiScrubUnit::Dpi,
     }
 }
 
@@ -318,6 +334,10 @@ const fn no_crown_hud() -> CrownHudObservation {
         shown: None,
         language: None,
     }
+}
+
+const fn no_flow_edge_flash() -> Observed<FlowEdgeFlashObservation> {
+    Observed::new(0, FlowEdgeFlashObservation { flash: None })
 }
 
 const fn no_tray_flyout() -> TrayFlyoutObservation {

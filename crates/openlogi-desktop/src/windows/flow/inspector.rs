@@ -234,6 +234,17 @@ fn edge_guards_card(
                 });
             },
         ))
+        .child(setting_toggle_row(
+            "flow-edge-highlight",
+            tr!("classic_secrets.flow_edge_highlight_title"),
+            Some(tr!("classic_secrets.flow_edge_highlight_description")),
+            cfg.edge_highlight,
+            false,
+            pal,
+            |enabled, cx| {
+                AppState::apply(cx, |state| state.commit_flow_edge_highlight(enabled));
+            },
+        ))
         .child(
             v_flex()
                 .gap_1p5()

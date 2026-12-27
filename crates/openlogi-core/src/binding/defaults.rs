@@ -74,6 +74,8 @@ pub fn default_binding(button: ButtonId) -> Action {
         // per-press burst a button would get (see `watchers::gesture`).
         ButtonId::ThumbwheelScrollUp => Action::HorizontalScrollLeft,
         ButtonId::ThumbwheelScrollDown => Action::HorizontalScrollRight,
+        ButtonId::MainWheelUp => Action::ScrollUp,
+        ButtonId::MainWheelDown => Action::ScrollDown,
         ButtonId::GestureButton => Action::MissionControl,
         ButtonId::HapticPanel => Action::ShowActionsRing,
         // A G-series button's stock function differs per model, so the

@@ -332,6 +332,7 @@ impl Runtime {
                         if let Some(state) = AppState::try_read(cx) {
                             state.refresh_action_ring_hotkey_conflict();
                             state.refresh_smart_action_status();
+                            state.refresh_crown_plugin_server_status();
                         }
                     });
                 }
@@ -387,6 +388,7 @@ impl Runtime {
                     if let Some(state) = AppState::try_read(cx) {
                         state.refresh_action_ring_hotkey_conflict();
                         state.refresh_smart_action_status();
+                        state.refresh_crown_plugin_server_status();
                     }
                 });
             }
@@ -526,6 +528,11 @@ impl Runtime {
             ipc::GuiUpdate::SmartActionStatusLoaded(status) => {
                 cx.update(|cx| {
                     AppState::apply(cx, |state| state.apply_smart_action_status(status));
+                });
+            }
+            ipc::GuiUpdate::CrownPluginServerStatusLoaded(status) => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| state.apply_crown_plugin_server_status(status));
                 });
             }
             ipc::GuiUpdate::SolarStatusLoaded { key, route, result } => {

@@ -835,6 +835,7 @@ impl Agent for TestAgent {
             generation: since.max(1),
             shown: None,
             language: None,
+            unit: openlogi_ipc::DpiScrubUnit::Dpi,
         }
     }
 
@@ -868,6 +869,21 @@ impl Agent for TestAgent {
         _route: DeviceRoute,
     ) -> Result<openlogi_core::hid::OsLayoutState, WriteError> {
         unreachable!("profile capture must never write OS layout")
+    }
+
+    async fn observe_flow_edge_flash(
+        self,
+        _: TarpcContext,
+        _last_revision: Option<u64>,
+    ) -> openlogi_ipc::Observed<openlogi_ipc::FlowEdgeFlashObservation> {
+        openlogi_ipc::Observed::new(1, openlogi_ipc::FlowEdgeFlashObservation { flash: None })
+    }
+
+    async fn crown_plugin_server_status(
+        self,
+        _: TarpcContext,
+    ) -> openlogi_ipc::CrownPluginServerStatus {
+        openlogi_ipc::CrownPluginServerStatus::default()
     }
 }
 

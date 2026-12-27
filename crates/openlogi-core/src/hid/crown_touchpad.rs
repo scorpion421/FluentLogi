@@ -29,6 +29,14 @@ const fn is_true(value: &bool) -> bool {
     clippy::trivially_copy_pass_by_ref,
     reason = "serde skip_serializing_if requires a reference predicate"
 )]
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if requires a reference predicate"
+)]
 const fn is_default_scroll_speed(value: &u8) -> bool {
     *value == TouchpadConfig::DEFAULT_SCROLL_SPEED_PERCENT
 }
@@ -105,6 +113,10 @@ pub struct CrownAppProfile {
     /// Optional multi-tool rotary cycle override for this application.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_cycle: Vec<RingAdjustSpec>,
+    /// Optional per-tool tactile resistance overrides keyed by zero-based index
+    /// into [`Self::tool_cycle`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_tactile_modes: BTreeMap<usize, CrownTactileMode>,
     /// Optional 2-way press-and-turn preset override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub press_turn_adjust: Option<RingAdjustSpec>,
@@ -120,8 +132,25 @@ impl CrownAppProfile {
         self.tactile_mode.is_none()
             && self.turn_adjust.is_none()
             && self.tool_cycle.is_empty()
+            && self.tool_tactile_modes.is_empty()
             && self.press_turn_adjust.is_none()
             && self.short_press.is_none()
+    }
+
+    /// Drop any tactile mode overrides pointing at indices outside `tool_cycle`.
+    pub fn prune_tool_tactile_modes(&mut self) {
+        let len = self.tool_cycle.len();
+        self.tool_tactile_modes.retain(|&idx, _| idx < len);
+    }
+
+    /// Remove the rotary tool at `index`, shifting higher `tool_tactile_modes`
+    /// indices down by one and pruning any out-of-range keys.
+    pub fn remove_tool_at(&mut self, index: usize) -> Option<RingAdjustSpec> {
+        remove_tool_and_shift_tactile_modes(
+            &mut self.tool_cycle,
+            &mut self.tool_tactile_modes,
+            index,
+        )
     }
 }
 
@@ -141,6 +170,10 @@ pub struct CrownConfig {
     /// Ordered list of 2-way tools cycled by [`Action::CycleCrownTool`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_cycle: Vec<RingAdjustSpec>,
+    /// Optional per-tool tactile resistance overrides keyed by zero-based index
+    /// into [`Self::tool_cycle`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_tactile_modes: BTreeMap<usize, CrownTactileMode>,
     /// Secondary two-way adjustment executed while pressing and rotating the Crown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub press_turn_adjust: Option<RingAdjustSpec>,
@@ -175,6 +208,10 @@ pub struct CrownConfig {
     /// When `true` (default), touching the Crown shows the contextual tool preview HUD.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub show_touch_hud: bool,
+    /// When `true` (`false` by default), start the opt-in localhost Logi Craft
+    /// SDK WebSocket server (`127.0.0.1:10134`) for creative app plugins.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub enable_plugin_websocket: bool,
     /// Per-application rotary overrides keyed by application selector.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_app: BTreeMap<String, CrownAppProfile>,
@@ -186,6 +223,7 @@ impl Default for CrownConfig {
             tactile_mode: CrownTactileMode::Ratchet,
             turn_adjust: default_crown_turn_adjust(),
             tool_cycle: Vec::new(),
+            tool_tactile_modes: BTreeMap::new(),
             press_turn_adjust: None,
             short_press: default_crown_short_press(),
             long_press: Action::None,
@@ -193,9 +231,37 @@ impl Default for CrownConfig {
             double_tap: Action::None,
             adjust_open_actions_ring: true,
             show_touch_hud: true,
+            enable_plugin_websocket: false,
             per_app: BTreeMap::new(),
         }
     }
+}
+
+fn remove_tool_and_shift_tactile_modes(
+    tool_cycle: &mut Vec<RingAdjustSpec>,
+    tool_tactile_modes: &mut BTreeMap<usize, CrownTactileMode>,
+    index: usize,
+) -> Option<RingAdjustSpec> {
+    if index >= tool_cycle.len() {
+        let len = tool_cycle.len();
+        tool_tactile_modes.retain(|&idx, _| idx < len);
+        return None;
+    }
+    let removed = tool_cycle.remove(index);
+    let len = tool_cycle.len();
+    let shifted: BTreeMap<usize, CrownTactileMode> = std::mem::take(tool_tactile_modes)
+        .into_iter()
+        .filter_map(|(idx, mode)| {
+            if idx == index {
+                None
+            } else {
+                let next_idx = if idx > index { idx - 1 } else { idx };
+                (next_idx < len).then_some((next_idx, mode))
+            }
+        })
+        .collect();
+    *tool_tactile_modes = shifted;
+    Some(removed)
 }
 
 impl CrownConfig {
@@ -203,6 +269,69 @@ impl CrownConfig {
     #[must_use]
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Drop any tactile mode overrides pointing at indices outside `tool_cycle`,
+    /// both on the device-wide `tool_tactile_modes` and in every `per_app` profile.
+    pub fn prune_tool_tactile_modes(&mut self) {
+        let len = self.tool_cycle.len();
+        self.tool_tactile_modes.retain(|&idx, _| idx < len);
+        for profile in self.per_app.values_mut() {
+            profile.prune_tool_tactile_modes();
+        }
+    }
+
+    /// Remove the device-wide rotary tool at `index`, shifting higher
+    /// `tool_tactile_modes` indices down by one and pruning out-of-range keys.
+    pub fn remove_tool_at(&mut self, index: usize) -> Option<RingAdjustSpec> {
+        remove_tool_and_shift_tactile_modes(
+            &mut self.tool_cycle,
+            &mut self.tool_tactile_modes,
+            index,
+        )
+    }
+
+    /// Resolve the effective [`CrownTactileMode`] for `tool_index` in `app_id`.
+    #[must_use]
+    pub fn effective_tactile_mode_for_tool(
+        &self,
+        aliases: &AppAliases,
+        app_id: Option<&str>,
+        tool_index: usize,
+    ) -> CrownTactileMode {
+        if let Some(app) = app_id
+            && let Some(profile) = overlay_for(&self.per_app, aliases, app)
+        {
+            if !profile.tool_cycle.is_empty() {
+                if let Some(&mode) = profile
+                    .tool_tactile_modes
+                    .get(&tool_index)
+                    .filter(|_| tool_index < profile.tool_cycle.len())
+                {
+                    return mode;
+                }
+                return profile.tactile_mode.unwrap_or(self.tactile_mode);
+            }
+            if profile.turn_adjust.is_some() {
+                return profile.tactile_mode.unwrap_or(self.tactile_mode);
+            }
+            if let Some(app_mode) = profile.tactile_mode {
+                if !self.tool_cycle.is_empty()
+                    && tool_index < self.tool_cycle.len()
+                    && let Some(&tool_mode) = self.tool_tactile_modes.get(&tool_index)
+                {
+                    return tool_mode;
+                }
+                return app_mode;
+            }
+        }
+        if !self.tool_cycle.is_empty()
+            && tool_index < self.tool_cycle.len()
+            && let Some(&mode) = self.tool_tactile_modes.get(&tool_index)
+        {
+            return mode;
+        }
+        self.tactile_mode
     }
 
     /// Resolve the ordered rotary tool list active for `app_id`.
@@ -434,5 +563,66 @@ mod tests {
                 RingAdjustSpec::HorizontalScroll,
             ]
         );
+    }
+
+    #[test]
+    fn crown_tool_tactile_modes_shift_prune_and_plugin_websocket_roundtrips() {
+        let aliases = AppAliases::default();
+        let mut crown = CrownConfig::default();
+        assert!(!crown.enable_plugin_websocket);
+        assert!(crown.is_default());
+
+        crown.enable_plugin_websocket = true;
+        assert!(!crown.is_default());
+
+        crown.tool_cycle = vec![
+            RingAdjustSpec::SystemVolume,
+            RingAdjustSpec::BrushSize,
+            RingAdjustSpec::Zoom,
+        ];
+        crown.tool_tactile_modes = BTreeMap::from([
+            (0, CrownTactileMode::Ratchet),
+            (1, CrownTactileMode::FreeSpin),
+            (2, CrownTactileMode::Ratchet),
+            (9, CrownTactileMode::FreeSpin),
+        ]);
+        assert_eq!(
+            crown.effective_tactile_mode_for_tool(&aliases, None, 1),
+            CrownTactileMode::FreeSpin
+        );
+
+        // Removing index 1 shifts index 2 down to 1 and prunes index 9.
+        assert_eq!(crown.remove_tool_at(1), Some(RingAdjustSpec::BrushSize));
+        assert_eq!(
+            crown.tool_cycle,
+            vec![RingAdjustSpec::SystemVolume, RingAdjustSpec::Zoom]
+        );
+        assert_eq!(
+            crown.tool_tactile_modes,
+            BTreeMap::from([
+                (0, CrownTactileMode::Ratchet),
+                (1, CrownTactileMode::Ratchet),
+            ])
+        );
+
+        let mut app_prof = CrownAppProfile {
+            tool_cycle: vec![RingAdjustSpec::BrushSize, RingAdjustSpec::HorizontalScroll],
+            tool_tactile_modes: BTreeMap::from([
+                (0, CrownTactileMode::FreeSpin),
+                (1, CrownTactileMode::Ratchet),
+            ]),
+            ..CrownAppProfile::default()
+        };
+        assert!(!app_prof.is_empty());
+        assert_eq!(app_prof.remove_tool_at(0), Some(RingAdjustSpec::BrushSize));
+        assert_eq!(
+            app_prof.tool_tactile_modes,
+            BTreeMap::from([(0, CrownTactileMode::Ratchet)])
+        );
+        crown.per_app.insert("exe:Photoshop.exe".into(), app_prof);
+
+        let json = serde_json::to_string(&crown).expect("serialize crown json");
+        let parsed: CrownConfig = serde_json::from_str(&json).expect("deserialize crown json");
+        assert_eq!(parsed, crown);
     }
 }

@@ -34,9 +34,9 @@ use tarpc::context::{self, Context};
 
 use crate::{
     AgentClient, BacklightObservation, ClientKind, CrownHudObservation, DpiScrubObservation,
-    Generation, LockKeyObservation, NoticeObservation, OBSERVE_HOLD, Observation, PROTOCOL_VERSION,
-    RingObservation, SmoothScrollObservation, StatusToastObservation, TrayFlyoutObservation,
-    transport,
+    FlowEdgeFlashObservation, Generation, LockKeyObservation, NoticeObservation, OBSERVE_HOLD,
+    Observation, Observed, PROTOCOL_VERSION, RingObservation, SmoothScrollObservation,
+    StatusToastObservation, TrayFlyoutObservation, transport,
 };
 
 /// Why a client could not be established.
@@ -265,6 +265,12 @@ impl Stamped for CrownHudObservation {
     }
 }
 
+impl<T> Stamped for Observed<T> {
+    fn generation(&self) -> Generation {
+        self.revision
+    }
+}
+
 /// One connection's view of the agent's generation counter.
 ///
 /// Starts at 0 - "I have seen nothing" - so the first answer is the agent's
@@ -444,6 +450,22 @@ impl Observer<CrownHudObservation> {
         Self::new(client, |client, since| {
             let client = client.clone();
             Box::pin(async move { client.observe_crown_hud(observe_context(), since).await })
+        })
+    }
+}
+
+impl Observer<Observed<FlowEdgeFlashObservation>> {
+    /// Observe transient Flow screen-edge handoff highlights over `client`.
+    #[must_use]
+    pub fn flow_edge_flash(client: AgentClient) -> Self {
+        Self::new(client, |client, since| {
+            let client = client.clone();
+            let last_revision = (since != 0).then_some(since);
+            Box::pin(async move {
+                client
+                    .observe_flow_edge_flash(observe_context(), last_revision)
+                    .await
+            })
         })
     }
 }
@@ -822,6 +844,7 @@ mod tests {
                                 generation: since + 1,
                                 shown: None,
                                 language: None,
+                                unit: crate::DpiScrubUnit::Dpi,
                             })
                         }
                         AgentRequest::ObserveCrownHud { since } => {
@@ -840,6 +863,14 @@ mod tests {
                                 language: None,
                             })
                         }
+                        AgentRequest::ObserveFlowEdgeFlash { last_revision } => {
+                            let since = last_revision.unwrap_or(0);
+                            recorded.lock().unwrap().push(("flow edge flash", since));
+                            AgentResponse::ObserveFlowEdgeFlash(Observed::new(
+                                since + 1,
+                                FlowEdgeFlashObservation { flash: None },
+                            ))
+                        }
                         other => panic!("an observer sent an unexpected request: {other:?}"),
                     };
                     Ok(answer)
@@ -849,7 +880,8 @@ mod tests {
         );
         let mut notices = Observer::notices(client.clone());
         let mut backlight = Observer::backlight(client.clone());
-        let mut lock_keys = Observer::lock_keys(client);
+        let mut lock_keys = Observer::lock_keys(client.clone());
+        let mut flow_flash = Observer::flow_edge_flash(client);
 
         for expected in [1, 2] {
             let observed = notices.next().await.expect("the agent is up");
@@ -858,9 +890,12 @@ mod tests {
             assert_eq!(observed.map(|observed| observed.generation), Some(expected));
             let observed = lock_keys.next().await.expect("the agent is up");
             assert_eq!(observed.map(|observed| observed.generation), Some(expected));
+            let observed = flow_flash.next().await.expect("the agent is up");
+            assert_eq!(observed.map(|observed| observed.revision), Some(expected));
         }
         assert_eq!(asked_by(&asked, "notices"), [0, 1]);
         assert_eq!(asked_by(&asked, "backlight"), [0, 1]);
         assert_eq!(asked_by(&asked, "lock keys"), [0, 1]);
+        assert_eq!(asked_by(&asked, "flow edge flash"), [0, 1]);
     }
 }

@@ -1,7 +1,45 @@
 //! Display helpers for the shared action vocabulary.
 
 use gpui::SharedString;
-use openlogi_core::binding::Action;
+use openlogi_core::binding::{Action, ButtonId};
+
+/// Localized catalog key for `button`, mapping shift-only main-wheel controls
+/// (`MainWheelUp` / `MainWheelDown`) to their `classic_secrets.*` keys.
+#[must_use]
+pub(crate) fn button_translation_key(button: ButtonId) -> &'static str {
+    match button {
+        ButtonId::MainWheelUp => "classic_secrets.main_wheel_up",
+        ButtonId::MainWheelDown => "classic_secrets.main_wheel_down",
+        other => other.translation_key(),
+    }
+}
+
+/// Vendored SVG icon path representing a physical `ButtonId` control.
+#[must_use]
+pub(crate) const fn button_icon_path(button: ButtonId) -> &'static str {
+    match button {
+        ButtonId::LeftClick => "action-icons/mouse-left.svg",
+        ButtonId::RightClick => "action-icons/mouse-right.svg",
+        ButtonId::MiddleClick => "action-icons/mouse.svg",
+        ButtonId::Back => "action-icons/circle-arrow-left.svg",
+        ButtonId::Forward => "action-icons/circle-arrow-right.svg",
+        ButtonId::DpiToggle => "action-icons/gauge.svg",
+        ButtonId::GestureButton | ButtonId::HapticPanel => "action-icons/move.svg",
+        ButtonId::WheelTiltLeft => "action-icons/chevrons-left.svg",
+        ButtonId::WheelTiltRight => "action-icons/chevrons-right.svg",
+        ButtonId::MainWheelUp | ButtonId::ThumbwheelScrollUp => "action-icons/chevrons-up.svg",
+        ButtonId::MainWheelDown | ButtonId::ThumbwheelScrollDown => {
+            "action-icons/chevrons-down.svg"
+        }
+        ButtonId::Thumbwheel | ButtonId::ThumbwheelDoubleTap => "action-icons/circle-dot.svg",
+        ButtonId::G6 | ButtonId::G7 | ButtonId::G8 | ButtonId::G9 => {
+            "action-icons/mouse-pointer-click.svg"
+        }
+        ButtonId::Grid(_) => "action-icons/layout-grid.svg",
+        ButtonId::Control(_) | ButtonId::GKey(_) => "action-icons/keyboard.svg",
+        ButtonId::ModeKey(_) => "action-icons/layers.svg",
+    }
+}
 
 /// Localized label for an action, including its dynamic payload.
 #[expect(

@@ -17,12 +17,13 @@ use gpui_kit::component::{
     v_flex,
 };
 use openlogi_core::binding::{Action, GestureDirection};
+use openlogi_core::device::DeviceKind;
 use openlogi_core::hid::TouchpadConfig;
 use openlogi_ui::action_icons::TOUCHPAD_ICON;
 
 use crate::features::binding_editor::{
     ActionOffer, PickFn, action_icon_path, action_rows_with, compact_panel,
-    paired_flow_peer_actions,
+    current_device_has_sensor_3d, paired_flow_peer_actions,
 };
 use crate::state::{AppState, Load, StateEvent};
 use crate::ui::action::localized_action_label_with_state;
@@ -131,20 +132,25 @@ impl Render for TouchpadPanel {
         }
 
         let pal = theme::palette(cx);
-        let (tp_cfg, live_support, persistent) = AppState::try_read(cx).map_or_else(
-            || (TouchpadConfig::default(), None, false),
-            |state| {
-                let sup = match state.current_touchpad_load() {
-                    Some(Load::Ready(info)) => Some(info.support),
-                    _ => None,
-                };
-                (
-                    state.current_touchpad_config(),
-                    sup,
-                    state.current_device_is_persistent(),
-                )
-            },
-        );
+        let (tp_cfg, live_support, persistent, is_touch_mouse) = AppState::try_read(cx)
+            .map_or_else(
+                || (TouchpadConfig::default(), None, false, false),
+                |state| {
+                    let sup = match state.current_touchpad_load() {
+                        Some(Load::Ready(info)) => Some(info.support),
+                        _ => None,
+                    };
+                    let touch_mouse = state
+                        .current_record()
+                        .is_some_and(|record| record.kind == DeviceKind::Mouse);
+                    (
+                        state.current_touchpad_config(),
+                        sup,
+                        state.current_device_is_persistent(),
+                        touch_mouse,
+                    )
+                },
+            );
         self.scroll_speed
             .sync(tp_cfg.scroll_speed_percent, window, cx);
 
@@ -158,6 +164,20 @@ impl Render for TouchpadPanel {
         let show_multifinger = live_support.is_none_or(|s| s.multifinger_gestures)
             || !tp_cfg.three_finger_gestures.is_empty();
 
+        let touch_mouse_intro = (is_touch_mouse && !show_tap).then(|| {
+            div()
+                .debug_selector(|| "touch-mouse-surface-description".into())
+                .w_full()
+                .p_3()
+                .rounded(pal.card_radius)
+                .border_1()
+                .border_color(pal.border)
+                .bg(pal.panel)
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("classic_secrets.touch_mouse_surface_description"))
+        });
+
         let point_card = show_tap.then(|| {
             PanelCard::new(
                 tr!("touchpad.point_click_title"),
@@ -167,9 +187,16 @@ impl Render for TouchpadPanel {
                     .gap_3()
                     .child(
                         div()
+                            .when(is_touch_mouse, |d| {
+                                d.debug_selector(|| "touch-mouse-surface-description".into())
+                            })
                             .text_caption()
                             .text_color(pal.text_muted)
-                            .child(tr!("touchpad.point_click_description")),
+                            .child(if is_touch_mouse {
+                                tr!("classic_secrets.touch_mouse_surface_description")
+                            } else {
+                                tr!("touchpad.point_click_description")
+                            }),
                     )
                     .child(toggle_row(
                         "touchpad-tap-to-click-row",
@@ -357,6 +384,7 @@ impl Render for TouchpadPanel {
             .debug_selector(|| "touchpad-panel".into())
             .w_full()
             .gap_3()
+            .when_some(touch_mouse_intro, ParentElement::child)
             .when_some(point_card, ParentElement::child)
             .child(scroll_card)
             .when_some(multifinger_card, ParentElement::child)
@@ -444,13 +472,18 @@ impl TouchpadPanel {
                     ),
             )
             .when(expanded, |col| {
+                let hidden_actions: &[Action] = if current_device_has_sensor_3d(cx) {
+                    &[]
+                } else {
+                    &[Action::PresenterAirMouse]
+                };
                 let rows = action_rows_with(
                     "tp-pick",
                     Some(current),
                     &query,
                     ActionOffer {
                         extra: &extra,
-                        hidden: &[],
+                        hidden: hidden_actions,
                     },
                     &on_pick,
                     pal,
@@ -468,5 +501,75 @@ impl TouchpadPanel {
                     ),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::assets::AssetResolver;
+    use crate::state::tests::direct_inventory;
+    use crate::state::tests::fn_lock::keyboard_inventory;
+    use crate::state::{AppState, Sources};
+    use openlogi_core::config::Config;
+
+    #[gpui::test]
+    fn touch_mouse_renders_tailored_surface_description(cx: &mut gpui::TestAppContext) {
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        cx.update(gpui_kit::init);
+
+        let mut mouse_inv = direct_inventory([0x71, 0x62, 0x00, 0x01]);
+        if let Some(caps) = mouse_inv.paired[0].capabilities.as_mut() {
+            caps.touchpad = true;
+        }
+        cx.update(|cx| {
+            let resolver = AssetResolver::new();
+            let (commands, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let state = cx.new(|_| {
+                AppState::new(Sources {
+                    inventories: &[mouse_inv],
+                    ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+                })
+            });
+            AppState::set_global(state, cx);
+        });
+
+        let (panel, vcx) = cx.add_window_view(|_, cx| TouchpadPanel::new(cx));
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            vcx.debug_bounds("touch-mouse-surface-description")
+                .is_some(),
+            "DeviceKind::Mouse touch mouse must display touch_mouse_surface_description"
+        );
+        drop(panel);
+        vcx.update(|window, _| window.remove_window());
+        vcx.run_until_parked();
+
+        let mut kb_inv = keyboard_inventory(true);
+        if let Some(caps) = kb_inv.paired[0].capabilities.as_mut() {
+            caps.touchpad = true;
+        }
+        cx.update(|cx| {
+            let resolver = AssetResolver::new();
+            let (commands, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let state = cx.new(|_| {
+                AppState::new(Sources {
+                    inventories: &[kb_inv],
+                    ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+                })
+            });
+            AppState::set_global(state, cx);
+        });
+
+        let (kb_panel, kvcx) = cx.add_window_view(|_, cx| TouchpadPanel::new(cx));
+        kvcx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            kvcx.debug_bounds("touch-mouse-surface-description")
+                .is_none(),
+            "integrated keyboard touchpad must keep standard touchpad copy"
+        );
+        drop(kb_panel);
+        kvcx.update(|window, _| window.remove_window());
+        kvcx.run_until_parked();
     }
 }

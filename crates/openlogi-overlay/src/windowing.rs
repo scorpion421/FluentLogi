@@ -65,6 +65,13 @@ pub(crate) fn connect(cx: &mut App) -> Task<Result<()>> {
     cx.request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect()))
 }
 
+/// Schedule the idle display release when no overlay windows remain open.
+pub(crate) fn release_if_idle(cx: &mut App) {
+    if cx.has_global::<IdleRelease>() && cx.windows().is_empty() {
+        schedule_release(cx);
+    }
+}
+
 /// The pending release, present only where the overlay lets go of the
 /// display.
 struct IdleRelease {

@@ -175,11 +175,12 @@ impl InputServices {
         let ring = Arc::new(ActionRingManager::default());
         let (sender, triggers) = tokio::sync::mpsc::unbounded_channel();
         let trigger_tx = sender.clone();
-        let action_runtime = match ActionRuntime::new(
+        let action_runtime = match ActionRuntime::with_media_hold_to_seek(
             shared.dpi_cycle.clone(),
             shared.pointer_speeds(),
             shared.device_access(),
             sender,
+            Arc::clone(&shared.media_hold_to_seek),
         ) {
             Ok(runtime) => runtime,
             Err(e) => {

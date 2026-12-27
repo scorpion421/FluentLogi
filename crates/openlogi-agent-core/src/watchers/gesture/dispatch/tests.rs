@@ -876,3 +876,124 @@ fn regression_2c_raw_xy_feeds_interactive_dpi_motion_when_button_has_shift_gestu
     scroll.shutdown();
     actions.shutdown();
 }
+
+#[test]
+fn shifted_main_wheel_accumulates_notches_resets_on_reversal_and_dispatches_action() {
+    use std::sync::{Arc, Mutex};
+
+    use crate::hardware::DeviceAccess;
+    use crate::receiver_access::ReceiverAccess;
+    use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
+    use crate::runtime::{ActionRequest, ActionRuntime};
+    use openlogi_core::config::VerticalScrollSensitivity;
+    use openlogi_hid::CaptureChannelSlot;
+
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let (req_tx, mut req_rx) = tokio::sync::mpsc::unbounded_channel();
+    let access = DeviceAccess {
+        channel: CaptureChannelSlot::default(),
+        registry: openlogi_hid::ChannelRegistry::default(),
+        receiver_access: ReceiverAccess::default(),
+        device_io,
+        transport_turns: crate::hardware::TransportTurns::default(),
+    };
+    let mut actions =
+        ActionRuntime::new(Arc::default(), Arc::default(), access, req_tx).unwrap();
+    let mut scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
+        false,
+        VerticalScrollSensitivity::default(),
+    )))
+    .unwrap();
+    let wheel_ticks = Arc::new(Mutex::new(Vec::new()));
+    let wheel_sink = Arc::clone(&wheel_ticks);
+    let outputs = GestureOutputs::new(actions.dispatcher(), scroll.input(), Arc::default())
+        .with_standard_wheel_probes(
+            Arc::new(move |d| wheel_sink.lock().unwrap().push(d)),
+            Arc::default(),
+        );
+    let mut dispatcher = InputDispatcher::new(outputs);
+
+    let mut cfg = openlogi_core::config::Config::default();
+    cfg.set_gshift_binding(
+        "mx-3s",
+        ButtonId::MainWheelUp,
+        Some(Action::BacklightLevelUp),
+    );
+    cfg.set_gshift_binding(
+        "mx-3s",
+        ButtonId::MainWheelDown,
+        Some(Action::BacklightLevelDown),
+    );
+    let mut plan = crate::capture_plan::plan_for_device(
+        &cfg,
+        crate::capture_plan::PlanDevice {
+            physical_key: openlogi_core::device_order::PhysicalDeviceKey::parse(
+                "receiver:cafe:slot:1",
+            )
+            .expect("physical key"),
+            config_key: "mx-3s",
+            route: openlogi_hid::DeviceRoute::Bolt {
+                receiver_uid: "cafe".into(),
+                slot: 1,
+            },
+            layout: None,
+        },
+        None,
+        0,
+        true,
+    )
+    .dispatch;
+    plan.smooth_wheel_verdict = openlogi_core::app::SmoothVerdict::Standard120;
+
+    let session = HidppSessionId::with_epoch("mx-3s", 77);
+    let res = per_notch(8);
+    dispatcher.shift_held.press(&session, ButtonId::G9);
+
+    // Sub-notch +5 + +4 = 9 -> 1 MainWheelUp notch (+1 remainder), zero scroll output.
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::MainWheel {
+            delta: 5,
+            per_notch: res,
+        },
+    );
+    assert!(req_rx.try_recv().is_err());
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::MainWheel {
+            delta: 4,
+            per_notch: res,
+        },
+    );
+    assert_eq!(
+        req_rx.try_recv().expect("MainWheelUp action"),
+        ActionRequest::BacklightLevelStep {
+            device_key: Some("mx-3s".into()),
+            up: true,
+        }
+    );
+    assert!(wheel_ticks.lock().unwrap().is_empty());
+
+    // Reversal (-8) discards +1 remainder and fires MainWheelDown immediately.
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::MainWheel {
+            delta: -8,
+            per_notch: res,
+        },
+    );
+    assert_eq!(
+        req_rx.try_recv().expect("MainWheelDown action"),
+        ActionRequest::BacklightLevelStep {
+            device_key: Some("mx-3s".into()),
+            up: false,
+        }
+    );
+    assert!(wheel_ticks.lock().unwrap().is_empty());
+
+    scroll.shutdown();
+    actions.shutdown();
+}

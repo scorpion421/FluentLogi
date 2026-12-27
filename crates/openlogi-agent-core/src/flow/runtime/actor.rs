@@ -878,6 +878,7 @@ impl Actor {
                     Instant::now(),
                 );
                 self.publish_status();
+                self.emit_edge_flash_if_enabled(crossing.side, crossing.t);
                 self.announce_flow_toast(
                     format!("Flow KVM -> {peer_name}"),
                     Some("Press Ctrl+Alt+Home to return keyboard".to_owned()),
@@ -911,6 +912,7 @@ impl Actor {
             drag = crossing.drag_active,
             "Flow handoff starting"
         );
+        self.emit_edge_flash_if_enabled(crossing.side, crossing.t);
         self.announce_flow_toast(
             format!("Flow -> {peer_name}"),
             if self.config.virtual_keyboard_kvm && peer_supports_key_tunnel {
@@ -1182,6 +1184,11 @@ impl Actor {
                     .map(|p| p.name.clone())
                 {
                     self.announce_flow_toast(format!("Flow <- {peer_name}"), None, true);
+                }
+                if let Some(entry) = request.entry.as_option()
+                    && let Some(side) = proto_side_to_edge_side(entry.side.as_known())
+                {
+                    self.emit_edge_flash_if_enabled(side, entry.t);
                 }
                 self.trigger_deferred_clipboard_for_peer(peer);
                 message_envelope(FrameKind::HandoffAccept, accept)
@@ -1538,6 +1545,16 @@ impl Actor {
         let kind = envelope.kind;
         if peer.frames.try_send(envelope).is_err() {
             warn!(peer = %peer.name, ?kind, "Flow peer queue is full; dropped a frame");
+        }
+    }
+
+    fn emit_edge_flash_if_enabled(&self, side: EdgeSide, t: f64) {
+        if !self.config.edge_highlight {
+            return;
+        }
+        let displays = self.pointer.displays();
+        if let Some(flash) = crate::flow_edge_flash::resolve_flow_edge_flash(&displays, side, t) {
+            self.observable.flow_edge_flash().emit(flash);
         }
     }
 
@@ -2074,6 +2091,16 @@ async fn download_remote_payload(
     }
 
     (!payload.is_empty()).then_some(payload)
+}
+
+const fn proto_side_to_edge_side(side: Option<proto::Side>) -> Option<EdgeSide> {
+    match side {
+        Some(proto::Side::Left) => Some(EdgeSide::Left),
+        Some(proto::Side::Right) => Some(EdgeSide::Right),
+        Some(proto::Side::Top) => Some(EdgeSide::Top),
+        Some(proto::Side::Bottom) => Some(EdgeSide::Bottom),
+        Some(proto::Side::Unspecified) | None => None,
+    }
 }
 
 async fn fetch_announced_format(

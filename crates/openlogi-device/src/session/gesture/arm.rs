@@ -433,10 +433,19 @@ pub(super) async fn arm_controls_into(
             }
             if let Some(control) = controls.iter().find(|c| c.cid == cid)
                 && control.is_divertable()
-                && control.supports_raw_xy()
             {
-                arm_reprog_control(&rc, cid, PointerDivert::RawXy, &mut armed.reporting).await?;
-                armed.gesture_button_cids.push((cid, button));
+                if control.supports_raw_xy() {
+                    arm_reprog_control(&rc, cid, PointerDivert::RawXy, &mut armed.reporting)
+                        .await?;
+                    armed.gesture_button_cids.push((cid, button));
+                } else if button.is_tilt_button() {
+                    // Tilt-wheel controls (`0x005b` / `0x005d`) without hardware
+                    // `raw_xy` divert plainly so `ButtonDown` / `ButtonUp` edges
+                    // correlate OS-hook relative motion while held.
+                    arm_reprog_control(&rc, cid, PointerDivert::Plain, &mut armed.reporting)
+                        .await?;
+                    armed.button_cids.push((cid, button));
+                }
             }
         }
         for &cid in &reprog_controls::DPI_MODE_SHIFT_CIDS {
