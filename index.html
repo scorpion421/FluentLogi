@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FluentLogi - Native Windows 11 control for Logitech mice and keyboards</title>
+  <meta name="description" content="Fast, 100% local-first Windows 11 replacement for Logi Options+ and discontinued Logitech Options. Native Fluent 2 UI, VSync smooth scrolling, unlocked HID++ hardware features, Actions Ring 2.0, and Flow 2.0 over mTLS QUIC.">
+  <meta property="og:title" content="FluentLogi - Native Windows 11 control for Logitech hardware">
+  <meta property="og:description" content="Zero telemetry, zero cloud login, ~18 MB RAM, portable ZIP and per-user MSI, unlocked HID++ sensors, Actions Ring 2.0, and Flow 2.0 Software KVM.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="assets/screenshots/mouse-buttons.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/fluentlogi-32.png">
+  <link rel="icon" type="image/png" sizes="64x64" href="assets/fluentlogi-64.png">
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-link" href="#top">
+        <img src="assets/fluentlogi-64.png" alt="FluentLogi icon">
+        <span>FluentLogi</span>
+        <span class="brand-tag">Windows 11 - Rust</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary navigation">
+        <a class="nav-link" href="#demo">Live demo</a>
+        <a class="nav-link" href="#screenshots">Screenshots</a>
+        <a class="nav-link" href="#features">Features</a>
+        <a class="nav-link" href="#comparison">Comparison</a>
+        <a class="nav-link" href="#changelog">Changelog</a>
+      </nav>
+      <div class="header-actions">
+        <button type="button" class="btn btn-sm" id="theme-toggle-btn">Light theme</button>
+        <a class="btn btn-sm" href="changelog/">Full changelog</a>
+        <a class="btn btn-sm btn-primary" href="https://github.com/scorpion421/FluentLogi" target="_blank" rel="noopener">
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-.88-.01-1.72-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.05 1.53 1.05.9 1.57 2.35 1.12 2.92.85.09-.67.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.06 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05A9.35 9.35 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.93-2.34 4.8-4.57 5.05.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.25 10.25 0 0 0 22 12.23C22 6.58 17.52 2 12 2Z"/>
+          </svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero Section -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="eyebrow-bar">
+            <span class="status-dot"></span>
+            <span>100% local-first Rust suite - zero telemetry, zero cloud account</span>
+          </div>
+          <h1>Native Windows 11 control for Logitech mice and keyboards</h1>
+          <p class="hero-lead">
+            FluentLogi replaces bloated background agents with a crisp Windows 11 Fluent 2 desktop app (~18 MB RAM). It unifies modern Bolt/BLE hardware and discontinued classic Unifying devices, unlocks hidden on-chip HID++ sensors that official software leaves disabled, and keeps every setting offline in plain TOML.
+          </p>
+
+          <div class="download-matrix">
+            <div class="dl-card featured">
+              <div class="dl-card-head">
+                <span class="dl-title">Beta preview channel</span>
+                <span class="dl-ver" id="live-beta-ver">v0.16.0-beta.2</span>
+              </div>
+              <p class="dl-desc">Includes classic Logitech Options support, Smart Actions 2.0, 2D free-angle pan, shifted scroll wheel, and green tray update dot.</p>
+              <div class="dl-buttons">
+                <a class="btn btn-primary btn-sm" id="live-beta-zip" href="https://github.com/scorpion421/FluentLogi/releases/download/v0.16.0-beta.2/FluentLogi-0.16.0-beta.2-windows-x64-portable.zip">Portable ZIP</a>
+                <a class="btn btn-sm" id="live-beta-msi" href="https://github.com/scorpion421/FluentLogi/releases/download/v0.16.0-beta.2/FluentLogi-0.16.0-beta.2-windows-x64.msi">Windows x64 MSI</a>
+              </div>
+            </div>
+
+            <div class="dl-card">
+              <div class="dl-card-head">
+                <span class="dl-title">Stable release channel</span>
+                <span class="dl-ver" id="live-stable-ver">v0.11.0</span>
+              </div>
+              <p class="dl-desc">Production baseline with VSync smooth scrolling, unlocked MX keys, visual layout studio, and Flow 2.0 over mTLS QUIC.</p>
+              <div class="dl-buttons">
+                <a class="btn btn-sm" id="live-stable-zip" href="https://github.com/scorpion421/FluentLogi/releases/download/v0.11.0/FluentLogi-0.11.0-windows-x64-portable.zip">Portable ZIP</a>
+                <a class="btn btn-sm" id="live-stable-msi" href="https://github.com/scorpion421/FluentLogi/releases/download/v0.11.0/FluentLogi-0.11.0-windows-x64.msi">Windows x64 MSI</a>
+              </div>
+            </div>
+          </div>
+
+          <div class="hero-facts">
+            <span>Ed25519 minisign verified updates</span>
+            <span>Strict Portable vs. MSI separation</span>
+            <span>24 languages built in</span>
+            <span>MIT OR Apache-2.0 open source</span>
+          </div>
+        </div>
+
+        <div class="hero-hardware-card">
+          <div class="hero-hw-stage">
+            <img class="hw-kb" src="assets/devices/mx-mechanical.png" alt="Logitech MX Mechanical keyboard">
+            <img class="hw-mouse" src="assets/devices/mx-master-3s.png" alt="Logitech MX Master 3S mouse">
+          </div>
+          <div class="hero-metrics">
+            <div class="metric-box">
+              <div class="metric-val">~18 MB</div>
+              <div class="metric-lbl">Idle memory footprint</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-val">130+ models</div>
+              <div class="metric-lbl">Options+ &amp; classic Options</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-val">5,257 tests</div>
+              <div class="metric-lbl">Automated protocol &amp; UI suite</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive FluentLogi Studio Demo ("Wunschkonzert") -->
+    <section class="section" id="demo">
+      <div class="container">
+        <div class="section-head hide-in-shot">
+          <div>
+            <h2>Interactive FluentLogi studio demo</h2>
+            <p class="section-sub">
+              Try FluentLogi right in your browser before downloading. Click devices, rebind the unlocked capacitive Thumb Wheel Tap, test VSync smooth scrolling with your mouse wheel, scrub Actions Ring 2.0 radial bubbles, or open the simulated Windows 11 tray icon below.
+            </p>
+          </div>
+        </div>
+
+        <div class="demo-hint-bar hide-in-shot">
+          <span>Interactive walkthrough: click <strong>MX Master 3S</strong>, <strong>MX Mechanical</strong>, <strong>Actions Ring</strong>, <strong>Flow</strong>, or <strong>Settings &amp; About</strong> in the left sidebar - or click the tray icon in the simulated Windows 11 taskbar underneath.</span>
+          <a class="btn btn-sm" href="https://github.com/scorpion421/FluentLogi/releases" target="_blank" rel="noopener">All signed builds</a>
+        </div>
+
+        <div id="fl-demo-mount"></div>
+      </div>
+    </section>
+
+    <!-- Screenshots Gallery -->
+    <section class="section hide-in-shot" id="screenshots">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2>Desktop screenshots and layout studio</h2>
+            <p class="section-sub">
+              Clean Windows 11 Fluent 2 views designed for 100% to 4K HiDPI displays, with zero marketing banners, zero account prompts, and a built-in visual layout editor for custom hardware photos. Click any card to zoom.
+            </p>
+          </div>
+        </div>
+
+        <div class="shots-grid">
+          <div class="shot-card" data-shot-src="assets/screenshots/devices.png" data-shot-title="Devices overview - clean hardware cards, receiver slot badges, battery status, and subtle update pill">
+            <img src="assets/screenshots/devices.png" alt="FluentLogi Devices overview screenshot" loading="lazy">
+            <div class="shot-caption">
+              <strong>Devices overview and passive update pill</strong>
+              <span>Bolt and Unifying receiver slots, live battery readouts, and an optional header update pill without duplicate clutter.</span>
+            </div>
+          </div>
+
+          <div class="shot-card" data-shot-src="assets/screenshots/mouse-buttons.png" data-shot-title="MX Master 3S - unlocked capacitive Thumb Wheel Tap & Double Tap, MX-Shift layer, and 2D free-angle pan">
+            <img src="assets/screenshots/mouse-buttons.png" alt="FluentLogi MX Master 3S button remapping screenshot" loading="lazy">
+            <div class="shot-caption">
+              <strong>MX Master 3S and capacitive thumb wheel</strong>
+              <span>Unlocks the hidden capacitive touch sensor on the MX Master 3/3S thumb wheel alongside MX-Shift and 2D Hand-tool panning.</span>
+            </div>
+          </div>
+
+          <div class="shot-card" data-shot-src="assets/screenshots/keyboard-keys.png" data-shot-title="MX Mechanical - 36 programmable HID++ 0x1b04 keys including +13 unlocked perimeter keys">
+            <img src="assets/screenshots/keyboard-keys.png" alt="FluentLogi MX Mechanical perimeter keys screenshot" loading="lazy">
+            <div class="shot-caption">
+              <strong>MX Mechanical +13 unlocked keys</strong>
+              <span>Remap Caps Lock, Tab, Delete, Grave, and modifiers cleanly around the perimeter so every keycap stays legible.</span>
+            </div>
+          </div>
+
+          <div class="shot-card" data-shot-src="assets/screenshots/actions-ring.png" data-shot-title="Actions Ring Studio 2.0 - radial screen overlay with mouse-wheel scrubbing and nested sub-ring folders">
+            <img src="assets/screenshots/actions-ring.png" alt="FluentLogi Actions Ring 2.0 studio screenshot" loading="lazy">
+            <div class="shot-caption">
+              <strong>Actions Ring 2.0 radial studio</strong>
+              <span>Open anywhere via mouse button or global shortcut, navigate nested sub-rings, and scrub Volume, Brightness, or DPI with the scroll wheel.</span>
+            </div>
+          </div>
+
+          <div class="shot-card" data-shot-src="assets/screenshots/layout-studio.jpg" data-shot-title="Visual hardware layout studio - real desktop capture showing custom callout anchor editing and smart alignment guides">
+            <img src="assets/screenshots/layout-studio.jpg" alt="FluentLogi Visual hardware layout studio desktop capture" loading="lazy">
+            <div class="shot-caption">
+              <strong>Visual hardware layout studio</strong>
+              <span>Import custom PNG or WebP photos for special-edition hardware, drag anchor dots with smart magnetic guides, and share .zip layout packs.</span>
+            </div>
+          </div>
+
+          <div class="shot-card" data-shot-src="assets/screenshots/flow-studio.png" data-shot-title="Flow 2.0 Virtual Desk - mTLS QUIC multi-PC cursor crossing, 32 px corner guards, and Software KVM">
+            <img src="assets/screenshots/flow-studio.png" alt="FluentLogi Flow 2.0 multi-PC studio screenshot" loading="lazy">
+            <div class="shot-caption">
+              <strong>Flow 2.0 multi-PC virtual desk</strong>
+              <span>Local mTLS over QUIC cursor switching with corner dead-zones, 3 px border flash, and encrypted Software KVM input forwarding.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features & Anti-Brick Safety Architecture -->
+    <section class="section hide-in-shot" id="features">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2>Unlocked hardware and safety architecture</h2>
+            <p class="section-sub">
+              Every subsystem is engineered directly against Logitech's HID++ 2.0 and HID++ 1.0 wire protocols in pure Rust, combining deep hardware control with hard safeguards that make soft-bricks and input lockouts impossible.
+            </p>
+          </div>
+        </div>
+
+        <div class="feature-grid">
+          <article class="feat-card">
+            <span class="feat-tag">DwmFlush VSync</span>
+            <h3>Selective smooth scrolling</h3>
+            <p>
+              Sub-pixel mouse-wheel interpolation locked to your Windows 11 monitor refresh rate (60-240 Hz). A four-tier per-app gate glides browsers, PDFs, and editors while keeping crisp 120-delta notches in games.
+            </p>
+          </article>
+
+          <article class="feat-card">
+            <span class="feat-tag">HID++ 0x1b04 / 0x2250 / 0x1982</span>
+            <h3>Hidden sensors unlocked locally</h3>
+            <p>
+              Use the capacitive Thumb Wheel Tap and Double Tap on MX Master 3/3S, remap 13 extra MX keyboard keys, tune separate Hands-In and Hands-Out backlight timers, and read on-chip click and wheel odometers with zero OS CPU hook.
+            </p>
+          </article>
+
+          <article class="feat-card">
+            <span class="feat-tag">130+ devices + importers</span>
+            <h3>Options+ and classic Logitech Options</h3>
+            <p>
+              Supports modern Bolt/BLE flagships and over 60 discontinued classic Logitech Options models (MX Master Gen 1, M705, M570, K750 Solar, K800, Craft, T650, Spotlight), complete with strictly read-only profile importers for both suites.
+            </p>
+          </article>
+
+          <article class="feat-card">
+            <span class="feat-tag">Radial overlay + macros</span>
+            <h3>Actions Ring 2.0 and Smart Actions 2.0</h3>
+            <p>
+              Trigger an 8-slot radial menu anywhere on screen with live two-way mouse-wheel scrubbing and nested sub-rings, or record keystroke macros with window-snap steps and automatic app-launch triggers.
+            </p>
+          </article>
+
+          <article class="feat-card">
+            <span class="feat-tag">mTLS over QUIC</span>
+            <h3>Flow 2.0 and Software KVM</h3>
+            <p>
+              Cross seamlessly between Windows and Linux PCs on your local LAN without cloud relays. Includes Ed25519 6-digit pairing, 32 px corner guards, 3 px edge highlight, 4 GiB clipboard file streaming, and Software KVM for single-host USB gear.
+            </p>
+          </article>
+
+          <article class="feat-card">
+            <span class="feat-tag">Zero-lockout guarantee</span>
+            <h3>Multi-layer anti-brick safety net</h3>
+            <p>
+              A protocol write firewall blocks DFU and permanent EEPROM flags, Last-Left-Click-Standing with a 15-second auto-revert timer prevents accidental lockouts, and holding Left Shift + Right Shift + Esc restores native hardware behavior in two seconds.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Comparison Matrix -->
+    <section class="section hide-in-shot" id="comparison">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2>How FluentLogi compares</h2>
+            <p class="section-sub">
+              Built for users who want every capability of their Logitech hardware without background bloat, mandatory accounts, or dropped legacy devices.
+            </p>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="cmp-table">
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th>FluentLogi</th>
+                <th>Logi Options+</th>
+                <th>Classic Logitech Options (EOL)</th>
+                <th>Upstream OpenLogi</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Idle RAM footprint</td>
+                <td><strong>~15-22 MB native Rust</strong></td>
+                <td>350-650 MB (multi-process web stack)</td>
+                <td>140-260 MB (discontinued)</td>
+                <td>~18 MB (macOS-first fork base)</td>
+              </tr>
+              <tr>
+                <td>Telemetry and cloud login</td>
+                <td><strong>Zero network telemetry, 100% offline TOML</strong></td>
+                <td>Background analytics + Logi ID prompts</td>
+                <td>Discontinued cloud backup + upgrade nags</td>
+                <td>Local config</td>
+              </tr>
+              <tr>
+                <td>Hardware generations covered</td>
+                <td><strong>Modern Bolt/BLE + 60+ classic Unifying/USB models</strong></td>
+                <td>Modern Bolt/BLE + partial Unifying</td>
+                <td>Legacy Unifying only (end-of-life)</td>
+                <td>Subset of modern HID++ 2.0</td>
+              </tr>
+              <tr>
+                <td>Windows 11 VSync smooth scrolling</td>
+                <td><strong>DwmFlush VSync + 4-tier per-app gate + global hotkey</strong></td>
+                <td>Basic smooth wheel without hotkey</td>
+                <td>Smooth wheel without VSync per-app gate</td>
+                <td>macOS CGEvent focus</td>
+              </tr>
+              <tr>
+                <td>Unlocked hidden hardware</td>
+                <td><strong>Thumb Wheel Tap/Double Tap, +13 keys, 0x2250 stats, Hands-In/Out timers</strong></td>
+                <td>Locked in firmware defaults</td>
+                <td>Locked; 0x2250 sent only to telemetry server</td>
+                <td>Thumb Wheel Tap not exposed</td>
+              </tr>
+              <tr>
+                <td>Portable and MSI update safety</td>
+                <td><strong>Format-locked Ed25519 updater + passive green tray dot</strong></td>
+                <td>System-wide background auto-installer</td>
+                <td>Manual installer only</td>
+                <td>Manual GitHub download</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Antigravity-Style Collapsible Changelog -->
+    <section class="section hide-in-shot" id="changelog">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2>Release changelog</h2>
+            <p class="section-sub">
+              Every release summarized in clear, everyday language at a glance. Click <strong>New features</strong>, <strong>Improvements</strong>, or <strong>Fixes</strong> on any version to expand full details, or follow the GitHub link for technical commits and Ed25519-signed binaries.
+            </p>
+          </div>
+          <a class="btn btn-sm" href="changelog/">Open standalone changelog page</a>
+        </div>
+
+        <div class="rn-wrapper">
+          <div class="rn-tab-bar">
+            <div class="rn-tabs" role="tablist" aria-label="Release channels">
+              <button type="button" class="rn-tab-btn active" data-rn-channel="all">All releases</button>
+              <button type="button" class="rn-tab-btn" data-rn-channel="beta">Beta preview</button>
+              <button type="button" class="rn-tab-btn" data-rn-channel="stable">Stable channel</button>
+            </div>
+          </div>
+
+          <div class="rn-toolbar">
+            <div class="rn-toolbar-primary">
+              <div class="rn-filter-shell">
+                <svg class="rn-filter-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <circle cx="11" cy="11" r="7"></circle>
+                  <line x1="20" y1="20" x2="16.2" y2="16.2"></line>
+                </svg>
+                <input type="search" id="rn-search-input" class="rn-filter-input" placeholder="Search releases by feature, device, or version (press / to focus)..." aria-label="Search changelog">
+                <div class="rn-filter-actions">
+                  <button type="button" class="btn btn-sm" id="rn-search-clear" hidden>Clear</button>
+                  <kbd class="rn-filter-kbd" aria-hidden="true">/</kbd>
+                </div>
+              </div>
+              <button type="button" class="btn" id="rn-toggle-all">
+                <span id="rn-toggle-text">Expand all</span>
+              </button>
+            </div>
+
+            <div class="rn-toolbar-secondary">
+              <div class="rn-cat-chips" role="group" aria-label="Filter by change category">
+                <button type="button" class="rn-cat-chip active" data-rn-cat="all">All categories</button>
+                <button type="button" class="rn-cat-chip" data-rn-cat="features">New features</button>
+                <button type="button" class="rn-cat-chip" data-rn-cat="improvements">Improvements</button>
+                <button type="button" class="rn-cat-chip" data-rn-cat="fixes">Fixes</button>
+              </div>
+              <div class="rn-filter-status" id="rn-filter-status" hidden>
+                <span id="rn-filter-status-text"></span>
+                <button type="button" class="btn btn-sm" id="rn-filter-reset">Reset filters</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="rn-timeline" id="rn-timeline">
+            <noscript>
+              <div class="rn-card">
+                JavaScript is disabled. Browse all signed releases directly on <a href="https://github.com/scorpion421/FluentLogi/releases">GitHub Releases</a>.
+              </div>
+            </noscript>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Screenshot Lightbox Modal -->
+  <div class="lightbox hide-in-shot" id="shot-lightbox" role="dialog" aria-modal="true" aria-label="Screenshot viewer" hidden>
+    <img id="lightbox-img" src="" alt="FluentLogi full-resolution screenshot">
+    <div class="lightbox-bar">
+      <button type="button" class="btn btn-sm" id="lightbox-prev">Previous</button>
+      <span id="lightbox-cap"></span>
+      <button type="button" class="btn btn-sm" id="lightbox-next">Next</button>
+      <button type="button" class="btn btn-sm" id="lightbox-close">Close (Esc)</button>
+    </div>
+  </div>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>FluentLogi</strong> - Dual-licensed under MIT OR Apache-2.0. Built on the open-source <a href="https://github.com/AprilNEA/OpenLogi" target="_blank" rel="noopener">AprilNEA/OpenLogi</a> foundation.
+        <div style="margin-top:4px;">Not affiliated with or endorsed by Logitech. "Logitech", "Logi", "MX Master", "Unifying", "Logi Bolt", and "Options+" are trademarks of Logitech International S.A.</div>
+      </div>
+      <div style="display:flex;gap:14px;align-items:center;">
+        <a href="https://github.com/scorpion421/FluentLogi" target="_blank" rel="noopener">GitHub repository</a>
+        <a href="https://github.com/scorpion421/FluentLogi/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/scorpion421/FluentLogi/issues" target="_blank" rel="noopener">Report an issue</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="assets/changelog-data.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

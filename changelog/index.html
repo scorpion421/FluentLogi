@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FluentLogi changelog - plain-English release notes</title>
+  <meta name="description" content="Complete FluentLogi release history in clear, everyday language with expandable New features, Improvements, and Fixes sections plus direct links to signed GitHub Releases.">
+  <link rel="icon" type="image/png" sizes="32x32" href="../assets/fluentlogi-32.png">
+  <link rel="icon" type="image/png" sizes="64x64" href="../assets/fluentlogi-64.png">
+  <link rel="stylesheet" href="../assets/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-link" href="../">
+        <img src="../assets/fluentlogi-64.png" alt="FluentLogi icon">
+        <span>FluentLogi</span>
+        <span class="brand-tag">Changelog</span>
+      </a>
+      <nav class="site-nav" aria-label="Changelog navigation">
+        <a class="nav-link" href="../">Overview</a>
+        <a class="nav-link" href="../#demo">Live demo</a>
+        <a class="nav-link" href="../#screenshots">Screenshots</a>
+        <a class="nav-link active" href="./">Changelog</a>
+      </nav>
+      <div class="header-actions">
+        <button type="button" class="btn btn-sm" id="theme-toggle-btn">Light theme</button>
+        <a class="btn btn-sm btn-primary" href="https://github.com/scorpion421/FluentLogi/releases" target="_blank" rel="noopener">GitHub Releases</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="section" style="border-bottom:none;">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h1 style="font-family:var(--font-display);font-size:1.95rem;font-weight:600;margin:0 0 8px;">FluentLogi changelog</h1>
+            <p class="section-sub">
+              Every Stable and Beta release explained clearly for everyday users first. Expand <strong>New features</strong>, <strong>Improvements</strong>, or <strong>Fixes</strong> on any release card when you want the full breakdown, or jump straight to the technical GitHub tag and Ed25519-signed installers.
+            </p>
+          </div>
+          <a class="btn btn-sm" href="../">&lt;- Back to project page</a>
+        </div>
+
+        <div class="rn-wrapper">
+          <div class="rn-tab-bar">
+            <div class="rn-tabs" role="tablist" aria-label="Release channels">
+              <button type="button" class="rn-tab-btn active" data-rn-channel="all">All releases</button>
+              <button type="button" class="rn-tab-btn" data-rn-channel="beta">Beta preview</button>
+              <button type="button" class="rn-tab-btn" data-rn-channel="stable">Stable channel</button>
+            </div>
+          </div>
+
+          <div class="rn-toolbar">
+            <div class="rn-toolbar-primary">
+              <div class="rn-filter-shell">
+                <svg class="rn-filter-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <circle cx="11" cy="11" r="7"></circle>
+                  <line x1="20" y1="20" x2="16.2" y2="16.2"></line>
+                </svg>
+                <input type="search" id="rn-search-input" class="rn-filter-input" placeholder="Search releases by feature, device, or version (press / to focus)..." aria-label="Search changelog">
+                <div class="rn-filter-actions">
+                  <button type="button" class="btn btn-sm" id="rn-search-clear" hidden>Clear</button>
+                  <kbd class="rn-filter-kbd" aria-hidden="true">/</kbd>
+                </div>
+              </div>
+              <button type="button" class="btn" id="rn-toggle-all">
+                <span id="rn-toggle-text">Expand all</span>
+              </button>
+            </div>
+
+            <div class="rn-toolbar-secondary">
+              <div class="rn-cat-chips" role="group" aria-label="Filter by change category">
+                <button type="button" class="rn-cat-chip active" data-rn-cat="all">All categories</button>
+                <button type="button" class="rn-cat-chip" data-rn-cat="features">New features</button>
+                <button type="button" class="rn-cat-chip" data-rn-cat="improvements">Improvements</button>
+                <button type="button" class="rn-cat-chip" data-rn-cat="fixes">Fixes</button>
+              </div>
+              <div class="rn-filter-status" id="rn-filter-status" hidden>
+                <span id="rn-filter-status-text"></span>
+                <button type="button" class="btn btn-sm" id="rn-filter-reset">Reset filters</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="rn-timeline" id="rn-timeline">
+            <noscript>
+              <div class="rn-card">
+                JavaScript is disabled. Browse all signed releases directly on <a href="https://github.com/scorpion421/FluentLogi/releases">GitHub Releases</a>.
+              </div>
+            </noscript>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>FluentLogi</strong> - Dual-licensed under MIT OR Apache-2.0. Built on the open-source <a href="https://github.com/AprilNEA/OpenLogi" target="_blank" rel="noopener">AprilNEA/OpenLogi</a> foundation.
+      </div>
+      <div style="display:flex;gap:14px;align-items:center;">
+        <a href="../">Project overview</a>
+        <a href="https://github.com/scorpion421/FluentLogi/releases" target="_blank" rel="noopener">GitHub Releases</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>window.FLUENTLOGI_ASSET_PREFIX = "../assets/";</script>
+  <script src="../assets/changelog-data.js"></script>
+  <script src="../assets/app.js"></script>
+</body>
+</html>
