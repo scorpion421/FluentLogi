@@ -296,8 +296,8 @@ fn lock_key_notifications_persist_and_reload_only_when_changed() {
 
 /// A live language switch runs inside `AppState::update`, and the menu rebuild
 /// it schedules reads the same entity (the Device menu lists devices). Rebuilt
-/// synchronously that read is re-entrant and panics ("cannot read … while it is
-/// already being updated"), which crashed 0.8.0 on every language change —
+/// synchronously that read is re-entrant and panics ("cannot read ... while it is
+/// already being updated"), which crashed 0.8.0 on every language change -
 /// announcing the switch must defer the rebuild until the update returns the
 /// lease.
 #[gpui::test]
@@ -460,6 +460,7 @@ fn agent_loaded(revision: ConfigRevision) -> AgentSnapshot {
             secure_input: openlogi_ipc::SecureInput::Off,
             virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
             panic_safe_mode: false,
+            available_update: None,
         },
         inventory: Vec::new(),
         standalone: Vec::new(),
@@ -495,7 +496,7 @@ fn file_backed_mouse(
 /// Another writer's save that the agent reports it loaded is adopted: the
 /// window shows it, has the agent confirm that revision, and its next save
 /// builds on it instead of conflicting with it. A report of a file this
-/// window has already saved over — the agent is behind — adopts nothing.
+/// window has already saved over - the agent is behind - adopts nothing.
 #[test]
 fn a_save_another_writer_made_is_adopted_once_the_agent_loads_it() {
     let dir = tempfile::tempdir().unwrap();

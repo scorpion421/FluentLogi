@@ -77,6 +77,8 @@ pub struct AgentServer {
     pub backlight_overlay: BacklightOverlayManager,
     /// Opt-in `127.0.0.1:10134` Logi Craft SDK WebSocket bridge for native Crown plugins.
     pub(crate) crown_ws: Arc<crate::crown_ws::CrownPluginBridge>,
+    /// Opt-in background update-feed poller for headless tray & snapshot awareness.
+    pub(crate) update_monitor: Arc<crate::update_monitor::UpdateFeedMonitor>,
     /// Rate-limits rapid 2-way analog scrubbing haptics to at most ~28 Hz (`35 ms`).
     pub last_adjust_haptic: Arc<std::sync::Mutex<Option<Instant>>>,
     /// Forwards each connection's [`ClientKind`] declaration to the
@@ -105,6 +107,8 @@ impl AgentServer {
         action_ring.attach_scroll_preferences(Arc::clone(&shared.scroll_preferences));
         let ring_haptics = RingHapticPlayer::spawn(shared.clone());
         let crown_ws = crate::crown_ws::CrownPluginBridge::new(Arc::clone(&observable));
+        let update_monitor =
+            crate::update_monitor::UpdateFeedMonitor::new(Arc::clone(&observable));
         let (demand, declarations) = tokio::sync::mpsc::unbounded_channel();
         (
             Self {
@@ -120,6 +124,7 @@ impl AgentServer {
                 ring_haptics,
                 backlight_overlay,
                 crown_ws,
+                update_monitor,
                 last_adjust_haptic: Arc::new(std::sync::Mutex::new(None)),
                 demand,
             },
@@ -151,6 +156,7 @@ impl AgentServer {
                 crate::tray::set_config(Arc::new(config.clone()));
                 #[cfg(target_os = "windows")]
                 crate::tray_windows::set_config(Arc::new(config.clone()));
+                self.update_monitor.reconcile(&config.app_settings);
                 #[cfg(target_os = "windows")]
                 {
                     crate::hotkey_windows::set_hotkey(

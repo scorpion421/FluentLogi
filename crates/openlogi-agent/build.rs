@@ -21,6 +21,7 @@ fn main() {
     // this, editing a catalog leaves the embedded translations stale until an
     // unrelated change happens to recompile this crate.
     println!("cargo:rerun-if-changed=../openlogi-ui/locales");
+    println!("cargo:rerun-if-env-changed=OPENLOGI_UPDATE_BASE_URL");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;

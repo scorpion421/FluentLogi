@@ -1492,6 +1492,12 @@ impl Orchestrator {
         routes
     }
 
+    /// Read-only view of the loaded application-wide settings.
+    #[must_use]
+    pub const fn app_settings(&self) -> &AppSettings {
+        &self.config.app_settings
+    }
+
     /// Whether emergency panic safe mode is currently active.
     #[must_use]
     pub const fn is_panic_safe_mode(&self) -> bool {

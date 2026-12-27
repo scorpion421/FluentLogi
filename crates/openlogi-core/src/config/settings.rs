@@ -521,6 +521,57 @@ const fn is_default_log_level(level: &LogLevel) -> bool {
     level.is_default()
 }
 
+/// Background cadence for automatic update checks when
+/// [`AppSettings::check_for_updates`] is enabled.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateCheckInterval {
+    /// Check once at process launch only (no periodic background timer).
+    StartupOnly,
+    /// Check at launch and every 6 hours while running.
+    #[default]
+    Every6Hours,
+    /// Check at launch and every 12 hours while running.
+    Every12Hours,
+    /// Check at launch and every 24 hours while running.
+    Daily,
+}
+
+impl UpdateCheckInterval {
+    /// Every interval option in ascending order, as offered in Settings -> About.
+    pub const ALL: [Self; 4] = [
+        Self::StartupOnly,
+        Self::Every6Hours,
+        Self::Every12Hours,
+        Self::Daily,
+    ];
+
+    /// Whether `self` equals [`Self::default`] (`Every6Hours`).
+    #[must_use]
+    pub const fn is_default(self) -> bool {
+        matches!(self, Self::Every6Hours)
+    }
+
+    /// Periodic repeat interval in seconds, or `None` for [`Self::StartupOnly`].
+    #[must_use]
+    pub const fn period_secs(self) -> Option<u64> {
+        match self {
+            Self::StartupOnly => None,
+            Self::Every6Hours => Some(6 * 3600),
+            Self::Every12Hours => Some(12 * 3600),
+            Self::Daily => Some(24 * 3600),
+        }
+    }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if predicates receive the field by reference"
+)]
+const fn is_default_update_check_interval(interval: &UpdateCheckInterval) -> bool {
+    interval.is_default()
+}
+
 /// App-wide preferences not tied to any particular device.
 ///
 /// All fields are `#[serde(default)]` so adding a new one is backward
@@ -740,6 +791,26 @@ pub struct AppSettings {
     /// `Rewind`), while a quick tap skips tracks normally.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub media_hold_to_seek: bool,
+    /// Periodic background update-check cadence when [`Self::check_for_updates`]
+    /// is enabled. Defaults to [`UpdateCheckInterval::Every6Hours`].
+    #[serde(
+        default,
+        skip_serializing_if = "is_default_update_check_interval"
+    )]
+    pub update_check_interval: UpdateCheckInterval,
+    /// When `true` (default), surface a subtle update indicator button in the
+    /// `Devices` top header bar (and a subtle dot on `Settings` in the left rail)
+    /// whenever an update is available or staged.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub show_header_update_button: bool,
+    /// When `true` (default), draw a subtle green top-right dot badge on the
+    /// system tray icon whenever a newer update is available.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub show_tray_update_badge: bool,
+    /// When `true` (default), surface a contextual one-click `Install update`
+    /// entry in the system tray context menu whenever an update is available.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub show_tray_update_menu_item: bool,
 }
 
 const SENSITIVITY_MIN: u8 = 1;
@@ -1013,6 +1084,10 @@ impl Default for AppSettings {
             log_level: LogLevel::default(),
             battery_alerts: BatteryAlertSettings::default(),
             media_hold_to_seek: true,
+            update_check_interval: UpdateCheckInterval::default(),
+            show_header_update_button: true,
+            show_tray_update_badge: true,
+            show_tray_update_menu_item: true,
         }
     }
 }

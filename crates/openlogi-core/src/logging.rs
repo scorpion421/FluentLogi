@@ -471,7 +471,12 @@ mod process {
                 "pruning must cap total retained segments at {MAX_LOG_FILES}: {names:?}"
             );
             assert!(
-                names.iter().any(|n| n.contains(".0") && n.ends_with(".log")),
+                names.iter().any(|n| {
+                    n.contains(".0")
+                        && std::path::Path::new(n)
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("log"))
+                }),
                 "oversized active log must roll into numbered segment: {names:?}"
             );
             assert!(

@@ -15,7 +15,7 @@
 //! every catalog carries exactly `en.toml`'s keys, and every code in
 //! [`openlogi_core::locale::SUPPORTED`] has a parity-checked catalog.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use openlogi_core::locale::{SUPPORTED, parse_locale_toml};
 
@@ -103,48 +103,71 @@ fn locale_files_have_the_same_keys() {
                 "{locale}.toml placeholders differ for {key}"
             );
         }
+        assert_recent_keys(locale, &parsed);
+    }
+}
 
-        for new_key in [
-            "actions.pan_2d",
-            "actions.pan_touch",
-            "actions.pan_space_drag",
-            "actions.rotate_left",
-            "actions.rotate_right",
-            "actions.zoom_rotate_2d",
-            "actions.media_fast_forward",
-            "actions.media_rewind",
-            "actions.presenter_air_mouse",
-            "crown.tool_tactile_default",
-            "crown.shift_tap_reverse_hint",
-            "crown.plugin_server_title",
-            "crown.plugin_server_description",
-            "crown.plugin_server_enable",
-            "crown.plugin_server_status_off",
-            "crown.plugin_server_status_idle",
-            "crown.plugin_server_status_connected",
-            "classic_secrets.mx_shift_main_wheel_title",
-            "classic_secrets.mx_shift_main_wheel_description",
-            "classic_secrets.main_wheel_up",
-            "classic_secrets.main_wheel_down",
-            "classic_secrets.pointer_speed_unit_percent",
-            "classic_secrets.media_hold_to_seek_title",
-            "classic_secrets.media_hold_to_seek_description",
-            "classic_secrets.flow_edge_highlight_title",
-            "classic_secrets.flow_edge_highlight_description",
-            "classic_secrets.touch_mouse_surface_description",
-        ] {
-            let value = parsed
-                .get(new_key)
-                .unwrap_or_else(|| panic!("{locale}.toml missing {new_key}"));
-            assert!(
-                !value.trim().is_empty(),
-                "{locale}.toml has empty translation for {new_key}"
-            );
-            assert!(
-                !value.contains('\u{2014}') && !value.contains('\u{2013}'),
-                "{locale}.toml contains forbidden em/en-dash in {new_key}"
-            );
-        }
+fn assert_recent_keys(locale: &str, parsed: &HashMap<String, String>) {
+    for new_key in [
+        "actions.pan_2d",
+        "actions.pan_touch",
+        "actions.pan_space_drag",
+        "actions.rotate_left",
+        "actions.rotate_right",
+        "actions.zoom_rotate_2d",
+        "actions.media_fast_forward",
+        "actions.media_rewind",
+        "actions.presenter_air_mouse",
+        "crown.tool_tactile_default",
+        "crown.shift_tap_reverse_hint",
+        "crown.plugin_server_title",
+        "crown.plugin_server_description",
+        "crown.plugin_server_enable",
+        "crown.plugin_server_status_off",
+        "crown.plugin_server_status_idle",
+        "crown.plugin_server_status_connected",
+        "classic_secrets.mx_shift_main_wheel_title",
+        "classic_secrets.mx_shift_main_wheel_description",
+        "classic_secrets.main_wheel_up",
+        "classic_secrets.main_wheel_down",
+        "classic_secrets.pointer_speed_unit_percent",
+        "classic_secrets.media_hold_to_seek_title",
+        "classic_secrets.media_hold_to_seek_description",
+        "classic_secrets.flow_edge_highlight_title",
+        "classic_secrets.flow_edge_highlight_description",
+        "classic_secrets.touch_mouse_surface_description",
+        "updates.header_update_available",
+        "updates.header_restart_to_update",
+        "updates.check_interval",
+        "updates.check_interval_description",
+        "updates.interval_startup_only",
+        "updates.interval_every_6h",
+        "updates.interval_every_12h",
+        "updates.interval_daily",
+        "updates.show_header_button",
+        "updates.show_header_button_description",
+        "updates.show_tray_badge",
+        "updates.show_tray_badge_description",
+        "updates.show_tray_menu_item",
+        "updates.show_tray_menu_item_description",
+        "tray.item_install_update",
+        "tray.item_install_update_version",
+        "tray.item_install_update_subtitle",
+        "tray.item_install_update_badge",
+        "tray.item_install_update_when_available",
+        "tray.tooltip_update_available",
+    ] {
+        let value = parsed
+            .get(new_key)
+            .unwrap_or_else(|| panic!("{locale}.toml missing {new_key}"));
+        assert!(
+            !value.trim().is_empty(),
+            "{locale}.toml has empty translation for {new_key}"
+        );
+        assert!(
+            !value.contains('\u{2014}') && !value.contains('\u{2013}'),
+            "{locale}.toml contains forbidden em/en-dash in {new_key}"
+        );
     }
 }
 

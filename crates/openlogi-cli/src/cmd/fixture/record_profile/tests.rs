@@ -967,6 +967,7 @@ fn fixture_agent_with(edit: impl FnOnce(&mut DeviceProfile)) -> TestAgent {
             secure_input: openlogi_ipc::SecureInput::Off,
             virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
             panic_safe_mode: false,
+            available_update: None,
         },
         inventory: profile.inventories.clone(),
         standalone: profile.standalone.clone(),

@@ -320,5 +320,18 @@ fn settings_links_navigate_inline_to_popups_and_tray_menu_pages(cx: &mut TestApp
             }
         );
         assert_eq!(selected_settings_page(cx), expected_tray_page);
+
+        assert_eq!(
+            link("fluentlogi://install-update"),
+            DeeplinkCommand::InstallUpdate
+        );
+        links.dispatch(DeeplinkCommand::InstallUpdate, cx);
+        assert_eq!(
+            page(cx).0,
+            Route::Settings {
+                page: SettingsPage::About,
+            }
+        );
+        assert_eq!(selected_settings_page(cx), SettingsPage::About);
     });
 }

@@ -97,6 +97,8 @@ pub enum TrayMenuItemKind {
     MicMuteToggle,
     /// Open the Actions Ring overlay at the current pointer position.
     ShowActionsRing,
+    /// Contextual one-click update action (rendered only while an update is available).
+    InstallUpdate,
 }
 
 impl TrayMenuItemKind {
@@ -117,6 +119,7 @@ impl TrayMenuItemKind {
         Self::OpenSettings,
         Self::OpenPopupsSettings,
         Self::CustomizeTrayMenu,
+        Self::InstallUpdate,
         Self::CheckForUpdates,
         Self::ReloadConfig,
         Self::Quit,
@@ -144,6 +147,7 @@ impl TrayMenuItemKind {
             Self::OpenSettings => "Settings",
             Self::OpenPopupsSettings => "Status popups",
             Self::CustomizeTrayMenu => "Customize tray menu",
+            Self::InstallUpdate => "Install available update",
             Self::CheckForUpdates => "Check for updates",
             Self::ReloadConfig => "Reload configuration",
             Self::CustomCommand { label, .. } | Self::CustomShortcut { label, .. } => label,

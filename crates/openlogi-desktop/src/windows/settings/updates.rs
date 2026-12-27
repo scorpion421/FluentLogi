@@ -13,10 +13,12 @@ use crate::ui::theme::SelectableStyle as _;
 use crate::ui::theme::Typography as _;
 use gpui_kit::base::Link;
 use gpui_kit::component::ActiveTheme as _;
+use openlogi_core::config::UpdateCheckInterval;
 use openlogi_core::update_feed::UpdateChannel;
 
-/// Update preferences group (opt-in check on launch, background auto-install,
-/// and live `Stable` / `Beta` channel switcher). Untitled so About carries no
+/// Update preferences group (opt-in check, background check cadence,
+/// automatic install, live `Stable` / `Beta` channel switcher, and optional
+/// header and system-tray update indicators). Untitled so About carries no
 /// sidebar sub-entries.
 pub(super) fn update_preferences_group() -> SettingGroup {
     SettingGroup::new()
@@ -25,12 +27,18 @@ pub(super) fn update_preferences_group() -> SettingGroup {
                 tr!("app.check_for_updates_setting"),
                 SettingField::switch(
                     |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().check_for_updates),
-                    |enabled, cx| {
-                        AppState::apply(cx, |state| state.commit_check_for_updates(enabled));
-                    },
+                    crate::platform::updater::set_check_for_updates,
                 ),
             )
             .description(tr!("app.update_check_frequency_description")),
+        )
+        .item(
+            SettingItem::new(
+                tr!("updates.check_interval"),
+                SettingField::render(|_, _, cx| check_interval_segment(cx)),
+            )
+            .layout(gpui::Axis::Vertical)
+            .description(tr!("updates.check_interval_description")),
         )
         .item(
             SettingItem::new(
@@ -51,6 +59,55 @@ pub(super) fn update_preferences_group() -> SettingGroup {
                 SettingField::render(|_, _, cx| channel_segment(cx)),
             )
             .description(tr!("updates.update_channel_description")),
+        )
+        .item(
+            SettingItem::new(
+                tr!("updates.show_header_button"),
+                SettingField::switch(
+                    |cx| {
+                        AppState::try_read(cx)
+                            .is_none_or(|s| s.app_settings().show_header_update_button)
+                    },
+                    |enabled, cx| {
+                        AppState::apply(cx, |state| {
+                            state.commit_show_header_update_button(enabled)
+                        });
+                    },
+                ),
+            )
+            .description(tr!("updates.show_header_button_description")),
+        )
+        .item(
+            SettingItem::new(
+                tr!("updates.show_tray_badge"),
+                SettingField::switch(
+                    |cx| {
+                        AppState::try_read(cx)
+                            .is_none_or(|s| s.app_settings().show_tray_update_badge)
+                    },
+                    |enabled, cx| {
+                        AppState::apply(cx, |state| state.commit_show_tray_update_badge(enabled));
+                    },
+                ),
+            )
+            .description(tr!("updates.show_tray_badge_description")),
+        )
+        .item(
+            SettingItem::new(
+                tr!("updates.show_tray_menu_item"),
+                SettingField::switch(
+                    |cx| {
+                        AppState::try_read(cx)
+                            .is_none_or(|s| s.app_settings().show_tray_update_menu_item)
+                    },
+                    |enabled, cx| {
+                        AppState::apply(cx, |state| {
+                            state.commit_show_tray_update_menu_item(enabled)
+                        });
+                    },
+                ),
+            )
+            .description(tr!("updates.show_tray_menu_item_description")),
         )
 }
 
@@ -228,6 +285,42 @@ fn channel_label(channel: UpdateChannel) -> gpui::SharedString {
 /// Each button commits its own channel. `ButtonGroup::on_click` runs only on
 /// a pointer click on the group, so Enter and Space on a focused button would
 /// not reach it.
+fn check_interval_segment(cx: &App) -> ButtonGroup {
+    let (checks_enabled, current) = AppState::try_read(cx).map_or_else(
+        || (false, UpdateCheckInterval::default()),
+        |state| {
+            let s = state.app_settings();
+            (s.check_for_updates, s.update_check_interval)
+        },
+    );
+    ButtonGroup::new("update-check-interval")
+        .outline()
+        .children(UpdateCheckInterval::ALL.map(|interval| {
+            let (id, label) = match interval {
+                UpdateCheckInterval::StartupOnly => (
+                    "update-interval-startup",
+                    tr!("updates.interval_startup_only"),
+                ),
+                UpdateCheckInterval::Every6Hours => {
+                    ("update-interval-6h", tr!("updates.interval_every_6h"))
+                }
+                UpdateCheckInterval::Every12Hours => {
+                    ("update-interval-12h", tr!("updates.interval_every_12h"))
+                }
+                UpdateCheckInterval::Daily => ("update-interval-daily", tr!("updates.interval_daily")),
+            };
+            Button::new(id)
+                .label(label)
+                .disabled(!checks_enabled)
+                .selected(current == interval)
+                .selected_segment(current == interval, cx)
+                .debug_selector(move || id.into())
+                .on_click(move |_, _, cx| {
+                    AppState::apply(cx, |state| state.commit_update_check_interval(interval));
+                })
+        }))
+}
+
 fn channel_segment(cx: &App) -> ButtonGroup {
     let current = crate::platform::updater::followed_channel(
         AppState::try_read(cx).map(AppState::app_settings),

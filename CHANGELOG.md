@@ -5,6 +5,20 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.16.0-beta.2] - 2026-12-27
+
+Replaced redundant header toolbar controls on the `Devices` overview with passive, configurable live update awareness across the desktop header bar, background agent, and Windows system tray icon and context menu.
+
+### Added
+
+- **Periodic background update checking and configurable check interval**: Added an opt-in background update-feed monitor inside `fluentlogi-agent` and `FluentLogi` with a configurable **Update check interval** (`On startup`, `Every 6 hours`, `Every 12 hours`, `Daily`) under **Settings -> About**. Long-running background tray sessions now discover newly published releases on the active `Stable` or `Beta` channel without restarting the application while making zero network requests whenever **Check for updates** is turned off.
+- **Optional green update badge on the Windows system tray icon and one-click tray install action**: Added a subtle top-right green indicator dot (with a transparent contrast halo for both light and dark Windows 11 taskbars and a matching mouseover tooltip line) on the notification-area tray icon, paired with a contextual **Install update vX.Y.Z** entry in the Fluent 2 tray context menu. Both tray indicators remain completely invisible when up to date, can be toggled independently in **Settings -> About** and **Settings -> Tray menu** (or positioned anywhere in the tray layout customizer), and trigger verified Ed25519-signed `.msi` or in-place portable `.zip` installation on click.
+- **Subtle `Devices` header update button and left-rail `Settings` indicator dot**: Added a `32 px` Fluent 2 **Update available (vX.Y.Z)** / **Restart to update (vX.Y.Z)** button in the `Devices` header bar alongside a subtle green dot on **Settings** in the navigation rail when a newer version is available, configurable via **Show update button in header** in **Settings -> About**, with full translation parity across all 24 `locales/*.toml` catalogs.
+
+### Changed
+
+- **Cleaner `Devices` header bar and schema / IPC bump**: Removed the duplicate **Flow** and **Settings** buttons from the top-right `Devices` header bar (both remain permanently accessible in the left Fluent 2 navigation rail, including Flow's live readiness dot), bumped the configuration schema to `v18` (with lossless automatic migration from `v17`), and updated the local IPC protocol to version `66`.
+
 ## [0.16.0-beta.1] - 2026-12-27
 
 Completed classic `Logitech Options` (`10.26.14`) feature parity and added new `FluentLogi` hardware capabilities (`PLAN-FL-0160-CLASSIC-SECRETS`), including continuous 2D free-angle panning and dual-axis zoom/rotate, `MX-Shift` / `DuoLink` secondary bindings on the main vertical scroll wheel, `Crown` `Shift + Tap` reverse tool cycling with per-tool electromagnet modes and an opt-in local `127.0.0.1:10134` plugin server, interactive pointer speed scrubbing on `0x2205` trackballs, 4-way wheel-tilt gestures, hold-to-seek media controls, a subtle `Flow` screen-edge transition highlight, legacy touch-mouse surface support, and capability-gated `0x1a01` 3D gyro air-mouse control for `Spotlight` presenters.

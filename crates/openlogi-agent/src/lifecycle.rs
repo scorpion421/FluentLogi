@@ -263,6 +263,9 @@ impl Wanted {
             demand,
         } = core;
         observable.set_virtual_keyboard(virtual_keyboard.status());
+        server
+            .update_monitor
+            .spawn_worker(Arc::clone(&orchestrator));
         // Closing the channel turns post-arming declarations into no-ops in
         // the server's `declare_client` handler.
         drop(demand);

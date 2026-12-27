@@ -1750,6 +1750,7 @@ fn status_with(secure_input: openlogi_ipc::SecureInput) -> openlogi_ipc::AgentSt
         secure_input,
         virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
         panic_safe_mode: false,
+        available_update: None,
     }
 }
 
@@ -2013,8 +2014,12 @@ fn an_unreachable_agent_keeps_the_header_and_offers_retry(cx: &mut gpui::TestApp
     });
     draw(cx);
     assert!(
-        cx.debug_bounds("home-settings").is_some(),
-        "the header stays, so Settings stays reachable without a menu bar"
+        cx.debug_bounds("nav-settings").is_some(),
+        "the left navigation rail stays, so Settings stays reachable without a menu bar"
+    );
+    assert!(
+        cx.debug_bounds("home-settings").is_none() && cx.debug_bounds("home-flow").is_none(),
+        "redundant top-bar Flow and Settings buttons are gone"
     );
     let add_device = cx
         .debug_bounds("header-add-device")
@@ -2190,8 +2195,8 @@ fn the_flow_button_opens_one_flow_window(cx: &mut gpui::TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
     let button = cx
-        .debug_bounds("home-flow")
-        .expect("the header carries the Flow button");
+        .debug_bounds("nav-flow")
+        .expect("the left navigation rail carries the Flow button");
     let windows = cx.update(|_, cx| cx.windows().len());
     cx.simulate_click(button.center(), Modifiers::none());
     cx.run_until_parked();
@@ -2404,8 +2409,6 @@ fn home_header_and_gallery_share_exact_alignment_and_uniform_control_heights(
         let expected_h = px(theme::CONTROL_H);
         let toolbar_controls = [
             "device-view-grid",
-            "home-flow",
-            "home-settings",
             "header-add-device",
         ]
         .map(|selector| (selector, cx.debug_bounds(selector).expect(selector)));
@@ -2508,4 +2511,98 @@ fn smart_actions_library_crud_reverse_lookup_and_pruning() {
             .bound_hardware_for_smart_action("focus-mode")
             .is_empty()
     );
+}
+
+#[gpui::test]
+fn header_update_button_and_rail_dot_follow_agent_update_and_preference(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{AppContext as _, Modifiers, px};
+    use gpui_kit::component::Root;
+    use openlogi_ipc::SecureInput;
+
+    use super::{AppView, Route};
+    use crate::services::{assets::AssetResolver, i18n::LOCALE_LOCK};
+    use crate::state::{AgentLink, AppState, Sources};
+    use crate::ui::theme;
+    use crate::windows::settings::SettingsPage;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::register_builtin_themes(cx);
+        let (commands, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let resolver = AssetResolver::new();
+        let state = cx.new(|_| {
+            let mut state = AppState::new(Sources::in_memory(
+                openlogi_core::config::Config::ephemeral(),
+                &resolver,
+                commands,
+            ));
+            let _ = state.set_agent_link(AgentLink::Ready(status_with(SecureInput::Off)));
+            state
+        });
+        AppState::set_global(state, cx);
+    });
+
+    let mut view_entity = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| AppView::new(window, cx));
+        view_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let view_entity = view_entity.expect("AppView created");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    // When no update is available, zero header update pill or rail dot renders.
+    assert!(cx.debug_bounds("header-update-available").is_none());
+    assert!(cx.debug_bounds("nav-settings-update-dot").is_none());
+
+    // Publish a newly discovered update from the background agent.
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| {
+            let mut status = status_with(SecureInput::Off);
+            status.available_update = Some("99.0.0".to_owned());
+            state.set_agent_link(AgentLink::Ready(status))
+        });
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let pill = cx
+        .debug_bounds("header-update-available")
+        .expect("header update button renders when update is available");
+    assert!(
+        (pill.size.height - px(theme::CONTROL_H)).abs() <= px(0.5),
+        "header update button height {:?} must match CONTROL_H",
+        pill.size.height
+    );
+    assert!(cx.debug_bounds("nav-settings-update-dot").is_some());
+
+    // Opting out of `show_header_update_button` hides both indicators cleanly.
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| state.commit_show_header_update_button(false));
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("header-update-available").is_none());
+    assert!(cx.debug_bounds("nav-settings-update-dot").is_none());
+
+    // Re-enabling and clicking the header button navigates inline to Settings -> About.
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| state.commit_show_header_update_button(true));
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let pill = cx
+        .debug_bounds("header-update-available")
+        .expect("header update button reappears when re-enabled");
+    cx.simulate_click(pill.center(), Modifiers::none());
+    cx.run_until_parked();
+    let route_is_about = cx.update(|_, cx| {
+        matches!(
+            view_entity.read(cx).route,
+            Route::Settings {
+                page: SettingsPage::About
+            }
+        )
+    });
+    assert!(route_is_about, "clicking header update button opens Settings -> About");
 }

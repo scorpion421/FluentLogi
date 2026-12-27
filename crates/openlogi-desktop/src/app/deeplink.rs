@@ -48,7 +48,7 @@ impl Deeplinks {
         use DeeplinkCommand as Cmd;
         self.pending = None;
         match command {
-            // Flag the IPC client before quitting, or its unreachable→spawn
+            // Flag the IPC client before quitting, or its unreachable->spawn
             // reflex can resurrect the agent mid-teardown (observed live).
             Cmd::Quit => {
                 crate::services::ipc::mark_suite_quitting();
@@ -60,7 +60,7 @@ impl Deeplinks {
             Cmd::Show => windows::main_window::open(cx),
             // The aux windows are standalone; open the main window first as the
             // session anchor (no-op when one is already open) so closing the aux
-            // window doesn't leave the app windowless — and quitting — by surprise.
+            // window doesn't leave the app windowless - and quitting - by surprise.
             Cmd::OpenSettings => {
                 windows::main_window::ensure(cx);
                 windows::settings::open(cx);
@@ -83,6 +83,11 @@ impl Deeplinks {
             Cmd::CheckForUpdates => {
                 windows::main_window::ensure(cx);
                 app::menu::check_for_updates(cx);
+            }
+            Cmd::InstallUpdate => {
+                windows::main_window::ensure(cx);
+                windows::settings::open_at(windows::settings::SettingsPage::About, cx);
+                crate::platform::updater::trigger_install_from_user(cx);
             }
             Cmd::AddDevice => {
                 windows::main_window::ensure(cx);

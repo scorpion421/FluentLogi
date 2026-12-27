@@ -36,6 +36,7 @@ fn snapshot() -> AgentSnapshot {
             secure_input: SecureInput::Off,
             virtual_keyboard: VirtualKeyboardStatus::Active,
             panic_safe_mode: false,
+            available_update: None,
         },
         inventory: Vec::new(),
         standalone: Vec::new(),

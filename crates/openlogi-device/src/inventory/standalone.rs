@@ -319,7 +319,7 @@ mod tests {
         assert_eq!(
             DeviceStableId::from_parts(Some(&m500.route()), 0xff, None, [0; 4])
                 .physical_key()
-                .map(|k| k.into_string()),
+                .map(openlogi_core::device_order::PhysicalDeviceKey::into_string),
             Some("raw:046d:c069:0001:0002:stable:c069".to_string())
         );
         assert_eq!(

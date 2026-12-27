@@ -133,6 +133,16 @@ fn rail_settings_footer(
     pal: Palette,
     cx: &mut Context<AppView>,
 ) -> impl IntoElement + use<> {
+    let show_dot = AppState::try_read(cx)
+        .is_none_or(|state| state.app_settings().show_header_update_button)
+        && crate::platform::updater::active_update_notice(cx).is_some();
+    let update_dot = show_dot.then(|| {
+        div()
+            .debug_selector(|| "nav-settings-update-dot".into())
+            .size(px(7.))
+            .rounded_full()
+            .bg(gpui::rgb(theme::STATUS_CONNECTED))
+    });
     v_flex()
         .mt_auto()
         .w_full()
@@ -144,7 +154,7 @@ fn rail_settings_footer(
             Icon::new(IconName::Settings),
             tr!("app.settings"),
             settings_active,
-            None,
+            update_dot,
             pal,
             cx.listener(|this, _, _, cx| {
                 this.open_settings(SettingsPage::General, cx);

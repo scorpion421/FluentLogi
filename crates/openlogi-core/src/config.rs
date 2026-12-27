@@ -82,7 +82,7 @@ pub use settings::{
     HudPosition, Lighting, LogLevel, MomentumParams, MomentumScrolling, MouseProfileTarget,
     OnboardMemory, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SMARTSHIFT_MIN_AUTO_DISENGAGE,
     ScrollResolution, SmartShift, SmoothWheelMode, SmoothWheelPolicy, ThumbwheelSensitivity,
-    UiScale, VerticalScrollSensitivity, WheelMode,
+    UiScale, UpdateCheckInterval, VerticalScrollSensitivity, WheelMode,
 };
 pub use starter_templates::{
     STARTER_TEMPLATES, StarterAppTemplate, apply_starter_template,
@@ -101,6 +101,12 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// The schema version the current build produces. Bumped whenever the
 /// persisted shape or enum vocabulary changes; readers inspect this value
 /// before consuming the rest of the file.
+///
+/// v18 adds configurable periodic background update checking
+/// (`UpdateCheckInterval` and `AppSettings::update_check_interval`), optional
+/// update indicator switches (`show_header_update_button`,
+/// `show_tray_update_badge`, `show_tray_update_menu_item`), and
+/// `TrayMenuItemKind::InstallUpdate`.
 ///
 /// v17 adds nine classic continuous/media/presenter `Action` variants
 /// (`Pan2D`, `PanTouch`, `PanSpaceDrag`, `RotateLeft`, `RotateRight`,
@@ -207,7 +213,7 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// next save; [`Config::load_from_path`] accepts supported versions `1` through
 /// [`SCHEMA_VERSION`] so an invalid or forward file fails loudly instead of
 /// silently losing bindings.
-pub const SCHEMA_VERSION: u32 = 17;
+pub const SCHEMA_VERSION: u32 = 18;
 
 /// Top-level config document.
 #[derive(Debug, Clone, Serialize, Deserialize)]

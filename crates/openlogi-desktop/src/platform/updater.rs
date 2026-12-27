@@ -52,12 +52,13 @@
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-use gpui::{App, AppContext as _, Context, Entity, Global, Subscription};
+use gpui::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
 use gpui_updater::{EngineConfig, UpdateStatus, Updater, Verification, Version};
 use gpui_updater_sparkle::{SparkleDriver, SparkleOptions, StagedUpdatePolicy};
 use openlogi_core::config::AppSettings;
-use openlogi_core::update_feed::UpdateChannel;
+use openlogi_core::update_feed::{UpdateChannel, effective_update_base_url};
 
 use super::installation::InstallationSource;
 use super::portable_updater::{
@@ -68,13 +69,30 @@ use crate::state::AppState;
 
 /// The update host, embedded at build time by the release workflow. A build
 /// without an override reads FluentLogi's signed GitHub update feed branch.
-const DEFAULT_UPDATE_BASE_URL: &str =
-    "https://raw.githubusercontent.com/scorpion421/FluentLogi/update-feed";
+const UPDATE_BASE_URL: &str = effective_update_base_url();
 
-const UPDATE_BASE_URL: &str = match option_env!("OPENLOGI_UPDATE_BASE_URL") {
-    Some(url) if !url.is_empty() => url,
-    _ => DEFAULT_UPDATE_BASE_URL,
-};
+/// Summary of an actionable update state surfaced in the `Devices` header bar
+/// and left-rail `Settings` indicator dot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HeaderUpdateNotice {
+    /// A newer release (`version` without leading `v`) is available to download.
+    Available(String),
+    /// A release is actively downloading or staging.
+    Updating,
+    /// A verified release (`version` without leading `v`) is staged and ready on restart.
+    Staged(String),
+}
+
+struct PendingUserInstall(bool);
+impl Global for PendingUserInstall {}
+
+struct LastSyncedAgentUpdate(Option<String>);
+impl Global for LastSyncedAgentUpdate {}
+
+struct PeriodicUpdateTimer(
+    #[expect(dead_code, reason = "held to keep the background update-check timer alive")] Task<()>,
+);
+impl Global for PeriodicUpdateTimer {}
 
 /// Live atomic channel shared between GPUI state and the shared [`Updater`]'s
 /// manifest source so runtime channel switches take effect immediately.
@@ -381,6 +399,18 @@ pub fn install(cx: &mut App, settings: &AppSettings) {
             }
         }
 
+        let pending_user_install = cx
+            .try_global::<PendingUserInstall>()
+            .is_some_and(|flag| flag.0);
+        if pending_user_install && matches!(updater.read(cx).status(), UpdateStatus::Available(_)) {
+            cx.set_global(PendingUserInstall(false));
+            let _ = openlogi_core::system_backup::create_auto_rollback_snapshot(
+                openlogi_core::system_backup::AutoSnapshotReason::PreSelfUpdate,
+            );
+            updater.update(cx, Updater::download_and_install);
+            return;
+        }
+
         let Some(auto_install) =
             AppState::try_read(cx).map(|state| state.app_settings().auto_install_updates)
         else {
@@ -404,6 +434,130 @@ pub fn install(cx: &mut App, settings: &AppSettings) {
         start_background_check(&updater, settings.auto_install_updates, cx);
     }
     cx.set_global(SharedUpdater(updater));
+    install_periodic_check_timer(cx);
+}
+
+fn install_periodic_check_timer(cx: &mut App) {
+    const TICK: Duration = Duration::from_secs(60);
+    let task = cx.spawn(async move |cx| {
+        let mut last_checked = Instant::now();
+        loop {
+            cx.background_executor().timer(TICK).await;
+            let should_fire = cx.update(|cx| {
+                let Some(state) = AppState::try_read(cx) else {
+                    return false;
+                };
+                let settings = state.app_settings();
+                if !settings.check_for_updates {
+                    return false;
+                }
+                let Some(period_secs) = settings.update_check_interval.period_secs() else {
+                    return false;
+                };
+                if last_checked.elapsed() >= Duration::from_secs(period_secs) {
+                    last_checked = Instant::now();
+                    true
+                } else {
+                    false
+                }
+            });
+            if should_fire {
+                cx.update(check_in_background);
+            }
+        }
+    });
+    cx.set_global(PeriodicUpdateTimer(task));
+}
+
+/// Resolve the active update indicator notice for the `Devices` header bar and
+/// left-rail `Settings` badge, combining the GUI's [`SharedUpdater`] with any
+/// newer release already discovered by the background agent.
+#[must_use]
+pub(crate) fn active_update_notice(cx: &App) -> Option<HeaderUpdateNotice> {
+    if let Some(updater) = shared(cx) {
+        match updater.read(cx).status() {
+            UpdateStatus::Staged(version) => {
+                return Some(HeaderUpdateNotice::Staged(version.to_string()));
+            }
+            UpdateStatus::Downloading { .. } | UpdateStatus::Installing => {
+                return Some(HeaderUpdateNotice::Updating);
+            }
+            UpdateStatus::Available(version) => {
+                return Some(HeaderUpdateNotice::Available(version.to_string()));
+            }
+            UpdateStatus::Idle
+            | UpdateStatus::Checking
+            | UpdateStatus::UpToDate
+            | UpdateStatus::Errored(_) => {}
+        }
+    }
+    AppState::try_read(cx)
+        .and_then(AppState::agent_status)
+        .and_then(|status| status.available_update.as_ref())
+        .map(|version| HeaderUpdateNotice::Available(version.clone()))
+}
+
+/// Synchronize the GUI's [`SharedUpdater`] whenever the background agent's
+/// periodic feed monitor reports a newly discovered release while the window
+/// is open.
+pub(crate) fn sync_with_agent_hint(agent_version: Option<&str>, cx: &mut App) {
+    let Some(version) = agent_version else {
+        cx.set_global(LastSyncedAgentUpdate(None));
+        return;
+    };
+    let already_synced = cx
+        .try_global::<LastSyncedAgentUpdate>()
+        .is_some_and(|prev| prev.0.as_deref() == Some(version));
+    if already_synced {
+        return;
+    }
+    cx.set_global(LastSyncedAgentUpdate(Some(version.to_owned())));
+    let Some(updater) = shared(cx) else {
+        return;
+    };
+    if matches!(
+        updater.read(cx).status(),
+        UpdateStatus::Idle | UpdateStatus::UpToDate
+    ) {
+        check_in_background(cx);
+    }
+}
+
+/// Commit the user's `Check for updates` switch from Settings -> About and,
+/// when turned on, trigger an immediate silent background check.
+pub(crate) fn set_check_for_updates(enabled: bool, cx: &mut App) {
+    AppState::apply(cx, |state| state.commit_check_for_updates(enabled));
+    if enabled {
+        check_in_background(cx);
+    }
+}
+
+/// Start downloading and staging an available update on explicit user action
+/// (for example clicking `Install update vX.Y.Z` in the Windows system tray
+/// context menu). When the GUI just launched and has not loaded the signed
+/// manifest yet, runs a manifest check first and chains `download_and_install`
+/// automatically upon `UpdateStatus::Available`.
+pub(crate) fn trigger_install_from_user(cx: &mut App) {
+    let Some(updater) = shared(cx) else {
+        return;
+    };
+    match updater.read(cx).status().clone() {
+        UpdateStatus::Available(_) => {
+            cx.set_global(PendingUserInstall(false));
+            let _ = openlogi_core::system_backup::create_auto_rollback_snapshot(
+                openlogi_core::system_backup::AutoSnapshotReason::PreSelfUpdate,
+            );
+            updater.update(cx, Updater::download_and_install);
+        }
+        UpdateStatus::Checking => {
+            cx.set_global(PendingUserInstall(true));
+        }
+        UpdateStatus::Idle | UpdateStatus::UpToDate | UpdateStatus::Errored(_) => {
+            cx.set_global(PendingUserInstall(true));
+            updater.update(cx, Updater::check);
+        }
+        UpdateStatus::Downloading { .. } | UpdateStatus::Installing | UpdateStatus::Staged(_) => {}
+    }
 }
 
 /// The shared updater entity, if [`install`] has run.
@@ -1273,6 +1427,7 @@ mod tests {
 
     #[test]
     fn default_update_feed_uses_fluentlogi_github_and_embedded_minisign_key() {
+        use openlogi_core::update_feed::DEFAULT_UPDATE_BASE_URL;
         assert_eq!(
             manifest_host_from_url(DEFAULT_UPDATE_BASE_URL).unwrap(),
             "raw.githubusercontent.com"

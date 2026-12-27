@@ -284,7 +284,9 @@ pub use succession::Identity;
 ///      `FlowEdgeSide`, `FlowEdgeFlash`, `FlowEdgeFlashObservation`,
 ///      `CrownPluginServerStatus`, and `Agent::{observe_flow_edge_flash,
 ///      crown_plugin_server_status}` appended.
-pub const PROTOCOL_VERSION: u32 = 65;
+/// v66: `AgentStatus::available_update` appended for background update feed
+///      awareness across the system tray badge, context menu, and desktop GUI.
+pub const PROTOCOL_VERSION: u32 = 66;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -387,6 +389,10 @@ pub struct AgentStatus {
     /// order is wire format.
     #[serde(default)]
     pub panic_safe_mode: bool,
+    /// Normalized SemVer string (without leading `v`) when the background feed
+    /// checker discovered a newer release on the active channel, or `None`.
+    #[serde(default)]
+    pub available_update: Option<String>,
 }
 
 impl AgentStatus {

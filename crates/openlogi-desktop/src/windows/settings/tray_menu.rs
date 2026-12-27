@@ -427,11 +427,41 @@ pub(super) fn tray_menu_page(
     .layout(gpui::Axis::Vertical)
     .description(tr!("tray.left_click_action_description"));
 
+    let tray_badge_item = SettingItem::new(
+        tr!("updates.show_tray_badge"),
+        SettingField::switch(
+            |cx| {
+                AppState::try_read(cx)
+                    .is_none_or(|s| s.app_settings().show_tray_update_badge)
+            },
+            |enabled, cx| {
+                AppState::apply(cx, |state| state.commit_show_tray_update_badge(enabled));
+            },
+        ),
+    )
+    .description(tr!("updates.show_tray_badge_description"));
+
+    let tray_update_action_item = SettingItem::new(
+        tr!("updates.show_tray_menu_item"),
+        SettingField::switch(
+            |cx| {
+                AppState::try_read(cx)
+                    .is_none_or(|s| s.app_settings().show_tray_update_menu_item)
+            },
+            |enabled, cx| {
+                AppState::apply(cx, |state| state.commit_show_tray_update_menu_item(enabled));
+            },
+        ),
+    )
+    .description(tr!("updates.show_tray_menu_item_description"));
+
     let icon_group = SettingGroup::new()
         .title(tr!("tray.settings_icon_group"))
         .description(tr!("tray.settings_icon_group_description"))
         .item(visibility_item)
-        .item(left_click_item);
+        .item(left_click_item)
+        .item(tray_badge_item)
+        .item(tray_update_action_item);
 
     let tooltip_group = SettingGroup::new()
         .title(tr!("tray.tooltip_group_title"))
@@ -681,6 +711,7 @@ fn append_preview_item(
                 } else {
                     tr!("tray.state_off")
                 }),
+                TrayMenuItemKind::InstallUpdate => Some(tr!("tray.item_install_update_badge")),
                 _ => None,
             };
             rows.push(PreviewRow::Item {
@@ -868,6 +899,7 @@ fn entry_display_subtitle(kind: &TrayMenuItemKind) -> Option<SharedString> {
             Some(SharedString::from(chord.rendered_label()))
         }
         TrayMenuItemKind::SectionLabel { .. } => Some(tr!("tray.item_section_label")),
+        TrayMenuItemKind::InstallUpdate => Some(tr!("tray.item_install_update_when_available")),
         _ => None,
     }
 }
@@ -887,6 +919,7 @@ fn item_catalog_label(kind: &TrayMenuItemKind) -> SharedString {
         TrayMenuItemKind::OpenSettings => tr!("tray.item_open_settings"),
         TrayMenuItemKind::OpenPopupsSettings => tr!("tray.item_open_popups"),
         TrayMenuItemKind::CustomizeTrayMenu => tr!("tray.item_customize_menu"),
+        TrayMenuItemKind::InstallUpdate => tr!("tray.item_install_update"),
         TrayMenuItemKind::CheckForUpdates => tr!("tray.item_check_updates"),
         TrayMenuItemKind::ReloadConfig => tr!("tray.item_reload_config"),
         TrayMenuItemKind::CustomCommand { label, .. }

@@ -323,6 +323,8 @@ pub struct AppView {
     app_catalog: Entity<AppCatalogPicker>,
     /// Redraw the profile picker after discovery, filtering, or expansion changes.
     _app_catalog_obs: Subscription,
+    /// Redraw the header update button and left-rail dot when `SharedUpdater` transitions.
+    _updater_obs: Option<Subscription>,
     appearance_obs: Option<Subscription>,
     /// Invalidates the root only for semantic state changes its current route
     /// reads; feature entities subscribe to their own events directly.
@@ -349,6 +351,23 @@ pub struct AppView {
 
 /// Open the dialog that says why a pairing the user asked to remove stayed -
 /// a forgotten device's, or a leftover slot's.
+fn log_initial_device(state: &AppState) {
+    if let Some(record) = state.current_record() {
+        info!(
+            device_key = %record.config_key,
+            display = %record.display_name,
+            "initial device selected"
+        );
+    } else if matches!(state.agent_link(), AgentLink::Connecting) {
+        debug!("awaiting initial device inventory snapshot from agent");
+    } else {
+        info!(
+            root = ?user_cache_root(),
+            "no devices with HID++ model info - using synthetic silhouette"
+        );
+    }
+}
+
 fn explain_refused_removals(
     state: &Entity<AppState>,
     window: &mut Window,
@@ -390,23 +409,7 @@ impl AppView {
         // sender) before any window opens, so there is no fallback state here.
 
         let state = AppState::global(cx);
-        {
-            let state = state.read(cx);
-            if let Some(record) = state.current_record() {
-                info!(
-                    device_key = %record.config_key,
-                    display = %record.display_name,
-                    "initial device selected"
-                );
-            } else if matches!(state.agent_link(), AgentLink::Connecting) {
-                debug!("awaiting initial device inventory snapshot from agent");
-            } else {
-                info!(
-                    root = ?user_cache_root(),
-                    "no devices with HID++ model info - using synthetic silhouette"
-                );
-            }
-        }
+        log_initial_device(state.read(cx));
 
         let mouse_model = cx.new(|cx| MouseModelView::new(window, cx));
         let action_ring_panel = cx.new(ActionRingPanel::new);
@@ -432,6 +435,8 @@ impl AppView {
         });
         let app_catalog = cx.new(|cx| AppCatalogPicker::new(profile_icons.clone(), window, cx));
         let app_catalog_obs = cx.observe(&app_catalog, |_, _, cx| cx.notify());
+        let updater_obs = crate::platform::updater::shared(cx)
+            .map(|updater| cx.observe(&updater, |_, _, cx| cx.notify()));
         let state_obs = cx.subscribe(&state, |view, _, event: &StateEvent, cx| {
             if view.repaints_for(event, cx) {
                 cx.notify();
@@ -478,6 +483,7 @@ impl AppView {
             profile_icons,
             app_catalog,
             _app_catalog_obs: app_catalog_obs,
+            _updater_obs: updater_obs,
             appearance_obs: None,
             state_obs,
             removal_obs,
@@ -512,7 +518,8 @@ impl AppView {
             | StateEvent::DeviceSelected(_)
             | StateEvent::DeviceConfigChanged(_)
             | StateEvent::FlowChanged
-            | StateEvent::LanguageChanged => true,
+            | StateEvent::LanguageChanged
+            | StateEvent::SettingsChanged => true,
             StateEvent::ForegroundChanged => on_device || on_actions_ring || on_smart_actions,
             StateEvent::SmartActionsChanged => on_smart_actions || on_actions_ring || on_device,
             StateEvent::BindingsChanged(key) => {
@@ -563,13 +570,6 @@ impl AppView {
             | StateEvent::StalePairingRemovalFailed { .. }
             | StateEvent::CameraPermissionChanged
             | StateEvent::DiagnosticsChanged => false,
-            // App-wide settings render in their own window. The root only
-            // cares when a persistence/reload failure opens or closes its
-            // fail-closed configuration-error screen.
-            StateEvent::SettingsChanged => {
-                self.config_issue_visible
-                    || AppState::try_read(cx).is_some_and(|state| state.config_issue().is_some())
-            }
         }
     }
 

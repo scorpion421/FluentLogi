@@ -32,8 +32,8 @@ use openlogi_core::hid::{DeviceRoute, ReceiverBrand, ReceiverProtocol};
 use super::AppView;
 use super::status::{loading_body, notice_body};
 use super::widgets::{
-    Connectivity, add_device_button, bar_action, connection_summary, connectivity_dot, flow_button,
-    kind_label, receiver_slot_label, settings_button, top_bar,
+    Connectivity, add_device_button, bar_action, connection_summary, connectivity_dot,
+    header_update_button, kind_label, receiver_slot_label, top_bar,
 };
 use crate::features::lighting::visual as light_visual;
 use crate::services::assets::GlowGeometry;
@@ -42,8 +42,8 @@ use crate::ui::battery::{BatteryIndicator, glance_hint};
 use crate::ui::components::{control_input, save_cancel_footer};
 use crate::ui::theme::{self, ContentWidth, Palette, Typography as _};
 
-/// Home (gallery) top bar: title/count, the persisted layout switcher, Settings,
-/// and Add Device.
+/// Home (gallery) top bar: title/count, the persisted layout switcher, optional
+/// update indicator button, and Add Device.
 pub(super) fn home_header(cx: &mut Context<AppView>) -> impl IntoElement {
     let pal = theme::palette(cx);
     let device_count = AppState::try_read(cx).map_or(0, |state| state.devices().len());
@@ -83,8 +83,7 @@ pub(super) fn home_header(cx: &mut Context<AppView>) -> impl IntoElement {
                 .items_center()
                 .gap_2()
                 .child(views::device_view_switcher(current_mode, view))
-                .child(flow_button())
-                .child(settings_button())
+                .child(header_update_button())
                 .child(add_device_button("header-add-device")),
         )
 }

@@ -475,8 +475,6 @@ async fn consecutive_recovery_cache_hits_extend_freshness_without_rewalking_feat
     use crate::inventory::features::BatteryProbe;
 
     static FEATURE_SET_QUERIES: AtomicUsize = AtomicUsize::new(0);
-    FEATURE_SET_QUERIES.store(0, Ordering::SeqCst);
-
     fn battery_only_responder(request: &[u8]) -> Option<Vec<u8>> {
         if let Some(reply) = ping_reply(request) {
             return Some(reply);
@@ -494,6 +492,7 @@ async fn consecutive_recovery_cache_hits_extend_freshness_without_rewalking_feat
         }
         None
     }
+    FEATURE_SET_QUERIES.store(0, Ordering::SeqCst);
 
     let (raw, _handle) = ScriptedRawHidChannel::with_responder(battery_only_responder);
     let channel = scripted_channel(raw).await;

@@ -726,12 +726,6 @@ pub(crate) fn health_color(health: FlowHealth) -> Option<Hsla> {
     }
 }
 
-/// Flow's status in a few words, for the window's toolbar and the main
-/// window's Flow button.
-pub(crate) fn status_label(readiness: &FlowReadiness) -> SharedString {
-    status_text(readiness)
-}
-
 fn edge_label(edge: FlowEdge) -> SharedString {
     match edge {
         FlowEdge::Left => tr!("flow.edge_left"),

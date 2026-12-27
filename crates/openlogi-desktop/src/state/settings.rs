@@ -11,7 +11,7 @@ use openlogi_core::config::{
     AppIcon, AppSettings, Appearance, AssetSourcePreference, CustomPopupRule, DeviceViewMode,
     LogLevel, MomentumScrolling, MouseProfileTarget, PopupEventSettings, PopupSignalContext,
     PopupStateFilter, PopupTriggerKind, ProfileBundle, ThumbwheelSensitivity, UiScale,
-    VerticalScrollSensitivity,
+    UpdateCheckInterval, VerticalScrollSensitivity,
 };
 use openlogi_core::device::DeviceKind;
 use openlogi_core::update_feed::UpdateChannel;
@@ -63,29 +63,72 @@ impl AppState {
         self.persist_and_reload("show-in-menu-bar setting");
         StateEvent::SettingsChanged.into()
     }
-    /// Toggle the opt-in update check and persist it. No immediate side effect
-    /// beyond the next launch reading the new value. An already-set value
-    /// writes nothing and is still reported.
+    /// Toggle the opt-in update check, persist it, and reload the background
+    /// agent so its periodic feed monitor starts or stops immediately.
     pub fn commit_check_for_updates(&mut self, enabled: bool) -> StateEvents {
         if self.config.app_settings.check_for_updates == enabled {
             return StateEvent::SettingsChanged.into();
         }
         self.config
             .edit(|config| config.app_settings.check_for_updates = enabled);
-        self.persist_config("update-check setting");
+        self.persist_and_reload("update-check setting");
         StateEvent::SettingsChanged.into()
     }
-    /// Pick the update channel and persist it. Callers driving the interactive
-    /// Settings UI go through [`crate::platform::updater::set_update_channel`]
-    /// so the live manifest source switches and re-checks immediately. An
-    /// already-picked channel writes nothing and is still reported.
+    /// Pick the update channel, persist it, and reload the background agent.
+    /// Callers driving the interactive Settings UI go through
+    /// [`crate::platform::updater::set_update_channel`] so the live manifest
+    /// source switches and re-checks immediately.
     pub fn commit_update_channel(&mut self, channel: UpdateChannel) -> StateEvents {
         if self.config.app_settings.update_channel == Some(channel) {
             return StateEvent::SettingsChanged.into();
         }
         self.config
             .edit(|config| config.app_settings.update_channel = Some(channel));
-        self.persist_config("update-channel setting");
+        self.persist_and_reload("update-channel setting");
+        StateEvent::SettingsChanged.into()
+    }
+    /// Persist the periodic background update-check cadence and reload the
+    /// background agent so its timer reschedules immediately.
+    pub fn commit_update_check_interval(&mut self, interval: UpdateCheckInterval) -> StateEvents {
+        if self.config.app_settings.update_check_interval == interval {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.update_check_interval = interval);
+        self.persist_and_reload("update-check-interval setting");
+        StateEvent::SettingsChanged.into()
+    }
+    /// Toggle whether an available update surfaces as a subtle button in the
+    /// `Devices` top bar (and as a dot on `Settings` in the left rail).
+    pub fn commit_show_header_update_button(&mut self, enabled: bool) -> StateEvents {
+        if self.config.app_settings.show_header_update_button == enabled {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.show_header_update_button = enabled);
+        self.persist_and_reload("show-header-update-button setting");
+        StateEvent::SettingsChanged.into()
+    }
+    /// Toggle whether an available update renders a subtle green dot badge on
+    /// the system tray icon (and hover tooltip line).
+    pub fn commit_show_tray_update_badge(&mut self, enabled: bool) -> StateEvents {
+        if self.config.app_settings.show_tray_update_badge == enabled {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.show_tray_update_badge = enabled);
+        self.persist_and_reload("show-tray-update-badge setting");
+        StateEvent::SettingsChanged.into()
+    }
+    /// Toggle whether an available update adds a contextual one-click install
+    /// action to the system tray context menu.
+    pub fn commit_show_tray_update_menu_item(&mut self, enabled: bool) -> StateEvents {
+        if self.config.app_settings.show_tray_update_menu_item == enabled {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.show_tray_update_menu_item = enabled);
+        self.persist_and_reload("show-tray-update-menu-item setting");
         StateEvent::SettingsChanged.into()
     }
     /// Toggle opt-in automatic install and persist it. The launch-time updater

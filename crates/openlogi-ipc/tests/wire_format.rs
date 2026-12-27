@@ -127,7 +127,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 65);
+    assert_eq!(PROTOCOL_VERSION, 66);
 }
 
 #[test]
@@ -823,8 +823,16 @@ fn agent_status() {
         })),
         virtual_keyboard: VirtualKeyboardStatus::Active,
         panic_safe_mode: false,
+        available_update: None,
     };
-    assert_wire(&status, "010001010705302e362e3601000101016101410200");
+    assert_wire(&status, "010001010705302e362e360100010101610141020000");
+
+    let mut with_update = status;
+    with_update.available_update = Some("0.16.0-beta.2".into());
+    assert_wire(
+        &with_update,
+        "010001010705302e362e3601000101016101410200010d302e31362e302d626574612e32",
+    );
 
     assert_wire(&InventoryHealth::Scanning, "00");
     assert_wire(&InventoryHealth::Ready, "01");
@@ -853,6 +861,7 @@ fn agent_snapshot() {
             secure_input: SecureInput::Off,
             virtual_keyboard: VirtualKeyboardStatus::Unsupported,
             panic_safe_mode: false,
+            available_update: None,
         },
         inventory: Vec::new(),
         standalone: Vec::new(),
@@ -870,7 +879,7 @@ fn agent_snapshot() {
     };
     assert_wire(
         &snapshot,
-        "010001010705302e362e360100000000000000000000000000000000\
+        "010001010705302e362e36010000000000000000000000000000000000\
          e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     );
 
@@ -881,7 +890,7 @@ fn agent_snapshot() {
     };
     assert_wire(
         &observed,
-        "03010001010705302e362e360100000000000000000000000000000000\
+        "03010001010705302e362e36010000000000000000000000000000000000\
          e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     );
 }

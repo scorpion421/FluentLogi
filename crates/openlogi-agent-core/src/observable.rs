@@ -87,6 +87,7 @@ impl ObservableState {
                         VirtualKeyboardStatus::Unsupported
                     },
                     panic_safe_mode: false,
+                    available_update: None,
                 },
                 inventory: Vec::new(),
                 standalone: Vec::new(),
@@ -405,6 +406,18 @@ impl ObservableState {
                 return false;
             }
             snapshot.status.panic_safe_mode = active;
+            true
+        });
+    }
+
+    /// Publish the newest available update version discovered on the active
+    /// release channel, or `None` when up to date or update checking is off.
+    pub fn set_available_update(&self, version: Option<String>) {
+        self.update(|snapshot| {
+            if snapshot.status.available_update == version {
+                return false;
+            }
+            snapshot.status.available_update = version;
             true
         });
     }

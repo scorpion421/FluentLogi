@@ -604,6 +604,10 @@ impl Runtime {
             if changes.inventory_changed() {
                 app::menu::rebuild(cx);
             }
+            crate::platform::updater::sync_with_agent_hint(
+                snapshot.status.available_update.as_deref(),
+                cx,
+            );
             self.deeplinks.retry(cx);
             (auto_download, asset_source, models)
         });

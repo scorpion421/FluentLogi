@@ -60,6 +60,7 @@ mod tray;
 mod tray_model;
 #[cfg(target_os = "windows")]
 mod tray_windows;
+mod update_monitor;
 mod virtual_keyboard;
 
 use openlogi_core::config::Config;
