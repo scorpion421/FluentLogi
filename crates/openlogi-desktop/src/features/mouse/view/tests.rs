@@ -588,6 +588,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
             ActionPickerContext {
                 open: true,
                 search: &view.action_search,
+                freehand_search: &view.freehand_search,
                 shortcut_input: &view.custom_shortcut_input,
                 application_input: &view.custom_application_input,
                 command_input: &view.custom_command_input,
@@ -1869,4 +1870,90 @@ fn medium_inspector_window_keeps_balanced_two_sided_mouse_labels() {
     assert!(layout.labels.iter().any(|l| l.side == Side::Right));
     assert!(layout.canvas_w <= 620.01, "canvas_w={}", layout.canvas_w);
     assert_cards_on_the_canvas(&layout);
+}
+
+#[gpui::test]
+fn opening_picker_seeds_modified_click_draft_and_isolates_freehand_search(
+    cx: &mut TestAppContext,
+) {
+    use gpui::AppContext as _;
+    use openlogi_core::binding::{BareModifiers, ClickCount, ModifiedClick, MouseButton};
+
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        let resolver = AssetResolver::new();
+        let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let state = cx.new(|_| {
+            AppState::new(Sources {
+                inventories: &[crate::state::tests::direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+                ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+            })
+        });
+        AppState::set_global(state, cx);
+    });
+
+    let mods: BareModifiers = "Alt+Shift".parse().expect("valid modifiers");
+    let custom_click = Action::ModifiedClick(ModifiedClick::with_count(
+        mods,
+        MouseButton::Right,
+        ClickCount::Triple,
+    ));
+    cx.update(|cx| {
+        AppState::apply(cx, |state| {
+            state.commit_binding(ButtonId::Forward, custom_click.clone())
+        });
+    });
+
+    let (view, vcx) = cx.add_window_view(MouseModelView::new);
+    vcx.simulate_resize(size(px(1280.), px(820.)));
+    vcx.run_until_parked();
+
+    view.update_in(vcx, |view, window, cx| {
+        view.select(MouseControlId::Button(ButtonId::Forward));
+        view.open_action_picker(window, cx);
+        let seeded = picker_drafts(view).modified_click;
+        assert!(!seeded.ctrl);
+        assert!(seeded.shift);
+        assert!(seeded.alt);
+        assert!(!seeded.win);
+        assert_eq!(seeded.button, MouseButton::Right);
+        assert_eq!(seeded.count, ClickCount::Triple);
+
+        // Free-hand search InputState must stay independent of `action_search`.
+        view.action_search
+            .update(cx, |s, cx| s.set_value("Paste", window, cx));
+        view.toggle_freehand_direction(GestureDirection::Up, window, cx);
+        assert_eq!(
+            view.action_search.read(cx).value(),
+            "Paste",
+            "toggling free-hand direction must not clear button action_search"
+        );
+        assert_eq!(view.freehand_search.read(cx).value(), "");
+        view.mode = EditorMode::Idle;
+    });
+
+    // Switch to MX-Shift: `freehand-fn-motion-card` and `freehand-fn-duolink-hint` render
+    // when no keyboard has `fn_triggers_mx_shift` enabled, and the hint disappears once enabled.
+    vcx.update(|_, cx| {
+        AppState::apply(cx, |state| {
+            state.set_binding_layer(crate::state::BindingLayer::GShift)
+        });
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(vcx.debug_bounds("freehand-fn-motion-card").is_some());
+    assert!(vcx.debug_bounds("freehand-fn-duolink-hint").is_some());
+
+    vcx.update(|_, cx| {
+        AppState::apply(cx, |state| state.commit_fn_triggers_mx_shift(true));
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        vcx.debug_bounds("freehand-fn-duolink-hint").is_none(),
+        "DuoLink readiness hint hides once a device enables fn_triggers_mx_shift"
+    );
+
+    drop(view);
+    vcx.update(|window, _| window.remove_window());
+    vcx.run_until_parked();
 }

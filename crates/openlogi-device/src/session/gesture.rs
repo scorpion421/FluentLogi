@@ -68,6 +68,16 @@ pub enum CapturedInput {
     /// tagged with the source control so dispatch resolves it against that
     /// button's own direction map.
     Gesture(ButtonId, GestureDirection),
+    /// Uncommitted raw-XY sensor delta reported while `button` holds a raw-XY
+    /// diversion (`0x1b04`), after discarding the initial pre-hold sample.
+    RawXy {
+        /// The held button that owns the raw-XY stream.
+        button: ButtonId,
+        /// Horizontal sensor delta (`+` right, `-` left).
+        dx: i16,
+        /// Vertical sensor delta (`+` down, `-` up).
+        dy: i16,
+    },
     /// A diverted button's physical down edge.
     ButtonDown(ButtonId),
     /// Thumb-wheel rotation to re-synthesise on the configured scroll axis.

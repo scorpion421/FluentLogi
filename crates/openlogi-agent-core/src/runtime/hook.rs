@@ -469,6 +469,7 @@ pub struct FreehandFnTracker {
     epoch: Option<u64>,
     dx: i32,
     dy: i32,
+    armed_hook_hold: bool,
     cursor_suppressed: bool,
     committed_dir: Option<GestureDirection>,
     scrub_axis_horizontal: Option<bool>,
@@ -491,11 +492,26 @@ impl FreehandFnTracker {
         self.epoch = None;
         self.dx = 0;
         self.dy = 0;
+        self.armed_hook_hold = false;
         self.cursor_suppressed = false;
         self.committed_dir = None;
         self.scrub_axis_horizontal = None;
         self.scrub_residual = 0;
         self.last_move_at = None;
+    }
+
+    /// Record that `openlogi_hook::set_gesture_hold_active(true)` was set for
+    /// this free-hand motion session (even before travel crosses `18 px`).
+    pub fn arm_hook_hold(&mut self) {
+        self.armed_hook_hold = true;
+    }
+
+    /// Reset this tracker and return `true` if it had armed the OS hook hold or
+    /// suppressed cursor drift.
+    pub fn take_active_or_suppressing(&mut self) -> bool {
+        let was_active = self.armed_hook_hold || self.cursor_suppressed;
+        self.reset();
+        was_active
     }
 
     /// Whether this tracker is currently locking cursor drift.
@@ -514,7 +530,9 @@ impl FreehandFnTracker {
         step_for: impl Fn(GestureDirection) -> Option<i32>,
     ) -> FreehandFnStep {
         if self.epoch != Some(epoch) {
+            let keep_armed = self.armed_hook_hold;
             self.reset();
+            self.armed_hook_hold = keep_armed;
             self.epoch = Some(epoch);
         }
         if self
@@ -662,12 +680,8 @@ thread_local! {
 
 fn disarm_freehand_on_hook_thread() {
     super::global_shift().disarm_freehand();
-    let was_suppressing = FREEHAND_FN.with_borrow_mut(|tracker| {
-        let sup = tracker.is_suppressing_cursor();
-        tracker.reset();
-        sup
-    });
-    if was_suppressing
+    let was_active = FREEHAND_FN.with_borrow_mut(FreehandFnTracker::take_active_or_suppressing);
+    if was_active
         && !PRESSES.with_borrow(ButtonPresses::has_gesture_hold)
         && !super::interactive_dpi_bridge().is_active()
     {
@@ -767,6 +781,7 @@ fn handle_button(
             let phase = presses.take_source(id, source);
             (phase, presses.has_gesture_hold())
         });
+        openlogi_hook::set_os_button_gesture_hold(has_hold);
         if !has_hold && !super::interactive_dpi_bridge().is_active() {
             openlogi_hook::set_gesture_hold_active(false);
         }
@@ -789,6 +804,7 @@ fn handle_button(
             let released = presses.release_at(id, device);
             (released, presses.has_gesture_hold())
         });
+        openlogi_hook::set_os_button_gesture_hold(has_hold);
         if !has_hold && !super::interactive_dpi_bridge().is_active() {
             openlogi_hook::set_gesture_hold_active(false);
         }
@@ -837,9 +853,10 @@ fn handle_button(
         let displaced = presses.press_at(id, device, phase);
         (displaced, presses.has_gesture_hold())
     });
+    openlogi_hook::set_os_button_gesture_hold(has_hold);
     if entered_gesture_hold {
         openlogi_hook::set_gesture_hold_active(true);
-    } else if !has_hold {
+    } else if !has_hold && !super::interactive_dpi_bridge().is_active() {
         openlogi_hook::set_gesture_hold_active(false);
     }
     if !restarted && let Some(PressPhase::HeldAsGesture { hold }) = displaced {
@@ -1016,6 +1033,7 @@ fn try_handle_freehand_fn_move(
             }
             openlogi_hook::set_gesture_hold_active(true);
             let step = FREEHAND_FN.with_borrow_mut(|tracker| {
+                tracker.arm_hook_hold();
                 tracker.feed(epoch, delta_x, delta_y, Instant::now(), |dir| {
                     maps.fn_freehand_gestures
                         .get(&dir)
@@ -1057,12 +1075,11 @@ fn try_handle_freehand_fn_move(
             });
         }
     }
-    let was_suppressing = FREEHAND_FN.with_borrow_mut(|tracker| {
-        let sup = tracker.is_suppressing_cursor();
-        tracker.reset();
-        sup
-    });
-    if was_suppressing && !super::interactive_dpi_bridge().is_active() {
+    let was_active = FREEHAND_FN.with_borrow_mut(FreehandFnTracker::take_active_or_suppressing);
+    if was_active
+        && !PRESSES.with_borrow(ButtonPresses::has_gesture_hold)
+        && !super::interactive_dpi_bridge().is_active()
+    {
         openlogi_hook::set_gesture_cursor_locked(false);
         openlogi_hook::set_gesture_hold_active(false);
     }
@@ -1239,6 +1256,7 @@ pub fn start(
                 MouseEvent::CaptureInterrupted => {
                     PRESSES.with_borrow_mut(ButtonPresses::interrupt);
                     FREEHAND_FN.with_borrow_mut(FreehandFnTracker::reset);
+                    openlogi_hook::set_os_button_gesture_hold(false);
                     super::interactive_dpi_bridge().cancel();
                     openlogi_hook::set_gesture_hold_active(false);
                     HELD_KEYS.with_borrow_mut(HashSet::clear);

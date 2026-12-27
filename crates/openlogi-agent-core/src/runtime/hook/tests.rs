@@ -1576,3 +1576,112 @@ fn freehand_fn_disarms_immediately_on_any_button_press_or_wheel_scroll() {
     assert_ne!(epoch_1, epoch_2);
     assert!(!shift.is_freehand_disarmed());
 }
+
+#[test]
+fn regression_1a_1c_1d_sub_deadzone_move_and_off_thread_fn_release_clear_hook_flags() {
+    use crate::runtime::{HidppSessionId, global_shift};
+
+    global_shift().clear_all();
+    openlogi_hook::set_os_button_gesture_hold(false);
+    openlogi_hook::set_gesture_hold_active(false);
+
+    let (dispatcher, mut owner, _events) = test_dispatcher();
+    let hooks = Arc::new(RwLock::new(HookMaps {
+        selected_device: Some("mx".into()),
+        fn_freehand_gestures: BTreeMap::from([(GestureDirection::Right, Action::NextDesktop)]),
+        ..HookMaps::default()
+    }));
+    let kbd = HidppSessionId::with_epoch("mx-keys", 99);
+    let fn_key = ButtonId::control(0x0154);
+
+    // Bug 1A: sub-18px move (6 px) sets gesture_hold_active = true without cursor lock;
+    // releasing Fn off-thread + next move (or release_freehand_hook_lock_if_idle) clears it!
+    global_shift().press(&kbd, fn_key);
+    assert_eq!(
+        handle_moved(6, 0, &hooks, &dispatcher),
+        EventDisposition::PassThrough
+    );
+    assert!(openlogi_hook::gesture_hold_active());
+    assert!(!openlogi_hook::gesture_cursor_locked());
+
+    // Off-thread keyboard Fn release clears hook flags immediately (Bug 1C) AND
+    // hook thread resets tracker cleanly on next move (Bug 1A).
+    assert!(global_shift().release(&kbd, fn_key));
+    assert!(!openlogi_hook::gesture_hold_active());
+    assert!(!openlogi_hook::gesture_cursor_locked());
+    assert_eq!(
+        handle_moved(4, 0, &hooks, &dispatcher),
+        EventDisposition::PassThrough
+    );
+    assert!(!openlogi_hook::gesture_hold_active());
+
+    // Bug 1C/1D: >= 18px move locks cursor, then off-thread HID++ disarm_freehand()
+    // immediately unlocks cursor without waiting for another move!
+    global_shift().press(&kbd, fn_key);
+    assert_eq!(
+        handle_moved(24, 0, &hooks, &dispatcher),
+        EventDisposition::Suppress
+    );
+    assert!(openlogi_hook::gesture_cursor_locked());
+    global_shift().disarm_freehand();
+    assert!(!openlogi_hook::gesture_cursor_locked());
+    assert!(!openlogi_hook::gesture_hold_active());
+
+    global_shift().clear_all();
+    assert!(owner.shutdown());
+}
+
+#[test]
+fn regression_2b_one_shot_interactive_dpi_control_queues_quick_toggle_from_fkey_and_dispatcher() {
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let (req_tx, mut req_rx) = tokio::sync::mpsc::unbounded_channel();
+    let access = crate::hardware::DeviceAccess {
+        channel: Arc::new(RwLock::new(None)),
+        registry: openlogi_hid::ChannelRegistry::default(),
+        receiver_access: crate::receiver_access::ReceiverAccess::default(),
+        device_io,
+        transport_turns: crate::hardware::TransportTurns::default(),
+    };
+    let mut runtime =
+        crate::runtime::ActionRuntime::new(Arc::default(), Arc::default(), access, req_tx).unwrap();
+    let dispatcher = runtime.dispatcher();
+
+    // 1. Global F-key bound to InteractiveDpiControl is accepted (not blocked by needs_firing_device).
+    let keycode = 0x7a;
+    let bindings = Arc::new(RwLock::new(BTreeMap::from([(
+        KeyTrigger {
+            keycode,
+            modifiers: KeyModifiers::default(),
+        },
+        Action::InteractiveDpiControl,
+    )])));
+    let (actions_tx, actions_rx) = mpsc::sync_channel(2);
+    assert_eq!(
+        handle_key(
+            KeyEvent {
+                keycode,
+                pressed: true,
+                modifiers: KeyModifiers::default(),
+            },
+            &bindings,
+            &actions_tx,
+            &dispatcher,
+            ActionDispatchTarget::capture,
+        ),
+        EventDisposition::Suppress
+    );
+    let (queued_action, _, _) = actions_rx.recv().expect("F-key queued");
+    assert_eq!(queued_action, Action::InteractiveDpiControl);
+
+    // 2. One-shot dispatch (Actions Ring, Crown, Touchpad, Smart Action, F-key worker)
+    // emits ActionRequest::InteractiveDpiQuickToggle.
+    dispatcher.dispatch(&Action::InteractiveDpiControl, Some("mx-3s"));
+    assert_eq!(
+        req_rx.try_recv().expect("QuickToggle request"),
+        crate::runtime::ActionRequest::InteractiveDpiQuickToggle {
+            device_key: Some("mx-3s".into()),
+        }
+    );
+
+    runtime.shutdown();
+}

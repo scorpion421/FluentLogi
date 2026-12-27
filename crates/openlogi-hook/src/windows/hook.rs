@@ -521,12 +521,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         if data.flags & LLMHF_INJECTED != 0 {
             return call_next(code, wparam, lparam);
         }
-        let locked = crate::gesture_cursor_locked();
-        let previous = if locked {
-            LAST_POINT.get()
-        } else {
-            LAST_POINT.replace(Some(data.pt))
-        };
+        let previous = LAST_POINT.get();
         let delta = if RAW_INPUT_ACTIVE.load(Ordering::Acquire)
             && RAW_SAW_RELATIVE.load(Ordering::Acquire)
         {
@@ -536,20 +531,21 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         } else {
             previous.and_then(|prev| motion_delta(prev, data.pt))
         };
-        let mut suppress_move = locked;
-        if let Some((delta_x, delta_y)) = delta {
-            let callback = CALLBACK.lock().ok().and_then(|slot| slot.clone());
-            if let Some(cb) = callback.as_ref()
-                && cb(HookEvent::Mouse(MouseEvent::Moved { delta_x, delta_y }))
-                    == EventDisposition::Suppress
-            {
-                suppress_move = true;
-            }
-        }
-        if suppress_move || crate::gesture_cursor_locked() {
-            if !locked {
-                LAST_POINT.set(previous);
-            }
+        let (delta_x, delta_y) = delta.unwrap_or((0, 0));
+        let callback = CALLBACK.lock().ok().and_then(|slot| slot.clone());
+        let cb_disposition = callback
+            .as_ref()
+            .map_or(EventDisposition::PassThrough, |cb| {
+                cb(HookEvent::Mouse(MouseEvent::Moved { delta_x, delta_y }))
+            });
+        let (suppress_move, next_point) = resolve_move_baseline(
+            previous,
+            data.pt,
+            cb_disposition,
+            crate::gesture_cursor_locked(),
+        );
+        LAST_POINT.set(next_point);
+        if suppress_move {
             return 1;
         }
         return call_next(code, wparam, lparam);
@@ -561,6 +557,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
     let Some(data) = (unsafe { hook_data(lparam) }) else {
         return call_next(code, wparam, lparam);
     };
+    let previous_point = LAST_POINT.get();
     let Some(event) = translate_event(wparam, data) else {
         return call_next(code, wparam, lparam);
     };
@@ -579,10 +576,42 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         .map_or(EventDisposition::PassThrough, |cb| {
             cb(HookEvent::Mouse(event))
         });
+    if wparam == WM_MOUSEMOVE as WPARAM {
+        let (suppress_move, next_point) = resolve_move_baseline(
+            previous_point,
+            data.pt,
+            disposition,
+            crate::gesture_cursor_locked(),
+        );
+        LAST_POINT.set(next_point);
+        if suppress_move {
+            return 1;
+        }
+        return call_next(code, wparam, lparam);
+    }
     match disposition {
         EventDisposition::PassThrough => call_next(code, wparam, lparam),
         EventDisposition::Suppress => 1,
     }
+}
+
+/// Compute `(suppress_move, next_last_point)` strictly *after* the hook
+/// callback has run so:
+/// 1. A suppressed first flick (`>= 18 px` before `gesture_hold_active` was set)
+///    restores `LAST_POINT` to `previous` instead of advancing to the suppressed
+///    target coordinates (`Bug 1B`).
+/// 2. Releasing/disarming `Fn` or a gesture hold inside the callback unlocks the
+///    cursor immediately on that frame instead of latching a stale pre-callback
+///    `gesture_cursor_locked` flag (`Bugs 1C & 1D`).
+fn resolve_move_baseline(
+    previous: Option<POINT>,
+    candidate: POINT,
+    cb_disposition: EventDisposition,
+    cursor_locked_after_cb: bool,
+) -> (bool, Option<POINT>) {
+    let suppress = cb_disposition == EventDisposition::Suppress || cursor_locked_after_cb;
+    let next = if suppress { previous } else { Some(candidate) };
+    (suppress, next)
 }
 
 /// Copy the `MSLLHOOKSTRUCT` the OS passed in `lparam`, or `None` if `lparam`
@@ -1255,5 +1284,24 @@ mod tests {
             "wheel-forward should scroll up, got {}",
             delta.y()
         );
+    }
+
+    #[test]
+    fn regression_1b_1d_resolve_move_baseline_preserves_point_on_suppress_and_advances_on_unlock() {
+        let origin = POINT { x: 100, y: 200 };
+        let flick = POINT { x: 132, y: 200 };
+
+        // Bug 1B: brisk first move (>= 18 px) suppressed by callback keeps LAST_POINT at origin.
+        let (suppress, kept) =
+            resolve_move_baseline(Some(origin), flick, EventDisposition::Suppress, true);
+        assert!(suppress);
+        assert_eq!(kept.map(|p| (p.x, p.y)), Some((100, 200)));
+
+        // Bug 1D: when Fn/hold releases or disarms inside the callback (`cursor_locked_after_cb = false`
+        // and `PassThrough`), move is NOT swallowed by stale pre-callback lock and baseline advances!
+        let (suppress_after_unlock, advanced) =
+            resolve_move_baseline(Some(origin), flick, EventDisposition::PassThrough, false);
+        assert!(!suppress_after_unlock);
+        assert_eq!(advanced.map(|p| (p.x, p.y)), Some((132, 200)));
     }
 }

@@ -74,6 +74,28 @@ impl Default for RingModifiedClickDraft {
     }
 }
 
+impl RingModifiedClickDraft {
+    #[must_use]
+    pub(super) fn from_action(action: Option<&Action>) -> Self {
+        let Some(Action::ModifiedClick(spec)) = action else {
+            return Self::default();
+        };
+        let mods = spec.modifiers.rendered_label();
+        let has = |needle: &str| {
+            mods.split('+')
+                .any(|part| part.eq_ignore_ascii_case(needle))
+        };
+        Self {
+            ctrl: has("Ctrl") || has("Control"),
+            shift: has("Shift"),
+            alt: has("Alt") || has("Option"),
+            win: has("Win") || has("Cmd") || has("Command") || has("Super"),
+            button: spec.button,
+            count: spec.count,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SlotShortcutError {
     Unrecognized,
@@ -1588,5 +1610,28 @@ mod tests {
             false,
             "alt+f4"
         ));
+    }
+
+    #[test]
+    fn ring_modified_click_draft_seeds_modifiers_button_and_click_count() {
+        use openlogi_core::binding::{BareModifiers, ModifiedClick};
+
+        let mods: BareModifiers = "Alt+Shift".parse().expect("valid modifiers");
+        let action = Action::ModifiedClick(ModifiedClick::with_count(
+            mods,
+            MouseButton::Middle,
+            ClickCount::Triple,
+        ));
+        let draft = RingModifiedClickDraft::from_action(Some(&action));
+        assert!(!draft.ctrl);
+        assert!(draft.shift);
+        assert!(draft.alt);
+        assert!(!draft.win);
+        assert_eq!(draft.button, MouseButton::Middle);
+        assert_eq!(draft.count, ClickCount::Triple);
+        assert_eq!(
+            RingModifiedClickDraft::from_action(Some(&Action::Copy)),
+            RingModifiedClickDraft::default()
+        );
     }
 }

@@ -506,4 +506,30 @@ mod tests {
         let hidden = ind.observe(live.generation).await;
         assert!(hidden.shown.is_none());
     }
+
+    #[test]
+    fn regression_2d_quick_tap_with_delayed_read_dpi_toggles_slots_using_physical_timestamps() {
+        // Simulate an 80 ms physical tap (`ended_at = started_at + 80 ms`) on a wireless
+        // mouse whose `read_dpi` completed 320 ms after `started_at`.
+        let started_at = Instant::now();
+        let ended_at = started_at + Duration::from_millis(80);
+        let presets = [Dpi::new(1200), Dpi::new(2400)];
+        let session = InteractiveDpiSession::new(
+            "MX Anywhere 3S".into(),
+            &presets,
+            1200,
+            range_caps(),
+            Some(0),
+            started_at,
+        );
+        match session.finish(ended_at) {
+            InteractiveDpiRelease::Toggled {
+                active_slot, dpi, ..
+            } => {
+                assert_eq!(active_slot, 1);
+                assert_eq!(dpi, 2400);
+            }
+            other => panic!("80 ms tap must toggle slots even after slow read_dpi, got {other:?}"),
+        }
+    }
 }

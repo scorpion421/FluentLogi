@@ -6,9 +6,10 @@ use std::collections::BTreeMap;
 
 use super::{Config, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift, WheelMode};
 use crate::binding::{
-    Action, ActionRingEntry, ActionRingLayout, ActionRingSlot, Binding, ButtonId, RingAction,
-    RingAdjustSpec,
+    Action, ActionRingConfig, ActionRingEntry, ActionRingLayout, ActionRingSlot, Binding, ButtonId,
+    RingAction, RingAdjustSpec,
 };
+use crate::device::{Capabilities, DeviceKind};
 use crate::hid::{CrownConfig, Dpi, SmartShiftAutoDisengage};
 
 /// A curated per-application profile preset for common Windows 11 workflows.
@@ -109,7 +110,7 @@ const CREATIVE_DESIGN_BINDINGS: &[(ButtonId, Action)] = &[
     (ButtonId::ThumbwheelScrollDown, Action::BrushSizeDown),
 ];
 
-const GIMP_IMAGE_APPS: &[&str] = &["exe:gimp-2.10.exe"];
+const GIMP_IMAGE_APPS: &[&str] = &["exe:gimp-2.10.exe", "exe:gimp-3.0.exe", "exe:gimp.exe"];
 
 const VIDEO_EDITING_APPS: &[&str] = &["exe:Resolve.exe"];
 const VIDEO_EDITING_BINDINGS: &[(ButtonId, Action)] = &[
@@ -150,7 +151,7 @@ const AUDACITY_AUDIO_BINDINGS: &[(ButtonId, Action)] = &[
     (ButtonId::ThumbwheelScrollDown, Action::ZoomOut),
 ];
 
-const MEETINGS_APPS: &[&str] = &["exe:ms-teams.exe"];
+const MEETINGS_APPS: &[&str] = &["exe:ms-teams.exe", "exe:Teams.exe"];
 const MEETINGS_BINDINGS: &[(ButtonId, Action)] = &[
     (ButtonId::Back, Action::ToggleMicMute),
     (ButtonId::Forward, Action::EmojiPicker),
@@ -573,23 +574,85 @@ fn media_player_ring_entries() -> [(ActionRingSlot, ActionRingEntry); 8] {
     ]
 }
 
-/// Apply the starter template named `template_id` onto `device_key` inside
-/// `config`. Returns `true` when the template existed and was applied.
-pub fn apply_starter_template(config: &mut Config, device_key: &str, template_id: &str) -> bool {
+/// Populate `ring.per_app` non-destructively for every application selector in
+/// the starter template named `template_id`. Returns `true` when the template
+/// existed and had a curated ring layout.
+pub fn apply_starter_template_to_action_ring(
+    ring: &mut ActionRingConfig,
+    template_id: &str,
+) -> bool {
     let Some(template) = starter_template_by_id(template_id) else {
         return false;
     };
-    let ring_layout = starter_template_ring_layout(template_id);
-    let seed_crown = !template.crown_tools.is_empty()
-        && config.devices.get(device_key).is_some_and(|d| {
-            d.crown.is_some()
-                || d.identity
-                    .as_ref()
-                    .is_some_and(|id| id.capabilities.crown)
-        });
+    let Some(layout) = starter_template_ring_layout(template_id) else {
+        return false;
+    };
+    for &app_key in template.app_keys {
+        ring.per_app
+            .entry(app_key.to_owned())
+            .or_insert_with(|| layout.clone());
+    }
+    true
+}
+
+/// Apply the starter template named `template_id` onto `device_key` inside
+/// `config`, respecting `kind` and `capabilities` so keyboards never receive
+/// mouse button/DPI/SmartShift overrides and mice never receive `Crown` rotary
+/// tool cycles. Returns `true` when the template existed and was applied.
+pub fn apply_starter_template_for_device(
+    config: &mut Config,
+    device_key: &str,
+    template_id: &str,
+    kind: Option<DeviceKind>,
+    capabilities: Option<Capabilities>,
+) -> bool {
+    let Some(template) = starter_template_by_id(template_id) else {
+        return false;
+    };
+
+    apply_starter_template_to_action_ring(
+        config.target_action_ring_mut(Some(device_key)),
+        template_id,
+    );
+
+    if kind.is_some_and(DeviceKind::is_keyboard_family) {
+        let has_crown = capabilities.is_some_and(|c| c.crown)
+            || config
+                .devices
+                .get(device_key)
+                .is_some_and(|d| d.crown.is_some());
+        if has_crown && !template.crown_tools.is_empty() {
+            let crown = config
+                .devices
+                .entry(device_key.to_owned())
+                .or_default()
+                .crown
+                .get_or_insert_with(CrownConfig::default);
+            for &app_key in template.app_keys {
+                let prof = crown.per_app.entry(app_key.to_owned()).or_default();
+                prof.tool_cycle = template.crown_tools.to_vec();
+                if prof.turn_adjust.is_none() {
+                    prof.turn_adjust = template.crown_tools.first().cloned();
+                }
+            }
+        }
+        return true;
+    }
+
+    let allow_thumbwheel = capabilities.is_none_or(|c| c.thumbwheel);
+    let allow_dpi = capabilities.is_none_or(|c| c.pointer);
+    let allow_smartshift = capabilities.is_none_or(|c| c.hires_wheel);
 
     for &app_key in template.app_keys {
         for (button, action) in template.bindings {
+            if !allow_thumbwheel
+                && matches!(
+                    button,
+                    ButtonId::ThumbwheelScrollUp | ButtonId::ThumbwheelScrollDown
+                )
+            {
+                continue;
+            }
             config.set_per_app_full_binding(
                 device_key,
                 app_key,
@@ -597,33 +660,27 @@ pub fn apply_starter_template(config: &mut Config, device_key: &str, template_id
                 Some(Binding::Single(action.clone())),
             );
         }
-        if let Some(dpi) = template.dpi_override {
+        if allow_dpi && let Some(dpi) = template.dpi_override {
             config.set_per_app_dpi(device_key, app_key, Some(dpi));
         }
-        if let Some(smartshift) = template.smartshift_override {
+        if allow_smartshift && let Some(smartshift) = template.smartshift_override {
             config.set_per_app_smartshift(device_key, app_key, Some(smartshift));
-        }
-        if let Some(layout) = &ring_layout {
-            config
-                .target_action_ring_mut(Some(device_key))
-                .per_app
-                .insert(app_key.to_owned(), layout.clone());
-        }
-        if seed_crown {
-            let crown = config
-                .devices
-                .entry(device_key.to_owned())
-                .or_default()
-                .crown
-                .get_or_insert_with(CrownConfig::default);
-            let prof = crown.per_app.entry(app_key.to_owned()).or_default();
-            prof.tool_cycle = template.crown_tools.to_vec();
-            if prof.turn_adjust.is_none() {
-                prof.turn_adjust = template.crown_tools.first().cloned();
-            }
         }
     }
     true
+}
+
+/// Apply the starter template named `template_id` onto `device_key` inside
+/// `config`, inferring `kind` and `capabilities` from `device_key`'s persisted
+/// [`DeviceIdentity`](crate::config::DeviceIdentity) when present. Returns
+/// `true` when the template existed and was applied.
+pub fn apply_starter_template(config: &mut Config, device_key: &str, template_id: &str) -> bool {
+    let (kind, capabilities) = config
+        .devices
+        .get(device_key)
+        .and_then(|d| d.identity.as_ref())
+        .map_or((None, None), |id| (Some(id.kind), Some(id.capabilities)));
+    apply_starter_template_for_device(config, device_key, template_id, kind, capabilities)
 }
 
 impl Config {
@@ -729,15 +786,73 @@ mod tests {
             Some(&RingAdjustSpec::BrushSize)
         );
         assert!(ring.per_app["exe:ms-teams.exe"].slots[&ActionRingSlot::Top].keep_open());
+    }
 
-        // Verify Crown keyboard receives curated per-app `tool_cycle` seeding.
-        let craft = "unit:craft";
-        cfg.devices.entry(craft.into()).or_default().crown = Some(CrownConfig::default());
-        assert!(apply_starter_template(&mut cfg, craft, "creative-design"));
-        assert!(apply_starter_template(&mut cfg, craft, "premiere-pro"));
-        let craft_crown = cfg.devices[craft].crown.as_ref().expect("crown exists");
+    #[test]
+    fn starter_templates_respect_keyboard_capabilities() {
+        use crate::config::DeviceIdentity;
+
+        let mut cfg = Config::default();
+
+        // (a) Non-Crown keyboard (`MX Mechanical`: `DeviceKind::Keyboard`, `crown: false`):
+        //     writes ZERO mouse `per_app_bindings`, ZERO `per_app_dpi`, and ZERO `crown` overrides,
+        //     while populating the per-app Actions Ring layout.
+        let mx_mech = "serial:mxmech";
+        cfg.set_device_identity(
+            mx_mech,
+            DeviceIdentity {
+                display_name: "MX Mechanical".into(),
+                model_info: None,
+                codename: None,
+                kind: DeviceKind::Keyboard,
+                capabilities: Capabilities {
+                    buttons: true,
+                    backlight: true,
+                    crown: false,
+                    ..Capabilities::default()
+                },
+                light_capabilities: None,
+                driver_id: None,
+                registry_model_id: None,
+                divertable_cids: Vec::new(),
+                physical_layout: None,
+            },
+        );
+        assert!(apply_starter_template(&mut cfg, mx_mech, "creative-design"));
+        assert!(cfg.devices[mx_mech].per_app_bindings.is_empty());
+        assert!(cfg.devices[mx_mech].per_app_dpi.is_empty());
+        assert!(cfg.devices[mx_mech].per_app_smartshift.is_empty());
+        assert!(cfg.devices[mx_mech].crown.is_none());
+        assert!(cfg.action_ring.per_app.contains_key("exe:Photoshop.exe"));
+
+        // (b) Craft keyboard (`DeviceKind::Keyboard`, `crown: true`) with custom device ring:
+        //     writes `crown.per_app` `tool_cycle` + custom ring layout without mouse buttons/DPI.
+        let craft = "serial:craft";
+        cfg.set_use_custom_action_ring(craft, true);
+        for tpl_id in ["creative-design", "premiere-pro"] {
+            assert!(apply_starter_template_for_device(
+                &mut cfg,
+                craft,
+                tpl_id,
+                Some(DeviceKind::Keyboard),
+                Some(Capabilities {
+                    buttons: true,
+                    crown: true,
+                    ..Capabilities::default()
+                }),
+            ));
+        }
+        assert!(cfg.devices[craft].per_app_bindings.is_empty());
+        assert!(cfg.devices[craft].per_app_dpi.is_empty());
+        assert!(
+            cfg.devices[craft]
+                .action_ring
+                .per_app
+                .contains_key("exe:Photoshop.exe")
+        );
+        let craft_crown = cfg.devices[craft].crown.as_ref().expect("crown seeded");
         assert_eq!(
-            craft_crown.effective_tools_for_app(&cfg.apps, Some(r"c:\adobe\photoshop.exe")),
+            craft_crown.effective_tools_for_app(&cfg.apps, Some("exe:Photoshop.exe")),
             vec![
                 RingAdjustSpec::BrushSize,
                 RingAdjustSpec::Zoom,
@@ -752,6 +867,63 @@ mod tests {
                 RingAdjustSpec::Zoom,
                 RingAdjustSpec::SystemVolume,
             ]
+        );
+    }
+
+    #[test]
+    fn starter_templates_respect_mouse_capabilities() {
+        let mut cfg = Config::default();
+
+        // (c) Mouse with `DeviceKind::Mouse` (`thumbwheel: false`):
+        //     writes mouse buttons + DPI without `crown`, and skips thumbwheel bindings
+        //     only when `capabilities.thumbwheel == false`.
+        let anywhere = "serial:mxanywhere3s";
+        assert!(apply_starter_template_for_device(
+            &mut cfg,
+            anywhere,
+            "creative-design",
+            Some(DeviceKind::Mouse),
+            Some(Capabilities {
+                buttons: true,
+                pointer: true,
+                hires_wheel: true,
+                thumbwheel: false,
+                ..Capabilities::default()
+            }),
+        ));
+        assert!(cfg.devices[anywhere].crown.is_none());
+        assert_eq!(
+            cfg.per_app_dpi_override(anywhere, "exe:Photoshop.exe"),
+            Some(Dpi::new(1600))
+        );
+        let anywhere_ps = cfg
+            .per_app_overrides(anywhere, "exe:Photoshop.exe")
+            .expect("mouse bindings");
+        assert_eq!(
+            anywhere_ps.get(&ButtonId::Back),
+            Some(&Binding::Single(Action::Undo))
+        );
+        assert!(!anywhere_ps.contains_key(&ButtonId::ThumbwheelScrollUp));
+
+        // Bare unit-test mouse key without `identity`: writes full mouse bindings + DPI + SmartShift,
+        // and never seeds `crown`.
+        let bare_mouse = "unit:baremouse";
+        assert!(apply_starter_template(&mut cfg, bare_mouse, "creative-design"));
+        assert!(apply_starter_template(&mut cfg, bare_mouse, "spreadsheets"));
+        assert!(cfg.devices[bare_mouse].crown.is_none());
+        assert_eq!(
+            cfg.per_app_dpi_override(bare_mouse, "exe:Photoshop.exe"),
+            Some(Dpi::new(1600))
+        );
+        assert_eq!(
+            cfg.per_app_smartshift_override(bare_mouse, "exe:excel.exe")
+                .map(|s| s.mode),
+            Some(WheelMode::Free)
+        );
+        assert!(
+            cfg.per_app_overrides(bare_mouse, "exe:Photoshop.exe")
+                .expect("bare mouse bindings")
+                .contains_key(&ButtonId::ThumbwheelScrollUp)
         );
     }
 }

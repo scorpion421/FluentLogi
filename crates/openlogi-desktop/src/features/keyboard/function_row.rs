@@ -49,15 +49,15 @@ use gpui_kit::component::{
     v_flex,
 };
 use openlogi_core::binding::{
-    Action, ActionRingIcon, Binding, ButtonId, Cid, GKeyProfile, KeypadPage,
+    Action, ActionRingIcon, Binding, ButtonId, Cid, ClickCount, GKeyProfile, KeypadPage,
     LONG_PRESS_PRESET_THRESHOLDS_MS, MAX_LONG_PRESS_THRESHOLD_MS, MIN_LONG_PRESS_THRESHOLD_MS,
     MouseButton, WarningTier, WorkflowStep, warning_tier_for_button,
 };
 use openlogi_core::config::{DisableKey, GamingKeyMode};
 
 use super::editors::{
-    HoldModifierDraft, HoldModifierFlag, KeyboardShortcutMode, PowerUserKind,
-    text_editor_placeholder, text_editor_seed, workflow_editor_seed,
+    HoldModifierDraft, HoldModifierFlag, KeyboardModifiedClickDraft, KeyboardShortcutMode,
+    PowerUserKind, text_editor_placeholder, text_editor_seed, workflow_editor_seed,
 };
 use crate::app::{glow_canvas, keyboard_glow, keys_tab_edits_app_profiles};
 use crate::features::binding_editor::{
@@ -239,6 +239,12 @@ pub(crate) enum EditorState {
         seeded: bool,
         invalid: bool,
     },
+    ModifiedClick {
+        target: EditorTarget,
+        draft: KeyboardModifiedClickDraft,
+        seeded: bool,
+        invalid: bool,
+    },
     Text {
         target: EditorTarget,
         kind: TextEditorKind,
@@ -279,6 +285,9 @@ pub(crate) enum EditorTransition<'a> {
         raw_text: String,
     },
     CommitHoldModifier {
+        expected_target: &'a KeyTarget,
+    },
+    CommitModifiedClick {
         expected_target: &'a KeyTarget,
     },
     CommitApplication {
@@ -447,6 +456,59 @@ impl FunctionRowView {
         } = &mut self.editor
         {
             draft.toggle(flag);
+            *seeded = true;
+            *invalid = false;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_modified_click_flag(
+        &mut self,
+        flag: HoldModifierFlag,
+        cx: &mut Context<Self>,
+    ) {
+        if let EditorState::ModifiedClick {
+            draft,
+            seeded,
+            invalid,
+            ..
+        } = &mut self.editor
+        {
+            draft.toggle_modifier(flag);
+            *seeded = true;
+            *invalid = false;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_modified_click_button(
+        &mut self,
+        button: MouseButton,
+        cx: &mut Context<Self>,
+    ) {
+        if let EditorState::ModifiedClick {
+            draft,
+            seeded,
+            invalid,
+            ..
+        } = &mut self.editor
+        {
+            draft.button = button;
+            *seeded = true;
+            *invalid = false;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_modified_click_count(&mut self, count: ClickCount, cx: &mut Context<Self>) {
+        if let EditorState::ModifiedClick {
+            draft,
+            seeded,
+            invalid,
+            ..
+        } = &mut self.editor
+        {
+            draft.count = count;
             *seeded = true;
             *invalid = false;
             cx.notify();
@@ -822,11 +884,14 @@ impl FunctionRowView {
                     *input = Some(state);
                     EditorOutcome::Applied
                 }
-                EditorState::Closed | EditorState::HoldModifier { .. } => EditorOutcome::Refused,
+                EditorState::Closed
+                | EditorState::HoldModifier { .. }
+                | EditorState::ModifiedClick { .. } => EditorOutcome::Refused,
             },
             EditorTransition::MarkInvalid => match &mut self.editor {
                 EditorState::CustomShortcut { invalid, .. }
                 | EditorState::HoldModifier { invalid, .. }
+                | EditorState::ModifiedClick { invalid, .. }
                 | EditorState::Application { invalid, .. } => {
                     *invalid = true;
                     EditorOutcome::Applied
@@ -845,6 +910,7 @@ impl FunctionRowView {
                 EditorState::Closed
                 | EditorState::CustomShortcut { .. }
                 | EditorState::HoldModifier { .. }
+                | EditorState::ModifiedClick { .. }
                 | EditorState::Text { .. }
                 | EditorState::Application { .. } => EditorOutcome::Refused,
             },
@@ -881,6 +947,30 @@ impl FunctionRowView {
                     }
                 } else {
                     if let EditorState::HoldModifier { invalid, .. } = &mut self.editor {
+                        *invalid = true;
+                    }
+                    EditorOutcome::InvalidInput
+                }
+            }
+            EditorTransition::CommitModifiedClick { expected_target } => {
+                let EditorState::ModifiedClick { target, draft, .. } = &self.editor else {
+                    return EditorOutcome::Refused;
+                };
+                let (target, draft) = (target.clone(), *draft);
+                if !self.target_matches_live_context(&target)
+                    || target.key_target.as_ref() != Some(expected_target)
+                {
+                    self.editor = EditorState::Closed;
+                    return EditorOutcome::Refused;
+                }
+                if let Some(action) = draft.build() {
+                    self.editor = EditorState::Closed;
+                    EditorOutcome::Commit {
+                        target: expected_target.clone(),
+                        action,
+                    }
+                } else {
+                    if let EditorState::ModifiedClick { invalid, .. } = &mut self.editor {
                         *invalid = true;
                     }
                     EditorOutcome::InvalidInput
@@ -935,6 +1025,12 @@ impl FunctionRowView {
                 seeded: false,
                 invalid: false,
             },
+            PowerUserKind::ModifiedClick => EditorState::ModifiedClick {
+                target,
+                draft: KeyboardModifiedClickDraft::default(),
+                seeded: false,
+                invalid: false,
+            },
             PowerUserKind::TypeText => EditorState::Text {
                 target,
                 kind: TextEditorKind::TypeText,
@@ -976,6 +1072,7 @@ impl FunctionRowView {
             EditorState::Closed => return EditorOutcome::Refused,
             EditorState::CustomShortcut { target, .. }
             | EditorState::HoldModifier { target, .. }
+            | EditorState::ModifiedClick { target, .. }
             | EditorState::Text { target, .. }
             | EditorState::Application { target, .. }
             | EditorState::Workflow { target, .. } => {
@@ -1016,6 +1113,18 @@ impl FunctionRowView {
             } => {
                 if !*seeded {
                     *draft = HoldModifierDraft::from_action(current_action);
+                    *seeded = true;
+                }
+                target.key_target = Some(key_target);
+            }
+            EditorState::ModifiedClick {
+                target,
+                draft,
+                seeded,
+                ..
+            } => {
+                if !*seeded {
+                    *draft = KeyboardModifiedClickDraft::from_action(current_action);
                     *seeded = true;
                 }
                 target.key_target = Some(key_target);
@@ -1083,6 +1192,7 @@ impl FunctionRowView {
             }
             EditorState::Closed
             | EditorState::HoldModifier { .. }
+            | EditorState::ModifiedClick { .. }
             | EditorState::Application { .. }
             | EditorState::Workflow { .. } => EditorOutcome::Refused,
         }
@@ -1150,6 +1260,7 @@ impl FunctionRowView {
             EditorState::Closed => None,
             EditorState::CustomShortcut { .. } => Some(PowerUserKind::CustomShortcut),
             EditorState::HoldModifier { .. } => Some(PowerUserKind::HoldModifier),
+            EditorState::ModifiedClick { .. } => Some(PowerUserKind::ModifiedClick),
             EditorState::Text { kind, .. } => Some(kind.power_user_kind()),
             EditorState::Application { .. } => Some(PowerUserKind::OpenApplication),
             EditorState::Workflow { .. } => Some(PowerUserKind::Workflow),
@@ -1162,6 +1273,7 @@ impl FunctionRowView {
         match &self.editor {
             EditorState::CustomShortcut { invalid, .. }
             | EditorState::HoldModifier { invalid, .. }
+            | EditorState::ModifiedClick { invalid, .. }
             | EditorState::Application { invalid, .. } => *invalid,
             EditorState::Closed | EditorState::Text { .. } | EditorState::Workflow { .. } => false,
         }
@@ -1174,6 +1286,7 @@ impl FunctionRowView {
             | EditorState::Application { input, .. } => input.clone(),
             EditorState::Closed
             | EditorState::HoldModifier { .. }
+            | EditorState::ModifiedClick { .. }
             | EditorState::Workflow { .. } => None,
         }
     }
@@ -1203,6 +1316,7 @@ impl FunctionRowView {
             EditorState::Closed
             | EditorState::CustomShortcut { .. }
             | EditorState::HoldModifier { .. }
+            | EditorState::ModifiedClick { .. }
             | EditorState::Text { .. }
             | EditorState::Application { .. } => &[],
         }
@@ -2074,7 +2188,7 @@ impl Render for FunctionRowView {
                 current_action: current_action.as_ref(),
             }) == EditorOutcome::Applied
             {
-                if kind == PowerUserKind::HoldModifier {
+                if matches!(kind, PowerUserKind::HoldModifier | PowerUserKind::ModifiedClick) {
                     // Pure pill editor without a text InputState.
                 } else if kind == PowerUserKind::Workflow {
                     let (existing_input, placeholder) = match &self.editor {
@@ -2807,7 +2921,6 @@ pub(super) fn commit_key_action_with_arm(
 /// respecting `Binding::LongPress` arm selection on the Default/Normal layer.
 fn active_editor_action(state: &AppState, target: &KeyTarget, arm: LongPressArm) -> Option<Action> {
     if let StoredAs::Device(button) = target.stored_as()
-        && state.editing_app().is_none()
         && state.binding_layer() == BindingLayer::Normal
         && let Some(Binding::LongPress(lp)) = state.current_full_binding(button)
     {
@@ -3857,9 +3970,7 @@ impl FunctionRowView {
 
         let state = AppState::try_read(cx);
         let can_long_press = matches!(target.stored_as(), StoredAs::Device(_))
-            && state.is_some_and(|s| {
-                s.editing_app().is_none() && s.binding_layer() == BindingLayer::Normal
-            });
+            && state.is_some_and(|s| s.binding_layer() == BindingLayer::Normal);
         let full_binding = match target.stored_as() {
             StoredAs::Device(button) if can_long_press => {
                 state.and_then(|s| s.current_full_binding(button))
@@ -3906,7 +4017,19 @@ impl FunctionRowView {
             state.and_then(|state| selected_key_action(state, &target))
         };
         let effective = state.and_then(|state| bound_action(state, &target));
-        let uses_default = active_long_press.is_none() && current.is_none();
+        let has_app_override = match target.stored_as() {
+            StoredAs::Device(button) if state.is_some_and(|s| s.editing_app().is_some()) => state
+                .and_then(AppState::editing_app_overrides)
+                .is_some_and(|ov| ov.contains_key(&button)),
+            _ => false,
+        };
+        let uses_default = if state.is_some_and(|s| s.editing_app().is_some())
+            && matches!(target.stored_as(), StoredAs::Device(_))
+        {
+            !has_app_override
+        } else {
+            active_long_press.is_none() && current.is_none()
+        };
         let app = state.and_then(|state| binding_app(state, &target));
         let status = key_inspector_status(app.as_deref(), !uses_default, effective.is_some());
         let query = self
@@ -4667,6 +4790,11 @@ fn power_user_catalog(
     }
     actions.extend([
         (
+            PowerUserKind::ModifiedClick,
+            tr!("actions.modified_click"),
+            "action-icons/mouse-pointer-click.svg",
+        ),
+        (
             PowerUserKind::OpenApplication,
             tr!("action_ring.open_application_or_folder"),
             "action-icons/grid-3x3.svg",
@@ -4815,6 +4943,7 @@ fn power_user_selected(current: Option<&Action>, kind: PowerUserKind) -> bool {
             ),
             PowerUserKind::CustomShortcut
         ) | (Some(Action::HoldModifier(_)), PowerUserKind::HoldModifier)
+            | (Some(Action::ModifiedClick(_)), PowerUserKind::ModifiedClick)
             | (
                 Some(Action::OpenApplication(_)),
                 PowerUserKind::OpenApplication

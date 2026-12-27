@@ -302,9 +302,7 @@ impl Config {
                     per_app_smartshift.insert(filter.to_string(), ss);
                 }
                 let mut per_app_fn_freehand_gestures = BTreeMap::new();
-                if let Some(fn_map) = device.per_app_fn_freehand_gestures.get(filter)
-                    && !fn_map.is_empty()
-                {
+                if let Some(fn_map) = device.per_app_fn_freehand_gestures.get(filter) {
                     per_app_fn_freehand_gestures.insert(filter.to_string(), fn_map.clone());
                 }
                 let mut per_app_invert_scroll = BTreeMap::new();
@@ -520,9 +518,6 @@ impl Config {
             }
         }
         for (app_key, fn_map) in &slice.per_app_fn_freehand_gestures {
-            if fn_map.is_empty() {
-                continue;
-            }
             if overwrite || !device.per_app_fn_freehand_gestures.contains_key(app_key) {
                 device
                     .per_app_fn_freehand_gestures

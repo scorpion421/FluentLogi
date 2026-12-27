@@ -579,8 +579,9 @@ impl DeviceConfig {
     }
 
     /// Free-hand `DuoLink` `Fn` motion gesture map for foreground application
-    /// `app_id`: returns a matching non-empty [`Self::per_app_fn_freehand_gestures`]
-    /// map when present, otherwise [`Self::fn_freehand_gestures`].
+    /// `app_id`: returns a matching [`Self::per_app_fn_freehand_gestures`] map
+    /// when present (including an explicit empty map representing per-app `Off`),
+    /// otherwise [`Self::fn_freehand_gestures`].
     #[must_use]
     pub fn effective_fn_freehand_gestures_for_app(
         &self,
@@ -590,7 +591,6 @@ impl DeviceConfig {
         if let Some(app) = app_id
             && let Some(app_map) =
                 crate::app::overlay_for(&self.per_app_fn_freehand_gestures, aliases, app)
-            && !app_map.is_empty()
         {
             return app_map;
         }

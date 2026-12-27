@@ -272,7 +272,18 @@ impl ActionRingPanel {
             return;
         }
         self.expanded_tool = Some(tool);
-        if tool == RingPowerTool::Workflow {
+        if tool == RingPowerTool::ModifiedClick {
+            let current_action = AppState::try_read(cx).and_then(|state| {
+                state
+                    .current_action_ring_layout()
+                    .slots
+                    .get(&self.selected_slot)
+                    .map(|entry| entry.action().clone())
+            });
+            self.modified_click_draft =
+                RingModifiedClickDraft::from_action(current_action.as_ref());
+            self.invalid.modified_click = false;
+        } else if tool == RingPowerTool::Workflow {
             self.workflow_draft = WorkflowDraft::default();
             self.workflow_steps = AppState::try_read(cx)
                 .and_then(|state| {
@@ -442,6 +453,8 @@ impl ActionRingPanel {
                 _ => None,
             })
             .unwrap_or_default();
+        self.modified_click_draft =
+            RingModifiedClickDraft::from_action(entry.map(ActionRingEntry::action));
         let current_icon_path = entry
             .and_then(ActionRingEntry::custom_icon_path)
             .unwrap_or_default()

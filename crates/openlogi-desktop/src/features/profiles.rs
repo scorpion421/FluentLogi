@@ -18,6 +18,16 @@ use self::shell::ProfileScopeShell;
 use crate::state::{AppState, DeviceKey};
 use crate::ui::theme::{self, Typography as _};
 
+/// Target scope for 1-click `Scan installed apps...` starter onboarding inside
+/// the `+ Add app` popover.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum StarterScanScope {
+    #[default]
+    None,
+    TargetDevice,
+    ActionRing,
+}
+
 #[derive(Clone)]
 pub(super) struct ProfileChoice {
     /// The profile key: an application identifier, or `app:<alias>`.
@@ -173,6 +183,7 @@ pub(crate) fn button_profile_scope_bar(
             icons.clone(),
             actions,
         )
+        .with_starter_scan_scope(StarterScanScope::TargetDevice)
         .when_reset_default(can_reset_default, |window, cx| {
             confirm_reset_scope_bindings(false, window, cx);
         }),
@@ -216,13 +227,16 @@ pub(crate) fn action_ring_profile_scope_bar(
         },
     );
 
-    Some(ProfileScopeShell::new(
-        "action-ring-profile",
-        model,
-        catalog.clone(),
-        icons.clone(),
-        actions,
-    ))
+    Some(
+        ProfileScopeShell::new(
+            "action-ring-profile",
+            model,
+            catalog.clone(),
+            icons.clone(),
+            actions,
+        )
+        .with_starter_scan_scope(StarterScanScope::ActionRing),
+    )
 }
 
 /// Build an installed-application picker popover that passes the chosen
@@ -385,10 +399,17 @@ pub(crate) fn confirm_reset_scope_bindings(global_f_row: bool, window: &mut Wind
         None
     } else {
         AppState::try_read(cx).and_then(|state| {
-            if state.binding_layer() == crate::state::BindingLayer::GShift {
-                Some(tr!("actions.g_shift").to_string())
+            if let Some(app) = state.editing_app() {
+                Some(profile_name(state, app))
+            } else if state.binding_layer() == crate::state::BindingLayer::GShift {
+                let key = if state.current_gaming_layout().is_some() {
+                    "actions.g_shift"
+                } else {
+                    "actions.mx_shift"
+                };
+                Some(tr!(key).to_string())
             } else {
-                state.editing_app().map(|app| profile_name(state, app))
+                None
             }
         })
     };

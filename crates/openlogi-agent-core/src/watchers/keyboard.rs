@@ -270,6 +270,7 @@ fn dispatch_input(
             dispatcher.cancel_hidpp_session(session);
         }
         CapturedInput::Gesture(..)
+        | CapturedInput::RawXy { .. }
         | CapturedInput::Scroll { .. }
         | CapturedInput::ButtonDiverted(_)
         | CapturedInput::HeldWheel { .. }

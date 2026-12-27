@@ -2019,3 +2019,106 @@ fn keyboard_layout_studio_opens_in_developer_mode_and_saves_and_resets(
     vcx.update(|window, _| window.remove_window());
     vcx.run_until_parked();
 }
+
+#[gpui::test]
+fn keyboard_modified_click_editor_seeds_and_per_app_long_press_resolves_arms(
+    cx: &mut gpui::TestAppContext,
+) {
+    use openlogi_core::binding::{BareModifiers, ClickCount, ModifiedClick, MouseButton};
+
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (view, vcx) = keys_tab(cx);
+
+    // Select F1 (index 1 on fallback F-row) and open ModifiedClick Power User editor.
+    let f1_target = key_slots(None, None)[1].target.clone();
+    view.update(vcx, |v, cx| {
+        v.select_key(Some(1), cx);
+        v.open_editor_for_target(PowerUserKind::ModifiedClick, f1_target.clone(), cx);
+    });
+    redraw(vcx);
+
+    view.update(vcx, |v, cx| {
+        assert_eq!(v.active_editor_kind(), Some(PowerUserKind::ModifiedClick));
+        // Default draft starts at Ctrl + Left + Single; switch to Alt+Shift + Middle + Triple.
+        v.toggle_modified_click_flag(HoldModifierFlag::Ctrl, cx);
+        v.toggle_modified_click_flag(HoldModifierFlag::Alt, cx);
+        v.toggle_modified_click_flag(HoldModifierFlag::Shift, cx);
+        v.set_modified_click_button(MouseButton::Middle, cx);
+        v.set_modified_click_count(ClickCount::Triple, cx);
+    });
+    redraw(vcx);
+
+    let save_bounds = vcx
+        .debug_bounds("key-modclick-save")
+        .expect("ModifiedClick save button renders in keyboard inspector");
+    vcx.simulate_click(save_bounds.center(), gpui::Modifiers::default());
+    redraw(vcx);
+
+    let expected_mods: BareModifiers = "Shift+Alt".parse().expect("valid modifiers");
+    let expected_action = Action::ModifiedClick(ModifiedClick::with_count(
+        expected_mods,
+        MouseButton::Middle,
+        ClickCount::Triple,
+    ));
+    vcx.update(|_, cx| {
+        let state = AppState::try_read(cx).expect("AppState installed");
+        assert_eq!(
+            bound_action(state, &f1_target),
+            Some(expected_action.clone())
+        );
+        assert!(power_user_selected(
+            Some(&expected_action),
+            PowerUserKind::ModifiedClick
+        ));
+    });
+
+    // Reopen ModifiedClick on F1: `SyncSlot` must seed `Alt+Shift + Middle + Triple`.
+    view.update(vcx, |v, cx| {
+        v.open_editor_for_target(PowerUserKind::ModifiedClick, f1_target.clone(), cx);
+    });
+    redraw(vcx);
+    view.read_with(vcx, |v, _| {
+        let EditorState::ModifiedClick { draft, seeded, .. } = &v.editor else {
+            panic!("expected EditorState::ModifiedClick");
+        };
+        assert!(*seeded);
+        assert!(!draft.ctrl);
+        assert!(draft.shift);
+        assert!(draft.alt);
+        assert!(!draft.win);
+        assert_eq!(draft.button, MouseButton::Middle);
+        assert_eq!(draft.count, ClickCount::Triple);
+    });
+
+    // Install an online HID++ keyboard and verify per-app LongPress resolves both arms
+    // in `active_editor_action` when `editing_app().is_some()`.
+    vcx.update(|_, cx| {
+        let resolver = crate::services::assets::AssetResolver::new();
+        let kb_inv = crate::state::tests::fn_lock::keyboard_inventory(true);
+        let calc_button = ButtonId::Control(Cid::RIGHT_PAGING);
+        let calc_target = KeyTarget::Control(calc_button);
+        AppState::global(cx).update(cx, |state, _| {
+            let _ = state.refresh_inventories(&[kb_inv], &[], &resolver, &[]);
+            let _ = state.commit_binding(calc_button, Action::Copy);
+            let _ = state.set_editing_app(Some("exe:code.exe".into()));
+            let _ = state.commit_long_press_binding(
+                calc_button,
+                Action::Paste,
+                Action::Screenshot,
+                Some(500),
+            );
+            assert_eq!(
+                active_editor_action(state, &calc_target, LongPressArm::Short),
+                Some(Action::Paste)
+            );
+            assert_eq!(
+                active_editor_action(state, &calc_target, LongPressArm::Long),
+                Some(Action::Screenshot)
+            );
+        });
+    });
+
+    drop(view);
+    vcx.update(|window, _| window.remove_window());
+    vcx.run_until_parked();
+}

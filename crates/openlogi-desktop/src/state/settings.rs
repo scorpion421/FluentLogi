@@ -876,6 +876,37 @@ impl AppState {
         })
     }
 
+    fn target_profile_device_meta(
+        &self,
+        device_key: &str,
+    ) -> (
+        Option<DeviceKind>,
+        Option<openlogi_core::device::Capabilities>,
+    ) {
+        if let Some(record) = self
+            .devices()
+            .iter()
+            .find(|r| r.persistent_config_key() == Some(device_key))
+        {
+            let caps = record.capabilities.or_else(|| {
+                self.config
+                    .devices
+                    .get(device_key)
+                    .and_then(|d| d.identity.as_ref().map(|id| id.capabilities))
+            });
+            return (Some(record.kind), caps);
+        }
+        let identity = self
+            .config
+            .devices
+            .get(device_key)
+            .and_then(|d| d.identity.as_ref());
+        (
+            identity.map(|id| id.kind),
+            identity.map(|id| id.capabilities),
+        )
+    }
+
     /// Apply a built-in starter application profile template to the target
     /// persistent device, persist the configuration, and reload the agent.
     pub fn commit_apply_starter_template(
@@ -885,9 +916,16 @@ impl AppState {
         let Some((device_key, display_name)) = self.target_profile_device() else {
             return Err(rust_i18n::t!("presets.select_device_first").into_owned());
         };
-        let applied = self
-            .config
-            .edit(|config| config.apply_starter_template(&device_key, template_id));
+        let (kind, capabilities) = self.target_profile_device_meta(&device_key);
+        let applied = self.config.edit(|config| {
+            openlogi_core::config::apply_starter_template_for_device(
+                config,
+                &device_key,
+                template_id,
+                kind,
+                capabilities,
+            )
+        });
         if !applied {
             return Err(rust_i18n::t!("presets.unknown_template", id = template_id).into_owned());
         }
@@ -942,14 +980,112 @@ impl AppState {
             .any(|k| matches_key(k))
     }
 
+    /// Whether `app_key` already has a per-application layout in the currently
+    /// active Actions Ring scope (shared ring or per-device custom ring).
+    #[must_use]
+    pub fn is_action_ring_starter_app_configured(&self, app_key: &str) -> bool {
+        self.current_action_ring()
+            .per_app
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case(app_key))
+    }
+
+    /// Apply a built-in starter template directly onto the active Actions Ring
+    /// scope (`SHARED_ACTION_RING_SCOPE` or per-device custom ring) without
+    /// modifying any device's mouse buttons, DPI, or SmartShift settings.
+    #[cfg(test)]
+    pub fn commit_apply_starter_template_to_action_ring(
+        &mut self,
+        template_id: &str,
+    ) -> Result<StateEvents, String> {
+        let custom_device_key = (!self.editing_shared_action_ring_scope())
+            .then(|| {
+                self.current_record()
+                    .and_then(super::devices::DeviceRecord::persistent_config_key)
+                    .map(str::to_owned)
+            })
+            .flatten();
+        let applied = self.config.edit(|config| {
+            openlogi_core::config::apply_starter_template_to_action_ring(
+                config.target_action_ring_mut(custom_device_key.as_deref()),
+                template_id,
+            )
+        });
+        if !applied {
+            return Err(rust_i18n::t!("presets.unknown_template", id = template_id).into_owned());
+        }
+        if !self.persist_and_reload("Actions Ring starter template") {
+            return Err(rust_i18n::t!("presets.save_config_failed").into_owned());
+        }
+        let shared = StateEvent::BindingsChanged(DeviceKey::of_record(
+            super::action_ring::SHARED_ACTION_RING_SCOPE,
+        ));
+        Ok(StateEvents::from(StateEvent::SettingsChanged)
+            .and(shared)
+            .and(self.for_current_device(StateEvent::BindingsChanged)))
+    }
+
+    /// Apply each selected [`openlogi_core::app_discovery::DetectedInstalledApp`]'s
+    /// curated Actions Ring layout non-destructively onto the active Actions
+    /// Ring scope (`SHARED_ACTION_RING_SCOPE` or custom device ring), working
+    /// even when zero hardware devices are paired.
+    pub fn commit_apply_detected_starter_apps_to_action_ring(
+        &mut self,
+        selected: &[openlogi_core::app_discovery::DetectedInstalledApp],
+    ) -> Result<(usize, StateEvents), String> {
+        use openlogi_core::config::{
+            apply_starter_template_to_action_ring, starter_template_ring_layout,
+        };
+
+        if selected.is_empty() {
+            return Ok((0, StateEvents::none()));
+        }
+        let custom_device_key = (!self.editing_shared_action_ring_scope())
+            .then(|| {
+                self.current_record()
+                    .and_then(super::devices::DeviceRecord::persistent_config_key)
+                    .map(str::to_owned)
+            })
+            .flatten();
+        let mut applied_count = 0usize;
+        self.config.edit(|config| {
+            let ring = config.target_action_ring_mut(custom_device_key.as_deref());
+            for detected in selected {
+                let app_key = detected.app_key.trim();
+                if app_key.is_empty() {
+                    if apply_starter_template_to_action_ring(ring, detected.template_id) {
+                        applied_count += 1;
+                    }
+                } else if let Some(layout) = starter_template_ring_layout(detected.template_id) {
+                    ring.per_app.entry(app_key.to_owned()).or_insert(layout);
+                    applied_count += 1;
+                }
+            }
+        });
+        if applied_count > 0 && !self.persist_and_reload("Actions Ring starter app profiles") {
+            return Err(rust_i18n::t!("presets.save_config_failed").into_owned());
+        }
+        let shared = StateEvent::BindingsChanged(DeviceKey::of_record(
+            super::action_ring::SHARED_ACTION_RING_SCOPE,
+        ));
+        let events = StateEvents::from(StateEvent::SettingsChanged)
+            .and(shared)
+            .and(self.for_current_device(StateEvent::BindingsChanged));
+        Ok((applied_count, events))
+    }
+
     /// Apply each selected [`openlogi_core::app_discovery::DetectedInstalledApp`]'s
     /// curated [`openlogi_core::config::StarterAppTemplate`] non-destructively
     /// onto the target persistent device in one atomic save and agent reload.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "gates per-app ring, Crown tool cycle, button bindings, DPI, and SmartShift by device kind and hardware capabilities"
+    )]
     pub fn commit_apply_detected_starter_apps(
         &mut self,
         selected: &[openlogi_core::app_discovery::DetectedInstalledApp],
     ) -> Result<(String, usize, StateEvents), String> {
-        use openlogi_core::binding::Binding;
+        use openlogi_core::binding::{Binding, ButtonId};
         use openlogi_core::config::{starter_template_by_id, starter_template_ring_layout};
         use openlogi_core::hid::CrownConfig;
 
@@ -959,27 +1095,59 @@ impl AppState {
         if selected.is_empty() {
             return Ok((display_name, 0, StateEvents::none()));
         }
-        let live_supports_crown = self
-            .devices()
-            .iter()
-            .find(|r| r.persistent_config_key() == Some(device_key.as_str()))
-            .is_some_and(|r| r.capabilities_or_presumed().crown);
+        let (kind, capabilities) = self.target_profile_device_meta(&device_key);
+        let is_keyboard = kind.is_some_and(DeviceKind::is_keyboard_family);
+        let allow_thumbwheel = capabilities.is_none_or(|c| c.thumbwheel);
+        let allow_dpi = capabilities.is_none_or(|c| c.pointer);
+        let allow_smartshift = capabilities.is_none_or(|c| c.hires_wheel);
 
         let mut applied_count = 0usize;
         self.config.edit(|config| {
-            let supports_crown = live_supports_crown
-                || config.devices.get(&device_key).is_some_and(|d| {
-                    d.crown.is_some()
-                        || d.identity
-                            .as_ref()
-                            .is_some_and(|id| id.capabilities.crown)
-                });
+            let supports_crown = capabilities.is_some_and(|c| c.crown)
+                || config
+                    .devices
+                    .get(&device_key)
+                    .is_some_and(|d| d.crown.is_some());
             for detected in selected {
                 let Some(template) = starter_template_by_id(detected.template_id) else {
                     continue;
                 };
                 let app_key = detected.app_key.as_str();
+                if let Some(layout) = starter_template_ring_layout(template.id) {
+                    config
+                        .target_action_ring_mut(Some(&device_key))
+                        .per_app
+                        .entry(app_key.to_owned())
+                        .or_insert(layout);
+                }
+                if is_keyboard {
+                    if supports_crown && !template.crown_tools.is_empty() {
+                        let crown = config
+                            .devices
+                            .entry(device_key.clone())
+                            .or_default()
+                            .crown
+                            .get_or_insert_with(CrownConfig::default);
+                        let prof = crown.per_app.entry(app_key.to_owned()).or_default();
+                        if prof.tool_cycle.is_empty() {
+                            prof.tool_cycle = template.crown_tools.to_vec();
+                        }
+                        if prof.turn_adjust.is_none() {
+                            prof.turn_adjust = template.crown_tools.first().cloned();
+                        }
+                    }
+                    applied_count += 1;
+                    continue;
+                }
                 for (button, action) in template.bindings {
+                    if !allow_thumbwheel
+                        && matches!(
+                            button,
+                            ButtonId::ThumbwheelScrollUp | ButtonId::ThumbwheelScrollDown
+                        )
+                    {
+                        continue;
+                    }
                     let already_bound = config
                         .per_app_overrides(&device_key, app_key)
                         .is_some_and(|m| m.contains_key(button));
@@ -992,39 +1160,19 @@ impl AppState {
                         );
                     }
                 }
-                if let Some(dpi) = template.dpi_override
+                if allow_dpi
+                    && let Some(dpi) = template.dpi_override
                     && config.per_app_dpi_override(&device_key, app_key).is_none()
                 {
                     config.set_per_app_dpi(&device_key, app_key, Some(dpi));
                 }
-                if let Some(smartshift) = template.smartshift_override
+                if allow_smartshift
+                    && let Some(smartshift) = template.smartshift_override
                     && config
                         .per_app_smartshift_override(&device_key, app_key)
                         .is_none()
                 {
                     config.set_per_app_smartshift(&device_key, app_key, Some(smartshift));
-                }
-                if let Some(layout) = starter_template_ring_layout(template.id) {
-                    config
-                        .target_action_ring_mut(Some(&device_key))
-                        .per_app
-                        .entry(app_key.to_owned())
-                        .or_insert(layout);
-                }
-                if supports_crown && !template.crown_tools.is_empty() {
-                    let crown = config
-                        .devices
-                        .entry(device_key.clone())
-                        .or_default()
-                        .crown
-                        .get_or_insert_with(CrownConfig::default);
-                    let prof = crown.per_app.entry(app_key.to_owned()).or_default();
-                    if prof.tool_cycle.is_empty() {
-                        prof.tool_cycle = template.crown_tools.to_vec();
-                    }
-                    if prof.turn_adjust.is_none() {
-                        prof.turn_adjust = template.crown_tools.first().cloned();
-                    }
                 }
                 applied_count += 1;
             }

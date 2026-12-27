@@ -104,10 +104,7 @@ impl Config {
                     || device.per_app_invert_scroll.contains_key(app_key)
                     || device.per_app_thumbwheel_sensitivity.contains_key(app_key)
                     || device.per_app_invert_thumbwheel.contains_key(app_key)
-                    || device
-                        .per_app_fn_freehand_gestures
-                        .get(app_key)
-                        .is_some_and(|m| !m.is_empty());
+                    || device.per_app_fn_freehand_gestures.contains_key(app_key);
                 if let Some(map) = device.per_app_bindings.get_mut(app_key)
                     && map.contains_key(&button)
                 {
@@ -267,26 +264,30 @@ impl Config {
             .copied()
     }
 
-    /// Set or clear the per-application free-hand `DuoLink` `Fn` motion gesture map
-    /// for `bundle_id` on `device_key`. Passing an empty map removes the override.
+    /// Set the per-application free-hand `DuoLink` `Fn` motion gesture map for
+    /// `bundle_id` on `device_key`. Passing an empty map records an explicit
+    /// per-application `Off` override; call
+    /// [`Self::clear_per_app_fn_freehand_gestures`] to inherit the device default.
     pub fn set_per_app_fn_freehand_gestures(
         &mut self,
         device_key: &str,
         bundle_id: &str,
         gestures: BTreeMap<GestureDirection, Action>,
     ) {
-        let device = self.devices.entry(device_key.to_string()).or_default();
-        if gestures.is_empty() {
-            device.per_app_fn_freehand_gestures.remove(bundle_id);
-        } else {
-            device
-                .per_app_fn_freehand_gestures
-                .insert(bundle_id.to_string(), gestures);
-        }
+        self.devices
+            .entry(device_key.to_string())
+            .or_default()
+            .per_app_fn_freehand_gestures
+            .insert(bundle_id.to_string(), gestures);
     }
 
     /// Set or clear a single `direction` inside `bundle_id`'s per-application
     /// free-hand `DuoLink` `Fn` motion gesture map on `device_key`.
+    ///
+    /// When `bundle_id` does not yet have its own map, seeds it from the device
+    /// default [`Self::fn_freehand_gestures`] first so editing one direction
+    /// preserves the remaining directions. Clearing all four directions leaves
+    /// an explicit empty (`Off`) per-application entry intact.
     pub fn set_per_app_fn_freehand_gesture_direction(
         &mut self,
         device_key: &str,
@@ -294,35 +295,35 @@ impl Config {
         direction: GestureDirection,
         action: Option<Action>,
     ) {
+        let seeded = self.fn_freehand_gestures(device_key).clone();
+        let map = self
+            .devices
+            .entry(device_key.to_string())
+            .or_default()
+            .per_app_fn_freehand_gestures
+            .entry(bundle_id.to_string())
+            .or_insert(seeded);
         match action {
             Some(act) => {
-                self.devices
-                    .entry(device_key.to_string())
-                    .or_default()
-                    .per_app_fn_freehand_gestures
-                    .entry(bundle_id.to_string())
-                    .or_default()
-                    .insert(direction, act);
+                map.insert(direction, act);
             }
             None => {
-                if let Some(device) = self.devices.get_mut(device_key) {
-                    let remove_app = if let Some(map) =
-                        device.per_app_fn_freehand_gestures.get_mut(bundle_id)
-                    {
-                        map.remove(&direction);
-                        map.is_empty()
-                    } else {
-                        false
-                    };
-                    if remove_app {
-                        device.per_app_fn_freehand_gestures.remove(bundle_id);
-                    }
-                }
+                map.remove(&direction);
             }
         }
     }
 
-    /// Exact-key lookup for a device's per-application free-hand `DuoLink` `Fn` gesture map.
+    /// Remove `bundle_id`'s per-application free-hand `DuoLink` `Fn` motion
+    /// gesture override on `device_key` so `bundle_id` inherits the device default.
+    pub fn clear_per_app_fn_freehand_gestures(&mut self, device_key: &str, bundle_id: &str) {
+        if let Some(device) = self.devices.get_mut(device_key) {
+            device.per_app_fn_freehand_gestures.remove(bundle_id);
+        }
+    }
+
+    /// Exact-key lookup for a device's per-application free-hand `DuoLink` `Fn`
+    /// gesture map (`Some(&empty_map)` when explicitly turned `Off` for `app`,
+    /// `None` when inheriting the device default).
     #[must_use]
     pub fn per_app_fn_freehand_gestures_override(
         &self,
@@ -333,7 +334,52 @@ impl Config {
             .get(device_key)?
             .per_app_fn_freehand_gestures
             .get(app)
-            .filter(|m| !m.is_empty())
+    }
+
+    /// Persist an interactively toggled or scrubbed [`Dpi`] value (and optional
+    /// updated preset slots) into the active scope without clobbering unrelated
+    /// profiles:
+    ///
+    /// - When `active_app` matches an authored [`DeviceConfig::per_app_dpi`]
+    ///   entry for `device_key`, updates that per-application DPI override and
+    ///   leaves the device-wide DPI untouched.
+    /// - Otherwise, when `route_key` carries a per-link DPI override, updates
+    ///   that link override (and `dpi_presets` when `updated_presets` is `Some`).
+    /// - Otherwise updates the device-wide [`DeviceConfig::dpi`] (and
+    ///   `dpi_presets` when `updated_presets` is `Some`).
+    pub fn persist_interactive_dpi(
+        &mut self,
+        device_key: &str,
+        route_key: &str,
+        active_app: Option<&str>,
+        dpi: Dpi,
+        updated_presets: Option<Vec<Dpi>>,
+    ) {
+        let matched_app_key = active_app.and_then(|app| {
+            let device = self.devices.get(device_key)?;
+            profile_key_for(&device.per_app_dpi, &self.apps, app).map(str::to_owned)
+        });
+        if let Some(app_key) = matched_app_key {
+            self.set_per_app_dpi(device_key, &app_key, Some(dpi));
+            return;
+        }
+        if let Some(device) = self.devices.get_mut(device_key)
+            && let Some(link) = device.links.get_mut(route_key)
+            && link.overrides.dpi.is_some()
+        {
+            link.overrides.dpi = Some(dpi);
+            if let Some(presets) = updated_presets {
+                device.dpi_presets = presets;
+            }
+            return;
+        }
+        self.set_dpi(device_key, dpi);
+        if let Some(presets) = updated_presets {
+            self.devices
+                .entry(device_key.to_owned())
+                .or_default()
+                .dpi_presets = presets;
+        }
     }
 
     /// Persist a hardware-toggled [`SmartShift`] state into the active scope so
@@ -441,8 +487,7 @@ impl Config {
         self.devices.get(device_key).is_some_and(|d| {
             overlay_for(&d.per_app_bindings, &self.apps, app)
                 .is_some_and(|overlay| !overlay.is_empty())
-                || overlay_for(&d.per_app_fn_freehand_gestures, &self.apps, app)
-                    .is_some_and(|overlay| !overlay.is_empty())
+                || overlay_for(&d.per_app_fn_freehand_gestures, &self.apps, app).is_some()
                 || overlay_for(&d.per_app_dpi, &self.apps, app).is_some()
                 || overlay_for(&d.per_app_smartshift, &self.apps, app).is_some()
                 || overlay_for(&d.per_app_invert_scroll, &self.apps, app).is_some()
@@ -500,7 +545,7 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, WheelMode};
+    use crate::config::{ProfileBundle, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, WheelMode};
     use crate::hid::SmartShiftAutoDisengage;
 
     #[test]
@@ -656,5 +701,161 @@ mod tests {
                 "{app} must resolve Back to Copy"
             );
         }
+    }
+
+    #[test]
+    fn persist_interactive_dpi_updates_default_per_app_and_link_scopes() {
+        let mut cfg = Config::default();
+        let dev = "serial:2340lz53k178";
+        let route = "bolt:aa00:1";
+
+        // 1. Default scope: updates global `device.dpi` and `dpi_presets`.
+        cfg.persist_interactive_dpi(
+            dev,
+            route,
+            Some("exe:notepad.exe"),
+            Dpi::new(1200),
+            Some(vec![Dpi::new(1200), Dpi::new(2400)]),
+        );
+        assert_eq!(cfg.devices[dev].dpi, Some(Dpi::new(1200)));
+        assert_eq!(
+            cfg.devices[dev].dpi_presets,
+            vec![Dpi::new(1200), Dpi::new(2400)]
+        );
+
+        // 2. Per-app DPI scope: updates only `per_app_dpi` without clobbering global `dpi`.
+        cfg.set_per_app_dpi(dev, "exe:Photoshop.exe", Some(Dpi::new(800)));
+        cfg.persist_interactive_dpi(
+            dev,
+            route,
+            Some(r"C:\Program Files\Adobe\Photoshop.exe"),
+            Dpi::new(1650),
+            Some(vec![Dpi::new(900), Dpi::new(1650)]),
+        );
+        assert_eq!(
+            cfg.per_app_dpi_override(dev, "exe:Photoshop.exe"),
+            Some(Dpi::new(1650))
+        );
+        assert_eq!(
+            cfg.devices[dev].dpi,
+            Some(Dpi::new(1200)),
+            "global DPI must remain untouched when scrubbing inside a per-app DPI profile"
+        );
+        assert_eq!(
+            cfg.devices[dev].dpi_presets,
+            vec![Dpi::new(1200), Dpi::new(2400)]
+        );
+
+        // 3. Per-link DPI override scope: updates `links[route].overrides.dpi` and `dpi_presets`.
+        let canonical = crate::device_order::PhysicalDeviceKey::parse(dev).expect("canonical key");
+        cfg.adopt_route(&canonical, route, None);
+        cfg.devices
+            .get_mut(dev)
+            .expect("device exists")
+            .links
+            .get_mut(route)
+            .expect("link exists")
+            .overrides
+            .dpi = Some(Dpi::new(1000));
+        cfg.persist_interactive_dpi(
+            dev,
+            route,
+            Some("exe:notepad.exe"),
+            Dpi::new(1800),
+            Some(vec![Dpi::new(1800), Dpi::new(3200)]),
+        );
+        assert_eq!(cfg.devices[dev].effective_dpi(route), Some(Dpi::new(1800)));
+        assert_eq!(cfg.devices[dev].dpi, Some(Dpi::new(1200)));
+        assert_eq!(
+            cfg.devices[dev].dpi_presets,
+            vec![Dpi::new(1800), Dpi::new(3200)]
+        );
+    }
+
+    #[test]
+    fn per_app_fn_freehand_gestures_explicit_off_roundtrips_toml_and_clears_to_default() {
+        let mut cfg = Config::default();
+        let dev = "unit:mx3s";
+        let default_desktops = BTreeMap::from([
+            (GestureDirection::Left, Action::PreviousDesktop),
+            (GestureDirection::Right, Action::NextDesktop),
+            (GestureDirection::Up, Action::MissionControl),
+            (GestureDirection::Down, Action::ShowDesktop),
+        ]);
+        cfg.set_fn_freehand_gestures(dev, default_desktops.clone());
+
+        // Setting empty map on Photoshop explicitly disables free-hand Fn motion in Photoshop.
+        cfg.set_per_app_fn_freehand_gestures(dev, "exe:Photoshop.exe", BTreeMap::new());
+        assert_eq!(
+            cfg.per_app_fn_freehand_gestures_override(dev, "exe:Photoshop.exe"),
+            Some(&BTreeMap::new())
+        );
+        assert!(cfg.has_app_override(dev, r"c:\adobe\Photoshop.exe"));
+        assert!(
+            cfg.devices[dev]
+                .effective_fn_freehand_gestures_for_app(&cfg.apps, Some(r"c:\adobe\Photoshop.exe"))
+                .is_empty()
+        );
+
+        // Editing a single direction on a fresh app seeds from Default (`default_desktops`).
+        cfg.set_per_app_fn_freehand_gesture_direction(
+            dev,
+            "exe:code.exe",
+            GestureDirection::Left,
+            Some(Action::PrevTab),
+        );
+        let code_map = cfg.devices[dev]
+            .effective_fn_freehand_gestures_for_app(&cfg.apps, Some("exe:code.exe"));
+        assert_eq!(code_map.get(&GestureDirection::Left), Some(&Action::PrevTab));
+        assert_eq!(
+            code_map.get(&GestureDirection::Right),
+            Some(&Action::NextDesktop)
+        );
+
+        // Round-trip through TOML (`toml::to_string` / `toml::from_str`) and ProfileBundle.
+        let encoded = toml::to_string(&cfg).expect("serialize config");
+        let reloaded: Config = toml::from_str(&encoded).expect("deserialize config");
+        assert!(
+            reloaded.devices[dev]
+                .effective_fn_freehand_gestures_for_app(
+                    &reloaded.apps,
+                    Some("exe:Photoshop.exe")
+                )
+                .is_empty(),
+            "explicit empty per-app Off map must survive TOML round-trip"
+        );
+        assert_eq!(
+            reloaded.devices[dev]
+                .effective_fn_freehand_gestures_for_app(&reloaded.apps, Some("exe:notepad.exe")),
+            &default_desktops
+        );
+
+        let bundle = reloaded.export_profile_bundle(Some("exe:Photoshop.exe"));
+        let bundle_toml = bundle.to_toml().expect("bundle toml");
+        let parsed_bundle = ProfileBundle::from_toml(&bundle_toml).expect("parse bundle");
+        let mut imported_cfg = Config::default();
+        imported_cfg.set_fn_freehand_gestures(dev, default_desktops.clone());
+        assert_eq!(imported_cfg.import_profile_bundle(&parsed_bundle, true), 1);
+        assert!(
+            imported_cfg.devices[dev]
+                .effective_fn_freehand_gestures_for_app(
+                    &imported_cfg.apps,
+                    Some("exe:Photoshop.exe")
+                )
+                .is_empty()
+        );
+
+        // `clear_per_app_fn_freehand_gestures` removes the override and restores Default inheritance.
+        let mut cleared = reloaded;
+        cleared.clear_per_app_fn_freehand_gestures(dev, "exe:Photoshop.exe");
+        assert_eq!(
+            cleared.per_app_fn_freehand_gestures_override(dev, "exe:Photoshop.exe"),
+            None
+        );
+        assert_eq!(
+            cleared.devices[dev]
+                .effective_fn_freehand_gestures_for_app(&cleared.apps, Some("exe:Photoshop.exe")),
+            &default_desktops
+        );
     }
 }

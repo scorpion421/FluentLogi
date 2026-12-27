@@ -334,36 +334,27 @@ impl Render for CrownPanel {
 
         let tool_cycle_card = render_tool_cycle_card(
             &active_tool_cycle,
+            &crown_cfg.tap,
             editing_app.as_deref(),
             persistent,
             pal,
+            cx,
         );
 
-        let touch_hud_row = (editing_app.is_none()).then(|| {
-            toggle_row(
-                "crown-show-touch-hud-row",
-                pal,
-                tr!("crown.show_touch_hud"),
-                tr!("crown.show_touch_hud_description"),
-                Toggle::new("crown-show-touch-hud")
-                    .selected(crown_cfg.show_touch_hud)
-                    .disabled(!persistent)
-                    .on_change(|enabled, _, cx| {
-                        let on = *enabled;
-                        AppState::apply(cx, |state| {
-                            let mut cfg = state.current_crown_config();
-                            cfg.show_touch_hud = on;
-                            state.commit_crown_config(&cfg)
-                        });
-                    }),
-            )
-        });
-
-        let touch_card = (supports_touch || touch_hud_row.is_some()).then(|| {
+        let touch_card = (editing_app.is_none()).then(|| {
+            let effective_single_tap =
+                if active_tool_cycle.len() >= 2 && matches!(crown_cfg.tap, Action::None) {
+                    &Action::CycleCrownTool
+                } else {
+                    &crown_cfg.tap
+                };
+            let tap_overrides_cycle = active_tool_cycle.len() >= 2
+                && !matches!(crown_cfg.tap, Action::None | Action::CycleCrownTool);
             PanelCard::new(
                 tr!("crown.touch_card_title"),
                 Icon::empty().path("action-icons/dot.svg"),
                 v_flex()
+                    .debug_selector(|| "crown-touch-card".into())
                     .w_full()
                     .gap_3()
                     .child(
@@ -372,17 +363,42 @@ impl Render for CrownPanel {
                             .text_color(pal.text_muted)
                             .child(tr!("crown.touch_card_description")),
                     )
-                    .when_some(touch_hud_row, ParentElement::child)
+                    .child(toggle_row(
+                        "crown-show-touch-hud-row",
+                        pal,
+                        tr!("crown.show_touch_hud"),
+                        tr!("crown.show_touch_hud_description"),
+                        Toggle::new("crown-show-touch-hud")
+                            .selected(crown_cfg.show_touch_hud)
+                            .disabled(!persistent)
+                            .on_change(|enabled, _, cx| {
+                                let on = *enabled;
+                                AppState::apply(cx, |state| {
+                                    let mut cfg = state.current_crown_config();
+                                    cfg.show_touch_hud = on;
+                                    state.commit_crown_config(&cfg)
+                                });
+                            }),
+                    ))
                     .when(supports_touch, |col| {
                         col.child(self.render_action_slot(
                             CrownActionSlot::SingleTap,
                             tr!("crown.single_tap_label"),
-                            &crown_cfg.tap,
+                            effective_single_tap,
                             None,
                             persistent,
                             pal,
                             cx,
                         ))
+                        .when(tap_overrides_cycle, |c| {
+                            c.child(render_tap_cycle_conflict_bar(
+                                "crown-touch-switch-tap-to-cycle",
+                                &crown_cfg.tap,
+                                persistent,
+                                pal,
+                                cx,
+                            ))
+                        })
                         .child(self.render_action_slot(
                             CrownActionSlot::DoubleTap,
                             tr!("crown.double_tap_label"),
@@ -707,18 +723,69 @@ fn commit_crown_tool_cycle(
     });
 }
 
+fn render_tap_cycle_conflict_bar(
+    button_id: &'static str,
+    current_tap: &Action,
+    persistent: bool,
+    pal: Palette,
+    cx: &gpui::App,
+) -> gpui::Div {
+    let current_label = localized_action_label_with_state(current_tap, cx);
+    let summary = format!("{}: {}", tr!("crown.single_tap_label"), current_label);
+    h_flex()
+        .debug_selector(move || format!("{button_id}-bar"))
+        .w_full()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .px_2p5()
+        .py_1p5()
+        .rounded(pal.control_radius)
+        .border_1()
+        .border_color(pal.border)
+        .bg(pal.muted)
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(summary),
+        )
+        .child(
+            Button::new(button_id)
+                .debug_selector(move || button_id.into())
+                .outline()
+                .compact()
+                .disabled(!persistent)
+                .label(tr!("actions.cycle_crown_tool"))
+                .on_click(|_, _, cx| {
+                    AppState::apply(cx, |state| {
+                        let mut cfg = state.current_crown_config();
+                        cfg.tap = Action::CycleCrownTool;
+                        state.commit_crown_config(&cfg)
+                    });
+                }),
+        )
+}
+
 #[expect(
     clippy::too_many_lines,
-    reason = "multi-tool tap cycle card lays out ordered tool rows, reorder/remove controls, and preset add pills"
+    reason = "multi-tool tap cycle card lays out ordered tool rows, reorder/remove controls, tap-cycle conflict hint, and preset add pills"
 )]
 fn render_tool_cycle_card(
     cycle: &[RingAdjustSpec],
+    crown_tap: &Action,
     editing_app: Option<&str>,
     persistent: bool,
     pal: Palette,
+    cx: &gpui::App,
 ) -> PanelCard {
     let app_owned = editing_app.map(str::to_owned);
     let total = cycle.len();
+    let tap_overrides_cycle =
+        total >= 2 && !matches!(crown_tap, Action::None | Action::CycleCrownTool);
 
     PanelCard::new(
         tr!("crown.tool_cycle_title"),
@@ -733,6 +800,15 @@ fn render_tool_cycle_card(
                     .text_color(pal.text_muted)
                     .child(tr!("crown.tool_cycle_description")),
             )
+            .when(tap_overrides_cycle, |col| {
+                col.child(render_tap_cycle_conflict_bar(
+                    "crown-cycle-switch-tap-to-cycle",
+                    crown_tap,
+                    persistent,
+                    pal,
+                    cx,
+                ))
+            })
             .when(!cycle.is_empty(), |col| {
                 col.child(
                     v_flex().w_full().gap_1p5().children(
@@ -884,4 +960,84 @@ fn render_tool_cycle_card(
             ),
     )
     .fill()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::assets::AssetResolver;
+    use crate::state::tests::fn_lock::keyboard_inventory;
+    use crate::state::{AppState, Sources};
+    use openlogi_core::config::Config;
+
+    #[gpui::test]
+    fn crown_panel_shows_tap_cycle_conflict_and_hides_global_touch_card_in_app_profile(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        cx.update(gpui_kit::init);
+
+        let mut kb_inv = keyboard_inventory(true);
+        if let Some(caps) = kb_inv.paired[0].capabilities.as_mut() {
+            caps.crown = true;
+        }
+        cx.update(|cx| {
+            let resolver = AssetResolver::new();
+            let (commands, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let state = cx.new(|_| {
+                let mut state = AppState::new(Sources {
+                    inventories: &[kb_inv],
+                    ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+                });
+                let mut cfg = CrownConfig::default();
+                cfg.tool_cycle = vec![RingAdjustSpec::BrushSize, RingAdjustSpec::Zoom];
+                cfg.tap = Action::PlayPause;
+                let _ = state.commit_crown_config(&cfg);
+                state
+            });
+            AppState::set_global(state, cx);
+        });
+
+        let (panel, vcx) = cx.add_window_view(|_, cx| CrownPanel::new(cx));
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Default scope shows both Touch card and tap-cycle conflict bar because `tap = PlayPause`.
+        assert!(vcx.debug_bounds("crown-touch-card").is_some());
+        assert!(
+            vcx.debug_bounds("crown-cycle-switch-tap-to-cycle-bar")
+                .is_some()
+        );
+
+        // Switching to an app profile hides device-global `crown-touch-card`.
+        vcx.update(|_, cx| {
+            AppState::apply(cx, |state| {
+                state.commit_add_crown_app_profile("exe:photoshop.exe")
+            });
+        });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            vcx.debug_bounds("crown-touch-card").is_none(),
+            "device-global Touch card must hide while editing an app profile"
+        );
+
+        // Returning to Default and setting `tap = CycleCrownTool` clears the conflict bar.
+        vcx.update(|_, cx| {
+            AppState::apply(cx, |state| {
+                let _ = state.set_editing_crown_app(None);
+                let mut cfg = state.current_crown_config();
+                cfg.tap = Action::CycleCrownTool;
+                state.commit_crown_config(&cfg)
+            });
+        });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(vcx.debug_bounds("crown-touch-card").is_some());
+        assert!(
+            vcx.debug_bounds("crown-cycle-switch-tap-to-cycle-bar")
+                .is_none()
+        );
+
+        drop(panel);
+        vcx.update(|window, _| window.remove_window());
+        vcx.run_until_parked();
+    }
 }

@@ -1748,7 +1748,14 @@ async fn power_confirmation_requires_second_press_within_2500ms_and_backlight_in
     let t_late = t0 + Duration::from_millis(3500);
     assert!(!orch.check_power_confirmation(&Action::SignOut, t_late, None));
 
-    // Second press of SignOut within 2.5 s confirms and clears the guard!
+    // Bug 10A: sub-180 ms repeat (key bounce / macro burst) is ignored without confirming!
+    assert!(!orch.check_power_confirmation(
+        &Action::SignOut,
+        t_late + Duration::from_millis(50),
+        None,
+    ));
+
+    // Second human press of SignOut within 180 ms..=2500 ms confirms and clears the guard!
     assert!(orch.check_power_confirmation(
         &Action::SignOut,
         t_late + Duration::from_millis(900),
@@ -1756,11 +1763,14 @@ async fn power_confirmation_requires_second_press_within_2500ms_and_backlight_in
     ));
     assert!(!orch.check_power_confirmation(
         &Action::SignOut,
-        t_late + Duration::from_millis(1000),
+        t_late + Duration::from_millis(1200),
         None,
     ));
 
-    // Backlight inhibit reason mapping for 0x1982 broadcasts:
+    // Backlight inhibit reason mapping + Bug 7A proximity-wake deduplication:
+    let mut cfg_de = Config::default();
+    cfg_de.app_settings.language = Some("de".into());
+    orch.reload_config(cfg_de);
     let mut kbd = dev("mx-keys", 2, true);
     kbd.kind = DeviceKind::Keyboard;
     kbd.battery = Some(BatteryInfo {
@@ -1785,5 +1795,113 @@ async fn power_confirmation_requires_second_press_within_2500ms_and_backlight_in
     assert_eq!(
         orch.backlight_broadcast_inhibit_reason(2, 3, BacklightStatus::TemporaryManual),
         None
+    );
+
+    // First transition into AlsSaturated announces once with configured language ("de");
+    // repeated Hands-In proximity-wake broadcasts with identical (AlsSaturated, 0) are suppressed!
+    let first_eval =
+        orch.evaluate_backlight_broadcast(2, 0, 8, false, BacklightStatus::AlsSaturated);
+    assert_eq!(
+        first_eval.as_ref().map(|(r, _, lang)| (*r, lang.as_deref())),
+        Some((
+            Some(BacklightInhibitReason::AmbientLightSaturated),
+            Some("de")
+        ))
+    );
+    assert!(
+        orch.evaluate_backlight_broadcast(2, 0, 8, false, BacklightStatus::AlsSaturated)
+            .is_none(),
+        "repeated proximity-wake AlsSaturated broadcast must not re-flash OSD"
+    );
+    // Transitioning to manual level 3 and then back to AlsSaturated announces again.
+    assert!(
+        orch.evaluate_backlight_broadcast(2, 3, 8, true, BacklightStatus::TemporaryManual)
+            .is_some()
+    );
+    assert!(
+        orch.evaluate_backlight_broadcast(2, 0, 8, false, BacklightStatus::AlsSaturated)
+            .is_some()
+    );
+}
+
+#[test]
+fn regression_1e_duolink_fn_seeds_both_0154_and_00c1_when_divertable_cids_empty() {
+    let mut config = Config::default();
+    config
+        .devices
+        .entry("kbd".into())
+        .or_default()
+        .fn_triggers_mx_shift = true;
+    let mut orch = orchestrator(config);
+    let mut keyboard = dev("kbd", 2, true);
+    keyboard.kind = DeviceKind::Keyboard;
+    keyboard.divertable_cids = Vec::new();
+    orch.devices = vec![keyboard];
+    orch.rebuild();
+
+    let spec = sole_keyboard_spec(&orch).expect("keyboard spec published");
+    assert!(spec.wanted.contains_key(&0x0154));
+    assert!(spec.wanted.contains_key(&0x00c1));
+}
+
+#[test]
+fn regression_2a_4a_pointer_hover_updates_mouse_dpi_scope_and_interactive_dpi_context() {
+    use openlogi_hook::{PointerContext, PointerTarget};
+
+    let mut config = Config::default();
+    // Default MouseProfileTarget::Pointer!
+    config.set_dpi("mx", Dpi::new(1000));
+    config.set_per_app_dpi("mx", "photoshop", Some(Dpi::new(2400)));
+
+    let mut mouse = dev("mx", 1, true);
+    mouse.capabilities = Some(Capabilities {
+        pointer: true,
+        ..Capabilities::default()
+    });
+    let mut orch = orchestrator(config);
+    orch.devices = vec![mouse];
+    orch.rebuild();
+
+    // Keyboard focus stays in "terminal" (no DPI override), while pointer hovers "photoshop".
+    orch.set_current_app(Some(ForegroundApp::unnamed("terminal".into())));
+    orch.set_pointer_context(PointerContext {
+        app: Some(ForegroundApp::unnamed("photoshop".into())),
+        target: PointerTarget::Window {
+            process_id: 77,
+            window_id: 88,
+        },
+        elevated_above_self: false,
+    });
+
+    // Bug 4A: dpi_cycle reflects hovered app ("photoshop" -> 2400), NOT keyboard focus ("terminal" -> 1000)!
+    {
+        let cycles = orch.shared.dpi_cycle.read().expect("dpi_cycle");
+        assert_eq!(cycles.by_key["mx"].committed, Some(Dpi::new(2400)));
+    }
+
+    // Bug 2A: InteractiveDpiContext carries hovered app ("photoshop") and Bolt route_key
+    // so Config::persist_interactive_dpi updates per_app_dpi["photoshop"] without clobbering global 1000 DPI!
+    let ctx = orch
+        .resolve_interactive_dpi_context(Some("mx"))
+        .expect("interactive DPI context");
+    assert_eq!(ctx.active_app.as_deref(), Some("photoshop"));
+    assert!(!ctx.route_key.is_empty());
+
+    let mut persisted = orch.config.clone();
+    persisted.persist_interactive_dpi(
+        &ctx.device_key,
+        &ctx.route_key,
+        ctx.active_app.as_deref(),
+        Dpi::new(2800),
+        None,
+    );
+    assert_eq!(
+        persisted.devices["mx"].dpi,
+        Some(Dpi::new(1000)),
+        "global DPI must remain untouched when per_app_dpi is active"
+    );
+    assert_eq!(
+        persisted.devices["mx"].per_app_dpi.get("photoshop"),
+        Some(&Dpi::new(2800))
     );
 }

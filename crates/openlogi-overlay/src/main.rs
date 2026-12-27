@@ -56,13 +56,14 @@ use crate::session::{
     reason = "the overlay bootstraps its independent IPC observation tasks"
 )]
 fn main() -> Result<()> {
-    let initial_log_level = openlogi_core::config::Config::load_or_default().map_or_else(
-        |_| openlogi_core::config::LogLevel::default(),
-        |cfg| cfg.app_settings.log_level,
-    );
+    let (initial_log_level, initial_language) =
+        openlogi_core::config::Config::load_or_default().map_or_else(
+            |_| (openlogi_core::config::LogLevel::default(), None),
+            |cfg| (cfg.app_settings.log_level, cfg.app_settings.language),
+        );
     openlogi_core::logging::init_process("overlay", initial_log_level);
 
-    openlogi_core::locale::activate(None);
+    openlogi_core::locale::activate(initial_language.as_deref());
     // Held for the whole run: dropping it hands the role to the replacement.
     let _tenancy = claim_the_role()?;
     let ipc::Handle {
@@ -285,6 +286,7 @@ fn main() -> Result<()> {
         .detach();
         cx.spawn(async move |cx| {
             while let Some(observation) = backlights.recv().await {
+                openlogi_core::locale::activate(observation.language.as_deref());
                 debug!(
                     level = observation.current_level,
                     visible = observation.visible,

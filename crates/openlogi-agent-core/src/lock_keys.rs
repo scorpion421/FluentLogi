@@ -115,8 +115,9 @@ impl LockKeyIndicator {
 /// keyboard lock-key fallback notifications (`VK_CAPITAL`, `VK_NUMLOCK`, `VK_SCROLL`).
 #[derive(Clone, Debug, Default)]
 pub struct LegacyLockKeyFallback {
-    last_hidpp_4220_at: Option<Instant>,
-    last_state: [Option<bool>; 3],
+    hidpp_4220_at: Option<Instant>,
+    os_announced: Option<(LockKeyChange, Instant)>,
+    known_state: [Option<bool>; 3],
 }
 
 impl LegacyLockKeyFallback {
@@ -129,9 +130,21 @@ impl LegacyLockKeyFallback {
     }
 
     /// Record an authoritative `0x4220` HID++ lock-key broadcast at `now`.
-    pub fn record_hidpp_4220(&mut self, change: LockKeyChange, now: Instant) {
-        self.last_hidpp_4220_at = Some(now);
-        self.last_state[Self::slot(change.key)] = Some(change.engaged);
+    ///
+    /// Returns `false` when the OS keyboard-hook fallback already announced the
+    /// exact same `change` within [`HIDPP_4220_SUPPRESS_WINDOW`] (`250 ms`), so
+    /// dual-keyboard setups (`0x4220` + legacy keyboard) never double-announce
+    /// when the OS hook beats the wireless `0x4220` report.
+    pub fn record_hidpp_4220(&mut self, change: LockKeyChange, now: Instant) -> bool {
+        self.hidpp_4220_at = Some(now);
+        self.known_state[Self::slot(change.key)] = Some(change.engaged);
+        if self.os_announced.is_some_and(|(prev, at)| {
+            prev == change && now.saturating_duration_since(at) < HIDPP_4220_SUPPRESS_WINDOW
+        }) {
+            self.os_announced = None;
+            return false;
+        }
+        true
     }
 
     /// Evaluate an OS keyboard-hook lock-key toggle read at `now`.
@@ -152,16 +165,18 @@ impl LegacyLockKeyFallback {
             return None;
         }
         if self
-            .last_hidpp_4220_at
+            .hidpp_4220_at
             .is_some_and(|last| now.saturating_duration_since(last) < HIDPP_4220_SUPPRESS_WINDOW)
         {
             return None;
         }
-        let prev = self.last_state[Self::slot(key)].replace(engaged);
+        let prev = self.known_state[Self::slot(key)].replace(engaged);
         if prev == Some(engaged) {
             return None;
         }
-        Some(LockKeyChange { key, engaged })
+        let change = LockKeyChange { key, engaged };
+        self.os_announced = Some((change, now));
+        Some(change)
     }
 }
 

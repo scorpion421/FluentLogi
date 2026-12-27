@@ -88,7 +88,7 @@ impl CrownHudView {
         accent: Hsla,
         secondary: Hsla,
     ) -> gpui::Div {
-        let mode_label = rust_i18n::t!(tactile_mode_key(self.payload.ratchet)).into_owned();
+        let mode_label = fluent::tr_overlay(tactile_mode_key(self.payload.ratchet));
         let app_badge = self
             .payload
             .app_name
@@ -285,7 +285,7 @@ impl Render for CrownHudView {
 
 /// Localized OS window title for the Crown touch preview HUD window.
 pub(crate) fn window_title() -> String {
-    rust_i18n::t!("overlay.status_toast_window_title").into_owned()
+    fluent::tr_overlay("overlay.status_toast_window_title")
 }
 
 /// Close any open Crown touch preview HUD window.

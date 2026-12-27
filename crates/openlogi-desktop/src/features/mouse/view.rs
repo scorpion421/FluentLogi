@@ -109,7 +109,7 @@ const MODEL_VERTICAL_RESERVE: f32 = 154.;
 mod labels;
 use labels::{CardSize, MAX_VALUE_LINES, ValueMetrics, binding_label_for_control, label_control};
 /// Floor for the scaled model height. Below this the evenly-slotted side labels
-/// (≈[`LABEL_H`](super::geometry::LABEL_H) each) start to overlap; the window's minimum height is sized to
+/// (~[`LABEL_H`](super::geometry::LABEL_H) each) start to overlap; the window's minimum height is sized to
 /// keep the viewport above [`MODEL_VERTICAL_RESERVE`] + this.
 const MODEL_MIN_H: f32 = 360.;
 
@@ -201,7 +201,9 @@ impl<'a> MouseWorkspaceData<'a> {
                 show_primary_clicks,
                 studio_allowed: state.app_settings().is_device_layout_studio_allowed(),
                 wheel_hold: state.wheel_hold_buttons(),
-                editing_app: if state.binding_layer() == BindingLayer::GShift {
+                editing_app: if let Some(app) = state.editing_app() {
+                    Some(profile_name(state, app))
+                } else if state.binding_layer() == BindingLayer::GShift {
                     let key = if state.current_gaming_layout().is_some() {
                         "actions.g_shift"
                     } else {
@@ -209,7 +211,7 @@ impl<'a> MouseWorkspaceData<'a> {
                     };
                     Some(tr!(key).to_string())
                 } else {
-                    state.editing_app().map(|app| profile_name(state, app))
+                    None
                 },
                 editing_gshift: state.binding_layer() == BindingLayer::GShift,
                 overridden: state.editing_app_overrides(),
@@ -265,6 +267,7 @@ pub struct MouseModelView {
     mode: EditorMode,
     pub(super) freehand_direction: Option<GestureDirection>,
     action_search: Entity<InputState>,
+    pub(super) freehand_search: Entity<InputState>,
     pub(super) custom_shortcut_input: Entity<InputState>,
     pub(super) custom_application_input: Entity<InputState>,
     pub(super) custom_command_input: Entity<InputState>,
@@ -284,16 +287,22 @@ pub struct MouseModelView {
 }
 
 impl MouseModelView {
-    /// Create the mouse model view.
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let action_search =
+    fn build_search_input(window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        let input =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr!("actions.search_actions")));
-        cx.subscribe(&action_search, |_, _, event: &InputEvent, cx| {
+        cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
         })
         .detach();
+        input
+    }
+
+    /// Create the mouse model view.
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let action_search = Self::build_search_input(window, cx);
+        let freehand_search = Self::build_search_input(window, cx);
         let custom_shortcut_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(crate::features::binding_editor::shortcut_placeholder())
@@ -373,6 +382,7 @@ impl MouseModelView {
             mode: EditorMode::Idle,
             freehand_direction: None,
             action_search,
+            freehand_search,
             custom_shortcut_input,
             custom_application_input,
             custom_command_input,
@@ -462,6 +472,31 @@ impl MouseModelView {
         cx.notify();
     }
 
+    fn current_selection_action(&self, cx: &App) -> Option<Action> {
+        let selection = self.mode.selection()?;
+        let state = AppState::try_read(cx)?;
+        if let Some((button, direction)) = selection.button() {
+            if let Some(map) = state.gesture_bindings().get(&button) {
+                return map.get(&direction).cloned();
+            }
+            if state.binding_layer() != BindingLayer::GShift
+                && let Some(Binding::LongPress(lp)) = state.current_full_binding(button)
+            {
+                let arm_action = match selection.long_press_arm() {
+                    MouseLongPressArm::Short => lp.short(),
+                    MouseLongPressArm::Long => lp.long(),
+                };
+                return Some(arm_action.clone());
+            }
+            return state.button_bindings().get(&button).cloned();
+        }
+        let tap_button = match selection.thumbwheel_tap_target() {
+            super::editor_mode::ThumbwheelTapTarget::Single => ButtonId::Thumbwheel,
+            super::editor_mode::ThumbwheelTapTarget::Double => ButtonId::ThumbwheelDoubleTap,
+        };
+        state.button_bindings().get(&tap_button).cloned()
+    }
+
     /// Open the action picker on the selection with every custom-action
     /// draft cleared, so a shortcut, application or command typed for one
     /// button doesn't reappear for another. Callers must `cx.notify()`.
@@ -478,7 +513,14 @@ impl MouseModelView {
         }
         self.workflow_steps.clear();
         self.workflow_draft = WorkflowDraft::default();
+        let current = self.current_selection_action(cx);
+        let seeded_mod_click = super::inspector::ModifiedClickDraft::from_action(current.as_ref());
+        let seeded_hold_mod = super::inspector::HoldModifierDraft::from_action(current.as_ref());
         self.mode = mem::take(&mut self.mode).open_picker();
+        self.edit_picker_drafts(|drafts| {
+            drafts.modified_click = seeded_mod_click;
+            drafts.hold_modifier = seeded_hold_mod;
+        });
     }
 
     /// Close the action picker, ending any recording. Callers must
@@ -531,7 +573,7 @@ impl MouseModelView {
         if self.freehand_direction == Some(direction) {
             self.freehand_direction = None;
         } else {
-            self.action_search
+            self.freehand_search
                 .update(cx, |input, cx| input.set_value("", window, cx));
             self.freehand_direction = Some(direction);
         }
@@ -602,6 +644,11 @@ impl MouseModelView {
             drafts.invalid.type_text = false;
             drafts.invalid.modified_click = false;
             drafts.invalid.hold_modifier = false;
+            if opening && tool == ExpandedPowerTool::ModifiedClick {
+                drafts.modified_click = super::inspector::ModifiedClickDraft::from_action(current);
+            } else if opening && tool == ExpandedPowerTool::HoldModifier {
+                drafts.hold_modifier = super::inspector::HoldModifierDraft::from_action(current);
+            }
         }
         if opening && tool == ExpandedPowerTool::Workflow {
             if let Some(Action::Workflow(steps)) = current
@@ -772,6 +819,7 @@ impl MouseModelView {
         ActionPickerContext {
             open: self.mode.tap_disclosed(),
             search: &self.action_search,
+            freehand_search: &self.freehand_search,
             shortcut_input: &self.custom_shortcut_input,
             application_input: &self.custom_application_input,
             command_input: &self.custom_command_input,
@@ -1451,6 +1499,12 @@ impl MouseModelView {
     fn localize_action_picker_inputs(&self, window: &mut Window, cx: &mut Context<Self>) {
         crate::ui::components::localize_placeholder(
             &self.action_search,
+            tr!("actions.search_actions"),
+            window,
+            cx,
+        );
+        crate::ui::components::localize_placeholder(
+            &self.freehand_search,
             tr!("actions.search_actions"),
             window,
             cx,

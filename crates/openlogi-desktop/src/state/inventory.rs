@@ -58,6 +58,10 @@ impl AppState {
     /// which is what lets every input tier - the agent snapshot, the camera
     /// scan, and the asset cache - share one rebuild path without any of them
     /// needing to announce which fields it might have touched.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "coordinates route adoption, identity persistence, whole-record diffing, and per-feature cache invalidation"
+    )]
     pub fn refresh_inventories(
         &mut self,
         inventories: &[DeviceInventory],
@@ -181,19 +185,23 @@ impl AppState {
             if let Some(entry) = self.devices.sessions.get_mut(key) {
                 entry.smartshift.reset();
             }
+            self.invalidate_os_layout(key);
         }
         for key in &settings_moved {
             // The old readings stay on screen until the device answers.
             self.pointer.reads.revalidate_device_settings(key);
             self.disable_keys_reads.revalidate_device_settings(key);
+            self.invalidate_os_layout(key);
         }
         for key in &reconnected {
             self.pointer_speed_reconnected(key);
             self.sidetone_reconnected(key);
             self.force_sensing_reconnected(key);
+            self.invalidate_os_layout(key);
         }
         for key in &disable_keys_invalidated {
             self.invalidate_disable_keys(key);
+            self.invalidate_os_layout(key);
         }
         let present: HashSet<_> = self
             .devices
@@ -206,11 +214,16 @@ impl AppState {
             .retain_present(|key| present.contains(key));
         self.disable_keys_reads
             .retain_present(|key| present.contains(key));
+        self.os_layout.retain_present(|key| present.contains(key));
         // The active device may have changed (selection fell back to index 0
         // when the previous one vanished); re-seed the displayed DPI so it
-        // tracks the now-current device rather than the old one.
-        self.pointer.dpi = self.dpi_for_current();
+        // tracks the now-current device (preserving any open per-app override)
+        // rather than the old one.
+        self.pointer.dpi = self
+            .editing_app_dpi_override()
+            .unwrap_or_else(|| self.dpi_for_current());
         self.refresh_binding_projections();
+        self.request_current_os_layout();
         // Display state only - the agent runs its own inventory watcher and
         // rebuilds the live binding/DPI maps itself.
         StateEvent::InventoryChanged.into()
@@ -420,8 +433,11 @@ impl AppState {
         // The pointer editor value follows the active device; adopt the newly
         // selected device's known DPI so the panel doesn't keep showing the
         // previous device's number until a fresh read lands.
-        self.pointer.dpi = self.dpi_for_current();
+        self.pointer.dpi = self
+            .editing_app_dpi_override()
+            .unwrap_or_else(|| self.dpi_for_current());
         self.refresh_binding_projections();
+        self.request_current_os_layout();
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
@@ -790,6 +806,7 @@ impl super::AppState {
         self.devices.sessions.remove(&device_key);
         self.pointer.reads.remove(&device_key);
         self.disable_keys_reads.forget(&device_key);
+        self.invalidate_os_layout(&device_key);
         StateEvent::InventoryChanged.into()
     }
 }

@@ -1027,6 +1027,10 @@ pub struct InteractiveDpiContext {
     pub device_key: String,
     /// Active HID++ route for the mouse.
     pub route: DeviceRoute,
+    /// Stable route key used by per-link overrides in `config.toml`.
+    pub route_key: String,
+    /// Effective mouse application profile ID (`self.mouse_context().0`), when any.
+    pub active_app: Option<String>,
     /// Human-readable device display name for the scrub HUD.
     pub device_name: String,
     /// Configured DPI presets (`[0]` = Speed 1, `[1]` = Speed 2 when present).
@@ -1170,6 +1174,9 @@ pub struct Orchestrator {
     legacy_lock_keys: crate::lock_keys::LegacyLockKeyFallback,
     /// Remembered active `InteractiveDpiControl` slot (`0` = Speed 1, `1` = Speed 2) per device key.
     interactive_dpi_slots: HashMap<String, u8>,
+    /// Last observed `(BacklightStatus, current_level)` per `0x1982` device slot to
+    /// suppress repeated unsolicited proximity-wake inhibit OSDs.
+    last_backlight_broadcast: HashMap<u8, (openlogi_core::hid::BacklightStatus, u8)>,
 }
 
 /// See [`Orchestrator::inventory`] (the field) - the agent-side superset of
@@ -1407,6 +1414,7 @@ impl Orchestrator {
             armed_power_action: None,
             legacy_lock_keys: crate::lock_keys::LegacyLockKeyFallback::default(),
             interactive_dpi_slots: HashMap::new(),
+            last_backlight_broadcast: HashMap::new(),
         };
         orch.rebuild();
         orch.observable
@@ -2567,7 +2575,7 @@ impl Orchestrator {
                     .map(Dpi::new)
                     .collect();
             }
-            let committed = configured_dpi_for_app(&self.config, dev, self.current_app.as_deref());
+            let committed = configured_dpi_for_app(&self.config, dev, self.mouse_context().0);
             let previous = guard
                 .by_key
                 .get(&dev.config_key)
@@ -2607,7 +2615,7 @@ impl Orchestrator {
     /// Every online, enabled mouse whose speed OpenLogi sets, with how it
     /// sets it and the value saved for it.
     fn speed_mice(&self) -> impl Iterator<Item = SpeedMouse> + '_ {
-        let app = self.current_app.as_deref();
+        let (app, _) = self.mouse_context();
         self.devices
             .iter()
             .filter(|dev| dev.online && self.config.device_enabled(&dev.config_key))
@@ -3041,9 +3049,12 @@ impl Orchestrator {
     /// Show a lock key a keyboard turned on or off, unless the user turned the
     /// indicator off or this platform gives the key no meaning.
     pub fn announce_lock_key(&mut self, change: LockKeyChange) {
-        self.legacy_lock_keys
-            .record_hidpp_4220(change, std::time::Instant::now());
-        self.announce_lock_key_inner(change);
+        if self
+            .legacy_lock_keys
+            .record_hidpp_4220(change, std::time::Instant::now())
+        {
+            self.announce_lock_key_inner(change);
+        }
     }
 
     fn announce_lock_key_inner(&self, change: LockKeyChange) {
@@ -3387,6 +3398,7 @@ impl Orchestrator {
                         observable.backlight_overlay().show_inhibited_for(
                             state.nb_levels,
                             reason,
+                            app_settings.language.clone(),
                             indicator_duration,
                         );
                     }
@@ -3408,6 +3420,7 @@ impl Orchestrator {
                         observable.backlight_overlay().show_inhibited_for(
                             updated.nb_levels,
                             reason,
+                            app_settings.language.clone(),
                             indicator_duration,
                         );
                     }
@@ -3583,26 +3596,64 @@ impl Orchestrator {
         }
     }
 
+    /// Evaluate an unsolicited `0x1982` `backlightInfoEvent` broadcast,
+    /// suppressing repeated identical proximity-wake (`Hands-In`) inhibit OSDs
+    /// when `(status, current_level)` has not changed on `device_index`.
+    pub fn evaluate_backlight_broadcast(
+        &mut self,
+        device_index: u8,
+        current_level: u8,
+        levels: u8,
+        visible: bool,
+        status: openlogi_core::hid::BacklightStatus,
+    ) -> Option<(
+        Option<openlogi_ipc::BacklightInhibitReason>,
+        std::time::Duration,
+        Option<String>,
+    )> {
+        let inhibit = self.backlight_broadcast_inhibit_reason(device_index, current_level, status);
+        let prev = self
+            .last_backlight_broadcast
+            .insert(device_index, (status, current_level));
+        let language = self.config.app_settings.language.clone();
+        if let Some(reason) = inhibit {
+            if prev == Some((status, current_level)) {
+                return None;
+            }
+            let duration = self.backlight_indicator_duration(current_level, levels, true)?;
+            return Some((Some(reason), duration, language));
+        }
+        let duration = self.backlight_indicator_duration(current_level, levels, visible)?;
+        Some((None, duration, language))
+    }
+
     /// Enforce the `2.5 s` double-press confirmation guard on [`Action::SignOut`]
     /// and [`Action::ShutDown`].
     ///
     /// First press (or an expired `> 2.5 s` / mismatched press) arms `(action, now)`,
     /// announces a [`openlogi_ipc::StatusToastAccent::Caution`] toast, and returns
-    /// `false`. A second press of the same action within `2.5 s` clears the guard
-    /// and returns `true`.
+    /// `false`. A second press of the same action within `180 ms..=2500 ms` clears
+    /// the guard and returns `true`; sub-`180 ms` repeats (key bounce or macro
+    /// bursts) are ignored without confirming.
     pub fn check_power_confirmation(
         &mut self,
         action: &Action,
         now: std::time::Instant,
         localized_prompt: Option<String>,
     ) -> bool {
+        const MIN_CONFIRM_DELAY: std::time::Duration = std::time::Duration::from_millis(180);
         const CONFIRM_WINDOW: std::time::Duration = std::time::Duration::from_millis(2500);
         if let Some((armed, armed_at)) = &self.armed_power_action
             && armed == action
-            && now.saturating_duration_since(*armed_at) <= CONFIRM_WINDOW
         {
-            self.armed_power_action = None;
-            return true;
+            let elapsed = now.saturating_duration_since(*armed_at);
+            if elapsed < MIN_CONFIRM_DELAY {
+                return false;
+            }
+            if elapsed <= CONFIRM_WINDOW {
+                self.armed_power_action = None;
+                return true;
+            }
         }
         self.armed_power_action = Some((action.clone(), now));
         let title = localized_prompt.unwrap_or_else(|| match action {
@@ -3631,6 +3682,15 @@ impl Orchestrator {
         device_key: Option<&str>,
     ) -> Option<InteractiveDpiContext> {
         let (key, route) = self.resolve_mouse_dpi_target(device_key)?;
+        let route_key = self
+            .devices
+            .iter()
+            .find(|d| d.config_key == key && d.route.as_ref() == Some(&route))
+            .map_or_else(
+                || DeviceStableId::from_parts(Some(&route), 0, None, [0; 4]).route_key(),
+                |d| stable_id(d).route_key(),
+            );
+        let active_app = self.mouse_context().0.map(str::to_owned);
         let name = self.display_name_for_key(&key);
         let presets = self
             .config
@@ -3643,6 +3703,8 @@ impl Orchestrator {
         Some(InteractiveDpiContext {
             device_key: key,
             route,
+            route_key,
+            active_app,
             device_name: name,
             presets,
             remembered_slot,
@@ -4757,6 +4819,7 @@ impl Orchestrator {
         if id == self.current_app {
             return false;
         }
+        let prev_mouse_app = self.mouse_context().0.map(str::to_owned);
         let previous = std::mem::replace(&mut self.current_app, id);
         self.publish_hook_maps(self.hook_maps_for(self.current_device()));
         self.publish_scroll_policy();
@@ -4764,7 +4827,9 @@ impl Orchestrator {
         // Capture plans, DPI cycles, and pointer speeds are app-scoped;
         // republish them with the foreground app's effective settings.
         self.publish_device_runtime();
-        self.apply_app_mouse_settings(previous.as_deref());
+        if prev_mouse_app.as_deref() != self.mouse_context().0 {
+            self.apply_app_mouse_settings(prev_mouse_app.as_deref());
+        }
         // Only a per-app override on either side changes what a held button
         // resolves to. Without one, keep the hold: a gesture that switches
         // desktops changes the front app and must not end its own hold (#1634).
@@ -4812,7 +4877,8 @@ impl Orchestrator {
         if self.pointer_context == context {
             return false;
         }
-        let previous = self.mouse_context().1;
+        let (prev_app, previous) = self.mouse_context();
+        let prev_mouse_app = prev_app.map(str::to_owned);
         let elevated_changed =
             self.pointer_context.elevated_above_self != context.elevated_above_self;
         self.pointer_context = context;
@@ -4827,7 +4893,14 @@ impl Orchestrator {
         self.publish_scroll_policy();
         self.publish_scroll_inversion(self.current_key());
         self.publish_capture_plans();
-        previous != self.mouse_context().1
+        let (next_app, next_target) = self.mouse_context();
+        if prev_mouse_app.as_deref() != next_app {
+            self.rebuild_dpi_cycles(self.current_key());
+            self.publish_pointer_speeds(self.current_key());
+            publish_arc_if_changed(&self.hidpp10_specs_tx, self.hidpp10_specs_for());
+            self.apply_app_mouse_settings(prev_mouse_app.as_deref());
+        }
+        previous != next_target
     }
 
     /// Replace the config (after `config.toml` changed) and rebuild everything.
@@ -5029,8 +5102,8 @@ impl Orchestrator {
     /// save writes nothing, as for [`Self::apply_changed_fn_locks`].
     fn apply_changed_pointer_speeds(&self, previous: &Config) {
         // A DPI is saved per link (with optional per-app override), so compare
-        // for the link and active app each known mouse is on.
-        let app = self.current_app.as_deref();
+        // for the link and active mouse app each known mouse is on.
+        let (app, _) = self.mouse_context();
         let dpi_changed: HashSet<&str> = self
             .devices
             .iter()
@@ -5070,7 +5143,7 @@ impl Orchestrator {
     /// Dispatch non-blocking per-app DPI and SmartShift updates when a
     /// foreground-app change alters the resolved target on any online mouse.
     fn apply_app_mouse_settings(&self, previous_app: Option<&str>) {
-        let next_app = self.current_app.as_deref();
+        let (next_app, _) = self.mouse_context();
         for dev in self
             .devices
             .iter()
@@ -5148,7 +5221,7 @@ impl Orchestrator {
     /// Push a changed effective SmartShift setting (global or active per-app
     /// override) to each online mouse after a config reload.
     fn apply_changed_smartshift(&self, previous: &Config) {
-        let app = self.current_app.as_deref();
+        let (app, _) = self.mouse_context();
         for dev in self
             .devices
             .iter()
@@ -5466,11 +5539,11 @@ fn seed_duolink_fn_controls(
         return;
     }
     if divertable_cids.is_empty() {
-        bindings
-            .entry(ButtonId::Control(openlogi_core::binding::Cid::new(
-                DUOLINK_FN_CIDS[0],
-            )))
-            .or_insert(Binding::Single(openlogi_core::binding::Action::GShift));
+        for cid in DUOLINK_FN_CIDS {
+            bindings
+                .entry(ButtonId::Control(openlogi_core::binding::Cid::new(cid)))
+                .or_insert(Binding::Single(openlogi_core::binding::Action::GShift));
+        }
         return;
     }
     for cid in DUOLINK_FN_CIDS {

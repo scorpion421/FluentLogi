@@ -22,6 +22,16 @@ pub(super) struct OsLayoutUiState {
     sync_pending: BTreeSet<DeviceKey>,
 }
 
+impl OsLayoutUiState {
+    /// Drop cached `0x4531` OS-layout state for devices no longer in the gallery.
+    pub(super) fn retain_present(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        self.loads.retain(|key, _| keep(key.as_str()));
+        self.routes.retain(|key, _| keep(key.as_str()));
+        self.in_flight.retain(|key, _| keep(key.as_str()));
+        self.sync_pending.retain(|key| keep(key.as_str()));
+    }
+}
+
 impl AppState {
     /// Whether the active keyboard lets software set its key layout.
     #[must_use]
@@ -79,12 +89,12 @@ impl AppState {
             return;
         }
         let needs_read = match self.os_layout.loads.get(&key) {
-            None | Some(Load::Unknown) => {
+            None | Some(Load::Unknown | Load::Failed(_)) => {
                 self.os_layout.loads.insert(key.clone(), Load::Loading);
                 true
             }
             Some(Load::Ready(_)) => self.os_layout.routes.get(&key) != Some(&route),
-            Some(Load::Loading | Load::Failed(_) | Load::Unsupported(_)) => false,
+            Some(Load::Loading | Load::Unsupported(_)) => false,
         };
         if needs_read {
             self.os_layout.in_flight.insert(key.clone(), route.clone());
@@ -176,6 +186,15 @@ impl AppState {
             .is_none_or(|key| self.config.keep_os_layout(key))
     }
 
+    /// Invalidate cached `0x4531` OS-layout state for `key` so the next
+    /// selection or inventory refresh re-queries the device.
+    pub(super) fn invalidate_os_layout(&mut self, key: &DeviceKey) {
+        self.os_layout.loads.remove(key);
+        self.os_layout.routes.remove(key);
+        self.os_layout.in_flight.remove(key);
+        self.os_layout.sync_pending.remove(key);
+    }
+
     /// Persist whether the agent keeps the active keyboard on the host OS's
     /// layout, and reload the agent, which sets the layout when the setting
     /// turns on. No-op when no device is selected, the keyboard does not let
@@ -186,6 +205,7 @@ impl AppState {
             debug!("active device cannot have its key layout set");
             return events;
         }
+        let device_key = self.current_record().map(DeviceRecord::device_key);
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
@@ -197,6 +217,13 @@ impl AppState {
         self.config
             .edit(|config| config.set_keep_os_layout(&key, keep));
         self.persist_and_reload("keep OS layout");
+        if let Some(device_key) = device_key {
+            let should_refresh = keep || self.os_layout.loads.contains_key(&device_key);
+            self.invalidate_os_layout(&device_key);
+            if should_refresh {
+                self.request_current_os_layout();
+            }
+        }
         events
     }
 }

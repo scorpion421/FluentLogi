@@ -27,6 +27,7 @@ impl Default for BacklightOverlayManager {
             levels: 0,
             visible: false,
             inhibit_reason: None,
+            language: None,
         };
         let (published, _) = watch::channel(initial);
         Self {
@@ -38,19 +39,31 @@ impl Default for BacklightOverlayManager {
 
 impl BacklightOverlayManager {
     /// Show the latest event and hide it after the default display lifetime.
-    pub fn show(&self, current_level: u8, levels: u8, visible: bool) {
-        self.show_for(current_level, levels, visible, DISPLAY_LIFETIME);
+    pub fn show(&self, current_level: u8, levels: u8, visible: bool, language: Option<String>) {
+        self.show_for(current_level, levels, visible, language, DISPLAY_LIFETIME);
     }
 
     /// Show the latest event and hide it after `duration`.
-    pub fn show_for(&self, current_level: u8, levels: u8, visible: bool, duration: Duration) {
-        self.show_with_reason(current_level, levels, visible, None, duration);
+    pub fn show_for(
+        &self,
+        current_level: u8,
+        levels: u8,
+        visible: bool,
+        language: Option<String>,
+        duration: Duration,
+    ) {
+        self.show_with_reason(current_level, levels, visible, None, language, duration);
     }
 
     /// Show an inhibited backlight state (`current_level = 0`, `visible = true`)
     /// with `reason` for the default display lifetime.
-    pub fn show_inhibited(&self, levels: u8, reason: BacklightInhibitReason) {
-        self.show_inhibited_for(levels, reason, DISPLAY_LIFETIME);
+    pub fn show_inhibited(
+        &self,
+        levels: u8,
+        reason: BacklightInhibitReason,
+        language: Option<String>,
+    ) {
+        self.show_inhibited_for(levels, reason, language, DISPLAY_LIFETIME);
     }
 
     /// Show an inhibited backlight state (`current_level = 0`, `visible = true`)
@@ -59,9 +72,10 @@ impl BacklightOverlayManager {
         &self,
         levels: u8,
         reason: BacklightInhibitReason,
+        language: Option<String>,
         duration: Duration,
     ) {
-        self.show_with_reason(0, levels, true, Some(reason), duration);
+        self.show_with_reason(0, levels, true, Some(reason), language, duration);
     }
 
     /// Show a backlight indicator reading with an optional hardware `inhibit_reason`
@@ -72,6 +86,7 @@ impl BacklightOverlayManager {
         levels: u8,
         visible: bool,
         inhibit_reason: Option<BacklightInhibitReason>,
+        language: Option<String>,
         duration: Duration,
     ) {
         let generation = {
@@ -83,6 +98,7 @@ impl BacklightOverlayManager {
                 levels,
                 visible,
                 inhibit_reason,
+                language,
             });
             state.generation
         };
@@ -123,7 +139,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_new_press_after_expiry_has_a_new_generation() {
         let manager = BacklightOverlayManager::default();
-        manager.show(3, 8, true);
+        manager.show(3, 8, true, None);
         let shown = manager.observe(0).await;
         assert!(shown.visible);
 
@@ -132,21 +148,22 @@ mod tests {
         let hidden = manager.observe(shown.generation).await;
         assert!(!hidden.visible);
 
-        manager.show(4, 8, true);
+        manager.show(4, 8, true, Some("de".into()));
         let next = manager.observe(hidden.generation).await;
         assert!(next.visible);
         assert_eq!(next.current_level, 4);
+        assert_eq!(next.language.as_deref(), Some("de"));
         assert!(next.generation > hidden.generation);
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_new_press_extends_the_display_lifetime() {
         let manager = BacklightOverlayManager::default();
-        manager.show(3, 8, true);
+        manager.show(3, 8, true, None);
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_secs(1)).await;
 
-        manager.show(4, 8, true);
+        manager.show(4, 8, true, None);
         let latest = manager.observe(1).await;
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_millis(500)).await;
@@ -161,7 +178,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn show_inhibited_publishes_reason_and_clears_visibility_after_duration() {
         let manager = BacklightOverlayManager::default();
-        manager.show_inhibited(8, BacklightInhibitReason::AmbientLightSaturated);
+        manager.show_inhibited(
+            8,
+            BacklightInhibitReason::AmbientLightSaturated,
+            Some("fr".into()),
+        );
         let shown = manager.observe(0).await;
         assert!(shown.visible);
         assert_eq!(shown.current_level, 0);
@@ -170,6 +191,7 @@ mod tests {
             shown.inhibit_reason,
             Some(BacklightInhibitReason::AmbientLightSaturated)
         );
+        assert_eq!(shown.language.as_deref(), Some("fr"));
 
         tokio::task::yield_now().await;
         tokio::time::advance(DISPLAY_LIFETIME).await;

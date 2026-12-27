@@ -264,7 +264,8 @@ impl MockAgent {
                 }
             }
             Command::Backlight { level, levels } => {
-                self.backlight.show(level, levels, true);
+                self.backlight
+                    .show(level, levels, true, settings.language.clone());
                 Ok(format!("showing backlight level {level} of {levels}"))
             }
             Command::Advance(duration) => {

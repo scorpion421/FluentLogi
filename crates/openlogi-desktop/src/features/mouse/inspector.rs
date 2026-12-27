@@ -91,6 +91,7 @@ pub(super) struct BindingInspectorData<'a> {
 pub(super) struct ActionPickerContext<'a> {
     pub open: bool,
     pub search: &'a Entity<InputState>,
+    pub freehand_search: &'a Entity<InputState>,
     pub shortcut_input: &'a Entity<InputState>,
     pub application_input: &'a Entity<InputState>,
     pub command_input: &'a Entity<InputState>,
@@ -164,6 +165,25 @@ impl Default for HoldModifierDraft {
 }
 
 impl HoldModifierDraft {
+    #[must_use]
+    pub(super) fn from_action(action: Option<&Action>) -> Self {
+        let Some(Action::HoldModifier(mods)) = action else {
+            return Self::default();
+        };
+        let label = mods.rendered_label();
+        let has = |needle: &str| {
+            label
+                .split('+')
+                .any(|part| part.eq_ignore_ascii_case(needle))
+        };
+        Self {
+            ctrl: has("Ctrl") || has("Control"),
+            shift: has("Shift"),
+            alt: has("Alt") || has("Option"),
+            win: has("Win") || has("Cmd") || has("Command") || has("Super"),
+        }
+    }
+
     fn build(self) -> Option<Action> {
         let mut tokens = Vec::new();
         if self.ctrl {
@@ -212,6 +232,26 @@ impl Default for ModifiedClickDraft {
 }
 
 impl ModifiedClickDraft {
+    #[must_use]
+    pub(super) fn from_action(action: Option<&Action>) -> Self {
+        let Some(Action::ModifiedClick(spec)) = action else {
+            return Self::default();
+        };
+        let mods = spec.modifiers.rendered_label();
+        let has = |needle: &str| {
+            mods.split('+')
+                .any(|part| part.eq_ignore_ascii_case(needle))
+        };
+        Self {
+            ctrl: has("Ctrl") || has("Control"),
+            shift: has("Shift"),
+            alt: has("Alt") || has("Option"),
+            win: has("Win") || has("Cmd") || has("Command") || has("Super"),
+            button: spec.button,
+            count: spec.count,
+        }
+    }
+
     fn build(self) -> Option<Action> {
         let mut tokens = Vec::new();
         if self.ctrl {
@@ -306,7 +346,7 @@ pub(super) fn binding_inspector(
             } else {
                 thumbwheel_body(&data, picker, pal, cx)
             };
-            if data.editing_gshift && data.layout.is_none() {
+            if data.editing_gshift {
                 v_flex()
                     .gap_4()
                     .child(panel)
@@ -344,7 +384,11 @@ fn empty_inspector(
     cx: &Context<MouseModelView>,
 ) -> gpui::Div {
     let app = data.editing_app;
-    let override_count = if data.editing_gshift {
+    let real_app_override_count =
+        AppState::try_read(cx).and_then(AppState::editing_app_total_override_count);
+    let override_count = if let Some(count) = real_app_override_count {
+        count
+    } else if data.editing_gshift {
         let mut keys: BTreeSet<ButtonId> = data.gesture_maps.keys().copied().collect();
         if let Some(ov) = data.overridden {
             keys.extend(ov.keys().copied());
@@ -380,7 +424,7 @@ fn empty_inspector(
             pal,
         ))
         .child(div().text_body().text_color(pal.text_muted).child(summary))
-        .when(data.editing_gshift && data.layout.is_none(), |panel| {
+        .when(data.editing_gshift, |panel| {
             panel.child(freehand_fn_motion_card(data, picker, pal, cx))
         })
         .when(data.supports_primary_clicks, |panel| {
@@ -620,6 +664,17 @@ fn button_inspector(
                 .map(|press_force| force_sensing_row(press_force, pal)),
         )
         .when(picker.open, |panel| {
+            let mut hidden_for_button: Vec<Action> = data.hidden_actions.to_vec();
+            if matches!(button, ButtonId::LeftClick | ButtonId::RightClick) {
+                for action in [Action::SignOut, Action::Hibernate, Action::ShutDown]
+                    .into_iter()
+                    .filter(Action::requires_power_confirmation)
+                {
+                    if !hidden_for_button.contains(&action) {
+                        hidden_for_button.push(action);
+                    }
+                }
+            }
             panel.child(action_library(
                 "inspector-action",
                 Some(&displayed_action),
@@ -630,7 +685,7 @@ fn button_inspector(
                     } else {
                         data.extra_actions
                     },
-                    hidden: data.hidden_actions,
+                    hidden: &hidden_for_button,
                 },
                 if in_long_press {
                     Release::None
@@ -854,22 +909,24 @@ fn freehand_fn_motion_card(
     pal: Palette,
     cx: &Context<MouseModelView>,
 ) -> gpui::Div {
-    let (gestures, app_overridden, scoped_app_name) = AppState::try_read(cx).map_or_else(
-        || (BTreeMap::new(), false, None),
-        |state| {
-            (
-                state.current_fn_freehand_gestures(),
-                state.editing_app_has_fn_freehand_override(),
-                state
-                    .editing_app()
-                    .map(|app| crate::features::profiles::profile_name(state, app)),
-            )
-        },
-    );
+    let (gestures, app_overridden, scoped_app_name, duolink_ready) =
+        AppState::try_read(cx).map_or_else(
+            || (BTreeMap::new(), false, None, true),
+            |state| {
+                (
+                    state.current_fn_freehand_gestures(),
+                    state.editing_app_has_fn_freehand_override(),
+                    state
+                        .editing_app()
+                        .map(|app| crate::features::profiles::profile_name(state, app)),
+                    state.any_keyboard_has_fn_duolink_enabled(),
+                )
+            },
+        );
     let active_preset = FreehandFnPreset::recognize(&gestures);
     let active_dir = picker.freehand_direction;
     let query = picker
-        .search
+        .freehand_search
         .read(cx)
         .value()
         .trim()
@@ -911,7 +968,34 @@ fn freehand_fn_motion_card(
                         .text_caption()
                         .text_color(pal.text_muted)
                         .child(tr!("classic_gems.freehand_fn_description")),
-                ),
+                )
+                .when(!duolink_ready, |col| {
+                    col.child(
+                        v_flex()
+                            .debug_selector(|| "freehand-fn-duolink-hint".into())
+                            .w_full()
+                            .gap_0p5()
+                            .mt_1()
+                            .p_2()
+                            .rounded(pal.control_radius)
+                            .border_1()
+                            .border_color(pal.border)
+                            .bg(pal.panel)
+                            .child(
+                                div()
+                                    .text_caption()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_primary)
+                                    .child(tr!("device.fn_duolink_title")),
+                            )
+                            .child(
+                                div()
+                                    .text_caption()
+                                    .text_color(pal.text_muted)
+                                    .child(tr!("device.fn_duolink_description")),
+                            ),
+                    )
+                }),
         )
         .child(
             h_flex()
@@ -1025,12 +1109,13 @@ fn freehand_fn_motion_card(
                     cx.notify();
                 });
             });
+            let flow_extra = crate::features::binding_editor::paired_flow_peer_actions(cx);
             let rows = action_rows_with(
                 "freehand-fn-pick",
                 Some(&current_dir_action),
                 &query,
                 ActionOffer {
-                    extra: &[],
+                    extra: &flow_extra,
                     hidden: data.hidden_actions,
                 },
                 &on_pick,
@@ -1042,7 +1127,7 @@ fn freehand_fn_motion_card(
                     .gap_2()
                     .pt_1()
                     .child(
-                        control_input(picker.search)
+                        control_input(picker.freehand_search)
                             .cleanable(true)
                             .prefix(IconName::Search),
                     )
@@ -3290,11 +3375,15 @@ mod tests {
                 button: MouseButton::Right,
                 count,
             };
-            let Some(Action::ModifiedClick(built)) = draft.build() else {
+            let built_action = draft
+                .build()
+                .unwrap_or_else(|| panic!("expected ModifiedClick for {count:?}"));
+            let Action::ModifiedClick(ref built) = built_action else {
                 panic!("expected ModifiedClick for {count:?}");
             };
             assert_eq!(built.button, MouseButton::Right);
             assert_eq!(built.count, count);
+            assert_eq!(ModifiedClickDraft::from_action(Some(&built_action)), draft);
         }
     }
 

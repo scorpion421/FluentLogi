@@ -126,7 +126,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 63);
+    assert_eq!(PROTOCOL_VERSION, 64);
 }
 
 #[test]
@@ -737,8 +737,9 @@ fn action_ring_types() {
             levels: 8,
             visible: true,
             inhibit_reason: None,
+            language: None,
         },
-        "0703080100",
+        "070308010000",
     );
     assert_wire(&ActionRingCommandError::SessionNotFound, "00");
     assert_wire(&ActionRingCommandError::SlotEmpty, "01");
@@ -1933,8 +1934,9 @@ fn v63_classic_gems_actions_and_click_counts_wire_roundtrip() {
             levels: 8,
             visible: false,
             inhibit_reason: Some(BacklightInhibitReason::AmbientLightSaturated),
+            language: Some("de".into()),
         },
-        "040008000100",
+        "04000800010001026465",
     );
 }
 

@@ -250,6 +250,8 @@ pub struct SettingsView {
     scanned_starter_apps: Option<Vec<openlogi_core::app_discovery::DetectedInstalledApp>>,
     /// Profile keys (`app_key`) checked in the Starter templates scanner panel.
     selected_starter_apps: std::collections::BTreeSet<String>,
+    /// Target persistent device key against which `selected_starter_apps` was seeded.
+    starter_target_device_key: Option<String>,
     /// Cached summary list of customized hardware packs under `data/custom_hardware`.
     developer_entries: Vec<crate::services::custom_hardware::CustomHardwareSummary>,
     /// Latest inline confirmation or error on the Developer settings page.
@@ -427,6 +429,7 @@ impl SettingsView {
             profile_banner: None,
             scanned_starter_apps: None,
             selected_starter_apps: std::collections::BTreeSet::new(),
+            starter_target_device_key: None,
             developer_entries: developer::load_entries(),
             developer_banner: None,
             updater,
@@ -601,9 +604,20 @@ impl SettingsView {
                 }
                 if matches!(
                     event,
+                    StateEvent::InventoryChanged
+                        | StateEvent::DeviceSelected(_)
+                        | StateEvent::SettingsChanged
+                        | StateEvent::BindingsChanged(_)
+                ) {
+                    this.sync_starter_target_device(cx);
+                }
+                if matches!(
+                    event,
                     StateEvent::AgentChanged
                         | StateEvent::DiagnosticsChanged
                         | StateEvent::InventoryChanged
+                        | StateEvent::DeviceSelected(_)
+                        | StateEvent::BindingsChanged(_)
                         | StateEvent::CameraPermissionChanged
                         | StateEvent::SettingsChanged
                         | StateEvent::LanguageChanged
@@ -918,8 +932,30 @@ impl SettingsView {
         cx.notify();
     }
 
+    fn sync_starter_target_device(&mut self, cx: &mut Context<Self>) {
+        let Some(detected) = self.scanned_starter_apps.as_ref() else {
+            return;
+        };
+        let current_target = AppState::try_read(cx)
+            .and_then(|state| state.target_profile_device().map(|(key, _)| key));
+        if self.starter_target_device_key == current_target {
+            return;
+        }
+        self.selected_starter_apps.clear();
+        for app in detected {
+            let already_configured = AppState::try_read(cx)
+                .is_some_and(|state| state.is_starter_app_configured(&app.app_key));
+            if !already_configured {
+                self.selected_starter_apps.insert(app.app_key.clone());
+            }
+        }
+        self.starter_target_device_key = current_target;
+    }
+
     pub(super) fn scan_installed_starter_apps(&mut self, cx: &mut Context<Self>) {
         let detected = openlogi_core::app_discovery::scan_installed_starter_apps();
+        self.starter_target_device_key = AppState::try_read(cx)
+            .and_then(|state| state.target_profile_device().map(|(key, _)| key));
         self.selected_starter_apps.clear();
         for app in &detected {
             let already_configured = AppState::try_read(cx)

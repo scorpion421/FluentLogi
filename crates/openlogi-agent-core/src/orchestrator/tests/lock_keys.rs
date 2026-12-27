@@ -176,4 +176,20 @@ async fn legacy_keyboard_lock_key_fallback_announces_when_no_4220_keyboard_broad
     let check_allowed = observable.lock_keys().observe(0).await;
     assert_eq!(check_allowed.shown, Some(CAPS_ON));
     assert_ne!(check_allowed.generation, after_native.generation);
+
+    // 5. Bug 7B: Dual-keyboard race in the reverse order (OS hook fallback observes
+    // CapsLock=false first, then wireless `0x4220` arrives < 250 ms later with the
+    // identical CapsLock=false) must NOT double-announce!
+    let os_first_at = Instant::now() + Duration::from_millis(700);
+    assert!(orch.observe_os_lock_key_fallback(LockKey::CapsLock, false, os_first_at));
+    let after_os_first = observable.lock_keys().observe(0).await;
+    assert_eq!(after_os_first.shown, Some(CAPS_OFF));
+
+    // Delayed wireless 0x4220 packet for the exact same state arrives within 250 ms:
+    orch.announce_lock_key(CAPS_OFF);
+    let after_late_4220 = observable.lock_keys().observe(0).await;
+    assert_eq!(
+        after_late_4220.generation, after_os_first.generation,
+        "late 0x4220 packet after OS hook fallback must not re-flash the OSD"
+    );
 }

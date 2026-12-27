@@ -159,6 +159,13 @@ pub(crate) const TITLE_WEIGHT: FontWeight = FontWeight::SEMIBOLD;
 /// Fluent 2 body/caption weight (Regular 400).
 pub(crate) const BODY_WEIGHT: FontWeight = FontWeight::NORMAL;
 
+/// Look up `key` in external user-editable `locales/*.toml` overrides before
+/// falling back to the compiled-in `rust_i18n` catalog.
+#[must_use]
+pub(crate) fn tr_overlay(key: &str) -> String {
+    openlogi_core::locale::lookup(key, &[]).unwrap_or_else(|| rust_i18n::t!(key).into_owned())
+}
+
 /// Apply the Fluent 2 overlay font family on Windows while preserving native
 /// system fonts on macOS and Linux.
 pub(crate) fn apply_overlay_font<E: Styled>(element: E) -> E {
@@ -255,5 +262,24 @@ mod tests {
             });
             assert!(!uses_bold, "{name} must not use FontWeight::BOLD");
         }
+    }
+
+    #[test]
+    fn tr_overlay_resolves_catalog_keys_in_active_locale() {
+        let _lock = crate::tests::LOCALE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        openlogi_core::locale::activate(Some("de"));
+        let de_backlight = tr_overlay("device.backlight");
+        let de_ambient = tr_overlay("classic_gems.backlight_off_ambient");
+        openlogi_core::locale::activate(Some("en"));
+        let en_backlight = tr_overlay("device.backlight");
+        let en_ambient = tr_overlay("classic_gems.backlight_off_ambient");
+
+        assert_ne!(en_backlight, "device.backlight");
+        assert_ne!(de_backlight, "device.backlight");
+        assert_ne!(de_backlight, en_backlight);
+        assert_ne!(en_ambient, "classic_gems.backlight_off_ambient");
+        assert_ne!(de_ambient, en_ambient);
     }
 }

@@ -234,6 +234,7 @@ fn all_four_overlay_windows_are_named_in_the_active_language(cx: &mut gpui::Test
         levels: 7,
         visible: true,
         inhibit_reason: None,
+        language: None,
     };
     let lock_change = LockKeyChange {
         key: LockKey::CapsLock,
@@ -359,4 +360,48 @@ fn multi_display_ring_opening_names_every_window(cx: &mut gpui::TestAppContext) 
     );
 
     close_all_windows(cx);
+}
+
+#[gpui::test]
+fn backlight_observation_language_activates_overlay_locale(cx: &mut gpui::TestAppContext) {
+    use openlogi_ipc::{BacklightInhibitReason, BacklightObservation};
+
+    let _locale = LocaleGuard::set("en");
+    let observation = BacklightObservation {
+        generation: 2,
+        current_level: 0,
+        levels: 8,
+        visible: true,
+        inhibit_reason: Some(BacklightInhibitReason::AmbientLightSaturated),
+        language: Some("de".to_string()),
+    };
+
+    openlogi_core::locale::activate(observation.language.as_deref());
+    cx.update(|cx| crate::backlight::present(cx, &observation));
+
+    let handle = cx.update(|cx| {
+        cx.windows()
+            .into_iter()
+            .find(|h| h.downcast::<crate::backlight::BacklightView>().is_some())
+            .expect("backlight window should be open")
+    });
+    assert_eq!(
+        open_window_title(cx, handle),
+        Some("FluentLogi Hintergrundbeleuchtung".to_string())
+    );
+    assert_ne!(
+        crate::fluent::tr_overlay("device.backlight"),
+        rust_i18n::t!("device.backlight", locale = "en")
+    );
+    assert_ne!(
+        crate::dpi_scrub::slot_badge_label(0),
+        rust_i18n::t!("pointer.dpi_speed_1", locale = "en")
+    );
+    assert_ne!(
+        crate::fluent::tr_overlay(crate::crown_hud::tactile_mode_key(true)),
+        rust_i18n::t!("crown.mode_ratchet", locale = "en")
+    );
+
+    close_all_windows(cx);
+    openlogi_core::locale::activate(Some("en"));
 }

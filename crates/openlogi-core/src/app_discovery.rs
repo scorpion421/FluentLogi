@@ -40,8 +40,10 @@ struct KnownAppProbe {
 struct PrefixedDirProbe {
     parent_rel: &'static str,
     dir_prefix: &'static str,
-    exe_rel_inside_dir: Option<&'static str>,
+    exe_rel_inside_dir: &'static [&'static str],
 }
+
+const MSIX_PACKAGE_MARKERS: &[&str] = &["AppxManifest.xml", "Settings/settings.dat"];
 
 const KNOWN_STARTER_APPS: &[KnownAppProbe] = &[
     KnownAppProbe {
@@ -75,7 +77,11 @@ const KNOWN_STARTER_APPS: &[KnownAppProbe] = &[
             "Mozilla Firefox/firefox.exe",
             "Microsoft/WindowsApps/firefox.exe",
         ],
-        prefixed_dir_probes: &[],
+        prefixed_dir_probes: &[PrefixedDirProbe {
+            parent_rel: "Packages",
+            dir_prefix: "Mozilla.Firefox_",
+            exe_rel_inside_dir: MSIX_PACKAGE_MARKERS,
+        }],
     },
     KnownAppProbe {
         exe_name: "brave.exe",
@@ -144,8 +150,32 @@ const KNOWN_STARTER_APPS: &[KnownAppProbe] = &[
         prefixed_dir_probes: &[PrefixedDirProbe {
             parent_rel: "Adobe",
             dir_prefix: "Adobe Photoshop",
-            exe_rel_inside_dir: Some("Photoshop.exe"),
+            exe_rel_inside_dir: &["Photoshop.exe"],
         }],
+    },
+    KnownAppProbe {
+        exe_name: "gimp-3.0.exe",
+        app_key: "exe:gimp-3.0.exe",
+        display_name: "GIMP",
+        template_id: "gimp-image",
+        relative_paths: &[
+            "GIMP 3/bin/gimp-3.0.exe",
+            "Programs/GIMP 3/bin/gimp-3.0.exe",
+            "GIMP 3/bin/gimp.exe",
+            "Programs/GIMP 3/bin/gimp.exe",
+        ],
+        prefixed_dir_probes: &[
+            PrefixedDirProbe {
+                parent_rel: "",
+                dir_prefix: "GIMP",
+                exe_rel_inside_dir: &["bin/gimp-3.0.exe", "bin/gimp.exe"],
+            },
+            PrefixedDirProbe {
+                parent_rel: "Programs",
+                dir_prefix: "GIMP",
+                exe_rel_inside_dir: &["bin/gimp-3.0.exe", "bin/gimp.exe"],
+            },
+        ],
     },
     KnownAppProbe {
         exe_name: "gimp-2.10.exe",
@@ -156,11 +186,18 @@ const KNOWN_STARTER_APPS: &[KnownAppProbe] = &[
             "GIMP 2/bin/gimp-2.10.exe",
             "Programs/GIMP 2/bin/gimp-2.10.exe",
         ],
-        prefixed_dir_probes: &[PrefixedDirProbe {
-            parent_rel: "Programs",
-            dir_prefix: "GIMP",
-            exe_rel_inside_dir: Some("bin/gimp-2.10.exe"),
-        }],
+        prefixed_dir_probes: &[
+            PrefixedDirProbe {
+                parent_rel: "",
+                dir_prefix: "GIMP",
+                exe_rel_inside_dir: &["bin/gimp-2.10.exe"],
+            },
+            PrefixedDirProbe {
+                parent_rel: "Programs",
+                dir_prefix: "GIMP",
+                exe_rel_inside_dir: &["bin/gimp-2.10.exe"],
+            },
+        ],
     },
     KnownAppProbe {
         exe_name: "Resolve.exe",
@@ -179,7 +216,7 @@ const KNOWN_STARTER_APPS: &[KnownAppProbe] = &[
         prefixed_dir_probes: &[PrefixedDirProbe {
             parent_rel: "Adobe",
             dir_prefix: "Adobe Premiere Pro",
-            exe_rel_inside_dir: Some("Adobe Premiere Pro.exe"),
+            exe_rel_inside_dir: &["Adobe Premiere Pro.exe"],
         }],
     },
     KnownAppProbe {
@@ -191,11 +228,18 @@ const KNOWN_STARTER_APPS: &[KnownAppProbe] = &[
             "Blender Foundation/Blender/blender.exe",
             "Microsoft/WindowsApps/blender.exe",
         ],
-        prefixed_dir_probes: &[PrefixedDirProbe {
-            parent_rel: "Blender Foundation",
-            dir_prefix: "Blender",
-            exe_rel_inside_dir: Some("blender.exe"),
-        }],
+        prefixed_dir_probes: &[
+            PrefixedDirProbe {
+                parent_rel: "Blender Foundation",
+                dir_prefix: "Blender",
+                exe_rel_inside_dir: &["blender.exe"],
+            },
+            PrefixedDirProbe {
+                parent_rel: "Packages",
+                dir_prefix: "BlenderFoundation.Blender_",
+                exe_rel_inside_dir: MSIX_PACKAGE_MARKERS,
+            },
+        ],
     },
     KnownAppProbe {
         exe_name: "Audacity.exe",
@@ -221,12 +265,12 @@ const KNOWN_STARTER_APPS: &[KnownAppProbe] = &[
             PrefixedDirProbe {
                 parent_rel: "Packages",
                 dir_prefix: "MSTeams_",
-                exe_rel_inside_dir: None,
+                exe_rel_inside_dir: MSIX_PACKAGE_MARKERS,
             },
             PrefixedDirProbe {
                 parent_rel: "Packages",
                 dir_prefix: "MicrosoftTeams_",
-                exe_rel_inside_dir: None,
+                exe_rel_inside_dir: MSIX_PACKAGE_MARKERS,
             },
         ],
     },
@@ -243,11 +287,11 @@ const KNOWN_STARTER_APPS: &[KnownAppProbe] = &[
         app_key: "exe:Discord.exe",
         display_name: "Discord",
         template_id: "discord",
-        relative_paths: &["Discord/Discord.exe", "Discord/Update.exe"],
+        relative_paths: &["Discord/Discord.exe"],
         prefixed_dir_probes: &[PrefixedDirProbe {
             parent_rel: "Discord",
             dir_prefix: "app-",
-            exe_rel_inside_dir: Some("Discord.exe"),
+            exe_rel_inside_dir: &["Discord.exe"],
         }],
     },
     KnownAppProbe {
@@ -262,7 +306,7 @@ const KNOWN_STARTER_APPS: &[KnownAppProbe] = &[
         prefixed_dir_probes: &[PrefixedDirProbe {
             parent_rel: "Packages",
             dir_prefix: "SpotifyAB.SpotifyMusic_",
-            exe_rel_inside_dir: None,
+            exe_rel_inside_dir: MSIX_PACKAGE_MARKERS,
         }],
     },
     KnownAppProbe {
@@ -326,13 +370,15 @@ pub fn scan_installed_starter_apps() -> Vec<DetectedInstalledApp> {
 pub fn scan_installed_starter_apps_in(search_roots: &[&Path]) -> Vec<DetectedInstalledApp> {
     let mut detected = Vec::new();
     let mut matched_keys = BTreeSet::new();
+    let mut matched_names = BTreeSet::new();
 
     for probe in KNOWN_STARTER_APPS {
-        if matched_keys.contains(probe.app_key) {
+        if matched_keys.contains(probe.app_key) || matched_names.contains(probe.display_name) {
             continue;
         }
         if let Some(found_path) = locate_probe_in_roots(probe, search_roots) {
             matched_keys.insert(probe.app_key);
+            matched_names.insert(probe.display_name);
             detected.push(DetectedInstalledApp {
                 exe_name: probe.exe_name.to_owned(),
                 app_key: probe.app_key.to_owned(),
@@ -391,14 +437,11 @@ fn locate_probe_in_roots(probe: &KnownAppProbe, roots: &[&Path]) -> Option<PathB
                 .collect();
             candidates.sort();
             for dir_path in candidates.into_iter().rev() {
-                match dir_probe.exe_rel_inside_dir {
-                    Some(inner_exe) => {
-                        let exe_path = dir_path.join(inner_exe);
-                        if is_existing_file(&exe_path) {
-                            return Some(exe_path);
-                        }
+                for &inner_exe in dir_probe.exe_rel_inside_dir {
+                    let exe_path = dir_path.join(inner_exe);
+                    if is_existing_file(&exe_path) {
+                        return Some(exe_path);
                     }
-                    None => return Some(dir_path),
                 }
             }
         }
@@ -408,6 +451,7 @@ fn locate_probe_in_roots(probe: &KnownAppProbe, roots: &[&Path]) -> Option<PathB
 
 fn is_existing_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|meta| meta.is_file())
+        || fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_dir())
 }
 
 #[cfg(test)]
@@ -452,14 +496,27 @@ mod tests {
         fs::create_dir_all(photoshop.parent().unwrap()).unwrap();
         fs::write(&photoshop, b"stub").unwrap();
 
-        // Versioned Discord app-* folder.
+        // Versioned GIMP 3 installation under ProgramFiles.
+        let gimp3 = pf.join("GIMP 3/bin/gimp-3.0.exe");
+        fs::create_dir_all(gimp3.parent().unwrap()).unwrap();
+        fs::write(&gimp3, b"stub").unwrap();
+
+        // Versioned Discord app-* folder (plus leftover `Discord/Update.exe` on another test below).
         let discord = local.join("Discord/app-1.0.9175/Discord.exe");
         fs::create_dir_all(discord.parent().unwrap()).unwrap();
         fs::write(&discord, b"stub").unwrap();
 
-        // MSIX package directory for Microsoft Teams.
+        // MSIX package directories: populated Teams & Firefox vs empty leftover Spotify folder.
         let teams_pkg = local.join("Packages/MSTeams_8wekyb3d8bbwe");
         fs::create_dir_all(&teams_pkg).unwrap();
+        fs::write(teams_pkg.join("AppxManifest.xml"), b"<Package/>").unwrap();
+
+        let firefox_pkg = local.join("Packages/Mozilla.Firefox_n80bbvh6b1yt2");
+        fs::create_dir_all(&firefox_pkg).unwrap();
+        fs::write(firefox_pkg.join("AppxManifest.xml"), b"<Package/>").unwrap();
+
+        let empty_spotify_leftover = local.join("Packages/SpotifyAB.SpotifyMusic_zpdnekdrzrea0");
+        fs::create_dir_all(&empty_spotify_leftover).unwrap();
 
         // Direct PATH hit for VLC.
         let vlc = bin.join("vlc.exe");
@@ -473,12 +530,21 @@ mod tests {
             keys,
             vec![
                 "exe:chrome.exe",
+                "exe:firefox.exe",
                 "exe:code.exe",
                 "exe:Photoshop.exe",
+                "exe:gimp-3.0.exe",
                 "exe:ms-teams.exe",
                 "exe:Discord.exe",
                 "exe:vlc.exe",
             ]
         );
+
+        // Verify leftover `Discord/Update.exe` without `Discord.exe` never false-positives.
+        let clean = tempfile::tempdir().expect("clean tempdir");
+        let stale_update = clean.path().join("Discord/Update.exe");
+        fs::create_dir_all(stale_update.parent().unwrap()).unwrap();
+        fs::write(&stale_update, b"stub").unwrap();
+        assert!(scan_installed_starter_apps_in(&[clean.path()]).is_empty());
     }
 }

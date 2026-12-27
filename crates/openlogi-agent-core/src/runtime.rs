@@ -223,9 +223,19 @@ pub enum ActionRequest {
         delta_x: i32,
     },
     /// Physical button bound to [`Action::InteractiveDpiControl`] released cleanly.
-    InteractiveDpiEnd,
+    InteractiveDpiEnd {
+        /// Exact timestamp when the physical button release occurred.
+        ended_at: Instant,
+    },
     /// Active [`Action::InteractiveDpiControl`] hold canceled without committing.
     InteractiveDpiCancel,
+    /// One-shot [`Action::InteractiveDpiControl`] invocation (from Actions Ring,
+    /// Crown, Touchpad, Free-hand Fn, Smart Actions, or global F-keys): toggles
+    /// immediately between `Speed 1` and `Speed 2`.
+    InteractiveDpiQuickToggle {
+        /// Firing pointing device config key, when known.
+        device_key: Option<String>,
+    },
     /// Cycle the active `0x4600 Crown` rotary tool ([`Action::CycleCrownTool`]).
     CycleCrownTool {
         /// Firing device config key, when known.
@@ -265,7 +275,9 @@ pub fn interactive_dpi_bridge() -> &'static InteractiveDpiBridge {
 
 impl InteractiveDpiBridge {
     pub(crate) fn attach_sender(&self, tx: tokio::sync::mpsc::UnboundedSender<ActionRequest>) {
-        if let Ok(mut guard) = self.requests.lock() {
+        if let Ok(mut guard) = self.requests.lock()
+            && !self.is_active()
+        {
             *guard = Some(tx);
         }
     }
@@ -299,13 +311,24 @@ impl InteractiveDpiBridge {
         }
     }
 
-    pub(crate) fn begin(&self, device_key: Option<&str>) {
+    pub(crate) fn begin(
+        &self,
+        device_key: Option<&str>,
+        tx: &tokio::sync::mpsc::UnboundedSender<ActionRequest>,
+    ) {
         let started_at = Instant::now();
-        self.total_dx.store(0, Ordering::Release);
-        self.cursor_frozen.store(false, Ordering::Release);
-        self.active.store(true, Ordering::Release);
+        if let Ok(mut guard) = self.requests.lock() {
+            *guard = Some(tx.clone());
+            self.total_dx.store(0, Ordering::Release);
+            self.cursor_frozen.store(false, Ordering::Release);
+            self.active.store(true, Ordering::Release);
+        } else {
+            self.total_dx.store(0, Ordering::Release);
+            self.cursor_frozen.store(false, Ordering::Release);
+            self.active.store(true, Ordering::Release);
+        }
         openlogi_hook::set_gesture_hold_active(true);
-        self.send(ActionRequest::InteractiveDpiBegin {
+        let _ = tx.send(ActionRequest::InteractiveDpiBegin {
             device_key: device_key.map(str::to_owned),
             started_at,
         });
@@ -331,10 +354,11 @@ impl InteractiveDpiBridge {
 
     pub(crate) fn end(&self) {
         if self.active.swap(false, Ordering::AcqRel) {
+            let ended_at = Instant::now();
             self.cursor_frozen.store(false, Ordering::Release);
             openlogi_hook::set_gesture_cursor_locked(false);
             openlogi_hook::set_gesture_hold_active(false);
-            self.send(ActionRequest::InteractiveDpiEnd);
+            self.send(ActionRequest::InteractiveDpiEnd { ended_at });
         }
     }
 
@@ -345,6 +369,16 @@ impl InteractiveDpiBridge {
             openlogi_hook::set_gesture_cursor_locked(false);
             openlogi_hook::set_gesture_hold_active(false);
             self.send(ActionRequest::InteractiveDpiCancel);
+        }
+    }
+
+    pub(crate) fn cancel_for(&self, tx: &tokio::sync::mpsc::UnboundedSender<ActionRequest>) {
+        let matches_owner = self
+            .requests
+            .lock()
+            .is_ok_and(|guard| guard.as_ref().is_some_and(|cur| cur.same_channel(tx)));
+        if matches_owner {
+            self.cancel();
         }
     }
 }
@@ -541,6 +575,9 @@ fn agent_request(action: &Action, device_key: Option<&str>) -> Option<ActionRequ
         Action::FlowToggle => Some(ActionRequest::FlowToggle),
         Action::FlowNextPeer => Some(ActionRequest::FlowNextPeer),
         Action::FlowSwitchPeer(peer) => Some(ActionRequest::FlowSwitchPeer(peer.clone())),
+        Action::InteractiveDpiControl => {
+            Some(ActionRequest::InteractiveDpiQuickToggle { device_key })
+        }
         Action::CycleCrownTool => Some(ActionRequest::CycleCrownTool { device_key }),
         Action::OpenFluentLogi => Some(ActionRequest::OpenFluentLogi),
         action if action.requires_power_confirmation() => {
@@ -1090,7 +1127,8 @@ impl ButtonEventHandler {
                     }
                     if matches!(action, Action::InteractiveDpiControl) {
                         self.interactive_dpi_holds.insert(press.token().clone());
-                        interactive_dpi_bridge().begin(press.device_key());
+                        interactive_dpi_bridge()
+                            .begin(press.device_key(), &self.executor.requests);
                         return;
                     }
                     self.start_action(press.token(), action, press.device_key(), press.target());
@@ -1160,7 +1198,7 @@ impl ButtonEventHandler {
         }
         if matches!(action, Action::InteractiveDpiControl) {
             self.interactive_dpi_holds.insert(press.clone());
-            interactive_dpi_bridge().begin(device_key);
+            interactive_dpi_bridge().begin(device_key, &self.executor.requests);
             return;
         }
         if !self.held.start(press, action) {
@@ -1367,7 +1405,7 @@ impl ActionDispatcher {
     /// generation are ignored even if they arrive after this call's wake-up.
     pub fn cancel_all_buttons(&self) {
         global_shift().clear_all();
-        interactive_dpi_bridge().cancel();
+        interactive_dpi_bridge().cancel_for(&self.executor.requests);
         self.buttons.invalidate_all();
     }
 

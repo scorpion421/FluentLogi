@@ -1229,7 +1229,8 @@ fn v0150_thumbwheel_double_tap_click_counts_and_classic_actions_roundtrip() {
     // carry expected labels, translation keys, effects, and power guards.
     assert!(!Action::InteractiveDpiControl.is_held());
     assert!(Action::catalog().contains(&Action::InteractiveDpiControl));
-    assert!(Action::InteractiveDpiControl.needs_firing_device());
+    assert!(!Action::InteractiveDpiControl.needs_firing_device());
+    assert!(!Action::NEEDS_FIRING_DEVICE.contains(&Action::InteractiveDpiControl));
     assert!(Action::CycleCrownTool.needs_firing_device());
 
     assert!(Action::SignOut.requires_power_confirmation());

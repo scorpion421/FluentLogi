@@ -501,6 +501,16 @@ impl AppState {
     /// error instead of crashing the UI thread.
     pub fn commit_binding(&mut self, button: ButtonId, action: Action) -> StateEvents {
         let events = self.for_current_device(StateEvent::BindingsChanged);
+        if matches!(button, ButtonId::LeftClick | ButtonId::RightClick)
+            && action.requires_power_confirmation()
+        {
+            debug!(
+                ?button,
+                ?action,
+                "refusing confirmation-gated power action on primary mouse click"
+            );
+            return events;
+        }
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
@@ -665,6 +675,15 @@ impl AppState {
     ) -> StateEvents {
         let events = self.for_current_device(StateEvent::BindingsChanged);
         if self.binding_layer() == BindingLayer::GShift {
+            return events;
+        }
+        if matches!(button, ButtonId::LeftClick | ButtonId::RightClick)
+            && (short.requires_power_confirmation() || long.requires_power_confirmation())
+        {
+            debug!(
+                ?button,
+                "refusing confirmation-gated power action on primary mouse click long-press"
+            );
             return events;
         }
         let Some(key) = self
@@ -866,7 +885,7 @@ impl AppState {
             return events;
         };
         self.config.edit(|config| {
-            config.set_per_app_fn_freehand_gestures(&key, &app, BTreeMap::new());
+            config.clear_per_app_fn_freehand_gestures(&key, &app);
         });
         self.persist_and_reload("per-app freehand Fn gestures");
         events
@@ -1095,6 +1114,7 @@ impl AppState {
         };
         let layout = self.current_button_layout();
         !device.disabled_gestures.is_empty()
+            || !device.fn_freehand_gestures.is_empty()
             || device
                 .bindings
                 .iter()
@@ -1109,24 +1129,24 @@ impl AppState {
         if global_f_row {
             return !self.bindings.keyboard_bindings.is_empty();
         }
+        if let Some(app) = self.editing_app() {
+            return self
+                .current_record()
+                .and_then(DeviceRecord::persistent_config_key)
+                .is_some_and(|key| self.config.has_app_override(key, app));
+        }
         if self.binding_layer() == BindingLayer::GShift {
-            let has_gestures = self
+            return self
                 .current_record()
                 .and_then(DeviceRecord::persistent_config_key)
                 .is_some_and(|key| {
                     !self.config.gshift_gesture_bindings(key).is_empty()
-                        || !self.current_fn_freehand_gestures().is_empty()
+                        || self
+                            .config
+                            .gshift_overrides(key)
+                            .is_some_and(|overrides| !overrides.is_empty())
+                        || !self.config.fn_freehand_gestures(key).is_empty()
                 });
-            return has_gestures
-                || self
-                    .editing_app_overrides()
-                    .is_some_and(|overrides| !overrides.is_empty());
-        }
-        if self.editing_app().is_some() {
-            return self
-                .editing_app_overrides()
-                .is_some_and(|overrides| !overrides.is_empty())
-                || self.editing_app_has_fn_freehand_override();
         }
         self.has_custom_default_device_bindings()
     }
@@ -1146,9 +1166,7 @@ impl AppState {
             self.persist_and_reload("keyboard bindings");
             return events;
         }
-        if self.binding_layer() != BindingLayer::GShift
-            && let Some(app) = self.editing_app().map(str::to_string)
-        {
+        if let Some(app) = self.editing_app().map(str::to_string) {
             let Some(device_key) = self.current_record().map(DeviceRecord::device_key) else {
                 return StateEvents::none();
             };
@@ -1163,27 +1181,19 @@ impl AppState {
             return events;
         };
         if self.binding_layer() == BindingLayer::GShift {
-            let editing_app = self.editing_app().map(str::to_string);
             let changed = self.config.edit(|config| {
                 let Some(device) = config.devices.get_mut(&key) else {
                     return false;
                 };
-                let cleared_freehand = if let Some(app) = &editing_app {
-                    device.per_app_fn_freehand_gestures.remove(app).is_some()
-                } else if !device.fn_freehand_gestures.is_empty() {
-                    device.fn_freehand_gestures.clear();
-                    true
-                } else {
-                    false
-                };
                 if device.gshift_bindings.is_empty()
                     && device.gshift_gesture_bindings.is_empty()
-                    && !cleared_freehand
+                    && device.fn_freehand_gestures.is_empty()
                 {
                     return false;
                 }
                 device.gshift_bindings.clear();
                 device.gshift_gesture_bindings.clear();
+                device.fn_freehand_gestures.clear();
                 true
             });
             if changed {
@@ -1196,11 +1206,15 @@ impl AppState {
             let Some(device) = config.devices.get_mut(&key) else {
                 return false;
             };
-            if device.bindings.is_empty() && device.disabled_gestures.is_empty() {
+            if device.bindings.is_empty()
+                && device.disabled_gestures.is_empty()
+                && device.fn_freehand_gestures.is_empty()
+            {
                 return false;
             }
             device.bindings.clear();
             device.disabled_gestures.clear();
+            device.fn_freehand_gestures.clear();
             true
         });
         if changed {
@@ -1272,8 +1286,23 @@ impl AppState {
 
     /// Restore live default inheritance without leaving the application's editor.
     pub fn reset_app_profile(&mut self, key: &DeviceKey, app: &str) -> StateEvents {
+        let had_dpi = self.config.per_app_dpi_override(key.as_str(), app).is_some();
+        let had_smartshift = self
+            .config
+            .per_app_smartshift_override(key.as_str(), app)
+            .is_some();
         self.clear_app_profile(key.as_str(), app);
-        StateEvent::BindingsChanged(key.clone()).into()
+        self.pointer.dpi = self
+            .editing_app_dpi_override()
+            .unwrap_or_else(|| self.dpi_for_current());
+        let mut events = StateEvents::from(StateEvent::BindingsChanged(key.clone()));
+        if had_dpi {
+            events = events.and(StateEvent::DpiChanged(key.clone()));
+        }
+        if had_smartshift {
+            events = events.and(StateEvent::SmartShiftChanged(key.clone()));
+        }
+        events
     }
 
     /// Delete both per-app configuration sections in one save/reload. A failed
@@ -1310,6 +1339,11 @@ impl AppState {
     /// Remove the named profile, not whichever profile is selected when a
     /// confirmation completes. Only leave its editor after a successful save.
     pub fn remove_app_profile(&mut self, key: &DeviceKey, app: &str) -> StateEvents {
+        let had_dpi = self.config.per_app_dpi_override(key.as_str(), app).is_some();
+        let had_smartshift = self
+            .config
+            .per_app_smartshift_override(key.as_str(), app)
+            .is_some();
         if self.clear_app_profile(key.as_str(), app)
             && self.bindings.editing_scope.as_ref().is_some_and(|scope| {
                 scope.persistent_key == key.as_str() && scope.app.as_deref() == Some(app)
@@ -1323,7 +1357,17 @@ impl AppState {
             }
             self.refresh_binding_projections();
         }
-        StateEvent::BindingsChanged(key.clone()).into()
+        self.pointer.dpi = self
+            .editing_app_dpi_override()
+            .unwrap_or_else(|| self.dpi_for_current());
+        let mut events = StateEvents::from(StateEvent::BindingsChanged(key.clone()));
+        if had_dpi {
+            events = events.and(StateEvent::DpiChanged(key.clone()));
+        }
+        if had_smartshift {
+            events = events.and(StateEvent::SmartShiftChanged(key.clone()));
+        }
+        events
     }
 
     fn clear_app_profile(&mut self, key: &str, app: &str) -> bool {
@@ -1349,6 +1393,22 @@ impl AppState {
     #[must_use]
     pub fn editing_app_overrides(&self) -> Option<&BTreeMap<ButtonId, Action>> {
         self.bindings.overridden_actions.as_ref()
+    }
+
+    /// Total number of per-application button and free-hand `Fn` gesture
+    /// overrides saved in the open app profile, regardless of active layer.
+    #[must_use]
+    pub fn editing_app_total_override_count(&self) -> Option<usize> {
+        let app_key = self.editing_app()?;
+        let dev_key = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)?;
+        let button_count = self
+            .config
+            .per_app_overrides(dev_key, app_key)
+            .map_or(0, BTreeMap::len);
+        let freehand_count = usize::from(self.editing_app_has_fn_freehand_override());
+        Some(button_count + freehand_count)
     }
 
     /// Apply one paired thumb-wheel preset atomically. Both directional
@@ -1405,8 +1465,9 @@ impl AppState {
         self.for_current_device(StateEvent::BindingsChanged)
     }
 
-    /// How many gesture directions the active device has bound, across every
-    /// gesture-mode button on Default and `MX-Shift` (`G-Shift`) layers.
+    /// How many gesture directions the active device has bound across Default,
+    /// `MX-Shift` (`G-Shift`), per-application button gesture overrides, and
+    /// `Free-hand Fn motion` (`fn_freehand_gestures` and per-app overrides).
     #[must_use]
     pub fn device_gesture_binding_count(&self) -> usize {
         let Some(key) = self
@@ -1423,7 +1484,44 @@ impl AppState {
             .values()
             .map(BTreeMap::len)
             .sum();
-        normal + gshift
+        let (per_app_gestures, freehand_gestures) =
+            self.config.devices.get(key).map_or((0, 0), |device| {
+                let per_app: usize = device
+                    .per_app_bindings
+                    .values()
+                    .flat_map(|bindings| bindings.values())
+                    .filter_map(|binding| match binding {
+                        Binding::Gesture(map) => Some(
+                            map.iter()
+                                .filter(|(dir, act)| {
+                                    **dir != GestureDirection::Click && !matches!(act, Action::None)
+                                })
+                                .count(),
+                        ),
+                        _ => None,
+                    })
+                    .sum();
+                let default_freehand = device
+                    .fn_freehand_gestures
+                    .iter()
+                    .filter(|(dir, act)| {
+                        **dir != GestureDirection::Click && !matches!(act, Action::None)
+                    })
+                    .count();
+                let app_freehand: usize = device
+                    .per_app_fn_freehand_gestures
+                    .values()
+                    .map(|map| {
+                        map.iter()
+                            .filter(|(dir, act)| {
+                                **dir != GestureDirection::Click && !matches!(act, Action::None)
+                            })
+                            .count()
+                    })
+                    .sum();
+                (per_app, default_freehand + app_freehand)
+            });
+        normal + gshift + per_app_gestures + freehand_gestures
     }
 
     /// Effective gesture menus in the active editing scope (`Default`, open

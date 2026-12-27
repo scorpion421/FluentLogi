@@ -85,8 +85,9 @@ pub use settings::{
     UiScale, VerticalScrollSensitivity, WheelMode,
 };
 pub use starter_templates::{
-    STARTER_TEMPLATES, StarterAppTemplate, apply_starter_template, starter_template_by_id,
-    starter_template_ring_layout, starter_templates,
+    STARTER_TEMPLATES, StarterAppTemplate, apply_starter_template,
+    apply_starter_template_for_device, apply_starter_template_to_action_ring,
+    starter_template_by_id, starter_template_ring_layout, starter_templates,
 };
 pub use tray_menu::{
     TrayLeftClickAction, TrayMenuConfig, TrayMenuEntry, TrayMenuItemKind, TrayTooltipConfig,

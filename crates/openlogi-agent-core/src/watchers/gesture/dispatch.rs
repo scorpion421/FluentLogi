@@ -235,6 +235,11 @@ impl InputDispatcher {
             .min()
     }
 
+    /// Drop any pending `260 ms` thumbwheel single-taps when device I/O suspends.
+    pub(super) fn clear_pending_thumbwheel_taps(&mut self) {
+        self.pending_thumbwheel_taps.clear();
+    }
+
     /// Dispatch any pending `ButtonId::Thumbwheel` single-tap whose `260 ms`
     /// double-tap window expired at or before `now`.
     pub(super) fn flush_due_thumbwheel_taps(&mut self, now: TokioInstant) {
@@ -386,6 +391,15 @@ impl InputDispatcher {
         match input {
             CapturedInput::Gesture(button, direction) => {
                 self.dispatch_gesture(session, plan, button, direction);
+            }
+            CapturedInput::RawXy { button, dx, .. } => {
+                let is_gesture = self
+                    .held_presses
+                    .get(session, button)
+                    .is_some_and(|held| held.is_gesture);
+                if !is_gesture && dx != 0 && crate::runtime::interactive_dpi_bridge().is_active() {
+                    let _ = crate::runtime::interactive_dpi_bridge().on_motion(i32::from(dx));
+                }
             }
             CapturedInput::ButtonDown(button) => {
                 crate::runtime::global_shift().disarm_freehand();

@@ -275,6 +275,7 @@ fn losing_the_agent_hides_the_backlight_indicator() {
     let obs = lost();
     assert!(!obs.visible);
     assert_eq!(obs.inhibit_reason, None);
+    assert_eq!(obs.language, None);
 }
 
 #[test]

@@ -59,8 +59,8 @@ pub(crate) fn dpi_fraction(dpi: u16, min_dpi: u16, max_dpi: u16) -> f32 {
 #[must_use]
 pub(crate) fn slot_badge_label(active_slot: u8) -> String {
     match active_slot {
-        0 => rust_i18n::t!("pointer.dpi_speed_1").into_owned(),
-        1 => rust_i18n::t!("pointer.dpi_speed_2").into_owned(),
+        0 => fluent::tr_overlay("pointer.dpi_speed_1"),
+        1 => fluent::tr_overlay("pointer.dpi_speed_2"),
         other => format!("#{}", u16::from(other) + 1),
     }
 }
@@ -268,7 +268,7 @@ impl Render for DpiScrubView {
                         .text_xs()
                         .font_weight(fluent::BODY_WEIGHT)
                         .text_color(fluent::text_secondary_for(dark, opacity))
-                        .child(rust_i18n::t!("pointer.dpi_scrub_hint").into_owned()),
+                        .child(fluent::tr_overlay("pointer.dpi_scrub_hint")),
                 )
             })
     }
@@ -276,7 +276,7 @@ impl Render for DpiScrubView {
 
 /// Localized OS window title for the interactive DPI scrub HUD window.
 pub(crate) fn window_title() -> String {
-    rust_i18n::t!("overlay.status_toast_window_title").into_owned()
+    fluent::tr_overlay("overlay.status_toast_window_title")
 }
 
 /// Close any open interactive DPI scrub HUD window.

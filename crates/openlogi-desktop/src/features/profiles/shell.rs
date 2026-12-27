@@ -18,7 +18,7 @@ use gpui_kit::component::{
 
 use super::catalog::{AppCatalogPicker, ApplicationIconState, ProfileIconCache};
 use super::picker::add_app_popover;
-use super::{ProfileChoice, ProfileScopeActions, ProfileScopeModel};
+use super::{ProfileChoice, ProfileScopeActions, ProfileScopeModel, StarterScanScope};
 use crate::ui::components::control_button;
 use crate::ui::theme::{self, Palette, PressableStyle as _, Typography as _};
 
@@ -36,6 +36,7 @@ pub(crate) struct ProfileScopeShell {
     catalog: Entity<AppCatalogPicker>,
     icons: ProfileIconCache,
     actions: ProfileScopeActions,
+    scan_scope: StarterScanScope,
     reset_default: Option<Rc<ResetDefault>>,
 }
 
@@ -53,8 +54,14 @@ impl ProfileScopeShell {
             catalog,
             icons,
             actions,
+            scan_scope: StarterScanScope::None,
             reset_default: None,
         }
+    }
+
+    pub(super) fn with_starter_scan_scope(mut self, scope: StarterScanScope) -> Self {
+        self.scan_scope = scope;
+        self
     }
 
     pub(super) fn when_reset_default(
@@ -165,6 +172,7 @@ fn profile_scope_content(shell: ProfileScopeShell, pal: Palette) -> impl IntoEle
             shell.catalog,
             shell.icons,
             shell.actions.clone(),
+            shell.scan_scope,
             pal,
         ))
         .when_some(

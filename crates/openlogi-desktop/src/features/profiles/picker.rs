@@ -19,9 +19,14 @@ use gpui_kit::component::{
 };
 use openlogi_core::app_discovery::DetectedInstalledApp;
 
-use super::catalog::{AppCatalogPicker, ApplicationIconState, ProfileIconCache};
+use super::catalog::{
+    AppCatalogPicker, ApplicationIconState, ProfileIconCache, is_starter_configured_in_scope,
+    starter_scope_status,
+};
 use super::shell::application_mark;
-use super::{AddAppChoices, CatalogPresentation, ProfileChoice, ProfileScopeActions};
+use super::{
+    AddAppChoices, CatalogPresentation, ProfileChoice, ProfileScopeActions, StarterScanScope,
+};
 use crate::features::binding_editor::{compact_panel, divider, title};
 use crate::ui::components::{MenuRow, control_button, control_input};
 use crate::ui::theme::{self, Palette, PressableStyle as _, SelectableStyle as _, Typography as _};
@@ -37,6 +42,7 @@ pub(super) fn add_app_popover(
     catalog: Entity<AppCatalogPicker>,
     icons: ProfileIconCache,
     actions: ProfileScopeActions,
+    scan_scope: StarterScanScope,
     pal: Palette,
 ) -> impl IntoElement {
     let catalog_on_open = catalog.clone();
@@ -65,7 +71,7 @@ pub(super) fn add_app_popover(
                 cx,
             );
             add_app_content(
-                id_base, &choices, &catalog, &icons, &actions, true, pal, cx,
+                id_base, &choices, &catalog, &icons, &actions, scan_scope, pal, cx,
             )
         })
 }
@@ -103,7 +109,14 @@ pub(super) fn pattern_picker_popover(
                 cx,
             );
             add_app_content(
-                id_base, &choices, &catalog, &icons, &actions, false, pal, cx,
+                id_base,
+                &choices,
+                &catalog,
+                &icons,
+                &actions,
+                StarterScanScope::None,
+                pal,
+                cx,
             )
         })
 }
@@ -119,11 +132,14 @@ fn add_app_content(
     catalog: &Entity<AppCatalogPicker>,
     icons: &ProfileIconCache,
     actions: &ProfileScopeActions,
-    show_starter_scan: bool,
+    scan_scope: StarterScanScope,
     pal: Palette,
     cx: &mut Context<PopoverState>,
 ) -> gpui::Div {
     let popover = cx.entity().downgrade();
+    catalog.update(cx, |picker, cx| {
+        picker.sync_starter_scan_scope(scan_scope, cx);
+    });
     let (search, show_applications, list_scroll, scanned_starter_apps, selected_starter_count) = {
         let catalog_state = catalog.read(cx);
         let search = catalog_state.search();
@@ -139,9 +155,7 @@ fn add_app_content(
         )
     };
     let query = search.read(cx).value().trim().to_lowercase();
-    let can_scan_starter_apps = show_starter_scan
-        && crate::state::AppState::try_read(cx)
-            .is_some_and(|state| state.target_profile_device().is_some());
+    let can_scan_starter_apps = starter_scope_status(scan_scope, cx).0;
     catalog.update(cx, |picker, cx| {
         for choice in &choices.recent {
             picker.ensure_icon(&choice.icon, cx);
@@ -181,6 +195,7 @@ fn add_app_content(
                 id_base,
                 &detected,
                 selected_starter_count,
+                scan_scope,
                 catalog,
                 actions,
                 popover.clone(),
@@ -211,7 +226,9 @@ fn add_app_content(
                         .icon(IconName::Search)
                         .label(tr!("classic_gems.scan_installed_apps"))
                         .on_click(move |_, _, cx| {
-                            catalog_for_scan.update(cx, AppCatalogPicker::scan_starter_apps);
+                            catalog_for_scan.update(cx, |picker, cx| {
+                                picker.scan_starter_apps(scan_scope, cx);
+                            });
                         }),
                 ),
             )
@@ -427,6 +444,7 @@ fn starter_scan_results_section(
     id_base: &'static str,
     detected: &[DetectedInstalledApp],
     selected_count: usize,
+    scan_scope: StarterScanScope,
     catalog: &Entity<AppCatalogPicker>,
     actions: &ProfileScopeActions,
     popover: WeakEntity<PopoverState>,
@@ -459,8 +477,7 @@ fn starter_scan_results_section(
         .iter()
         .map(|app| {
             let checked = catalog.read(cx).is_starter_selected(&app.app_key);
-            let configured = crate::state::AppState::try_read(cx)
-                .is_some_and(|state| state.is_starter_app_configured(&app.app_key));
+            let configured = is_starter_configured_in_scope(scan_scope, &app.app_key, cx);
             let badge_label = if configured {
                 tr!("classic_gems.app_already_configured")
             } else {
@@ -566,14 +583,28 @@ fn starter_scan_results_section(
                             .update(cx, AppCatalogPicker::take_selected_starter_apps);
                         if let Some(first_key) = chosen.first().map(|app| app.app_key.clone()) {
                             let mut applied_ok = false;
-                            crate::state::AppState::apply(cx, |state| {
-                                match state.commit_apply_detected_starter_apps(&chosen) {
-                                    Ok((_, applied, events)) => {
-                                        applied_ok = applied > 0;
-                                        events
+                            crate::state::AppState::apply(cx, |state| match scan_scope {
+                                StarterScanScope::ActionRing => {
+                                    match state
+                                        .commit_apply_detected_starter_apps_to_action_ring(&chosen)
+                                    {
+                                        Ok((applied, events)) => {
+                                            applied_ok = applied > 0;
+                                            events
+                                        }
+                                        Err(_) => crate::state::StateEvents::none(),
                                     }
-                                    Err(_) => crate::state::StateEvents::none(),
                                 }
+                                StarterScanScope::TargetDevice => {
+                                    match state.commit_apply_detected_starter_apps(&chosen) {
+                                        Ok((_, applied, events)) => {
+                                            applied_ok = applied > 0;
+                                            events
+                                        }
+                                        Err(_) => crate::state::StateEvents::none(),
+                                    }
+                                }
+                                StarterScanScope::None => crate::state::StateEvents::none(),
                             });
                             if applied_ok {
                                 actions_for_apply.select(Some(first_key), cx);

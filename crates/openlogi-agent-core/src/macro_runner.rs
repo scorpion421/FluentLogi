@@ -196,6 +196,7 @@ fn execute_steps_once(
     source_device_key: Option<&str>,
     host: &dyn MacroHostCallbacks,
     cancel: &AtomicBool,
+    power_action_emitted: &mut bool,
 ) {
     for step in steps {
         if cancel.load(Ordering::Acquire) {
@@ -210,6 +211,12 @@ fn execute_steps_once(
                 host.execute_device_op(effective_key, operation);
             }
             WorkflowStep::SystemAction(action) => {
+                if action.requires_power_confirmation() {
+                    if *power_action_emitted {
+                        continue;
+                    }
+                    *power_action_emitted = true;
+                }
                 host.execute_system_action(source_device_key, action);
             }
             other => {
@@ -225,14 +232,27 @@ fn run_macro_worker(
     host: &dyn MacroHostCallbacks,
     cancel: &AtomicBool,
 ) {
+    let mut power_action_emitted = false;
     match action.repeat_mode {
         SmartActionRepeatMode::Once => {
-            execute_steps_once(&action.steps, source_device_key, host, cancel);
+            execute_steps_once(
+                &action.steps,
+                source_device_key,
+                host,
+                cancel,
+                &mut power_action_emitted,
+            );
         }
         SmartActionRepeatMode::WhileHeld { interval_ms } => {
             let pause = interval_ms.clamp(25, 10_000);
             while !cancel.load(Ordering::Acquire) {
-                execute_steps_once(&action.steps, source_device_key, host, cancel);
+                execute_steps_once(
+                    &action.steps,
+                    source_device_key,
+                    host,
+                    cancel,
+                    &mut power_action_emitted,
+                );
                 if !sleep_cancellable(pause, cancel) {
                     break;
                 }
@@ -248,7 +268,13 @@ fn run_macro_worker(
                 if cancel.load(Ordering::Acquire) {
                     break;
                 }
-                execute_steps_once(&action.steps, source_device_key, host, cancel);
+                execute_steps_once(
+                    &action.steps,
+                    source_device_key,
+                    host,
+                    cancel,
+                    &mut power_action_emitted,
+                );
                 if iter + 1 < cap && !sleep_cancellable(pause, cancel) {
                     break;
                 }
@@ -337,5 +363,41 @@ mod tests {
         assert_eq!(runner.stop_all(), 1);
         std::thread::sleep(Duration::from_millis(30));
         assert!(runner.running_ids().is_empty());
+    }
+
+    #[test]
+    fn repeating_macro_never_self_confirms_power_actions_within_single_invocation() {
+        let runner = MacroRunner::default();
+        let host = Arc::new(TestHost {
+            device_ops: AtomicUsize::new(0),
+            os_steps: AtomicUsize::new(0),
+        });
+
+        let power_loop = SmartAction {
+            id: "power-loop".into(),
+            name: "Power loop".into(),
+            description: None,
+            icon: None,
+            enabled: true,
+            category: SmartActionCategory::General,
+            triggers: Vec::new(),
+            repeat_mode: SmartActionRepeatMode::ToggleLoop {
+                interval_ms: 25,
+                max_iterations: 5,
+            },
+            steps: vec![
+                WorkflowStep::SystemAction(Box::new(Action::ShutDown)),
+                WorkflowStep::SystemAction(Box::new(Action::ShutDown)),
+            ],
+        };
+
+        assert!(runner.trigger_press(power_loop, None, Arc::clone(&host) as _));
+        std::thread::sleep(Duration::from_millis(160));
+        let _ = runner.stop_all();
+        assert_eq!(
+            host.os_steps.load(Ordering::Relaxed),
+            1,
+            "a single Smart Action run must dispatch at most one power-confirmation step"
+        );
     }
 }

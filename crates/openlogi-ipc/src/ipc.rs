@@ -273,7 +273,10 @@ pub use succession::Identity;
 ///      `DpiScrubPayload`, `DpiScrubObservation`, `CrownHudPayload`,
 ///      `CrownHudObservation`, and `Agent::{observe_dpi_scrub,
 ///      observe_crown_hud, read_os_layout, sync_os_layout_to_host}` appended.
-pub const PROTOCOL_VERSION: u32 = 63;
+/// v64: `BacklightObservation::language` appended so transient keyboard
+///      backlight indicators and inhibit banners localize with the active UI
+///      language.
+pub const PROTOCOL_VERSION: u32 = 64;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -1068,6 +1071,8 @@ pub struct BacklightObservation {
     pub visible: bool,
     /// Optional hardware inhibit cause when `current_level == 0` despite an increment key press.
     pub inhibit_reason: Option<BacklightInhibitReason>,
+    /// Configured UI locale, or `None` to follow the overlay host's system locale.
+    pub language: Option<String>,
 }
 
 /// Live state of the interactive hold-and-move DPI slider overlay.

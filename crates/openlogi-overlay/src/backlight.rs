@@ -62,7 +62,7 @@ impl Render for BacklightView {
         // every catalog; the level and its maximum are plain numbers.
         let level = format!(
             "{} {} / {}",
-            rust_i18n::t!("device.backlight"),
+            fluent::tr_overlay("device.backlight"),
             self.observation.current_level,
             max_level
         );
@@ -114,7 +114,7 @@ impl Render for BacklightView {
                         .text_xs()
                         .font_weight(fluent::BODY_WEIGHT)
                         .text_color(fluent::text_secondary_dark(opacity))
-                        .child(rust_i18n::t!(inhibit_reason_key(reason)).into_owned()),
+                        .child(fluent::tr_overlay(inhibit_reason_key(reason))),
                 )
             })
     }
@@ -148,7 +148,7 @@ pub(crate) fn window_options(cx: &mut App) -> WindowOptions {
 
 /// Localized OS window title for the keyboard-backlight indicator window.
 pub(crate) fn window_title() -> String {
-    rust_i18n::t!("overlay.backlight_window_title").into_owned()
+    fluent::tr_overlay("overlay.backlight_window_title")
 }
 
 /// Open the backlight indicator with the captured backend's preferred surface,
@@ -355,6 +355,7 @@ mod tests {
             levels: 8,
             visible: true,
             inhibit_reason: None,
+            language: None,
         };
         let mut inhibited = normal.clone();
         inhibited.current_level = 0;

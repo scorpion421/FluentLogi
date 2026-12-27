@@ -175,6 +175,21 @@ static GESTURE_HOLD_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// in place while scrubbing (`WM_MOUSEMOVE` returns `1` on Windows).
 static GESTURE_CURSOR_LOCKED: AtomicBool = AtomicBool::new(false);
 
+/// Whether a physical OS-hook mouse button is currently held as a gesture hold
+/// (distinct from buttonless `DuoLink` `Fn` free-hand tracking).
+static OS_BUTTON_GESTURE_HOLD: AtomicBool = AtomicBool::new(false);
+
+/// Record whether a physical OS-hook mouse button currently owns a gesture hold.
+pub fn set_os_button_gesture_hold(active: bool) {
+    OS_BUTTON_GESTURE_HOLD.store(active, Ordering::Release);
+}
+
+/// Whether a physical OS-hook mouse button currently owns a gesture hold.
+#[must_use]
+pub fn os_button_gesture_hold() -> bool {
+    OS_BUTTON_GESTURE_HOLD.load(Ordering::Acquire)
+}
+
 /// Mark an OS-hook gesture hold as active or inactive.
 ///
 /// Clears accumulated raw deltas on transition and releases any cursor lock

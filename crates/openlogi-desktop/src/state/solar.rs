@@ -260,6 +260,16 @@ impl AppState {
         })
     }
 
+    /// Whether any configured device currently has `Fn` `DuoLink`
+    /// (`fn_triggers_mx_shift`) enabled in `config.toml`.
+    #[must_use]
+    pub fn any_keyboard_has_fn_duolink_enabled(&self) -> bool {
+        self.config
+            .devices
+            .keys()
+            .any(|key| self.config.fn_triggers_mx_shift(key))
+    }
+
     /// Persist whether holding `Fn` on the active keyboard activates `MX-Shift` (`DuoLink`).
     pub fn commit_fn_triggers_mx_shift(&mut self, enabled: bool) -> StateEvents {
         let events = self.for_current_device(StateEvent::DeviceConfigChanged);

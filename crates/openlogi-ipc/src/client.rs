@@ -813,6 +813,7 @@ mod tests {
                                 levels: 3,
                                 visible: true,
                                 inhibit_reason: None,
+                                language: None,
                             })
                         }
                         AgentRequest::ObserveDpiScrub { since } => {

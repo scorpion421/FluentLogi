@@ -762,3 +762,117 @@ async fn invert_thumbwheel_reverses_thumbwheel_scroll_direction() {
     scroll.shutdown();
     actions.shutdown();
 }
+
+#[test]
+fn regression_2c_raw_xy_feeds_interactive_dpi_motion_when_button_has_shift_gestures() {
+    use std::collections::BTreeMap;
+
+    use crate::hardware::DeviceAccess;
+    use crate::receiver_access::ReceiverAccess;
+    use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
+    use crate::runtime::{ActionRequest, ActionRuntime, interactive_dpi_bridge};
+    use openlogi_core::binding::GestureDirection;
+    use openlogi_core::config::VerticalScrollSensitivity;
+    use openlogi_hid::CaptureChannelSlot;
+
+    interactive_dpi_bridge().cancel();
+
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let (req_tx, mut req_rx) = tokio::sync::mpsc::unbounded_channel();
+    let access = DeviceAccess {
+        channel: CaptureChannelSlot::default(),
+        registry: openlogi_hid::ChannelRegistry::default(),
+        receiver_access: ReceiverAccess::default(),
+        device_io,
+        transport_turns: crate::hardware::TransportTurns::default(),
+    };
+    let mut actions =
+        ActionRuntime::new(std::sync::Arc::default(), std::sync::Arc::default(), access, req_tx)
+            .unwrap();
+    let mut scroll = ScrollRuntime::spawn(std::sync::Arc::new(ScrollPreferences::new(
+        false,
+        VerticalScrollSensitivity::default(),
+    )))
+    .unwrap();
+    let mut dispatcher = InputDispatcher::new(GestureOutputs::new(
+        actions.dispatcher(),
+        scroll.input(),
+        std::sync::Arc::default(),
+    ));
+
+    let mut cfg = openlogi_core::config::Config::default();
+    cfg.set_gesture_mode("mx-3s", ButtonId::GestureButton, false);
+    cfg.set_binding(
+        "mx-3s",
+        ButtonId::GestureButton,
+        Binding::Single(Action::InteractiveDpiControl),
+    );
+    cfg.set_gshift_gesture_binding(
+        "mx-3s",
+        ButtonId::GestureButton,
+        BTreeMap::from([(GestureDirection::Left, Action::NextDesktop)]),
+    );
+    let plan = crate::capture_plan::plan_for_device(
+        &cfg,
+        crate::capture_plan::PlanDevice {
+            physical_key: openlogi_core::device_order::PhysicalDeviceKey::parse(
+                "receiver:cafe:slot:1",
+            )
+            .expect("physical key"),
+            config_key: "mx-3s",
+            route: openlogi_hid::DeviceRoute::Bolt {
+                receiver_uid: "cafe".into(),
+                slot: 1,
+            },
+            layout: None,
+        },
+        None,
+        0,
+        true,
+    )
+    .dispatch;
+
+    let session = HidppSessionId::with_epoch("mx-3s", 42);
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::ButtonDown(ButtonId::GestureButton),
+    );
+
+    // Wait for ButtonRuntimeOwner worker thread to process Started -> interactive_dpi_bridge().begin.
+    let begin = std::iter::repeat_with(|| {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        req_rx.try_recv().ok()
+    })
+    .take(40)
+    .flatten()
+    .next()
+    .expect("InteractiveDpiBegin emitted");
+    assert!(matches!(begin, ActionRequest::InteractiveDpiBegin { .. }));
+    assert!(interactive_dpi_bridge().is_active());
+
+    // RawXy from firmware (because shift_gestures armed RawXy diversion) feeds InteractiveDpiMotion!
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::RawXy {
+            button: ButtonId::GestureButton,
+            dx: 36,
+            dy: 2,
+        },
+    );
+    assert!(interactive_dpi_bridge().is_cursor_frozen());
+    assert_eq!(
+        req_rx.try_recv().expect("InteractiveDpiMotion"),
+        ActionRequest::InteractiveDpiMotion { delta_x: 36 }
+    );
+
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::ButtonUp(ButtonId::GestureButton),
+    );
+    interactive_dpi_bridge().cancel();
+    scroll.shutdown();
+    actions.shutdown();
+}

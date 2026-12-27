@@ -13,7 +13,36 @@ use gpui::{
 use gpui_kit::component::input::{InputEvent, InputState};
 use openlogi_core::app_discovery::{DetectedInstalledApp, scan_installed_starter_apps};
 
-use super::{CatalogPresentation, ProfileChoice};
+use super::{CatalogPresentation, ProfileChoice, StarterScanScope};
+
+pub(super) fn starter_scope_status(scope: StarterScanScope, cx: &gpui::App) -> (bool, String) {
+    match scope {
+        StarterScanScope::None => (false, String::new()),
+        StarterScanScope::TargetDevice => crate::state::AppState::try_read(cx)
+            .and_then(crate::state::AppState::target_profile_device)
+            .map_or_else(|| (false, String::new()), |(key, _)| (true, format!("dev:{key}"))),
+        StarterScanScope::ActionRing => crate::state::AppState::try_read(cx)
+            .and_then(crate::state::AppState::action_ring_profile_target_key)
+            .map_or_else(
+                || (false, String::new()),
+                |key| (true, format!("ring:{}", key.as_str())),
+            ),
+    }
+}
+
+pub(super) fn is_starter_configured_in_scope(
+    scope: StarterScanScope,
+    app_key: &str,
+    cx: &gpui::App,
+) -> bool {
+    match scope {
+        StarterScanScope::None => false,
+        StarterScanScope::TargetDevice => crate::state::AppState::try_read(cx)
+            .is_some_and(|state| state.is_starter_app_configured(app_key)),
+        StarterScanScope::ActionRing => crate::state::AppState::try_read(cx)
+            .is_some_and(|state| state.is_action_ring_starter_app_configured(app_key)),
+    }
+}
 
 /// Installed application icons are immutable for a GUI session. The store
 /// only ever holds finished lookups - [`AppCatalogPicker::ensure_icon`] fills
@@ -71,6 +100,8 @@ pub(crate) struct AppCatalogPicker {
     scanned_starter_apps: Option<Vec<DetectedInstalledApp>>,
     /// Profile keys (`app_key`) currently checked for 1-click onboarding.
     selected_starter_keys: BTreeSet<String>,
+    /// Target device or ring scope token against which `selected_starter_keys` was seeded.
+    starter_scan_scope_token: Option<String>,
     _search_subscription: Subscription,
     _discovery_task: Task<()>,
 }
@@ -126,6 +157,7 @@ impl AppCatalogPicker {
             list_scroll: UniformListScrollHandle::new(),
             scanned_starter_apps: None,
             selected_starter_keys: BTreeSet::new(),
+            starter_scan_scope_token: None,
             _search_subscription: search_subscription,
             _discovery_task: discovery_task,
         }
@@ -151,6 +183,7 @@ impl AppCatalogPicker {
     pub(super) fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.scanned_starter_apps = None;
         self.selected_starter_keys.clear();
+        self.starter_scan_scope_token = None;
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
     }
@@ -167,16 +200,38 @@ impl AppCatalogPicker {
         self.selected_starter_keys.len()
     }
 
-    pub(super) fn scan_starter_apps(&mut self, cx: &mut Context<Self>) {
-        let detected = scan_installed_starter_apps();
+    pub(super) fn sync_starter_scan_scope(
+        &mut self,
+        scope: StarterScanScope,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(detected) = self.scanned_starter_apps.as_ref() else {
+            return;
+        };
+        let (_, token) = starter_scope_status(scope, cx);
+        if self.starter_scan_scope_token.as_deref() == Some(token.as_str()) {
+            return;
+        }
         self.selected_starter_keys.clear();
-        for app in &detected {
-            let already_configured = crate::state::AppState::try_read(cx)
-                .is_some_and(|state| state.is_starter_app_configured(&app.app_key));
-            if !already_configured {
+        for app in detected {
+            if !is_starter_configured_in_scope(scope, &app.app_key, cx) {
                 self.selected_starter_keys.insert(app.app_key.clone());
             }
         }
+        self.starter_scan_scope_token = Some(token);
+        cx.notify();
+    }
+
+    pub(super) fn scan_starter_apps(&mut self, scope: StarterScanScope, cx: &mut Context<Self>) {
+        let detected = scan_installed_starter_apps();
+        let (_, token) = starter_scope_status(scope, cx);
+        self.selected_starter_keys.clear();
+        for app in &detected {
+            if !is_starter_configured_in_scope(scope, &app.app_key, cx) {
+                self.selected_starter_keys.insert(app.app_key.clone());
+            }
+        }
+        self.starter_scan_scope_token = Some(token);
         self.scanned_starter_apps = Some(detected);
         cx.notify();
     }
@@ -205,6 +260,7 @@ impl AppCatalogPicker {
             .unwrap_or_default();
         self.scanned_starter_apps = None;
         self.selected_starter_keys.clear();
+        self.starter_scan_scope_token = None;
         cx.notify();
         chosen
     }
@@ -443,5 +499,88 @@ mod tests {
             registration: "editor.desktop".into(),
             icon: None,
         }
+    }
+
+    #[gpui::test]
+    fn starter_scan_resyncs_selected_apps_when_target_scope_changes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::{AppCatalogPicker, ProfileIconCache, StarterScanScope};
+        use crate::services::assets::AssetResolver;
+        use crate::state::tests::{KNOWN_MOUSE_KEY, direct_inventory};
+        use crate::state::{AppState, Sources};
+        use gpui::{AppContext as _, Context, Entity, IntoElement, Render, Window, div};
+        use openlogi_core::app_discovery::DetectedInstalledApp;
+        use openlogi_core::binding::{Action, ButtonId};
+        use openlogi_core::config::Config;
+
+        struct PickerHost {
+            picker: Entity<AppCatalogPicker>,
+        }
+        impl Render for PickerHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let resolver = AssetResolver::new();
+            let (commands, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let state = cx.new(|_| {
+                let mut state = AppState::new(Sources {
+                    inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+                    ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+                });
+                // Configure `exe:code.exe` ONLY on the mouse device, NOT on the shared Actions Ring.
+                let _ = state.set_editing_app(Some("exe:code.exe".into()));
+                let _ = state.commit_binding(ButtonId::Back, Action::Copy);
+                let _ = state.set_editing_app(None);
+                assert!(state.is_starter_app_configured("exe:code.exe"));
+                assert!(!state.is_action_ring_starter_app_configured("exe:code.exe"));
+                let _ = KNOWN_MOUSE_KEY;
+                state
+            });
+            AppState::set_global(state, cx);
+        });
+
+        let (host, vcx) = cx.add_window_view(|window, cx| PickerHost {
+            picker: cx.new(|cx| AppCatalogPicker::new(ProfileIconCache::default(), window, cx)),
+        });
+        vcx.run_until_parked();
+        let picker = host.read_with(vcx, |h, _| h.picker.clone());
+
+        picker.update(vcx, |picker, cx| {
+            picker.scanned_starter_apps = Some(vec![
+                DetectedInstalledApp {
+                    exe_name: "code.exe".into(),
+                    app_key: "exe:code.exe".into(),
+                    display_name: "VS Code".into(),
+                    template_id: "code-editors",
+                    install_hint: "Code.exe".into(),
+                },
+                DetectedInstalledApp {
+                    exe_name: "firefox.exe".into(),
+                    app_key: "exe:firefox.exe".into(),
+                    display_name: "Firefox".into(),
+                    template_id: "web-browsers",
+                    install_hint: "firefox.exe".into(),
+                },
+            ]);
+            // Sync against TargetDevice: `exe:code.exe` is already configured on mouse -> unchecked.
+            picker.sync_starter_scan_scope(StarterScanScope::TargetDevice, cx);
+            assert!(!picker.is_starter_selected("exe:code.exe"));
+            assert!(picker.is_starter_selected("exe:firefox.exe"));
+
+            // Switch scope to ActionRing: `exe:code.exe` is NOT configured on the ring -> checked!
+            picker.sync_starter_scan_scope(StarterScanScope::ActionRing, cx);
+            assert!(picker.is_starter_selected("exe:code.exe"));
+            assert!(picker.is_starter_selected("exe:firefox.exe"));
+        });
+
+        drop(picker);
+        drop(host);
+        vcx.update(|window, _| window.remove_window());
+        vcx.run_until_parked();
     }
 }

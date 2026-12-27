@@ -515,11 +515,16 @@ impl Armed {
                     ActionRequest::InteractiveDpiMotion { delta_x } => {
                         running.handle_interactive_dpi_motion(delta_x);
                     }
-                    ActionRequest::InteractiveDpiEnd => {
-                        running.finish_interactive_dpi().await;
+                    ActionRequest::InteractiveDpiEnd { ended_at } => {
+                        running.finish_interactive_dpi(ended_at).await;
                     }
                     ActionRequest::InteractiveDpiCancel => {
                         running.cancel_interactive_dpi();
+                    }
+                    ActionRequest::InteractiveDpiQuickToggle { device_key } => {
+                        running
+                            .quick_toggle_interactive_dpi(device_key.as_deref())
+                            .await;
                     }
                     ActionRequest::CycleCrownTool { device_key } => {
                         running
@@ -1019,17 +1024,103 @@ impl Running {
         }
     }
 
+    async fn read_dpi_or_fallback(
+        &self,
+        route: &openlogi_hid::DeviceRoute,
+        presets: &[openlogi_hid::Dpi],
+    ) -> Option<(u16, openlogi_core::hid::DpiCapabilities)> {
+        match self.shared.read_dpi(route).await {
+            Ok(info) => Some((info.current.into_inner(), info.capabilities)),
+            Err(error) => {
+                debug!(%route, %error, "interactive DPI read failed; using fallback range");
+                let fallback = presets.first().map_or(1000, |d| d.into_inner());
+                let fallback_caps =
+                    openlogi_core::hid::DpiCapabilities::new((100..=8000).step_by(50).collect())
+                        .ok()?;
+                Some((fallback, fallback_caps))
+            }
+        }
+    }
+
+    async fn quick_toggle_interactive_dpi(&self, device_key: Option<&str>) {
+        use openlogi_agent_core::dpi_scrub_overlay::{
+            InteractiveDpiRelease, InteractiveDpiSession, QUICK_TOGGLE_DISPLAY_DURATION,
+        };
+
+        let Some(openlogi_agent_core::orchestrator::InteractiveDpiContext {
+            device_key: key,
+            route,
+            route_key,
+            active_app,
+            device_name,
+            presets,
+            remembered_slot,
+            language,
+        }) = self
+            .orchestrator
+            .lock()
+            .await
+            .resolve_interactive_dpi_context(device_key)
+        else {
+            return;
+        };
+        let Some((current_dpi, capabilities)) = self.read_dpi_or_fallback(&route, &presets).await
+        else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        let session = InteractiveDpiSession::new(
+            device_name,
+            &presets,
+            current_dpi,
+            capabilities,
+            remembered_slot,
+            now,
+        );
+        if let InteractiveDpiRelease::Toggled {
+            active_slot,
+            dpi,
+            slots,
+            payload,
+        } = session.finish(now)
+        {
+            self.observable.dpi_scrub().show_for(
+                payload,
+                language,
+                QUICK_TOGGLE_DISPLAY_DURATION,
+            );
+            self.orchestrator
+                .lock()
+                .await
+                .remember_interactive_dpi_slot(&key, active_slot);
+            self.persist_interactive_dpi_in_background(
+                key,
+                route,
+                route_key,
+                active_app,
+                dpi,
+                slots,
+                true,
+                presets.len() < 2,
+            );
+        }
+    }
+
     async fn begin_interactive_dpi(
         &mut self,
         device_key: Option<&str>,
         started_at: std::time::Instant,
     ) {
-        if let Some(prev) = self.active_dpi_scrub.take() {
-            prev.hold_timer.abort();
+        if let Some(prev) = self.active_dpi_scrub.take()
+            && let Some(timer) = prev.hold_timer
+        {
+            timer.abort();
         }
         let Some(openlogi_agent_core::orchestrator::InteractiveDpiContext {
             device_key: key,
             route,
+            route_key,
+            active_app,
             device_name,
             presets,
             remembered_slot,
@@ -1043,19 +1134,10 @@ impl Running {
             openlogi_agent_core::runtime::interactive_dpi_bridge().cancel();
             return;
         };
-        let (current_dpi, capabilities) = match self.shared.read_dpi(&route).await {
-            Ok(info) => (info.current.into_inner(), info.capabilities),
-            Err(error) => {
-                debug!(%route, %error, "interactive DPI read failed; using fallback range");
-                let fallback = presets.first().map_or(1000, |d| d.into_inner());
-                let Ok(fallback_caps) =
-                    openlogi_core::hid::DpiCapabilities::new((100..=8000).step_by(50).collect())
-                else {
-                    openlogi_agent_core::runtime::interactive_dpi_bridge().cancel();
-                    return;
-                };
-                (fallback, fallback_caps)
-            }
+        let Some((current_dpi, capabilities)) = self.read_dpi_or_fallback(&route, &presets).await
+        else {
+            openlogi_agent_core::runtime::interactive_dpi_bridge().cancel();
+            return;
         };
         let had_fewer_than_two_presets = presets.len() < 2;
         let mut session = openlogi_agent_core::dpi_scrub_overlay::InteractiveDpiSession::new(
@@ -1066,23 +1148,29 @@ impl Running {
             remembered_slot,
             started_at,
         );
-        let now = std::time::Instant::now();
-        if let Some(payload) = session.poll_hold_timeout(now) {
-            openlogi_agent_core::runtime::interactive_dpi_bridge().freeze_cursor();
-            self.observable
-                .dpi_scrub()
-                .show_live(payload, language.clone());
-        }
-        let remaining = openlogi_agent_core::dpi_scrub_overlay::SCRUB_HOLD_THRESHOLD
-            .saturating_sub(now.saturating_duration_since(started_at));
-        let tx = self.inputs.trigger_tx.clone();
-        let hold_timer = tokio::spawn(async move {
-            tokio::time::sleep(remaining).await;
-            let _ = tx.send(ActionRequest::InteractiveDpiHoldTimeout);
-        });
+        let hold_timer = if openlogi_agent_core::runtime::interactive_dpi_bridge().is_active() {
+            let now = std::time::Instant::now();
+            if let Some(payload) = session.poll_hold_timeout(now) {
+                openlogi_agent_core::runtime::interactive_dpi_bridge().freeze_cursor();
+                self.observable
+                    .dpi_scrub()
+                    .show_live(payload, language.clone());
+            }
+            let remaining = openlogi_agent_core::dpi_scrub_overlay::SCRUB_HOLD_THRESHOLD
+                .saturating_sub(now.saturating_duration_since(started_at));
+            let tx = self.inputs.trigger_tx.clone();
+            Some(tokio::spawn(async move {
+                tokio::time::sleep(remaining).await;
+                let _ = tx.send(ActionRequest::InteractiveDpiHoldTimeout);
+            }))
+        } else {
+            None
+        };
         self.active_dpi_scrub = Some(ActiveDpiScrub {
             device_key: key,
             route,
+            route_key,
+            active_app,
             language,
             had_fewer_than_two_presets,
             session,
@@ -1091,6 +1179,9 @@ impl Running {
     }
 
     fn handle_interactive_dpi_hold_timeout(&mut self) {
+        if !openlogi_agent_core::runtime::interactive_dpi_bridge().is_active() {
+            return;
+        }
         let Some(active) = self.active_dpi_scrub.as_mut() else {
             return;
         };
@@ -1124,7 +1215,7 @@ impl Running {
         }
     }
 
-    async fn finish_interactive_dpi(&mut self) {
+    async fn finish_interactive_dpi(&mut self, ended_at: std::time::Instant) {
         use openlogi_agent_core::dpi_scrub_overlay::{
             InteractiveDpiRelease, QUICK_TOGGLE_DISPLAY_DURATION, SCRUB_RELEASE_HIDE_DURATION,
         };
@@ -1132,8 +1223,10 @@ impl Running {
         let Some(active) = self.active_dpi_scrub.take() else {
             return;
         };
-        active.hold_timer.abort();
-        let outcome = active.session.finish(std::time::Instant::now());
+        if let Some(timer) = active.hold_timer {
+            timer.abort();
+        }
+        let outcome = active.session.finish(ended_at);
         let (active_slot, dpi, slots, write_hardware, persist_slots) = match outcome {
             InteractiveDpiRelease::Toggled {
                 active_slot,
@@ -1175,9 +1268,18 @@ impl Running {
             .await
             .remember_interactive_dpi_slot(&active.device_key, active_slot);
 
+        let active_app = self
+            .orchestrator
+            .lock()
+            .await
+            .resolve_interactive_dpi_context(Some(&active.device_key))
+            .and_then(|ctx| ctx.active_app)
+            .or(active.active_app);
         self.persist_interactive_dpi_in_background(
             active.device_key,
             active.route,
+            active.route_key,
+            active_app,
             dpi,
             slots,
             write_hardware,
@@ -1185,10 +1287,16 @@ impl Running {
         );
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "background DPI commit forwards device key, route, per-link/per-app scope, target DPI, and slot presets"
+    )]
     fn persist_interactive_dpi_in_background(
         &self,
         device_key: String,
         route: openlogi_hid::DeviceRoute,
+        route_key: String,
+        active_app: Option<String>,
         dpi: u16,
         slots: (u16, u16),
         write_hardware: bool,
@@ -1208,23 +1316,31 @@ impl Running {
                 let path = openlogi_core::paths::config_path().map_err(|e| e.to_string())?;
                 for attempt in 0..3 {
                     let mut edit = ConfigEdit::load(&path).map_err(|e| e.to_string())?;
-                    let dev = edit
-                        .config_mut()
-                        .devices
-                        .entry(device_key.clone())
-                        .or_default();
-                    dev.dpi = Some(openlogi_hid::Dpi::new(dpi));
-                    if persist_slots {
-                        if dev.dpi_presets.len() < 2 {
-                            dev.dpi_presets = vec![
+                    let updated_presets = persist_slots.then(|| {
+                        let mut list = edit
+                            .config()
+                            .devices
+                            .get(&device_key)
+                            .map(|d| d.dpi_presets.clone())
+                            .unwrap_or_default();
+                        if list.len() < 2 {
+                            vec![
                                 openlogi_hid::Dpi::new(slots.0),
                                 openlogi_hid::Dpi::new(slots.1),
-                            ];
+                            ]
                         } else {
-                            dev.dpi_presets[0] = openlogi_hid::Dpi::new(slots.0);
-                            dev.dpi_presets[1] = openlogi_hid::Dpi::new(slots.1);
+                            list[0] = openlogi_hid::Dpi::new(slots.0);
+                            list[1] = openlogi_hid::Dpi::new(slots.1);
+                            list
                         }
-                    }
+                    });
+                    edit.config_mut().persist_interactive_dpi(
+                        &device_key,
+                        &route_key,
+                        active_app.as_deref(),
+                        openlogi_hid::Dpi::new(dpi),
+                        updated_presets,
+                    );
                     match edit.commit() {
                         Ok(_) => return Ok(()),
                         Err(openlogi_core::config::ConfigError::Conflict { .. }) if attempt < 2 => {
@@ -1253,7 +1369,9 @@ impl Running {
 
     fn cancel_interactive_dpi(&mut self) {
         if let Some(active) = self.active_dpi_scrub.take() {
-            active.hold_timer.abort();
+            if let Some(timer) = active.hold_timer {
+                timer.abort();
+            }
             self.observable
                 .dpi_scrub()
                 .hide_after(std::time::Duration::ZERO);
@@ -1491,24 +1609,18 @@ impl Running {
         visible: bool,
         status: openlogi_core::hid::BacklightStatus,
     ) {
-        let (inhibit, duration) = {
-            let orch = self.orchestrator.lock().await;
-            let inhibit =
-                orch.backlight_broadcast_inhibit_reason(device_index, current_level, status);
-            let duration = orch.backlight_indicator_duration(
-                current_level,
-                levels,
-                visible || inhibit.is_some(),
-            );
-            (inhibit, duration)
-        };
-        if let Some(duration) = duration {
+        let decision = self
+            .orchestrator
+            .lock()
+            .await
+            .evaluate_backlight_broadcast(device_index, current_level, levels, visible, status);
+        if let Some((inhibit, duration, language)) = decision {
             if let Some(reason) = inhibit {
                 self.backlight_overlay
-                    .show_inhibited_for(levels, reason, duration);
+                    .show_inhibited_for(levels, reason, language, duration);
             } else {
                 self.backlight_overlay
-                    .show_for(current_level, levels, visible, duration);
+                    .show_for(current_level, levels, visible, language, duration);
             }
         }
     }
@@ -1816,10 +1928,12 @@ impl Running {
 struct ActiveDpiScrub {
     device_key: String,
     route: openlogi_hid::DeviceRoute,
+    route_key: String,
+    active_app: Option<String>,
     language: Option<String>,
     had_fewer_than_two_presets: bool,
     session: openlogi_agent_core::dpi_scrub_overlay::InteractiveDpiSession,
-    hold_timer: tokio::task::JoinHandle<()>,
+    hold_timer: Option<tokio::task::JoinHandle<()>>,
 }
 
 fn open_fluentlogi_window() {

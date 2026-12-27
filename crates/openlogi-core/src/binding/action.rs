@@ -861,7 +861,7 @@ impl Action {
     }
 
     /// Every action [`Self::needs_firing_device`] holds for.
-    pub const NEEDS_FIRING_DEVICE: [Self; 9] = [
+    pub const NEEDS_FIRING_DEVICE: [Self; 8] = [
         Self::EasySwitchChannel1,
         Self::EasySwitchChannel2,
         Self::EasySwitchChannel3,
@@ -869,7 +869,6 @@ impl Action {
         Self::BacklightLevelUp,
         Self::BacklightLevelDown,
         Self::ToggleFnLock,
-        Self::InteractiveDpiControl,
         Self::CycleCrownTool,
     ];
 

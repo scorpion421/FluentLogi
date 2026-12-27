@@ -104,8 +104,8 @@ fn next_gesture(
 #[test]
 fn a_still_held_second_source_takes_over_when_the_holder_releases() {
     // Both sources diverted: press the gesture button, add the panel, release
-    // the gesture button (click — no swipe committed), and the still-held
-    // panel must become the new holder so its subsequent swipe dispatches —
+    // the gesture button (click - no swipe committed), and the still-held
+    // panel must become the new holder so its subsequent swipe dispatches -
     // not be swallowed until its own release.
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
@@ -212,7 +212,7 @@ fn a_same_report_swap_to_the_panel_still_discards_its_contact_jump() {
     );
 
     acc.backdate_hold_for_test();
-    // The contact jump — leftward, far past every threshold — must be dropped.
+    // The contact jump - leftward, far past every threshold - must be dropped.
     handle_reprog(
         &mut acc,
         RawControlEvent::RawXy { dx: -3000, dy: 40 },
@@ -382,7 +382,7 @@ fn the_panels_first_raw_xy_sample_after_contact_is_discarded() {
 
     handle_reprog(&mut acc, panel_press(), PANEL, &[], &[], &tx);
     acc.backdate_hold_for_test();
-    // The contact jump — leftward, far past every threshold.
+    // The contact jump - leftward, far past every threshold.
     handle_reprog(
         &mut acc,
         RawControlEvent::RawXy { dx: -3000, dy: 40 },
@@ -417,8 +417,8 @@ fn the_panels_first_raw_xy_sample_after_contact_is_discarded() {
 #[test]
 fn the_dedicated_buttons_first_sample_is_discarded_as_stale() {
     // Recorded on an MX Master 3S over Bluetooth: the first raw-XY report of
-    // each hold carried the travel since the previous hold's last report —
-    // here the hand's return stroke, leftward and far past every threshold —
+    // each hold carried the travel since the previous hold's last report -
+    // here the hand's return stroke, leftward and far past every threshold -
     // before the rightward swipe the hold was actually making.
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
@@ -462,7 +462,7 @@ fn the_dedicated_buttons_first_sample_is_discarded_as_stale() {
 #[test]
 fn an_undiverted_gesture_source_does_not_gesture() {
     // Only the panel is diverted for gestures; a dedicated-button press must
-    // not begin a hold, emit a click, or feed the swipe accumulator — the two
+    // not begin a hold, emit a click, or feed the swipe accumulator - the two
     // sources are distinct physical controls.
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
@@ -513,7 +513,7 @@ fn gesture_sources_emit_independent_edges_without_snapshot_duplicates() {
 #[test]
 fn a_plain_diverted_gesture_button_presses_without_gesturing() {
     // A gesture button diverted as a plain button (not in gesture mode; its
-    // single binding needs delivery) must dispatch as a button press only —
+    // single binding needs delivery) must dispatch as a button press only -
     // the swipe accumulator belongs to the raw-XY gesture diverts and must
     // not also emit a gesture click on release.
     for cid in [0x00c3, 0x00d0] {
@@ -556,7 +556,7 @@ fn a_plain_diverted_gesture_button_presses_without_gesturing() {
 #[test]
 fn a_plain_diverted_haptic_panel_presses_as_its_own_button() {
     // A single action bound to the panel (which is not in gesture mode) is
-    // delivered as ButtonId::HapticPanel — its own control, never conflated
+    // delivered as ButtonId::HapticPanel - its own control, never conflated
     // with the dedicated gesture button.
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
@@ -634,6 +634,14 @@ fn a_side_gesture_button_uses_its_hidpp_raw_xy() {
     );
     assert_eq!(
         rx.try_recv(),
+        Ok(CapturedInput::RawXy {
+            button: ButtonId::Forward,
+            dx: -120,
+            dy: 5,
+        })
+    );
+    assert_eq!(
+        rx.try_recv(),
         Ok(CapturedInput::Gesture(
             ButtonId::Forward,
             GestureDirection::Left
@@ -705,6 +713,14 @@ fn a_dpi_gesture_button_uses_the_shared_raw_xy_path() {
     );
     assert_eq!(
         rx.try_recv(),
+        Ok(CapturedInput::RawXy {
+            button: ButtonId::DpiToggle,
+            dx: 5,
+            dy: -120,
+        })
+    );
+    assert_eq!(
+        rx.try_recv(),
         Ok(CapturedInput::Gesture(
             ButtonId::DpiToggle,
             GestureDirection::Up
@@ -715,6 +731,48 @@ fn a_dpi_gesture_button_uses_the_shared_raw_xy_path() {
         Ok(CapturedInput::ButtonUp(ButtonId::DpiToggle))
     );
     assert_eq!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+}
+
+#[test]
+fn raw_xy_stream_emits_sub_threshold_motion_and_skips_stale_or_overlap_samples() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut acc = CaptureAccum::default();
+
+    handle_reprog(&mut acc, press(), BOTH, &[], &[], &tx);
+    // Stale first report must not emit CapturedInput::RawXy.
+    stale_report(&mut acc, &tx);
+    // Sub-threshold horizontal drag (for unshifted InteractiveDpiControl on a
+    // button armed with shift_gestures) still emits CapturedInput::RawXy.
+    handle_reprog(
+        &mut acc,
+        RawControlEvent::RawXy { dx: 18, dy: 0 },
+        BOTH,
+        &[],
+        &[],
+        &tx,
+    );
+    // Two-source overlap drops ambiguous raw-XY reports.
+    handle_reprog(&mut acc, both_press(), BOTH, &[], &[], &tx);
+    handle_reprog(
+        &mut acc,
+        RawControlEvent::RawXy { dx: 24, dy: 0 },
+        BOTH,
+        &[],
+        &[],
+        &tx,
+    );
+
+    let raw_events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter(|input| matches!(input, CapturedInput::RawXy { .. }))
+        .collect();
+    assert_eq!(
+        raw_events,
+        vec![CapturedInput::RawXy {
+            button: ButtonId::GestureButton,
+            dx: 18,
+            dy: 0,
+        }]
+    );
 }
 
 #[test]
@@ -736,7 +794,7 @@ fn a_held_dpi_button_presses_once_on_the_rising_edge() {
 
 #[test]
 fn a_dpi_button_re_presses_after_a_release() {
-    // Rising-edge detection must re-arm: press → release → press is two
+    // Rising-edge detection must re-arm: press -> release -> press is two
     // distinct presses. The release (a frame without the CID) is what resets
     // the edge; without it a re-press would be swallowed as "still held".
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -765,7 +823,7 @@ fn a_dpi_button_re_presses_after_a_release() {
     );
     assert!(
         rx.try_recv().is_err(),
-        "press → release → press emits exactly three lifecycle edges"
+        "press -> release -> press emits exactly three lifecycle edges"
     );
 }
 

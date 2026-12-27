@@ -582,6 +582,9 @@ impl GestureManagerState {
     }
 
     fn deadline(&self, requests: ReceiverRequestState, device_io_allowed: bool) -> Option<Instant> {
+        if !device_io_allowed {
+            return None;
+        }
         let recovery = next_deadline(requests, device_io_allowed, &self.slots);
         let tap = self.input_dispatcher.next_thumbwheel_tap_deadline();
         match (recovery, tap) {
@@ -624,6 +627,7 @@ impl GestureManagerState {
         // restoration writes during a DarkWake; retries and successors wait
         // for the full wake instead.
         if !device_io_allowed {
+            self.input_dispatcher.clear_pending_thumbwheel_taps();
             return;
         }
         let now = Instant::now();

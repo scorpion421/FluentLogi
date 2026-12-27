@@ -264,6 +264,7 @@ const fn backlight_lost() -> BacklightObservation {
         levels: 0,
         visible: false,
         inhibit_reason: None,
+        language: None,
     }
 }
 

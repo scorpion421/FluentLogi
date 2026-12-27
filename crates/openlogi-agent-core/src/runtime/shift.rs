@@ -77,24 +77,39 @@ impl GlobalShiftState {
     /// Release `button` on `session`; returns `true` if that button was holding
     /// the shift layer.
     pub(crate) fn release(&self, session: &HidppSessionId, button: ButtonId) -> bool {
-        let Ok(mut guard) = self.held.lock() else {
-            return false;
+        let (removed, now_empty) = {
+            let Ok(mut guard) = self.held.lock() else {
+                return false;
+            };
+            let removed = guard
+                .get_mut(session)
+                .is_some_and(|buttons| buttons.remove(&button));
+            let mut empty = false;
+            if removed {
+                guard.retain(|_, buttons| !buttons.is_empty());
+                empty = guard.is_empty();
+                self.active.store(!empty, Ordering::Release);
+            }
+            (removed, empty)
         };
-        let removed = guard
-            .get_mut(session)
-            .is_some_and(|buttons| buttons.remove(&button));
-        if removed {
-            guard.retain(|_, buttons| !buttons.is_empty());
-            self.active.store(!guard.is_empty(), Ordering::Release);
+        if removed && now_empty {
+            release_freehand_hook_lock_if_idle();
         }
         removed
     }
 
     /// Release every shift hold owned by `session` (on interrupt or teardown).
     pub(crate) fn cancel_session(&self, session: &HidppSessionId) {
-        if let Ok(mut guard) = self.held.lock() {
+        let now_empty = if let Ok(mut guard) = self.held.lock() {
             guard.remove(session);
-            self.active.store(!guard.is_empty(), Ordering::Release);
+            let empty = guard.is_empty();
+            self.active.store(!empty, Ordering::Release);
+            empty
+        } else {
+            false
+        };
+        if now_empty {
+            release_freehand_hook_lock_if_idle();
         }
     }
 
@@ -127,6 +142,7 @@ impl GlobalShiftState {
     pub fn disarm_freehand(&self) {
         if let Some(ep) = self.active_epoch() {
             self.freehand_disarmed_epoch.store(ep, Ordering::Release);
+            release_freehand_hook_lock_if_idle();
         }
     }
 
@@ -146,6 +162,14 @@ impl GlobalShiftState {
         }
         self.active.store(false, Ordering::Release);
         clear_diverted_shift_bits();
+        release_freehand_hook_lock_if_idle();
+    }
+}
+
+fn release_freehand_hook_lock_if_idle() {
+    if !openlogi_hook::os_button_gesture_hold() && !super::interactive_dpi_bridge().is_active() {
+        openlogi_hook::set_gesture_cursor_locked(false);
+        openlogi_hook::set_gesture_hold_active(false);
     }
 }
 
