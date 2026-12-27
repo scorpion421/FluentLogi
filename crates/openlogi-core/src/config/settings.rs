@@ -462,15 +462,27 @@ impl LogLevel {
     }
 
     /// `tracing_subscriber::EnvFilter` directive corresponding to this level.
+    ///
+    /// Silences high-frequency third-party RPC/HTTP/TLS transport internals
+    /// (`tarpc`'s per-poll OpenTelemetry / `poll_flush` diagnostics, `hyper`,
+    /// `h2`, `rustls`, `mio`, `tokio_util`, and GPU shader compilers) so
+    /// `Debug` and `Trace` logs record `FluentLogi` and `HID++` activity rather
+    /// than tens of megabytes of idle long-poll transport chatter. Set
+    /// `OPENLOGI_LOG=trace` explicitly when raw third-party transport traces
+    /// are needed.
     #[must_use]
     pub const fn directive(self) -> &'static str {
         match self {
             Self::Off => "off",
             Self::Error => "error",
-            Self::Warn => "warn",
-            Self::Info => "info",
-            Self::Debug => "debug",
-            Self::Trace => "trace",
+            Self::Warn => "warn,tarpc=error",
+            Self::Info => "info,tarpc=error",
+            Self::Debug => {
+                "debug,tarpc=error,hyper=warn,h2=warn,rustls=warn,ureq=warn,reqwest=warn,mio=warn,tokio_util=warn,want=warn"
+            }
+            Self::Trace => {
+                "trace,tarpc=error,hyper=warn,h2=warn,rustls=warn,ureq=warn,reqwest=warn,mio=warn,tokio_util=warn,want=warn,blade_graphics=info,naga=warn,wgpu=warn"
+            }
         }
     }
 

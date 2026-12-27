@@ -476,7 +476,7 @@ async fn monitor<A: ArmedCapture>(
                 context.registry,
                 context.shared,
             ) => {
-                info!(index = context.device_index, capture = A::NAME, "inventory replaced or removed capture channel - restarting session");
+                debug!(index = context.device_index, capture = A::NAME, "inventory replaced or removed capture channel - restarting session");
                 return transition;
             }
             requested = &mut shutdown => {

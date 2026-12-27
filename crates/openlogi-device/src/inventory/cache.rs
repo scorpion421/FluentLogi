@@ -137,6 +137,16 @@ fn legacy_reading_to_hold(battery: &BatteryInfo) -> bool {
     }
 }
 
+/// Outcome of refreshing a cached device's volatile battery state.
+struct RefreshedBattery {
+    battery: Option<BatteryInfo>,
+    unlinked: bool,
+    /// `true` when the device answered the battery read live over the channel,
+    /// proving liveness so the immutable feature-table cache window can advance
+    /// without re-walking `IFeatureSet` and `0x1b04` every second recovery pass.
+    answered_live: bool,
+}
+
 /// A failed battery read cannot overturn a previously confirmed link state.
 async fn refresh_battery(
     channel: &Arc<HidppChannel>,
@@ -144,20 +154,32 @@ async fn refresh_battery(
     probe: BatteryProbe,
     registers: Option<&ReceiverRegisterPhase>,
     previous: Option<&ProbedFeatures>,
-) -> (Option<BatteryInfo>, bool) {
+) -> RefreshedBattery {
     match read_battery(channel, index, probe, registers).await {
-        BatteryRead::Reading(battery) => (
-            Some(hold_percentage_while_charging(
+        BatteryRead::Reading(battery) => RefreshedBattery {
+            battery: Some(hold_percentage_while_charging(
                 battery,
                 previous.and_then(|known| known.battery.as_ref()),
                 probe,
             )),
-            false,
-        ),
-        BatteryRead::Unlinked => (None, true),
-        BatteryRead::Unavailable => previous.map_or((None, false), |known| {
-            (known.battery.clone(), known.unlinked)
-        }),
+            unlinked: false,
+            answered_live: true,
+        },
+        BatteryRead::Unlinked => RefreshedBattery {
+            battery: None,
+            unlinked: true,
+            answered_live: false,
+        },
+        BatteryRead::Unavailable => {
+            let (battery, unlinked) = previous.map_or((None, false), |known| {
+                (known.battery.clone(), known.unlinked)
+            });
+            RefreshedBattery {
+                battery,
+                unlinked,
+                answered_live: false,
+            }
+        }
     }
 }
 
@@ -286,7 +308,7 @@ async fn probe_or_reuse_registered(
         };
         let (mut fresh, battery, events) = probed;
         if let Some(probe) = battery {
-            (fresh.battery, fresh.unlinked) = refresh_battery(
+            let refreshed = refresh_battery(
                 channel,
                 index,
                 probe,
@@ -294,6 +316,8 @@ async fn probe_or_reuse_registered(
                 cached.map(|known| &known.probe),
             )
             .await;
+            fresh.battery = refreshed.battery;
+            fresh.unlinked = refreshed.unlinked;
         }
         // Only a completed probe is worth caching.
         if fresh.completed() {
@@ -340,26 +364,46 @@ async fn probe_or_reuse_registered(
             None => (fresh, seen(id)),
         };
     }
-    match cached {
-        Some(c) => {
-            // Cache hit: the immutable data is reused as-is, but the battery is
-            // volatile (#153) - re-read just it through the memoized feature
-            // index and fold the reading back into the cache. A failed read
-            // (asleep, mid-host-switch) keeps the last-known value; an
-            // unlinked answer clears it.
-            if online
-                && let Some(probe) = c.battery
-                && let Some(key) = id.clone()
-            {
-                let mut entry = c.clone();
-                (entry.probe.battery, entry.probe.unlinked) =
-                    refresh_battery(channel, index, probe, registers, Some(&c.probe)).await;
-                return (entry.probe.clone(), CacheOutcome::Update(key, entry));
-            }
-            (c.probe.clone(), seen(id))
+    reuse_cached_probe(channel, index, registers, id, cached, online, now).await
+}
+
+async fn reuse_cached_probe(
+    channel: &Arc<HidppChannel>,
+    index: u8,
+    registers: Option<&ReceiverRegisterPhase>,
+    id: Option<CacheKey>,
+    cached: Option<&Cached>,
+    online: bool,
+    now: Instant,
+) -> (ProbedFeatures, CacheOutcome) {
+    let Some(c) = cached else {
+        return (ProbedFeatures::default(), seen(id));
+    };
+    // Cache hit: reuse immutable tables, re-read volatile battery (#153), and
+    // extend `probed_at` when live replies or receiver slot tracking confirm
+    // liveness so `29 s` recovery ticks never re-walk `IFeatureSet`/`0x1b04`
+    // every `58 s` while dead direct handles still age out and retire.
+    if online
+        && let Some(probe) = c.battery
+        && let Some(key) = id.clone()
+    {
+        let mut entry = c.clone();
+        let refreshed = refresh_battery(channel, index, probe, registers, Some(&c.probe)).await;
+        entry.probe.battery = refreshed.battery;
+        entry.probe.unlinked = refreshed.unlinked;
+        if refreshed.answered_live
+            || matches!(key, CacheKey::Bolt { .. } | CacheKey::UnifyingSlot { .. })
+        {
+            entry.probed_at = now;
         }
-        None => (ProbedFeatures::default(), seen(id)),
+        return (entry.probe.clone(), CacheOutcome::Update(key, entry));
     }
+    if let Some(key @ (CacheKey::Bolt { .. } | CacheKey::UnifyingSlot { .. })) = id {
+        let mut entry = c.clone();
+        entry.probed_at = now;
+        return (entry.probe.clone(), CacheOutcome::Update(key, entry));
+    }
+    (c.probe.clone(), seen(id))
 }
 
 /// The last-known data standing in for a known device that did not answer its

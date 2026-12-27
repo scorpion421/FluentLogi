@@ -714,13 +714,23 @@ impl KeyboardManagerState {
                 else {
                     return false;
                 };
+                let owes_firmware_restore = slot
+                    .recovery()
+                    .is_some_and(|recovery| recovery.pending_restore.is_some());
                 let recovery_finished = slot.recovery().is_some_and(CaptureRecovery::is_empty);
                 self.dispatcher.cancel_hidpp_session(&dispatch_session);
                 if unexpected && device_io_allowed {
-                    warn!(
-                        route = ?done.route,
-                        "keyboard capture session ended unexpectedly, delaying re-arm"
-                    );
+                    if owes_firmware_restore {
+                        warn!(
+                            route = ?done.route,
+                            "keyboard capture session ended with pending firmware restore, delaying re-arm"
+                        );
+                    } else {
+                        debug!(
+                            route = ?done.route,
+                            "keyboard capture session stopped after route withdrawal or standby, delaying re-arm"
+                        );
+                    }
                 }
                 if recovery_finished {
                     self.slots.remove(&done.route);

@@ -771,13 +771,23 @@ impl GestureManagerState {
                 else {
                     return false;
                 };
+                let owes_firmware_restore = slot
+                    .recovery()
+                    .is_some_and(|recovery| recovery.pending_restore.is_some());
                 let recovery_finished = slot.recovery().is_some_and(CaptureRecovery::is_empty);
                 self.input_dispatcher.cancel_session(&dispatch_session);
                 if unexpected && device_io_allowed {
-                    warn!(
-                        key = key.as_str(),
-                        "capture session ended unexpectedly, delaying re-arm"
-                    );
+                    if owes_firmware_restore {
+                        warn!(
+                            key = key.as_str(),
+                            "capture session ended with pending firmware restore, delaying re-arm"
+                        );
+                    } else {
+                        debug!(
+                            key = key.as_str(),
+                            "capture session stopped after route withdrawal or standby, delaying re-arm"
+                        );
+                    }
                 }
                 if recovery_finished {
                     self.slots.remove(key);

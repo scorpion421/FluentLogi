@@ -57,8 +57,12 @@ mod process {
     use super::filter_for_level;
     use crate::config::LogLevel;
 
-    /// Maximum daily log files retained per component (`desktop`, `agent`, `overlay`).
+    /// Maximum daily/rolled log files retained per component (`desktop`, `agent`, `overlay`).
     const MAX_LOG_FILES: usize = 7;
+
+    /// Maximum size of a single log file (`25 MiB`) before rolling `<component>.<YYYY-MM-DD>.log`
+    /// into `<component>.<YYYY-MM-DD>.<NN>.log` so multi-day `Trace` captures remain bounded.
+    const MAX_LOG_FILE_BYTES: u64 = 25 * 1024 * 1024;
 
     struct GlobalLogging {
         reload_handle: reload::Handle<EnvFilter, Registry>,
@@ -96,11 +100,13 @@ mod process {
     struct WriterState {
         open_date: Option<String>,
         file: Option<File>,
+        written_bytes: u64,
     }
 
     struct LogWriterInner {
         dir: PathBuf,
         component: &'static str,
+        max_file_bytes: u64,
         enabled: AtomicBool,
         state: Mutex<WriterState>,
     }
@@ -112,10 +118,20 @@ mod process {
 
     impl SharedLogWriter {
         pub(super) fn new(dir: PathBuf, component: &'static str, enabled: bool) -> Self {
+            Self::with_max_bytes(dir, component, enabled, MAX_LOG_FILE_BYTES)
+        }
+
+        pub(super) fn with_max_bytes(
+            dir: PathBuf,
+            component: &'static str,
+            enabled: bool,
+            max_file_bytes: u64,
+        ) -> Self {
             Self {
                 inner: Arc::new(LogWriterInner {
                     dir,
                     component,
+                    max_file_bytes: max_file_bytes.max(1),
                     enabled: AtomicBool::new(enabled),
                     state: Mutex::new(WriterState::default()),
                 }),
@@ -134,6 +150,7 @@ mod process {
                     let _ = file.flush();
                 }
                 guard.open_date = None;
+                guard.written_bytes = 0;
             }
         }
     }
@@ -166,17 +183,31 @@ mod process {
             if !self.inner.enabled.load(Ordering::Acquire) {
                 return Ok(buf.len());
             }
-            if guard.file.is_none() || guard.open_date.as_deref() != Some(today.as_str()) {
+            let date_changed = guard.open_date.as_deref() != Some(today.as_str());
+            let size_exceeded = !date_changed
+                && guard.file.is_some()
+                && guard.written_bytes >= self.inner.max_file_bytes;
+            if guard.file.is_none() || date_changed || size_exceeded {
                 fs::create_dir_all(&self.inner.dir)?;
-                let filename = format!("{}.{today}.log", self.inner.component);
-                let path = self.inner.dir.join(filename);
-                let file = OpenOptions::new().create(true).append(true).open(path)?;
+                let active_path = self.inner.dir.join(format!("{}.{today}.log", self.inner.component));
+                if size_exceeded {
+                    if let Some(mut old_file) = guard.file.take() {
+                        let _ = old_file.flush();
+                    }
+                    roll_oversized_log(&self.inner.dir, self.inner.component, &today, &active_path);
+                } else if active_path.metadata().is_ok_and(|m| m.len() >= self.inner.max_file_bytes) {
+                    roll_oversized_log(&self.inner.dir, self.inner.component, &today, &active_path);
+                }
+                let file = OpenOptions::new().create(true).append(true).open(&active_path)?;
+                let initial_len = file.metadata().map_or(0, |m| m.len());
                 guard.file = Some(file);
                 guard.open_date = Some(today);
+                guard.written_bytes = initial_len;
                 prune_old_logs(&self.inner.dir, self.inner.component, MAX_LOG_FILES);
             }
             if let Some(file) = guard.file.as_mut() {
                 file.write_all(buf)?;
+                guard.written_bytes = guard.written_bytes.saturating_add(buf.len() as u64);
             }
             Ok(buf.len())
         }
@@ -194,6 +225,22 @@ mod process {
                 file.flush()?;
             }
             Ok(())
+        }
+    }
+
+    fn roll_oversized_log(dir: &Path, component: &str, today: &str, active_path: &Path) {
+        if !active_path.exists() {
+            return;
+        }
+        // Zero-padded `.01.log` .. `.99.log` sort strictly before `.log` in ASCII
+        // (`'0' < 'l'`), so `prune_old_logs` always evicts older rolled segments
+        // before newer ones and never evicts the live `<component>.<today>.log`.
+        let target = (1..=99_u8)
+            .map(|seq| dir.join(format!("{component}.{today}.{seq:02}.log")))
+            .find(|candidate| !candidate.exists())
+            .unwrap_or_else(|| dir.join(format!("{component}.{today}.99.log")));
+        if fs::rename(active_path, &target).is_err() {
+            let _ = OpenOptions::new().write(true).truncate(true).open(active_path);
         }
     }
 
@@ -389,6 +436,47 @@ mod process {
             assert!(
                 other.exists(),
                 "pruning agent logs must not delete desktop logs"
+            );
+        }
+
+        #[test]
+        fn all_log_level_directives_parse_and_roll_oversized_files_safely() {
+            for level in LogLevel::ALL {
+                assert!(
+                    EnvFilter::try_new(level.directive()).is_ok(),
+                    "directive for {level:?} must parse as valid EnvFilter: {}",
+                    level.directive()
+                );
+            }
+            assert!(LogLevel::Trace.directive().contains("tarpc=error"));
+            assert!(LogLevel::Debug.directive().contains("tarpc=error"));
+
+            let dir = tempfile::tempdir().expect("tempdir");
+            let logs_dir = dir.path().join("logs");
+            let writer = SharedLogWriter::with_max_bytes(logs_dir.clone(), "overlay", true, 64);
+
+            for idx in 0..10 {
+                let mut guard = writer.make_writer();
+                writeln!(guard, "trace line number {idx:02} with payload bytes").expect("write");
+            }
+
+            let mut names: Vec<String> = fs::read_dir(&logs_dir)
+                .expect("read logs")
+                .filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            assert!(
+                names.len() <= MAX_LOG_FILES,
+                "pruning must cap total retained segments at {MAX_LOG_FILES}: {names:?}"
+            );
+            assert!(
+                names.iter().any(|n| n.contains(".0") && n.ends_with(".log")),
+                "oversized active log must roll into numbered segment: {names:?}"
+            );
+            assert!(
+                names.last().is_some_and(|n| !n.contains(".0")),
+                "active <component>.<YYYY-MM-DD>.log must sort newest and stay retained: {names:?}"
             );
         }
     }

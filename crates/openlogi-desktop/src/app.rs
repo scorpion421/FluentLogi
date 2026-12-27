@@ -13,7 +13,7 @@ use gpui_kit::component::{
 use openlogi_core::binding::GamingButtons;
 use openlogi_core::device::DeviceKind;
 use openlogi_ipc::InventoryHealth;
-use tracing::info;
+use tracing::{debug, info};
 
 use self::menu::{APP_KEY_CONTEXT, NavigateBack};
 use crate::features::action_ring::ActionRingPanel;
@@ -398,6 +398,8 @@ impl AppView {
                     display = %record.display_name,
                     "initial device selected"
                 );
+            } else if matches!(state.agent_link(), AgentLink::Connecting) {
+                debug!("awaiting initial device inventory snapshot from agent");
             } else {
                 info!(
                     root = ?user_cache_root(),

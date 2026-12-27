@@ -186,11 +186,15 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
                 }
                 Some(cmd) = asset_commands.recv() => rt.on_asset_command(cmd, cx),
                 // Unguarded: we hold a live `sync_tx`, so this arm simply pends
-                // between downloads. The old guard existed to let `else => break`
-                // fire, which the always-armed camera timer above already makes
-                // unreachable. Manual commands no longer queue behind a sync -
-                // per-key in-flight state makes the exclusion the cache's job.
-                Some(()) = sync_done.recv() => rt.on_sync_finished(cx),
+                // between downloads. Coalesce burst notifications across the
+                // index + per-device model subscriptions over a brief settle
+                // window so parallel startup cache hits rebuild `AssetResolver`
+                // and decode high-resolution PNGs once rather than N times.
+                Some(()) = sync_done.recv() => {
+                    cx.background_executor().timer(Duration::from_millis(40)).await;
+                    while sync_done.try_recv().is_ok() {}
+                    rt.on_sync_finished(cx);
+                }
                 Some(cmd) = deeplinks.recv() => {
                     cx.update(|cx| rt.deeplinks.dispatch(cmd, cx));
                 }
@@ -262,6 +266,10 @@ struct Runtime {
     /// `openlogi://` commands, including a link waiting for the device list
     /// each snapshot refreshes.
     deeplinks: app::deeplink::Deeplinks,
+    /// `true` on initial connect or after an IPC disconnect so the first
+    /// snapshot refreshes auxiliary status (`action_ring_hotkey_conflict` and
+    /// `smart_action_status`) without re-polling them on every pointer hover.
+    needs_aux_status_refresh: bool,
 }
 
 impl Runtime {
@@ -284,6 +292,7 @@ impl Runtime {
             inventories: Vec::new(),
             standalone: Vec::new(),
             deeplinks: app::deeplink::Deeplinks::default(),
+            needs_aux_status_refresh: true,
         }
     }
 
@@ -295,19 +304,44 @@ impl Runtime {
     fn on_agent_update(&mut self, update: ipc::GuiUpdate, cx: &AsyncApp) {
         match update {
             ipc::GuiUpdate::Snapshot(snapshot) => {
-                self.apply_snapshot(&snapshot, cx);
+                let should_refresh_aux = self.needs_aux_status_refresh
+                    || self
+                        .snapshot
+                        .as_ref()
+                        .is_none_or(|prev| prev.config_revision != snapshot.config_revision);
+                let foreground_only = !should_refresh_aux
+                    && self
+                        .snapshot
+                        .as_ref()
+                        .is_some_and(|prev| is_foreground_only_change(prev, &snapshot));
+
+                if foreground_only {
+                    let fg = snapshot.foreground.clone();
+                    cx.update(|cx| {
+                        AppState::update(cx, |state, cx| {
+                            state.set_foreground(fg).emit(cx);
+                        });
+                    });
+                } else {
+                    self.apply_snapshot(&snapshot, cx);
+                }
                 self.snapshot = Some(*snapshot);
-                cx.update(|cx| {
-                    if let Some(state) = AppState::try_read(cx) {
-                        state.refresh_action_ring_hotkey_conflict();
-                        state.refresh_smart_action_status();
-                    }
-                });
+                self.needs_aux_status_refresh = false;
+                if should_refresh_aux {
+                    cx.update(|cx| {
+                        if let Some(state) = AppState::try_read(cx) {
+                            state.refresh_action_ring_hotkey_conflict();
+                            state.refresh_smart_action_status();
+                        }
+                    });
+                }
             }
             ipc::GuiUpdate::Reconnecting => {
+                self.needs_aux_status_refresh = true;
                 cx.update(|cx| AppState::apply(cx, AppState::agent_link_lost));
             }
             ipc::GuiUpdate::Unreachable => {
+                self.needs_aux_status_refresh = true;
                 cx.update(|cx| {
                     set_agent_link(state::AgentLink::Unreachable { retrying: false }, cx);
                 });
@@ -792,6 +826,32 @@ fn camera_targets(cams: &[Camera]) -> impl Iterator<Item = AssetTarget> + '_ {
     })
 }
 
+/// `true` when two consecutive [`AgentSnapshot`]s differ at most in
+/// `foreground` (for example, hovering over different windows under
+/// `mouse_profile_target = "pointer"`), allowing the GUI to skip redundant
+/// device-list rebuilds, asset-index lookups, and auxiliary hotkey/macro RPCs.
+fn is_foreground_only_change(prev: &AgentSnapshot, next: &AgentSnapshot) -> bool {
+    let AgentSnapshot {
+        status,
+        inventory,
+        standalone,
+        camera_active,
+        pairing,
+        foreground: _,
+        lights,
+        flow,
+        config_revision,
+    } = next;
+    prev.status == *status
+        && prev.inventory == *inventory
+        && prev.standalone == *standalone
+        && prev.camera_active == *camera_active
+        && prev.pairing == *pairing
+        && prev.lights == *lights
+        && prev.flow == *flow
+        && prev.config_revision == *config_revision
+}
+
 /// Update [`AppState`]'s agent link, refreshing the windows only when it
 /// actually changed (the IPC client may repeat a notice across reconnect
 /// episodes).
@@ -926,5 +986,22 @@ mod tests {
             .collect();
 
         assert_eq!(keys[0], keys[1]);
+    }
+
+    #[test]
+    fn foreground_only_change_detects_pointer_hover_updates_and_rejects_other_diffs() {
+        use openlogi_fixture::{CANONICAL_DEVICE_PROFILE_JSON, DeviceProfile};
+
+        let profile: DeviceProfile =
+            serde_json::from_str(CANONICAL_DEVICE_PROFILE_JSON).expect("canonical profile");
+        let base = crate::state::tests::device_list::snapshot_candidate(&profile);
+
+        let mut hovered = base.clone();
+        hovered.foreground.current = None;
+        assert!(super::is_foreground_only_change(&base, &hovered));
+
+        let mut camera_changed = hovered.clone();
+        camera_changed.camera_active = !base.camera_active;
+        assert!(!super::is_foreground_only_change(&base, &camera_changed));
     }
 }

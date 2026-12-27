@@ -40,7 +40,7 @@ use openlogi_assets::{
 use openlogi_core::device::{DeviceKind, DeviceModelInfo};
 use openlogi_core::hid::LOGITECH_VENDOR_ID;
 use openlogi_device_registry::legacy_options::{self, LegacyOptionsDescriptor};
-use tracing::{debug, warn};
+use tracing::{debug, trace, warn};
 use walkdir::WalkDir;
 
 pub(crate) use self::images::{
@@ -861,7 +861,7 @@ pub(crate) fn resolve_in_index<'a>(
     }
     let suffix = suffix_candidates(model);
     if let Some(hit) = suffix.iter().find_map(|m| index.find_by_model_id_suffix(m)) {
-        debug!(depot = hit.0, "asset matched via bolt-pid suffix fallback");
+        trace!(depot = hit.0, "asset matched via bolt-pid suffix fallback");
         return Some(hit);
     }
 
@@ -870,10 +870,10 @@ pub(crate) fn resolve_in_index<'a>(
     let hit = index
         .find_by_display_name(name)
         .or_else(|| find_by_model_words(index, name))?;
-    debug!(
+    trace!(
         depot = hit.0,
         codename = name,
-        "asset matched via codename↔displayName fallback"
+        "asset matched via codename-to-displayName fallback"
     );
     Some(hit)
 }

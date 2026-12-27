@@ -2406,7 +2406,20 @@ fn open_gui_command(command: &DeeplinkCommand) {
         let _ = std::fs::write(dir.join(PENDING_DEEPLINK_FILE), url);
     }
     if !focus_window_of(&pids) {
-        warn!("GUI process is running but no window was found to focus");
+        // When the user clicks the tray icon again right after launching
+        // `FluentLogi.exe` (~20-150 ms startup window), the process already
+        // exists in `sysinfo` before GPUI finishes `CreateWindowExW`. Retry
+        // briefly off the tray message-pump thread so the window focuses as
+        // soon as it becomes visible without stalling tray responsiveness.
+        std::thread::spawn(move || {
+            for _ in 0..10 {
+                std::thread::sleep(Duration::from_millis(45));
+                if focus_window_of(&pids) {
+                    return;
+                }
+            }
+            debug!("GUI process is running without a visible top-level window yet");
+        });
     }
 }
 

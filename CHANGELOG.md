@@ -5,6 +5,16 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.0-beta.3] - 2026-12-27
+
+Eliminated redundant 58-second wireless `HID++` feature-table re-walks discovered during maximum-verbosity trace auditing, filtered third-party `tarpc` transport noise from diagnostic logs with automatic `25 MiB` per-file size rotation, and cut redundant desktop IPC and asset-reload passes during pointer-hover window transitions.
+
+### Fixed
+
+- **Wireless `HID++` probe-cache freshness across `29 s` recovery scans and sleep/wake transitions**: Extended cached feature-table timestamps whenever an online device answers its single-packet battery refresh live (and across receiver-tracked standby/wake passes for paired `Bolt` and `Unifying` slots) so the background watcher no longer re-walks `IFeatureSet` (`0x0001`) and `0x1b04` control tables over `2.4 GHz` radio every `58` seconds while preserving dead-channel protocol-ping retirement on unresponsive direct connections.
+- **Diagnostic log filtering and `25 MiB` size-bounded file rotation**: Scoped noisy third-party RPC, HTTP, TLS, and GPU crates (`tarpc`, `hyper`, `h2`, `rustls`, `mio`, `tokio_util`, `wgpu`, `naga`) out of `LogLevel` directives so `Debug` and `Trace` capture `FluentLogi` and `HID++` diagnostics instead of idle `tarpc` long-poll chatter (while keeping `OPENLOGI_LOG` available for raw transport traces), and added automatic `25 MiB` numbered segment rollover (`<component>.<YYYY-MM-DD>.01.log`) within the 7-file retention window.
+- **Pointer-hover desktop IPC elimination, coalesced startup asset reloads, and clean standby/tray logging**: Skipped redundant `DeviceRecord` rebuilds, Bolt-PID asset lookups, and `action_ring_hotkey_conflict` / `smart_action_status` IPC round-trips when an `AgentSnapshot` changes only the hovered or focused foreground application; coalesced parallel startup asset-cache notifications so high-resolution hardware renders decode once instead of three times; suppressed the misleading pre-IPC synthetic-silhouette startup `INFO` message; added a `450 ms` window-creation focus retry when clicking the system tray icon during GUI startup; and downgraded normal wireless standby route withdrawals from `WARN` to `DEBUG`.
+
 ## [0.15.0-beta.2] - 2026-12-27
 
 Hardened end-to-end production wiring across the Windows 11 low-level input hook, `DuoLink` free-hand gestures, interactive `DPI` scrubbing, capacitive thumbwheel double-tap timers, `Pointer`-targeted per-application profiles, keyboard per-app editors, and Microsoft Store `WindowsApps` starter-profile discovery.
