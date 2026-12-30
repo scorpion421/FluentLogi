@@ -2,9 +2,22 @@
 // Written in clear, everyday prose first; expandable sections and GitHub links serve power users.
 window.FLUENTLOGI_RELEASES = [
   {
-    version: "0.16.0-beta.2",
+    version: "0.16.0-beta.3",
     channel: "beta",
     badge: "Latest Beta",
+    date: "December 30, 2026",
+    headline: "Separated File, Folder, and URL picker with native browse dialogs and Installed apps",
+    summary: "Binding a key, mouse button, Actions Ring slot, or Smart Action to open an app, folder, or web link no longer relies on a single generic text field. Pick File, Folder, or URL from a dropdown, browse with native Windows dialogs, or choose directly from your installed apps. Includes 2 improvements.",
+    features: [],
+    improvements: [
+      "Split Open application or folder into explicit File, Folder, and URL modes with an editable path field, a native Windows [...] file/folder picker button, automatic quote stripping from Copy as path, and URL validation.",
+      "Added a one-click Installed apps picker button right inside File mode across keyboard Keys, mouse Buttons, Actions Ring Studio, Workflows, and Smart Actions 2.0, translated across all 24 languages."
+    ],
+    fixes: []
+  },
+  {
+    version: "0.16.0-beta.2",
+    channel: "beta",
     date: "December 27, 2026",
     headline: "Background update checks, green tray badge, and a cleaner Devices header",
     summary: "FluentLogi can now check for new versions quietly in the background without waiting for an app restart, and shows a subtle green dot on the system tray icon instead of interrupting you with popups. This release also removes duplicate toolbar buttons from the Devices header and includes 3 new features and 2 improvements.",
