@@ -2,9 +2,23 @@
 // Written in clear, everyday prose first; expandable sections and GitHub links serve power users.
 window.FLUENTLOGI_RELEASES = [
   {
-    version: "0.16.0-beta.4",
+    version: "0.16.0-beta.5",
     channel: "beta",
     badge: "Latest Beta",
+    date: "December 30, 2026",
+    headline: "100% Windows-native build cleanup, lazy locale loader, and faster ThinLTO releases",
+    summary: "Removed all legacy macOS and Linux platform backends, unused dependencies, and non-Windows packaging inherited from upstream OpenLogi, replaced heavy compile-time translation macro expansion with a lazy on-demand loader, and switched Windows release builds to parallel ThinLTO for dramatically faster turnaround. Includes 3 improvements.",
+    features: [],
+    improvements: [
+      "Removed unused macOS and Linux backends, Sparkle/AppKit/Wayland/X11/udev dependencies, and non-Windows packaging so FluentLogi ships as a lean, dedicated Windows 11 codebase while keeping full config.toml and Logitech keyboard OS-mode compatibility.",
+      "Replaced compile-time expansion of all 24 translation catalogs across all three binaries with a lazy embedded loader that only parses your active language at runtime, eliminating a 44 GB compiler RAM spike and trimming startup memory.",
+      "Switched Windows release builds from single-core fat LTO to parallel ThinLTO and streamlined the xtask release signer by dropping bundled C compression libraries."
+    ],
+    fixes: []
+  },
+  {
+    version: "0.16.0-beta.4",
+    channel: "beta",
     date: "December 30, 2026",
     headline: "Clean Windows app paths without \\\\?\\ prefixes, real Start Menu names, and Squirrel shortcut fixes",
     summary: "Polished the Windows Installed apps picker and Open application editor so every entry shows a standard Windows path, displays real Start Menu titles instead of shortcut tooltip descriptions, and launches Squirrel-packaged apps reliably. Includes 2 fixes.",
