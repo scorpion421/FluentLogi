@@ -2,9 +2,22 @@
 // Written in clear, everyday prose first; expandable sections and GitHub links serve power users.
 window.FLUENTLOGI_RELEASES = [
   {
-    version: "0.16.0-beta.3",
+    version: "0.16.0-beta.4",
     channel: "beta",
     badge: "Latest Beta",
+    date: "December 30, 2026",
+    headline: "Clean Windows app paths without \\\\?\\ prefixes, real Start Menu names, and Squirrel shortcut fixes",
+    summary: "Polished the Windows Installed apps picker and Open application editor so every entry shows a standard Windows path, displays real Start Menu titles instead of shortcut tooltip descriptions, and launches Squirrel-packaged apps reliably. Includes 2 fixes.",
+    features: [],
+    improvements: [],
+    fixes: [
+      "Removed Windows \\\\?\\ extended-length path prefixes (such as \\\\?\\C:\\Program Files\\Shotcut\\shotcut.exe) across the Installed apps list, Open application editor, saved config.toml bindings, and the Windows launcher so ShellExecute launches apps reliably.",
+      "Fixed Start Menu apps displaying tooltip descriptions instead of their real names (such as GitHub Desktop, FTPie, and Snapclear), resolved Squirrel Update.exe shortcuts to real app launchers, upgraded recent WindowsApps entries to stable aliases, and fixed scroll clipping under All applications."
+    ]
+  },
+  {
+    version: "0.16.0-beta.3",
+    channel: "beta",
     date: "December 30, 2026",
     headline: "Separated File, Folder, and URL picker with native browse dialogs and Installed apps",
     summary: "Binding a key, mouse button, Actions Ring slot, or Smart Action to open an app, folder, or web link no longer relies on a single generic text field. Pick File, Folder, or URL from a dropdown, browse with native Windows dialogs, or choose directly from your installed apps. Includes 2 improvements.",
