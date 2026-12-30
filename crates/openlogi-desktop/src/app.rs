@@ -747,23 +747,9 @@ impl AppView {
 }
 
 fn request_accessibility(origin: &ClickEvent, window: &mut Window, cx: &mut App) {
-    // Ask the *agent* to fire the prompt (it owns the hook, so the system dialog
-    // must name and authorize openlogi-agent - prompting in the GUI would grant
-    // the wrong binary), then open the System Settings pane so the user can flip
-    // the switch, or drag the agent in when its row is missing. Shared by the
-    // gate button, the footer, and the Settings window.
     if let Some(state) = AppState::try_global(cx) {
         state.read(cx).request_accessibility_prompt();
     }
-    #[cfg(target_os = "macos")]
-    crate::platform::permission_guide::open(
-        openlogi_permissions::Permission::Accessibility,
-        origin,
-        window,
-        cx,
-    );
-    // No other platform has a pane to open.
-    #[cfg(not(target_os = "macos"))]
     let _ = (origin, window);
 }
 

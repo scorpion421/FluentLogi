@@ -56,7 +56,6 @@ use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
 use gpui_updater::{EngineConfig, UpdateStatus, Updater, Verification, Version};
-use gpui_updater_sparkle::{SparkleDriver, SparkleOptions, StagedUpdatePolicy};
 use openlogi_core::config::AppSettings;
 use openlogi_core::update_feed::{UpdateChannel, effective_update_base_url};
 
@@ -328,62 +327,19 @@ fn release_arch() -> &'static str {
 }
 
 fn installed_release_format() -> &'static str {
-    match std::env::consts::OS {
-        "macos" => "dmg",
-        // Matches the `format` field `xtask release windows-feed` emits for
-        // installed per-arch MSIs (portable Windows copies use PortableZipDriver
-        // with `format = "zip"` instead and never reach this path).
-        "windows" => "msi",
-        _ => "tar.gz",
-    }
-}
-
-/// The Sparkle.framework the running bundle embeds, or `None` - and the engine
-/// takes over - when it embeds none or Sparkle cannot run.
-///
-/// Sparkle always offers the appcast's untagged items, the stable releases.
-/// Off the stable channel it also offers the items tagged with `channel`.
-fn load_sparkle(channel: UpdateChannel) -> Option<SparkleDriver> {
-    // Settings -> Updates offers "Restart to Update" itself, so Sparkle prompts
-    // for nothing once an update is staged; it still installs on quit.
-    let mut options = SparkleOptions::new().staged_updates(StagedUpdatePolicy::HostRelaunches);
-    if channel != UpdateChannel::Stable {
-        options = options.channel(channel.as_str());
-    }
-    SparkleDriver::load(options).unwrap_or_else(|error| {
-        tracing::warn!(%error, "Sparkle is embedded but cannot run; updating through the built-in engine");
-        None
-    })
-}
-
-/// Whether `updater` is backed specifically by macOS [`SparkleDriver`] (which
-/// manages its own native update window, unlike the built-in engine and
-/// [`PortableZipDriver`] which present progress on `Settings -> Updates`).
-pub(crate) fn is_sparkle_backed(updater: &Entity<Updater>, cx: &mut App) -> bool {
-    with_sparkle(updater, cx, |_| ()).is_some()
+    "msi"
 }
 
 /// Publish the shared updater as a global and, when the user has opted in, run
-/// exactly one check on launch. Call once from the GPUI `run` closure, on the
-/// main thread (Sparkle requires it).
+/// exactly one check on launch. Call once from the GPUI `run` closure.
 pub fn install(cx: &mut App, settings: &AppSettings) {
     let channel = followed_channel(Some(settings));
     tracing::info!(channel = channel.as_str(), "update channel");
     let atom = ChannelAtom::new(channel);
     cx.set_global(ChannelInUse(atom.clone()));
-    let updater = cx.new(|cx| match load_sparkle(channel) {
-        Some(sparkle) => Updater::with_driver(sparkle, cx),
-        None => match windows_portable_update_root() {
-            Some(portable_root) => portable_zip_updater(atom, UPDATE_BASE_URL, portable_root, cx),
-            None => engine_updater(atom, UPDATE_BASE_URL, cx),
-        },
-    });
-    with_sparkle(&updater, cx, |sparkle| {
-        // FluentLogi never polls - see the module docs.
-        if sparkle.automatically_checks_for_updates() == Some(true) {
-            sparkle.set_automatically_checks_for_updates(false);
-        }
-        mirror_auto_install(sparkle, settings.auto_install_updates);
+    let updater = cx.new(|cx| match windows_portable_update_root() {
+        Some(portable_root) => portable_zip_updater(atom, UPDATE_BASE_URL, portable_root, cx),
+        None => engine_updater(atom, UPDATE_BASE_URL, cx),
     });
 
     // Reads the setting live, so toggling it at runtime - or a later manual
@@ -416,22 +372,20 @@ pub fn install(cx: &mut App, settings: &AppSettings) {
         else {
             return;
         };
-        if is_sparkle_backed(&updater, cx) {
-            adopt_sparkle_auto_install(&updater, auto_install, cx);
-        } else if auto_install && matches!(updater.read(cx).status(), UpdateStatus::Available(_)) {
+        if auto_install && matches!(updater.read(cx).status(), UpdateStatus::Available(_)) {
             let _ = openlogi_core::system_backup::create_auto_rollback_snapshot(
                 openlogi_core::system_backup::AutoSnapshotReason::PreSelfUpdate,
             );
             // The engine or portable ZIP driver found a newer version and the
             // user opted into automatic install: download and stage it (applied
-            // on the next restart, never mid-session). Sparkle does this on its own.
+            // on the next restart, never mid-session).
             updater.update(cx, Updater::download_and_install);
         }
     });
     cx.set_global(UpdaterObserver(observer));
 
     if settings.check_for_updates {
-        start_background_check(&updater, settings.auto_install_updates, cx);
+        start_background_check(&updater, cx);
     }
     cx.set_global(SharedUpdater(updater));
     install_periodic_check_timer(cx);
@@ -572,32 +526,18 @@ pub(crate) fn check_in_background(cx: &mut App) {
     let Some(updater) = shared(cx) else {
         return;
     };
-    let auto_install =
-        AppState::try_read(cx).is_some_and(|state| state.app_settings().auto_install_updates);
-    start_background_check(&updater, auto_install, cx);
+    start_background_check(&updater, cx);
 }
 
-fn start_background_check(updater: &Entity<Updater>, auto_install: bool, cx: &mut App) {
-    let checked_by_sparkle = with_sparkle(updater, cx, |sparkle| {
-        if auto_install {
-            // Sparkle's unattended check: with automatic downloads mirrored
-            // on, a found update downloads and stages without any window.
-            sparkle.check_in_background();
-        } else {
-            // Ask the feed only; the answer lands in Settings -> Updates.
-            sparkle.check_for_update_information();
-        }
-    });
-    if checked_by_sparkle.is_none() {
-        // The engine's and portable driver's check is silent; the observer
-        // installed by `install` downloads what it finds when the user opted in.
-        updater.update(cx, Updater::check);
-    }
+fn start_background_check(updater: &Entity<Updater>, cx: &mut App) {
+    // The engine's and portable driver's check is silent; the observer
+    // installed by `install` downloads what it finds when the user opted in.
+    updater.update(cx, Updater::check);
 }
 
 /// Commit the user's update-channel choice (`Stable` or `Beta`), switch the
 /// live manifest source immediately, and trigger a fresh check on the selected
-/// channel when the built-in engine or Windows portable driver is active.
+/// channel.
 ///
 /// Pass `trigger_check = true` from interactive UI actions so switching to
 /// `Beta` or `Stable` immediately queries the new feed without restarting.
@@ -611,11 +551,6 @@ pub(crate) fn set_update_channel(channel: UpdateChannel, trigger_check: bool, cx
         atom.set(retained);
         return;
     };
-
-    if is_sparkle_backed(&updater, cx) {
-        // Sparkle reads its channel option when loaded at launch.
-        return;
-    }
 
     let atom = ensure_channel_atom(cx);
     atom.set(retained);
@@ -652,74 +587,9 @@ pub(crate) fn set_update_channel(channel: UpdateChannel, trigger_check: bool, cx
     updater.update(cx, Updater::check);
 }
 
-/// Commit the user's automatic-install choice from Settings -> About and
-/// mirror it into Sparkle.
-///
-/// Sparkle is written first: were it still holding the old value when an
-/// updater notification arrives, the observer would adopt that value back. The
-/// value the config retains is mirrored once more after the commit, so a
-/// refused save takes Sparkle back with it.
+/// Commit the user's automatic-install choice from Settings -> About.
 pub(crate) fn set_auto_install_updates(enabled: bool, cx: &mut App) {
-    let updater = shared(cx);
-    if let Some(updater) = &updater {
-        with_sparkle(updater, cx, |sparkle| {
-            mirror_auto_install(sparkle, enabled);
-        });
-    }
     AppState::apply(cx, |state| state.commit_auto_install_updates(enabled));
-    if let Some(updater) = &updater {
-        mirror_retained_auto_install(updater, cx);
-    }
-}
-
-/// Run `f` on the Sparkle driver when Sparkle runs `updater`; `None` when the
-/// engine or portable ZIP driver does.
-fn with_sparkle<R>(
-    updater: &Entity<Updater>,
-    cx: &mut App,
-    f: impl FnOnce(&SparkleDriver) -> R,
-) -> Option<R> {
-    updater.update(cx, |updater, _| {
-        updater.driver_mut::<SparkleDriver>().as_deref().map(f)
-    })
-}
-
-/// Write `enabled` to Sparkle's automatic downloads unless it already holds
-/// it - Sparkle persists every write in the user defaults.
-fn mirror_auto_install(sparkle: &SparkleDriver, enabled: bool) {
-    if sparkle.automatically_downloads_updates() != Some(enabled) {
-        sparkle.set_automatically_downloads_updates(enabled);
-    }
-}
-
-/// Mirror the automatic-install value the config retained into Sparkle. A save
-/// the config refuses - `config.toml` changed on disk, or it cannot be
-/// written - restores the previous value, and Sparkle must not keep
-/// downloading on its own while the config says it does not.
-fn mirror_retained_auto_install(updater: &Entity<Updater>, cx: &mut App) {
-    let Some(retained) =
-        AppState::try_read(cx).map(|state| state.app_settings().auto_install_updates)
-    else {
-        return;
-    };
-    with_sparkle(updater, cx, |sparkle| {
-        mirror_auto_install(sparkle, retained);
-    });
-}
-
-/// Adopt a change made with the "Automatically download and install updates"
-/// checkbox in Sparkle's update window. OpenLogi writes Sparkle's value only
-/// alongside the config ([`install`], [`set_auto_install_updates`]), so a
-/// difference can only have come from that checkbox.
-fn adopt_sparkle_auto_install(updater: &Entity<Updater>, configured: bool, cx: &mut App) {
-    let chosen =
-        with_sparkle(updater, cx, SparkleDriver::automatically_downloads_updates).flatten();
-    if let Some(chosen) = chosen
-        && chosen != configured
-    {
-        AppState::apply(cx, |state| state.commit_auto_install_updates(chosen));
-        mirror_retained_auto_install(updater, cx);
-    }
 }
 
 #[cfg(test)]
@@ -1219,8 +1089,6 @@ mod tests {
 
             let updater = shared(cx).unwrap();
             assert!(!updater.read(cx).is_driver_backed());
-            assert!(!is_sparkle_backed(&updater, cx));
-            assert!(with_sparkle(&updater, cx, |_| ()).is_none());
 
             for enabled in [true, false] {
                 set_auto_install_updates(enabled, cx);

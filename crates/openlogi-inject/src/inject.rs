@@ -25,24 +25,9 @@ use openlogi_core::scroll::ScrollDelta;
 mod pan;
 pub use pan::{SPACE_DRAG_DEADZONE_PX, SpaceDragEvent, SpaceDragSession, TouchPanSession};
 
-#[cfg(target_os = "macos")]
-mod macos;
-#[cfg(target_os = "macos")]
-pub use macos::{VirtualKeyboard, is_virtual_keyboard_product, zoom_gesture_engaged};
-
-#[cfg(any(target_os = "macos", test))]
-mod space_switch;
-
-#[cfg(target_os = "linux")]
-mod linux;
-
 #[cfg(target_os = "windows")]
 mod windows;
 
-#[cfg(target_os = "linux")]
-use linux as platform;
-#[cfg(target_os = "macos")]
-use macos as platform;
 #[cfg(target_os = "windows")]
 use windows as platform;
 
@@ -679,13 +664,6 @@ fn run_workflow(steps: &[WorkflowStep]) {
 fn open_application_target(target: &ApplicationTarget) {
     let expanded = shellexpand::tilde(target.path());
     let clean = openlogi_core::binding::strip_windows_verbatim_prefix(expanded.as_ref());
-    // On Linux an executable path or a bare command name has to be spawned;
-    // `xdg-open` would only try to open it. Everything the desktop can
-    // genuinely open falls through to the opener below.
-    #[cfg(target_os = "linux")]
-    if linux::launch_program(clean.as_ref()) {
-        return;
-    }
     if let Err(error) = opener::open(clean.as_ref()) {
         tracing::warn!(
             %error,

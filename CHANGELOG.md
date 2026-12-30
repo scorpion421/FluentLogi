@@ -5,6 +5,16 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.16.0-beta.5] - 2026-12-30
+
+Removed legacy macOS and Linux platform backends, dependencies, packaging scripts, and CI workflows inherited from upstream `OpenLogi`, replaced compile-time `rust-i18n` catalog macro expansion with a lazy embedded TOML backend, and switched the Windows release build profile to parallel ThinLTO with a minimal Windows-only `xtask` signer.
+
+### Changed
+
+- **Windows-only workspace and dependency pruning**: Removed the `openlogi-permissions` crate, macOS/Linux platform backend modules (`AppKit`/`IOKit`/`CGEventTap`/`Sparkle`/`appicon`/`disclaim`/`gpui-tcc`/`axwatch`/`evdev`/`Wayland`/`X11`/`V4L2`/`udev`), Linux `.deb`/Flatpak/Nix packaging files, Nix/devenv configurations, legacy macOS/Linux CI jobs, and `gpui_platform` macOS/Linux features (`font-kit`, `x11`, `wayland`), shedding over 500 lines of unused crates from `Cargo.lock` while preserving all Logitech `0x4531` hardware keyboard OS-layout registers and `config.toml` (`schema v18`) / `IPC` (`v66`) compatibility.
+- **Lazy `EmbeddedLocalesBackend` for all 24 languages**: Replaced the 3x 39,600-insert compile-time `rust_i18n::i18n!` macro expansion across `fluentlogi-desktop`, `fluentlogi-agent`, and `fluentlogi-overlay` with a shared `include_str!` + `OnceLock` TOML backend in `openlogi-ui`, eliminating a 44 GB peak LLVM optimization RAM spike and reducing runtime memory usage by parsing only the active language on demand.
+- **Parallel ThinLTO release profile and lightweight `xtask`**: Switched `[profile.release]` from single-threaded `lto = "fat"` + `codegen-units = 1` to parallel `lto = "thin"` and stripped `xtask` down to pure Windows minisign / update-feed generation (dropping bundled C `liblzma` and `zstd` encoders plus AST/macOS/Linux subcommands), cutting Windows release build times dramatically.
+
 ## [0.16.0-beta.4] - 2026-12-30
 
 Fixed Windows `\\?\` verbatim path prefixes in the **Installed apps** catalog and **Open application or folder** editor, restored genuine Start Menu application names, resolved Squirrel `Update.exe` shortcuts to real launchers, and cleaned up recent-app paths and list scroll clipping.

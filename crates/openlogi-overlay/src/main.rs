@@ -11,10 +11,13 @@
     windows_subsystem = "windows"
 )]
 
-// `t!` resolves against a backend the invoking crate must generate itself, so
-// both binaries expand `i18n!` over the one catalog in `openlogi-ui` - the same
-// crate this one already depends on for locale negotiation.
-rust_i18n::i18n!("../openlogi-ui/locales", fallback = "en");
+// Connects the shared lazy TOML locale catalog from `openlogi-ui` without
+// duplicating 39,600 macro-generated HashMap inserts into the overlay binary.
+rust_i18n::i18n!(
+    "../openlogi-ui/locales_empty",
+    fallback = "en",
+    backend = openlogi_ui::embedded_locales::EmbeddedLocalesBackend
+);
 
 mod backlight;
 mod crown_hud;
@@ -32,8 +35,6 @@ mod session;
 mod smooth_scroll;
 mod status_toast;
 mod tray_flyout;
-#[cfg(target_os = "macos")]
-mod warm_up;
 mod windowing;
 
 use std::cell::RefCell;

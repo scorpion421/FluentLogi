@@ -112,15 +112,6 @@ impl Profile {
             _ => {}
         }
 
-        #[cfg(target_os = "macos")]
-        {
-            if let Some(identifier) = current_bundle_identifier()
-                && crate::brand::is_dev_id(&identifier)
-            {
-                return Self::Dev;
-            }
-        }
-
         Self::Production
     }
 
@@ -232,34 +223,6 @@ fn executable_install_root() -> Option<PathBuf> {
         return Some(parent.to_path_buf());
     }
     Some(dir.to_path_buf())
-}
-
-#[cfg(target_os = "macos")]
-fn current_bundle_identifier() -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
-    for ancestor in exe.ancestors() {
-        if !ancestor
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
-        {
-            continue;
-        }
-
-        let info = ancestor.join("Contents/Info.plist");
-        let Ok(plist) = plist::Value::from_file(info) else {
-            continue;
-        };
-        let Some(identifier) = plist
-            .as_dictionary()
-            .and_then(|dictionary| dictionary.get("CFBundleIdentifier"))
-            .and_then(plist::Value::as_string)
-        else {
-            continue;
-        };
-        return Some(identifier.to_owned());
-    }
-
-    None
 }
 
 /// The current user's home directory.

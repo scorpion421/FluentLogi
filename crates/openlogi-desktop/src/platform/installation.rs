@@ -9,10 +9,6 @@ use std::path::Path;
 
 use gpui::{App, Global};
 
-#[cfg(any(target_os = "linux", test))]
-mod linux;
-#[cfg(any(target_os = "macos", all(test, unix)))]
-mod macos;
 #[cfg(any(target_os = "windows", test))]
 mod windows;
 
@@ -93,13 +89,9 @@ impl InstallationSource {
         let Ok(executable) = std::env::current_exe().and_then(std::fs::canonicalize) else {
             return Self::Unknown;
         };
-        #[cfg(target_os = "linux")]
-        return linux::detect(&executable);
-        #[cfg(target_os = "macos")]
-        return macos::detect(&executable);
         #[cfg(target_os = "windows")]
         return windows::detect(&executable);
-        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        #[cfg(not(target_os = "windows"))]
         {
             let _ = executable;
             Self::Unknown

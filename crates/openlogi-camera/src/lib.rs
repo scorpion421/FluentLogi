@@ -1,10 +1,10 @@
 //! Generic discovery of Logitech USB Video Class (UVC) webcams.
 //!
 //! Mice and keyboards speak Logitech's proprietary HID++ (over a Bolt/Unifying
-//! receiver or directly) — see the `openlogi-hid` crate. Webcams don't: every
+//! receiver or directly) - see the `openlogi-hid` crate. Webcams don't: every
 //! Logitech camera (StreamCam, Brio, C920, C922, C270, C930e, …) is a standard
 //! UVC device and enumerates the same way. So detection keys off the USB vendor
-//! id (`0x046d`) rather than any per-model quirk — plug in *any* Logitech
+//! id (`0x046d`) rather than any per-model quirk - plug in *any* Logitech
 //! camera and it's recognised, with no model table to maintain.
 //!
 //! Naming is the one exception. A camera's name is its USB product string, and
@@ -51,17 +51,6 @@ mod usb_windows;
 #[cfg(any(test, target_os = "windows"))]
 mod mf_formats;
 
-#[cfg(target_os = "macos")]
-mod macos;
-
-#[cfg(target_os = "macos")]
-mod capture_macos;
-#[cfg(target_os = "macos")]
-pub use capture_macos::{
-    CameraStream, camera_access_granted, camera_authorization, capture_frame,
-    request_camera_access, start_stream, stream_modes,
-};
-
 #[cfg(target_os = "windows")]
 mod com_windows;
 
@@ -73,13 +62,6 @@ pub use capture_windows::{
     request_camera_access, start_stream, stream_modes,
 };
 
-#[cfg(target_os = "macos")]
-mod uvc_macos;
-#[cfg(target_os = "macos")]
-pub use uvc_macos::{
-    apply_settings, control_range, control_ranges, read_camera_state, set_auto, set_control,
-};
-
 #[cfg(target_os = "windows")]
 mod uvc_windows;
 #[cfg(target_os = "windows")]
@@ -87,25 +69,7 @@ pub use uvc_windows::{
     apply_settings, control_range, control_ranges, read_camera_state, set_auto, set_control,
 };
 
-#[cfg(target_os = "linux")]
-mod linux;
-
-#[cfg(target_os = "linux")]
-mod capture_linux;
-#[cfg(target_os = "linux")]
-pub use capture_linux::{
-    CameraStream, camera_access_granted, camera_authorization, capture_frame,
-    request_camera_access, start_stream, stream_modes,
-};
-
-#[cfg(target_os = "linux")]
-mod uvc_linux;
-#[cfg(target_os = "linux")]
-pub use uvc_linux::{
-    apply_settings, control_range, control_ranges, read_camera_state, set_auto, set_control,
-};
-
-#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(not(target_os = "windows"))]
 mod capture {
     //! Stub capture backend for platforms without one.
     use std::sync::Arc;
@@ -266,7 +230,7 @@ pub enum CameraAuthorization {
     Granted,
     /// The user denied access, or the system restricts it.
     Denied,
-    /// Not yet requested — opening a camera will prompt.
+    /// Not yet requested - opening a camera will prompt.
     Undetermined,
 }
 
@@ -287,7 +251,7 @@ pub struct Camera {
     /// USB product id (e.g. `0x0893` for the StreamCam).
     pub product_id: u16,
     /// Largest supported frame size `(width, height)`, when the OS reports the
-    /// device's formats. Read from metadata only — no capture, no permission.
+    /// device's formats. Read from metadata only - no capture, no permission.
     pub max_resolution: Option<(u32, u32)>,
     /// Highest supported frame rate (fps) across all formats, when known.
     pub max_fps: Option<u32>,
@@ -344,7 +308,7 @@ pub const fn capture_supported() -> bool {
 
 /// Serializes UVC device seizes against enumeration within this process.
 /// `USBDeviceOpenSeize` briefly detaches the camera's kernel driver, and an
-/// enumeration racing that window sees no camera at all — which read as the
+/// enumeration racing that window sees no camera at all - which read as the
 /// camera "disappearing" from the device list mid-slider-drag once
 /// enumeration moved off the UI thread. Control paths hold this for the
 /// seize's lifetime; enumeration takes it for the duration of the scan.
@@ -383,8 +347,8 @@ pub fn cameras_in_use() -> std::collections::HashSet<String> {
 #[cfg(target_os = "macos")]
 fn enumerate_all() -> Vec<Camera> {
     // Wait out any in-flight control seize so the scan can't land in the
-    // window where the kernel driver is detached (poisoning is impossible —
-    // holders never panic — but recover anyway rather than unwrap).
+    // window where the kernel driver is detached (poisoning is impossible -
+    // holders never panic - but recover anyway rather than unwrap).
     let _quiesce = USB_QUIESCE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -430,7 +394,7 @@ fn enumerate_all() -> Vec<Camera> {
 impl Camera {
     /// Build a [`Camera`] from an OS-reported `(name, unique_id, model_id)`.
     ///
-    /// Returns `None` when `model_id` carries no USB vendor/product id — i.e.
+    /// Returns `None` when `model_id` carries no USB vendor/product id - i.e.
     /// it isn't a real USB camera (the macOS FaceTime camera's modelID is just
     /// `"FaceTime HD Camera"`), so it can't be attributed to a vendor and is
     /// dropped before the Logitech filter even runs. Format fields start `None`;
@@ -563,7 +527,7 @@ mod tests {
             unique_id: "0x1123000046d0893".into(),
             ..with_serial.clone()
         };
-        // Model-scoped — same key after a port change even without a serial.
+        // Model-scoped - same key after a port change even without a serial.
         assert_eq!(no_serial.config_key(), "camera:046d:0893");
         let moved_no_serial = Camera {
             unique_id: "0x14110000046d0893".into(),

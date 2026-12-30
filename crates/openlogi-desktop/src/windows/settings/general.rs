@@ -24,7 +24,6 @@ use openlogi_core::config::{MouseProfileTarget, starter_templates};
 
 use crate::features::pointer::momentum::MomentumPanel;
 use crate::features::pointer::smooth_policy::SmoothPolicyEditor;
-use crate::platform::registration::ServiceStatus;
 
 /// The page's two sensitivity sliders, named so a call site cannot swap two
 /// same-typed `Entity<SliderState>`s without the compiler noticing.
@@ -50,7 +49,6 @@ pub(super) fn general_page(
     smooth_policy: Entity<SmoothPolicyEditor>,
     momentum: Entity<MomentumPanel>,
     profiles: ProfileManagementProps,
-    registration_status: ServiceStatus,
     #[cfg(target_os = "windows")] elevated_autostart: ElevatedAutostartState,
 ) -> SettingPage {
     let SensitivitySliders {
@@ -84,17 +82,7 @@ pub(super) fn general_page(
     };
     let group = group.item(launch_at_login_item());
 
-    // Switched off under System Settings > Login Items: nothing can start
-    // the service until the user flips it back on there - surface it instead
-    // of letting the switch above claim a state macOS is overriding.
-    let group = if registration_status == ServiceStatus::RequiresApproval {
-        group.item(login_item_approval_notice())
-    } else {
-        group
-    };
-
-    // One `show_in_menu_bar` setting drives the macOS status item and the
-    // Windows notification-area icon live; Linux has no tray, so no switch.
+    // One `show_in_menu_bar` setting drives the Windows notification-area icon.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let group = group.item(
         SettingItem::new(
@@ -860,31 +848,7 @@ fn launch_at_login_item() -> SettingItem {
             },
         ),
     )
-    .description(if cfg!(target_os = "macos") {
-        tr!("app.launch_at_login_macos_description")
-    } else {
-        tr!("app.launch_at_login_description")
-    })
-}
-
-/// The `RequiresApproval` notice: with the direct-launch fallback gone, the
-/// switched-off login item stops the agent entirely, whatever the preference.
-fn login_item_approval_notice() -> SettingItem {
-    SettingItem::new(
-        tr!("app.login_item_disabled_in_system_settings"),
-        SettingField::render(|_, _, cx| open_login_items_button(cx)),
-    )
-    .description(tr!("app.login_item_disabled_description"))
-}
-
-/// Deep link to System Settings > Login Items - the only place that can
-/// re-enable a service switched off there.
-fn open_login_items_button(_cx: &App) -> Button {
-    control_button("open-login-items")
-        .accessibility_label(tr!("app.open_login_items"))
-        .outline()
-        .label(tr!("app.open_login_items"))
-        .on_click(|_, _, _| crate::platform::registration::open_login_items_settings())
+    .description(tr!("app.launch_at_login_description"))
 }
 
 #[cfg(test)]

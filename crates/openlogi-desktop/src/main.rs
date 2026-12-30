@@ -44,32 +44,27 @@ mod state;
 mod ui;
 mod windows;
 
-// Loads the Crowdin-managed `crates/openlogi-ui/locales/*.toml` files at compile
-// time and generates the `t!`/`tr!` lookup backend for this crate. `fallback =
-// "en"` matches the codes gpui-component ships, so the framework's own widgets
-// localize alongside ours.
-rust_i18n::i18n!("../openlogi-ui/locales", fallback = "en");
+// Connects the shared lazy TOML locale catalog from `openlogi-ui` without
+// macro-expanding 39,600 HashMap inserts per binary. `fallback = "en"` matches
+// the codes gpui-component ships, so the framework's own widgets localize
+// alongside ours.
+rust_i18n::i18n!(
+    "../openlogi-ui/locales_empty",
+    fallback = "en",
+    backend = openlogi_ui::embedded_locales::EmbeddedLocalesBackend
+);
 
 use anyhow::Result;
 use openlogi_core::brand::DeeplinkCommand;
 use openlogi_core::config::{Config, ConfigFile};
 use tracing::{info, warn};
 
-use crate::platform::app_icon::AppIconExt as _;
 use crate::services::assets::sync::{AssetCommand, AssetControl};
 use crate::services::{i18n, ipc};
 use crate::state::ConfigPersistence;
 use crate::ui::theme;
 
 fn main() -> Result<()> {
-    // Settings -> Permissions re-runs this executable through pkexec, as root,
-    // to install the udev rules. That process must do nothing else: no log
-    // files in root's home, no instance lock, no window.
-    #[cfg(target_os = "linux")]
-    if openlogi_permissions::udev::is_install_request(std::env::args_os()) {
-        return Ok(openlogi_permissions::udev::install_rules()?);
-    }
-
     // Portable self-update helper (`%TEMP%\...\fluentlogi-updater-helper.exe`):
     // waits for the parent GUI to exit, stops portable helper processes, applies
     // the staged ZIP files without touching user config/data/state, relaunches
@@ -189,10 +184,6 @@ fn main() -> Result<()> {
         // event loop below.
         platform::updater::install(cx, &initial_config.app_settings);
         platform::installation::install(cx);
-
-        // Wear the icon the user picked. An update replaces the bundle and
-        // takes the icon with it, so this is a repair as much as a restore.
-        initial_config.app_settings.app_icon.restore();
 
         // On-demand GUI: quit when the last window closes. The agent stays
         // resident and keeps remapping (and hosts the menu-bar item from which

@@ -207,27 +207,6 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
 
 /// Ensure the agent's launchd service is registered, at startup: a fresh
 /// install registers on first GUI launch, an app update triggers the
-/// re-registration Apple requires for a changed executable. The spawn
-/// cascade in `services::ipc` also registers on demand - whichever runs
-/// first wins; this one still covers the update re-register while the agent
-/// is alive. Preference-independent (see `platform::registration`), so there
-/// is no stale input to stage around. On the background executor (XPC must
-/// not delay first paint); skipped for dev profiles, whose registration
-/// stays an explicit toggle.
-#[cfg(target_os = "macos")]
-fn ensure_registration_at_startup(cx: &mut gpui::AsyncApp) {
-    if openlogi_core::paths::is_dev_profile() {
-        return;
-    }
-    cx.background_executor()
-        .spawn(async {
-            if let Err(error) = crate::platform::registration::ensure_registered() {
-                tracing::warn!(error, "startup service registration failed");
-            }
-        })
-        .detach();
-}
-
 /// State the event loop carries between events.
 struct Runtime {
     /// The camera set last merged into the UI.
@@ -593,8 +572,6 @@ impl Runtime {
                         state.asset_models(),
                     )
                 });
-            #[cfg(target_os = "macos")]
-            crate::platform::permission_guide::dismiss_once_granted(&snapshot.status, cx);
             // A reconnect can drop an in-flight reply without changing the
             // inventory. Retry any cache entry that the reply lifecycle reset
             // to Unknown on every completed snapshot; resolved entries no-op.

@@ -43,10 +43,6 @@ pub(super) use crate::services::assets::sync::{AssetCommand, AssetControl};
 pub(super) use crate::state::{AppState, RemovalOrigin, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 pub(super) use crate::ui::theme::{self, Palette};
-#[cfg(target_os = "macos")]
-pub(super) use openlogi_permissions::Permission;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(super) use openlogi_permissions::PermissionStatus;
 
 use crate::windows::{self, AuxWindow};
 
@@ -55,23 +51,12 @@ mod appearance;
 mod assets;
 mod backup_migration;
 mod developer;
-// Event-tap enumeration is a macOS (`CGEventTap`) concept; the Diagnostics page
-// that surfaces it is macOS-only.
-#[cfg(target_os = "macos")]
-mod diagnostics;
 mod general;
 mod hud_popups;
 mod kit;
 mod language;
-// Windows needs no privacy grants - the WH_MOUSE_LL hook and raw HID access
-// work without one - so there the page would render empty; register it only
-// where it has content. `SettingsPage::index` tracks the shift.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-mod permissions;
 mod receivers;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod tray_menu;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod tray_tooltip;
 mod updates;
 
@@ -84,11 +69,7 @@ pub enum SettingsPage {
     #[default]
     General,
     Popups,
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     TrayMenu,
-    /// Where Linux shows input-device access, which the agent needs to run.
-    #[cfg(target_os = "linux")]
-    Permissions,
     Receivers,
     #[cfg_attr(
         not(test),
@@ -101,20 +82,14 @@ pub enum SettingsPage {
 impl SettingsPage {
     /// Sidebar index - must track the `.page(...)` order in `build_settings_shell`.
     fn index(self) -> usize {
-        let tray_offset = usize::from(cfg!(any(target_os = "macos", target_os = "windows")));
-        let permissions_offset = usize::from(cfg!(any(target_os = "macos", target_os = "linux")));
-        let diagnostics_offset = usize::from(cfg!(target_os = "macos"));
         match self {
             Self::General => 0,
             Self::Popups => 1,
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
             Self::TrayMenu => 2,
-            #[cfg(target_os = "linux")]
-            Self::Permissions => 2 + tray_offset,
-            // Appearance and Assets sit between TrayMenu/Permissions and Receivers.
-            Self::Receivers => 4 + tray_offset + permissions_offset,
-            Self::Developer => 5 + tray_offset + permissions_offset + diagnostics_offset,
-            Self::About => 6 + tray_offset + permissions_offset + diagnostics_offset,
+            // Appearance (3) and Assets (4) sit between TrayMenu and Receivers.
+            Self::Receivers => 5,
+            Self::Developer => 6,
+            Self::About => 7,
         }
     }
 }
@@ -273,26 +248,11 @@ pub struct SettingsView {
     /// re-walking the cache on every render. A snapshot - reopen to refresh
     /// after a Clear.
     asset_cache_desc: SharedString,
-    /// Snapshot of the agent service's registration status, taken when the
-    /// window opens, regains focus, and after every settings change (the status
-    /// read is an XPC round-trip, so it must not run per frame). Drives the
-    /// General page's "switched off in System Settings" notice while keeping
-    /// the render path on this intentional cache.
-    registration_status: crate::platform::registration::ServiceStatus,
     /// Snapshot of whether the Windows elevated `ONLOGON` scheduled task is
     /// registered; updated on open, window activation, and toggle completion so
     /// per-frame renders never shell out to `schtasks.exe`.
     #[cfg(target_os = "windows")]
     elevated_autostart: ElevatedAutostartState,
-    /// The Permissions page's "Grant access…" run, which installs the udev
-    /// rules through pkexec.
-    #[cfg(target_os = "linux")]
-    input_access_grant: permissions::InputAccessGrant,
-    /// Drives the debug live event monitor: polls the agent on a timer while the
-    /// Settings window is open. Dropping it with the view stops polling, which
-    /// lets the agent's idle janitor turn monitoring back off.
-    #[cfg(all(target_os = "macos", debug_assertions))]
-    _monitor_task: gpui::Task<()>,
 }
 
 impl SettingsView {
@@ -325,10 +285,6 @@ impl SettingsView {
         self.initial_page
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "constructs all child settings editors, sliders, and global observers for SettingsView"
-    )]
     fn build(
         initial_page: SettingsPage,
         inline: bool,
@@ -437,15 +393,10 @@ impl SettingsView {
             copied: false,
             copied_gen: 0,
             asset_cache_desc: assets::cache_size_description(),
-            registration_status: crate::platform::registration::status(),
             #[cfg(target_os = "windows")]
             elevated_autostart: ElevatedAutostartState::from_bool(
                 crate::platform::windows_fluent::is_elevated_autostart_enabled(),
             ),
-            #[cfg(target_os = "linux")]
-            input_access_grant: permissions::InputAccessGrant::default(),
-            #[cfg(all(target_os = "macos", debug_assertions))]
-            _monitor_task: monitor_task,
         }
     }
 
@@ -530,12 +481,6 @@ impl SettingsView {
     }
 
     fn refresh_registration_status(&mut self, cx: &mut Context<Self>) {
-        let mut changed = false;
-        let status = crate::platform::registration::status();
-        if self.registration_status != status {
-            self.registration_status = status;
-            changed = true;
-        }
         #[cfg(target_os = "windows")]
         if !self.elevated_autostart.is_busy() {
             let task_state = ElevatedAutostartState::from_bool(
@@ -543,11 +488,8 @@ impl SettingsView {
             );
             if self.elevated_autostart != task_state {
                 self.elevated_autostart = task_state;
-                changed = true;
+                cx.notify();
             }
-        }
-        if changed {
-            cx.notify();
         }
     }
 
@@ -1371,10 +1313,8 @@ impl SettingsView {
         let view = cx.entity();
         let receivers =
             AppState::try_read(cx).map_or_else(Vec::new, |state| state.receivers().to_vec());
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let has_camera = AppState::try_read(cx).is_some_and(AppState::has_camera);
 
-        let settings = Settings::new(("settings", self.nav_generation))
+        Settings::new(("settings", self.nav_generation))
             .with_group_variant(GroupBoxVariant::Fill)
             .sidebar_width((window.rem_size() * 14.25).clamp(px(228.), px(250.)))
             .default_selected_index(SelectIndex {
@@ -1398,7 +1338,6 @@ impl SettingsView {
                     selected_starter_apps: self.selected_starter_apps.clone(),
                     backup_migration: self.backup_migration_panel.clone(),
                 },
-                self.registration_status,
                 #[cfg(target_os = "windows")]
                 self.elevated_autostart,
             ))
@@ -1412,15 +1351,11 @@ impl SettingsView {
                     battery_low: self.battery_low_slider.slider().clone(),
                     battery_critical: self.battery_critical_slider.slider().clone(),
                 },
-            ));
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
-        let settings = settings.page(tray_menu::tray_menu_page(
-            self.tray_tooltip_editor.clone(),
-            self.tray_menu_editor.clone(),
-        ));
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let settings = settings.page(permissions::permissions_page(view.clone(), has_camera));
-        let settings = settings
+            ))
+            .page(tray_menu::tray_menu_page(
+                self.tray_tooltip_editor.clone(),
+                self.tray_menu_editor.clone(),
+            ))
             .page(appearance::appearance_page(
                 view.clone(),
                 self.theme_filter,
@@ -1432,10 +1367,7 @@ impl SettingsView {
                 self.asset_source_select.clone(),
                 self.asset_cache_desc.clone(),
             ))
-            .page(receivers::receivers_page(&receivers));
-        #[cfg(target_os = "macos")]
-        let settings = settings.page(diagnostics::diagnostics_page());
-        settings
+            .page(receivers::receivers_page(&receivers))
             .page(developer::developer_page(
                 &view,
                 self.log_level_select.clone(),

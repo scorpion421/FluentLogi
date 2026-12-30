@@ -161,17 +161,13 @@ pub fn rebuild(cx: &mut App) {
     cx.set_menus(menus(cx));
 }
 
-/// Run a manual update check and show its progress: Sparkle in its own window,
-/// the built-in engine and Windows portable ZIP driver on Settings -> About.
+/// Run a manual update check and show its progress on Settings -> About.
 /// Shared by the app menu, agent tray IPC commands and deep links.
 pub fn check_for_updates(cx: &mut App) {
-    let updater = crate::platform::updater::shared(cx);
-    if let Some(updater) = &updater {
+    if let Some(updater) = crate::platform::updater::shared(cx) {
         updater.update(cx, gpui_updater::Updater::check);
     }
-    if !updater.is_some_and(|updater| crate::platform::updater::is_sparkle_backed(&updater, cx)) {
-        crate::windows::settings::open_at(crate::windows::settings::SettingsPage::About, cx);
-    }
+    crate::windows::settings::open_at(crate::windows::settings::SettingsPage::About, cx);
 }
 
 fn menus(cx: &App) -> Vec<Menu> {

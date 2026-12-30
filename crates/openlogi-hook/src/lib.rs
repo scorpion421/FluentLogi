@@ -915,8 +915,6 @@ impl HookBackend for Unsupported {
 
 // The backend this build talks to - the crate's one platform switch.
 cfg_select! {
-    target_os = "macos" => { type Backend = macos::Backend; }
-    target_os = "linux" => { type Backend = linux::Backend; }
     target_os = "windows" => { type Backend = windows::Backend; }
     _ => { type Backend = Unsupported; }
 }
@@ -1218,12 +1216,6 @@ pub fn watch_frontmost_application_activations(
 pub fn cursor_position() -> Option<CursorPosition> {
     Backend::cursor_position()
 }
-
-#[cfg(target_os = "macos")]
-mod macos;
-
-#[cfg(target_os = "linux")]
-mod linux;
 
 #[cfg(any(target_os = "windows", test))]
 mod windows;

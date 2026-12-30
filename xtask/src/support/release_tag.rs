@@ -11,6 +11,7 @@
 //! [`ReleaseTag::beta`] spells the beta tag `release next-beta` names.
 
 use std::fmt;
+#[cfg(test)]
 use std::str::FromStr;
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -19,10 +20,6 @@ use semver::Version;
 
 /// The pre-release identifier of a beta tag, before its number.
 const BETA_PREFIX: &str = "beta.";
-
-/// The variable a release build's [`BuildVersion`] is passed to packaging in,
-/// as `release version` prints it.
-pub(crate) const BUILD_VERSION_ENV: &str = "OPENLOGI_BUILD_VERSION";
 
 /// A parsed release tag: `vX.Y.Z` or `vX.Y.Z-beta.N`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +51,7 @@ impl ReleaseTag {
     /// The beta tag `v<release>-beta.<number>`: beta `number` of the stable
     /// release `release` will be. Fails unless `release` is `X.Y.Z` and
     /// `number` is at least 1, the shapes [`Self::parse`] accepts.
+    #[cfg(test)]
     pub(crate) fn beta(release: &Version, number: u64) -> Result<Self> {
         ensure!(
             release.pre.is_empty() && release.build.is_empty(),
@@ -64,6 +62,7 @@ impl ReleaseTag {
 
     /// The version of a stable release tag; `None` for a beta tag or any
     /// other tag.
+    #[cfg(test)]
     pub(crate) fn stable_version(tag: &str) -> Option<Version> {
         Self::parse(tag)
             .ok()
@@ -90,6 +89,7 @@ impl ReleaseTag {
     /// For a beta, the stable release it follows: the newest stable release
     /// tag in `merged_tags`, the tags reachable from the beta. `None` for a
     /// stable tag.
+    #[cfg(test)]
     pub(crate) fn beta_base(&self, merged_tags: &[String]) -> Result<Option<BetaBase>> {
         if self.beta_number().is_none() {
             return Ok(None);
@@ -117,6 +117,7 @@ impl ReleaseTag {
     /// change since the stable release before it; a beta compares with the
     /// release just before it, beta or stable. Tags that are not release tags
     /// are skipped. `None` when no older release tag is reachable.
+    #[cfg(test)]
     pub(crate) fn notes_base<'a>(&self, merged_tags: &'a [String]) -> Option<&'a str> {
         merged_tags
             .iter()
@@ -134,6 +135,7 @@ impl ReleaseTag {
     /// `master` between releases, so it is `base`'s, the stable release the
     /// beta follows (from [`Self::beta_base`]); the beta's own version is
     /// stamped for its build only.
+    #[cfg(test)]
     pub(crate) fn tagged_workspace_version<'a>(
         &'a self,
         base: Option<&'a BetaBase>,
@@ -146,6 +148,7 @@ impl ReleaseTag {
     /// already carries the tag's own version. A beta's tagged commit carries
     /// the stable release it follows, so its build stamps the beta's version,
     /// and every `CARGO_PKG_VERSION` in it reports the beta.
+    #[cfg(test)]
     pub(crate) fn stamp_version<'a>(&'a self, base: Option<&'a BetaBase>) -> Option<&'a Version> {
         (self.tagged_workspace_version(base) != &self.version).then_some(&self.version)
     }
@@ -162,6 +165,7 @@ impl ReleaseTag {
 }
 
 /// The stable release a beta follows.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BetaBase {
     /// Its tag, for example `v0.8.16`.
@@ -190,6 +194,7 @@ impl fmt::Display for ReleaseTag {
 ///
 /// The order is Sparkle's: field by field, and a version without a fourth
 /// field before the same version with one.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct BuildVersion {
     base: [u64; 3],
@@ -198,8 +203,10 @@ pub(crate) struct BuildVersion {
 
 /// Windows Installer's limits on the fields of a `ProductVersion`: major and
 /// minor up to 255, build and the fourth field up to 65535.
+#[cfg(test)]
 const MSI_FIELD_LIMITS: [u64; 4] = [255, 255, 65_535, 65_535];
 
+#[cfg(test)]
 impl BuildVersion {
     /// The build version of `tag`. A beta also needs `beta`: the stable
     /// release it follows, from [`ReleaseTag::beta_base`], and the number of
@@ -283,10 +290,12 @@ impl BuildVersion {
     }
 }
 
+#[cfg(test)]
 fn numeric_fields(version: &Version) -> [u64; 3] {
     [version.major, version.minor, version.patch]
 }
 
+#[cfg(test)]
 impl fmt::Display for BuildVersion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut fields = self.fields();
@@ -300,6 +309,7 @@ impl fmt::Display for BuildVersion {
     }
 }
 
+#[cfg(test)]
 impl FromStr for BuildVersion {
     type Err = anyhow::Error;
 

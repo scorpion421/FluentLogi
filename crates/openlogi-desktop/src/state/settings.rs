@@ -3,13 +3,11 @@
 use super::device_key::DeviceKey;
 use super::events::StateEvents;
 use super::{AppState, StateEvent};
-use crate::platform::app_icon::AppIconExt as _;
 use gpui_kit::component::ThemeMode;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 use openlogi_core::config::TrayMenuConfig;
 use openlogi_core::config::{
-    AppIcon, AppSettings, Appearance, AssetSourcePreference, CustomPopupRule, DeviceViewMode,
-    LogLevel, MomentumScrolling, MouseProfileTarget, PopupEventSettings, PopupSignalContext,
+    AppSettings, Appearance, AssetSourcePreference, CustomPopupRule, DeviceViewMode, LogLevel,
+    MomentumScrolling, MouseProfileTarget, PopupEventSettings, PopupSignalContext,
     PopupStateFilter, PopupTriggerKind, ProfileBundle, ThumbwheelSensitivity, UiScale,
     UpdateCheckInterval, VerticalScrollSensitivity,
 };
@@ -37,11 +35,7 @@ impl AppState {
         }
         self.config
             .edit(|config| config.app_settings.launch_at_login = enabled);
-        if self.persist_and_reload("launch-at-login setting")
-            && let Err(error) = crate::platform::registration::ensure_registered()
-        {
-            tracing::warn!(error, enabled, "service registration failed");
-        }
+        self.persist_and_reload("launch-at-login setting");
         StateEvent::SettingsChanged.into()
     }
     /// Toggle the menu-bar (status item) icon preference and persist it. The
@@ -187,25 +181,6 @@ impl AppState {
             *slot = name;
         });
         self.persist_config("theme setting");
-        StateEvent::SettingsChanged.into()
-    }
-    /// Persist the chosen app icon and wear it now. Unlike the theme settings
-    /// this one leaves the process twice over: the icon is written onto the app
-    /// bundle so it survives a quit, and the agent is told so it can restyle
-    /// the menu-bar item - the one surface showing an icon that the GUI cannot
-    /// reach. An already-set value writes nothing and is still reported.
-    pub fn commit_app_icon(&mut self, icon: AppIcon) -> StateEvents {
-        if self.config.app_settings.app_icon == icon {
-            return StateEvent::SettingsChanged.into();
-        }
-        self.config
-            .edit(|config| config.app_settings.app_icon = icon);
-        // Only wear what the config kept: a failed write rolls the setting
-        // back, and an icon applied over that would outlive the choice it came
-        // from - Finder would show one thing and Settings another.
-        if self.persist_and_reload("app icon setting") {
-            icon.apply();
-        }
         StateEvent::SettingsChanged.into()
     }
     /// Persist the UI corner-radius override (`None` = each theme's own

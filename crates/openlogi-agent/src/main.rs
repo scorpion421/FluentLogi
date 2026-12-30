@@ -15,38 +15,31 @@
     windows_subsystem = "windows"
 )]
 
-#[cfg(target_os = "macos")]
-mod activity_macos;
 mod autostart;
 mod binary_watch;
 mod crown_ws;
 #[cfg(target_os = "windows")]
 mod hotkey_windows;
-#[cfg(target_os = "macos")]
-mod input_monitoring;
 mod lifecycle;
 mod logging;
 #[cfg(target_os = "windows")]
 mod mic_windows;
 mod overlay;
 mod pairing;
-#[cfg(target_os = "linux")]
-mod resume_linux;
 #[cfg(target_os = "windows")]
 mod resume_windows;
-// The shared locale catalogs live in `openlogi-ui`; the negotiation that picks
-// one is `openlogi_core::locale`. `t!` resolves against a backend each binary
-// generates itself, hence the relative path - see
-// `tests::the_shared_catalog_is_wired_up` for why a wrong path is silent.
-rust_i18n::i18n!("../openlogi-ui/locales", fallback = "en");
+// The shared locale catalogs live in `openlogi-ui` via
+// `EmbeddedLocalesBackend`; the negotiation that picks one is
+// `openlogi_core::locale`.
+rust_i18n::i18n!(
+    "../openlogi-ui/locales_empty",
+    fallback = "en",
+    backend = openlogi_ui::embedded_locales::EmbeddedLocalesBackend
+);
 mod server;
 mod shutdown;
 mod startup;
-#[cfg(target_os = "macos")]
-mod status_item;
 mod takeover;
-#[cfg(target_os = "macos")]
-mod tray;
 // The menu-bar and Windows tray menu's platform-free model. Tests build it
 // everywhere, since nothing in it is platform code.
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
