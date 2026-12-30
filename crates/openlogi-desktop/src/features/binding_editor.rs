@@ -11,17 +11,23 @@ use gpui_kit::component::{
     Icon, IconName, Selectable as _, button::Button, h_flex, input::InputState,
     scroll::ScrollableElement, v_flex,
 };
-use openlogi_core::binding::{Action, ApplicationTarget, Category, GestureDirection};
+use openlogi_core::binding::{Action, Category, GestureDirection};
 use openlogi_ui::action_icons::{
     ACTIONS_RING_ICON, AIR_MOUSE_ICON, CROWN_ICON, MOVE_2D_ICON, SMART_ACTIONS_ICON,
 };
 
+#[cfg(test)]
+pub(crate) use self::open_target::OpenTargetKind;
+pub(crate) use self::open_target::{
+    OpenTargetModeSet, OpenTargetState, application_editor, open_target_fields,
+};
 pub(crate) use self::shortcut_recorder::{Recording, RecordsShortcut, ShortcutRecorder};
 use crate::ui::action::localized_action_label;
 use crate::ui::components::{MenuRow, control_input};
 use crate::ui::section::section_label;
 use crate::ui::theme::{ACCENT_BLUE, Palette, Typography as _};
 
+mod open_target;
 mod shortcut_recorder;
 
 /// Height cap shared by compact editor scroll harnesses.
@@ -460,33 +466,6 @@ pub(crate) fn editor_fill_scroll_list(
             .px_2()
             .py_1p5()
             .children(rows),
-    )
-}
-
-/// A single-field "Open Application or Folder" editor, matching the Action
-/// Ring editor's `path_editor`. Shared by the mouse inspector and the keyboard
-/// key panel: `on_pick` receives the validated target, `on_invalid` runs when
-/// Add is pressed on a blank path so the owner can set `invalid`.
-pub(crate) fn application_editor(
-    id_prefix: &'static str,
-    input: &Entity<InputState>,
-    invalid: bool,
-    on_invalid: Rc<dyn Fn(&mut App)>,
-    on_pick: &PickFn,
-    pal: Palette,
-) -> impl IntoElement {
-    let on_pick = on_pick.clone();
-    add_field_editor(
-        id_prefix,
-        "application",
-        tr!("action_ring.open_application_or_folder"),
-        input,
-        invalid,
-        move |path, window, cx| match ApplicationTarget::new(path, "") {
-            Ok(target) => (on_pick)(Action::OpenApplication(target), window, cx),
-            Err(_) => (on_invalid)(cx),
-        },
-        pal,
     )
 }
 

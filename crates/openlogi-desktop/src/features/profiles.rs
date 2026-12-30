@@ -18,6 +18,17 @@ use self::shell::ProfileScopeShell;
 use crate::state::{AppState, DeviceKey};
 use crate::ui::theme::{self, Typography as _};
 
+/// Process-wide handle to the main window's warmed [`AppCatalogPicker`] and
+/// [`ProfileIconCache`] so binding and workflow editors can open the
+/// `Installed apps` picker without spawning duplicate OS catalog scans.
+#[derive(Clone)]
+pub(crate) struct SharedAppCatalog {
+    pub catalog: Entity<AppCatalogPicker>,
+    pub icons: ProfileIconCache,
+}
+
+impl gpui::Global for SharedAppCatalog {}
+
 /// Target scope for 1-click `Scan installed apps...` starter onboarding inside
 /// the `+ Add app` popover.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -294,6 +305,50 @@ pub(crate) fn app_pattern_picker_popover(
         catalog.clone(),
         icons.clone(),
         actions,
+        pal,
+    )
+}
+
+/// Build an `Installed apps` picker popover for launching applications,
+/// passing `(launch_path, display_name, window, cx)` when an entry is clicked.
+pub(crate) fn launch_app_picker_popover<F>(
+    id_base: &'static str,
+    catalog: &Entity<AppCatalogPicker>,
+    icons: &ProfileIconCache,
+    on_pick: F,
+    pal: theme::Palette,
+    cx: &mut App,
+) -> impl gpui::IntoElement + use<F>
+where
+    F: Fn(String, String, &mut Window, &mut App) + 'static,
+{
+    let recent_apps: Vec<(String, String)> =
+        AppState::try_read(cx).map_or_else(Vec::new, |state| {
+            state
+                .recent_apps()
+                .filter(|(app, _)| app.contains('\\') || app.contains('/'))
+                .map(|(app, name)| (app.to_string(), name.to_string()))
+                .collect()
+        });
+    let observed_paths: HashSet<String> = recent_apps
+        .iter()
+        .map(|(app, _)| app.to_lowercase())
+        .collect();
+    let recent: Vec<ProfileChoice> = recent_apps
+        .into_iter()
+        .map(|(app, name)| ProfileChoice::application(app, name))
+        .collect();
+    let catalog_presentation = catalog.read(cx).available_launch_targets(&observed_paths);
+    let choices = AddAppChoices {
+        recent,
+        catalog: catalog_presentation,
+    };
+    picker::launch_app_picker_popover(
+        id_base,
+        choices,
+        catalog.clone(),
+        icons.clone(),
+        Rc::new(on_pick),
         pal,
     )
 }

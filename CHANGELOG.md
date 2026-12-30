@@ -5,6 +5,15 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.16.0-beta.3] - 2026-12-30
+
+Separated the unified **Open application or folder** input across keyboard keys, mouse buttons, the Actions Ring, inline workflows, and Smart Actions 2.0 into dedicated **File**, **Folder**, and **URL** target modes with native Windows browse dialogs and one-click **Installed apps** selection.
+
+### Changed
+
+- **Separated `File`, `Folder`, and `URL` target editor with native `[...]` browse dialogs**: Replaced the single combined `"Application or folder path, or URL"` text box with a native Fluent 2 target-type dropdown (**File**, **Folder**, **URL**), an editable path or URL field with mode-specific placeholders and validation (automatically stripping surrounding quotes from Explorer's *Copy as path* and auto-prefixing `https://` for bare domains in **URL** mode), and a native OS `[...]` file or folder picker button right next to the editable path in **File** and **Folder** modes.
+- **One-click `+ Installed apps` picker for launch targets across all five editors**: Added the same searchable **Installed apps** popover used in **Settings -> General -> Smooth scrolling** directly to **File** mode across keyboard **Keys**, mouse **Buttons**, **Actions Ring Studio**, inline **Workflow** steps, and **Smart Actions 2.0** (`File` / `Folder` subset on workflow `Open application` steps since `Open URL` is already separate), preserving the application's friendly display name and translated across all 24 `locales/*.toml` catalogs without changing `config.toml` schema (`v18`) or IPC (`v66`).
+
 ## [0.16.0-beta.2] - 2026-12-27
 
 Replaced redundant header toolbar controls on the `Devices` overview with passive, configurable live update awareness across the desktop header bar, background agent, and Windows system tray icon and context menu.

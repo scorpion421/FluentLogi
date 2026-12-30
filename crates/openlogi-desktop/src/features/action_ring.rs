@@ -37,7 +37,8 @@ use self::editor::{
     SlotShortcutError, WorkflowSlotProps, docked_slot_inspector,
 };
 use crate::features::binding_editor::{
-    Recording, RecordsShortcut, ShortcutRecorder, shortcut_placeholder,
+    OpenTargetModeSet, OpenTargetState, Recording, RecordsShortcut, ShortcutRecorder,
+    shortcut_placeholder,
 };
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
 use crate::features::workflow_editor::{
@@ -118,12 +119,14 @@ pub struct ActionRingPanel {
     custom_label_input: Option<Entity<InputState>>,
     hold_ms_input: Option<Entity<InputState>>,
     application_input: Option<Entity<InputState>>,
+    application_target: Option<Entity<OpenTargetState>>,
     shortcut_input: Option<Entity<InputState>>,
     type_text_input: Option<Entity<InputState>>,
     shell_command_input: Option<Entity<InputState>>,
     custom_icon_path_input: Option<Entity<InputState>>,
     sub_ring_name_input: Option<Entity<InputState>>,
     workflow_step_input: Option<Entity<InputState>>,
+    workflow_open_target: Option<Entity<OpenTargetState>>,
     workflow_steps: Vec<WorkflowStep>,
     workflow_draft: WorkflowDraft,
     #[expect(dead_code, reason = "held to keep the AppState subscription alive")]
@@ -161,12 +164,14 @@ impl ActionRingPanel {
             custom_label_input: None,
             hold_ms_input: None,
             application_input: None,
+            application_target: None,
             shortcut_input: None,
             type_text_input: None,
             shell_command_input: None,
             custom_icon_path_input: None,
             sub_ring_name_input: None,
             workflow_step_input: None,
+            workflow_open_target: None,
             workflow_steps: Vec::new(),
             workflow_draft: WorkflowDraft::default(),
             state_obs,
@@ -482,8 +487,24 @@ impl ActionRingPanel {
                 input.set_value(current_shortcut, window, cx);
             });
         }
+        let current_app_path = entry
+            .and_then(|e| match e.action() {
+                Action::OpenApplication(target) => Some(target.path().to_owned()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        if let Some(input) = &self.application_input {
+            let value = current_app_path.clone();
+            input.update(cx, |input, cx| input.set_value(value, window, cx));
+        }
+        if let Some(target_state) = &self.application_target {
+            target_state.update(cx, |state, cx| state.reset(&current_app_path, window, cx));
+        }
         if let Some(input) = &self.workflow_step_input {
             input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        if let Some(wf_target) = &self.workflow_open_target {
+            wf_target.update(cx, |state, cx| state.reset("", window, cx));
         }
     }
 
@@ -544,7 +565,17 @@ impl ActionRingPanel {
             .as_ref()
             .map(|input| input.read(cx).value().to_string())
             .unwrap_or_default();
-        let Some(step) = self.workflow_draft.build_step(&raw) else {
+        let step_opt = if self.workflow_draft.kind == WorkflowStepKind::OpenApplication
+            && let Some(ot) = &self.workflow_open_target
+        {
+            ot.read(cx)
+                .build_target(cx)
+                .ok()
+                .map(WorkflowStep::OpenApplication)
+        } else {
+            self.workflow_draft.build_step(&raw)
+        };
+        let Some(step) = step_opt else {
             self.workflow_draft.invalid = true;
             cx.notify();
             return;
@@ -563,6 +594,11 @@ impl ActionRingPanel {
             };
             input.update(cx, |input, cx| input.set_value(reset, window, cx));
         }
+        if self.workflow_draft.kind == WorkflowStepKind::OpenApplication
+            && let Some(ot) = &self.workflow_open_target
+        {
+            ot.update(cx, |s, cx| s.reset("", window, cx));
+        }
         cx.notify();
     }
 
@@ -571,8 +607,14 @@ impl ActionRingPanel {
             return;
         };
         let seed = self.workflow_draft.load_step(idx, &step);
+        let seed_for_ot = seed.clone();
         if let Some(input) = &self.workflow_step_input {
             input.update(cx, |input, cx| input.set_value(seed, window, cx));
+        }
+        if self.workflow_draft.kind == WorkflowStepKind::OpenApplication
+            && let Some(ot) = &self.workflow_open_target
+        {
+            ot.update(cx, |s, cx| s.reset(&seed_for_ot, window, cx));
         }
         cx.notify();
     }
@@ -582,6 +624,9 @@ impl ActionRingPanel {
         self.workflow_draft.invalid = false;
         if let Some(input) = &self.workflow_step_input {
             input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        if let Some(wf_target) = &self.workflow_open_target {
+            wf_target.update(cx, |state, cx| state.reset("", window, cx));
         }
         cx.notify();
     }
@@ -749,13 +794,48 @@ impl Render for ActionRingPanel {
         let haptics_supported = current_device_supports_haptics(cx);
         let search_input = ensure_search_input(&mut self.search_input, window, cx);
         let shortcut_input = ensure_shortcut_input(&mut self.shortcut_input, window, cx);
+        let app_placeholder = self.application_target.as_ref().map_or_else(
+            || tr!("action_ring.open_target_file_placeholder"),
+            |ot| ot.read(cx).kind().placeholder(),
+        );
         let application_input = ensure_field_input(
             &mut self.application_input,
-            tr!("action_ring.application_folder_path_or_url"),
+            app_placeholder,
             |this| this.invalid.application = false,
             window,
             cx,
         );
+        let application_target = if let Some(existing) = &self.application_target {
+            existing.clone()
+        } else {
+            let seed = layout
+                .slots
+                .get(&self.selected_slot)
+                .and_then(|e| match e.action() {
+                    Action::OpenApplication(t) => Some(t.path().to_owned()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let view_weak = cx.weak_entity();
+            let on_edit: Rc<dyn Fn(&mut App)> = Rc::new(move |cx| {
+                let _ = view_weak.update(cx, |panel, cx| {
+                    panel.invalid.application = false;
+                    cx.notify();
+                });
+            });
+            let created = cx.new(|cx| {
+                OpenTargetState::new_with_input(
+                    application_input.clone(),
+                    OpenTargetModeSet::All,
+                    &seed,
+                    Some(on_edit),
+                    window,
+                    cx,
+                )
+            });
+            self.application_target = Some(created.clone());
+            created
+        };
         let shell_command_input = ensure_field_input(
             &mut self.shell_command_input,
             text_editor_placeholder(PowerUserKind::RunShellCommand),
@@ -781,12 +861,42 @@ impl Render for ActionRingPanel {
         let sub_ring_name_input =
             ensure_sub_ring_name_input(&mut self.sub_ring_name_input, window, cx);
         let hold_ms_input = editor_input(&mut self.hold_ms_input, "250", window, cx);
+        let wf_placeholder = if self.workflow_draft.kind == WorkflowStepKind::OpenApplication
+            && let Some(ot) = &self.workflow_open_target
+        {
+            ot.read(cx).kind().placeholder()
+        } else {
+            self.workflow_draft.kind.placeholder()
+        };
         let workflow_step_input = editor_input(
             &mut self.workflow_step_input,
-            self.workflow_draft.kind.placeholder(),
+            wf_placeholder,
             window,
             cx,
         );
+        let workflow_open_target = if let Some(existing) = &self.workflow_open_target {
+            existing.clone()
+        } else {
+            let view_weak = cx.weak_entity();
+            let on_edit: Rc<dyn Fn(&mut App)> = Rc::new(move |cx| {
+                let _ = view_weak.update(cx, |panel, cx| {
+                    panel.workflow_draft.invalid = false;
+                    cx.notify();
+                });
+            });
+            let created = cx.new(|cx| {
+                OpenTargetState::new_with_input(
+                    workflow_step_input.clone(),
+                    OpenTargetModeSet::FilesystemOnly,
+                    "",
+                    Some(on_edit),
+                    window,
+                    cx,
+                )
+            });
+            self.workflow_open_target = Some(created.clone());
+            created
+        };
         self.sync_edit_scope(&ring, &layout, active_sub_ring.as_deref(), window, cx);
 
         let view = cx.entity();
@@ -800,6 +910,7 @@ impl Render for ActionRingPanel {
             steps: &self.workflow_steps,
             draft: &self.workflow_draft,
             input: &workflow_step_input,
+            open_target: Some(&workflow_open_target),
             callbacks: Self::workflow_callbacks(&view),
         };
         let stacked = window.viewport_size().width < px(STACKED_BREAKPOINT_W);
@@ -818,7 +929,7 @@ impl Render for ActionRingPanel {
                 slot_shortcut_focus: &self.slot_shortcut_focus,
                 search_input: &search_input,
                 custom_label_input: &custom_label_input,
-                application_input: &application_input,
+                application_target: &application_target,
                 shortcut_input: &shortcut_input,
                 shell_command_input: &shell_command_input,
                 type_text_input: &type_text_input,

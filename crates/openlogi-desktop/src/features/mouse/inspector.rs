@@ -96,10 +96,11 @@ pub(super) struct ActionPickerContext<'a> {
     pub search: &'a Entity<InputState>,
     pub freehand_search: &'a Entity<InputState>,
     pub shortcut_input: &'a Entity<InputState>,
-    pub application_input: &'a Entity<InputState>,
+    pub application_target: &'a Entity<crate::features::binding_editor::OpenTargetState>,
     pub command_input: &'a Entity<InputState>,
     pub type_text_input: &'a Entity<InputState>,
     pub workflow_step_input: &'a Entity<InputState>,
+    pub workflow_open_target: &'a Entity<crate::features::binding_editor::OpenTargetState>,
     pub long_press_ms_input: &'a Entity<InputState>,
     pub workflow_steps: &'a [WorkflowStep],
     pub workflow_draft: &'a WorkflowDraft,
@@ -2228,7 +2229,7 @@ fn action_library(
         ))
         .child(application_editor(
             id_prefix,
-            picker.application_input,
+            picker.application_target,
             picker.invalid.application,
             Rc::new({
                 let view = picker.view.clone();
@@ -3284,6 +3285,7 @@ fn mouse_workflow_inline_editor(
         picker.workflow_steps,
         picker.workflow_draft,
         picker.workflow_step_input,
+        Some(picker.workflow_open_target),
         callbacks,
         pal,
     )

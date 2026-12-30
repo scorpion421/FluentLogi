@@ -328,6 +328,70 @@ impl AppCatalogPicker {
         });
         CatalogPresentation::Ready(profiles)
     }
+
+    pub(super) fn available_launch_targets(
+        &self,
+        excluded_lowercase_paths: &HashSet<String>,
+    ) -> CatalogPresentation {
+        let applications = match &self.load {
+            CatalogLoad::Loading => return CatalogPresentation::Loading,
+            CatalogLoad::Ready(applications) => applications,
+            CatalogLoad::Failed => return CatalogPresentation::Failed,
+        };
+        let mut seen = excluded_lowercase_paths.clone();
+        let mut entries = applications
+            .iter()
+            .filter_map(|application| {
+                let path = launch_path_for_application(application)?;
+                if !seen.insert(path.to_lowercase()) {
+                    return None;
+                }
+                Some(ProfileChoice::application(path, application.name.clone()))
+            })
+            .collect::<Vec<_>>();
+        entries.sort_by(|left, right| {
+            left.name
+                .to_lowercase()
+                .cmp(&right.name.to_lowercase())
+                .then_with(|| left.app.cmp(&right.app))
+        });
+        CatalogPresentation::Ready(entries)
+    }
+}
+
+fn launch_path_for_application(application: &Application) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        if !application.registration.as_os_str().is_empty() && application.registration.exists() {
+            return Some(application.registration.display().to_string());
+        }
+        application
+            .executable
+            .as_ref()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.display().to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(exe) = application
+            .executable
+            .as_ref()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            return Some(exe.display().to_string());
+        }
+        if let Some(win_exe) = application
+            .identities
+            .iter()
+            .find(|id| id.kind() == IdentityKind::WindowsExecutablePath)
+            .map(|id| id.value().trim())
+            .filter(|value| !value.is_empty())
+        {
+            return Some(win_exe.to_owned());
+        }
+        (!application.registration.as_os_str().is_empty() && application.registration.exists())
+            .then(|| application.registration.display().to_string())
+    }
 }
 
 fn identity_for_application(

@@ -21,6 +21,7 @@ use gpui_kit::component::{
 use openlogi_core::binding::{Action, ApplicationTarget, KeyCombo, MouseButton, WorkflowStep};
 use openlogi_core::config::{DeviceWorkflowOp, SequenceEvent, SequenceTiming, WindowManagementOp};
 
+use crate::features::binding_editor::{OpenTargetState, open_target_fields};
 use crate::ui::components::{Pill, control_button, control_input};
 use crate::ui::theme::{self, FocusRingStyle as _, Palette, PressableStyle as _, Typography as _};
 
@@ -85,7 +86,7 @@ impl WorkflowStepKind {
                 SharedString::new_static("")
             }
             Self::Delay => SharedString::new_static("100"),
-            Self::OpenApplication => tr!("action_ring.application_folder_path_or_url"),
+            Self::OpenApplication => tr!("action_ring.open_target_file_placeholder"),
             Self::OpenUrl => SharedString::new_static("https://example.com"),
             Self::WindowManagement => tr!("smart_actions.app_placeholder"),
             Self::DeviceControl => SharedString::new_static("1600"),
@@ -538,6 +539,7 @@ pub(crate) fn render_workflow_editor(
     steps: &[WorkflowStep],
     draft: &WorkflowDraft,
     input: &Entity<InputState>,
+    open_target: Option<&Entity<OpenTargetState>>,
     callbacks: WorkflowEditorCallbacks,
     pal: Palette,
 ) -> gpui::Div {
@@ -697,9 +699,19 @@ pub(crate) fn render_workflow_editor(
                     .child(control_input(input).cleanable(true)),
             )
             .into_any_element(),
+        WorkflowStepKind::OpenApplication => open_target.map_or_else(
+            || {
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .debug_selector(move || format!("{id_prefix}-step-input"))
+                    .child(control_input(input).cleanable(true))
+                    .into_any_element()
+            },
+            |target| open_target_fields(id_prefix, target, pal).into_any_element(),
+        ),
         WorkflowStepKind::PressKey
         | WorkflowStepKind::TypeText
-        | WorkflowStepKind::OpenApplication
         | WorkflowStepKind::OpenUrl
         | WorkflowStepKind::WindowManagement
         | WorkflowStepKind::DeviceControl

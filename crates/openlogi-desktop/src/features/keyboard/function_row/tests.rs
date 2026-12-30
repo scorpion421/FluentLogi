@@ -1370,6 +1370,116 @@ fn open_application_editor_binds_the_selected_key(cx: &mut gpui::TestAppContext)
 }
 
 #[gpui::test]
+fn open_application_editor_separates_file_folder_url_and_installed_apps(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::features::binding_editor::OpenTargetKind;
+    use gpui::{Modifiers, VisualTestContext};
+    use openlogi_core::binding::ApplicationTarget;
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        redraw(cx);
+    }
+    fn f1_binding(cx: &mut VisualTestContext, trigger: &KeyTarget) -> Option<Action> {
+        cx.update(|_, cx| bound_action(AppState::try_read(cx).unwrap(), trigger))
+    }
+
+    let _locale = crate::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (view, cx) = keys_tab(cx);
+    let f1 = key_slots(None, None)[1].target.clone();
+    view.update(cx, |view, cx| {
+        view.select_key(Some(1), cx);
+        view.open_editor(PowerUserKind::OpenApplication, cx);
+    });
+    redraw(cx);
+
+    // Default File mode exposes dropdown, Installed apps trigger, editable path, and [...] browse button.
+    assert!(cx.debug_bounds("key-editor-open-kind-select").is_some());
+    assert!(cx.debug_bounds("key-editor:pick-installed-app").is_some());
+    assert!(cx.debug_bounds("key-editor-custom-application-browse").is_some());
+
+    // URL input is rejected while File mode is selected.
+    click(cx, "key-editor-custom-application-input");
+    cx.simulate_input("https://example.com/docs");
+    click(cx, "key-editor-custom-application-add");
+    view.read_with(cx, |view, _| assert!(view.is_editor_invalid()));
+    assert_eq!(f1_binding(cx, &f1), None);
+
+    // Switch dropdown to Folder: Installed apps hides while [...] browse remains visible.
+    let ot = view.read_with(cx, |view, _| {
+        view.open_target_state().expect("open_target_state")
+    });
+    cx.update(|window, cx| {
+        ot.update(cx, |state, cx| {
+            state.set_kind(OpenTargetKind::Folder, window, cx);
+        });
+    });
+    redraw(cx);
+    assert!(cx.debug_bounds("key-editor:pick-installed-app").is_none());
+    assert!(cx.debug_bounds("key-editor-custom-application-browse").is_some());
+
+    // Switch dropdown to URL: both Installed apps and [...] browse hide, and the existing URL commits cleanly.
+    cx.update(|window, cx| {
+        ot.update(cx, |state, cx| {
+            state.set_kind(OpenTargetKind::Url, window, cx);
+        });
+    });
+    redraw(cx);
+    assert!(cx.debug_bounds("key-editor:pick-installed-app").is_none());
+    assert!(cx.debug_bounds("key-editor-custom-application-browse").is_none());
+    click(cx, "key-editor-custom-application-add");
+    assert_eq!(
+        f1_binding(cx, &f1),
+        Some(Action::OpenApplication(
+            ApplicationTarget::new("https://example.com/docs", "").expect("valid url")
+        ))
+    );
+
+    // Reopening on a URL binding infers URL mode; picking an installed app switches back to File
+    // and preserves the friendly application name.
+    view.update(cx, |view, cx| {
+        view.open_editor(PowerUserKind::OpenApplication, cx);
+    });
+    redraw(cx);
+    let ot2 = view.read_with(cx, |view, _| {
+        view.open_target_state().expect("reopened open_target_state")
+    });
+    ot2.read_with(cx, |state, _| assert_eq!(state.kind(), OpenTargetKind::Url));
+    cx.update(|window, cx| {
+        ot2.update(cx, |state, cx| {
+            state.pick_installed_app(
+                r"C:\Program Files\Mozilla Firefox\firefox.exe".to_owned(),
+                "Mozilla Firefox".to_owned(),
+                window,
+                cx,
+            );
+        });
+    });
+    redraw(cx);
+    ot2.read_with(cx, |state, _| assert_eq!(state.kind(), OpenTargetKind::File));
+    assert!(cx.debug_bounds("key-editor:pick-installed-app").is_some());
+    assert!(cx.debug_bounds("key-editor-custom-application-browse").is_some());
+    click(cx, "key-editor-custom-application-add");
+    assert_eq!(
+        f1_binding(cx, &f1),
+        Some(Action::OpenApplication(
+            ApplicationTarget::new(
+                r"C:\Program Files\Mozilla Firefox\firefox.exe",
+                "Mozilla Firefox"
+            )
+            .expect("valid app target")
+        ))
+    );
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
 fn custom_shortcut_editor_binds_the_selected_key(cx: &mut gpui::TestAppContext) {
     use gpui::{Modifiers, VisualTestContext};
 

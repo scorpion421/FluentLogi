@@ -120,6 +120,7 @@ pub(super) struct WorkflowSlotProps<'a> {
     pub(super) steps: &'a [WorkflowStep],
     pub(super) draft: &'a WorkflowDraft,
     pub(super) input: &'a Entity<InputState>,
+    pub(super) open_target: Option<&'a Entity<crate::features::binding_editor::OpenTargetState>>,
     pub(super) callbacks: WorkflowEditorCallbacks,
 }
 
@@ -141,7 +142,7 @@ pub(super) struct SlotInspectorContext<'a> {
     pub slot_shortcut_focus: &'a FocusHandle,
     pub search_input: &'a Entity<InputState>,
     pub custom_label_input: &'a Entity<InputState>,
-    pub application_input: &'a Entity<InputState>,
+    pub application_target: &'a Entity<crate::features::binding_editor::OpenTargetState>,
     pub shortcut_input: &'a Entity<InputState>,
     pub shell_command_input: &'a Entity<InputState>,
     pub type_text_input: &'a Entity<InputState>,
@@ -451,7 +452,7 @@ fn unified_action_picker_section(
         .child(ring_custom_shortcut_editor(ctx, pal))
         .child(application_editor(
             "ring",
-            ctx.application_input,
+            ctx.application_target,
             ctx.invalid.application,
             Rc::new(move |cx| {
                 app_invalid_view.update(cx, |panel, cx| {
@@ -711,6 +712,7 @@ fn ring_power_tools_launcher(ctx: &SlotInspectorContext<'_>, pal: Palette) -> im
             ctx.workflow.steps,
             ctx.workflow.draft,
             ctx.workflow.input,
+            ctx.workflow.open_target,
             ctx.workflow.callbacks.clone(),
             pal,
         )

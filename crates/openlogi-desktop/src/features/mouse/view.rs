@@ -284,9 +284,11 @@ pub struct MouseModelView {
     pub(super) freehand_search: Entity<InputState>,
     pub(super) custom_shortcut_input: Entity<InputState>,
     pub(super) custom_application_input: Entity<InputState>,
+    pub(super) custom_application_target: Entity<crate::features::binding_editor::OpenTargetState>,
     pub(super) custom_command_input: Entity<InputState>,
     pub(super) custom_type_text_input: Entity<InputState>,
     pub(super) workflow_step_input: Entity<InputState>,
+    pub(super) workflow_open_target: Entity<crate::features::binding_editor::OpenTargetState>,
     pub(super) long_press_ms_input: Entity<InputState>,
     pub(super) workflow_steps: Vec<WorkflowStep>,
     pub(super) workflow_draft: WorkflowDraft,
@@ -314,6 +316,10 @@ impl MouseModelView {
     }
 
     /// Create the mouse model view.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "constructs picker inputs, separated OpenTargetState controllers, and AppState observer"
+    )]
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let action_search = Self::build_search_input(window, cx);
         let freehand_search = Self::build_search_input(window, cx);
@@ -330,7 +336,7 @@ impl MouseModelView {
         .detach();
         let custom_application_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(tr!("action_ring.application_folder_path_or_url"))
+                .placeholder(tr!("action_ring.open_target_file_placeholder"))
         });
         cx.subscribe(
             &custom_application_input,
@@ -342,6 +348,23 @@ impl MouseModelView {
             },
         )
         .detach();
+        let view_weak_app = cx.weak_entity();
+        let on_app_edit: std::rc::Rc<dyn Fn(&mut App)> = std::rc::Rc::new(move |cx| {
+            let _ = view_weak_app.update(cx, |view, cx| {
+                view.edit_picker_drafts(|drafts| drafts.invalid.application = false);
+                cx.notify();
+            });
+        });
+        let custom_application_target = cx.new(|cx| {
+            crate::features::binding_editor::OpenTargetState::new_with_input(
+                custom_application_input.clone(),
+                crate::features::binding_editor::OpenTargetModeSet::All,
+                "",
+                Some(on_app_edit),
+                window,
+                cx,
+            )
+        });
         let custom_command_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(text_editor_placeholder(PowerUserKind::RunShellCommand))
@@ -377,6 +400,23 @@ impl MouseModelView {
             }
         })
         .detach();
+        let view_weak_wf = cx.weak_entity();
+        let on_wf_edit: std::rc::Rc<dyn Fn(&mut App)> = std::rc::Rc::new(move |cx| {
+            let _ = view_weak_wf.update(cx, |view, cx| {
+                view.workflow_draft.invalid = false;
+                cx.notify();
+            });
+        });
+        let workflow_open_target = cx.new(|cx| {
+            crate::features::binding_editor::OpenTargetState::new_with_input(
+                workflow_step_input.clone(),
+                crate::features::binding_editor::OpenTargetModeSet::FilesystemOnly,
+                "",
+                Some(on_wf_edit),
+                window,
+                cx,
+            )
+        });
         let long_press_ms_input = Self::build_long_press_ms_input(window, cx);
         let state_obs = AppState::repaint_on(cx, |event| {
             matches!(
@@ -399,9 +439,11 @@ impl MouseModelView {
             freehand_search,
             custom_shortcut_input,
             custom_application_input,
+            custom_application_target,
             custom_command_input,
             custom_type_text_input,
             workflow_step_input,
+            workflow_open_target,
             long_press_ms_input,
             workflow_steps: Vec::new(),
             workflow_draft: WorkflowDraft::default(),
@@ -525,6 +567,10 @@ impl MouseModelView {
         ] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
+        self.custom_application_target
+            .update(cx, |state, cx| state.reset("", window, cx));
+        self.workflow_open_target
+            .update(cx, |state, cx| state.reset("", window, cx));
         self.workflow_steps.clear();
         self.workflow_draft = WorkflowDraft::default();
         let current = self.current_selection_action(cx);
@@ -703,8 +749,14 @@ impl MouseModelView {
         };
         self.workflow_step_input.update(cx, |input, cx| {
             input.set_value(next_value, window, cx);
-            input.set_placeholder(kind.placeholder(), window, cx);
+            if kind != WorkflowStepKind::OpenApplication {
+                input.set_placeholder(kind.placeholder(), window, cx);
+            }
         });
+        if kind == WorkflowStepKind::OpenApplication {
+            self.workflow_open_target
+                .update(cx, |s, cx| s.reset("", window, cx));
+        }
         cx.notify();
     }
 
@@ -793,7 +845,16 @@ impl MouseModelView {
 
     pub(super) fn submit_workflow_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self.workflow_step_input.read(cx).value().to_string();
-        let Some(step) = self.workflow_draft.build_step(&raw) else {
+        let step_opt = if self.workflow_draft.kind == WorkflowStepKind::OpenApplication {
+            self.workflow_open_target
+                .read(cx)
+                .build_target(cx)
+                .ok()
+                .map(WorkflowStep::OpenApplication)
+        } else {
+            self.workflow_draft.build_step(&raw)
+        };
+        let Some(step) = step_opt else {
             self.workflow_draft.invalid = true;
             cx.notify();
             return;
@@ -811,6 +872,10 @@ impl MouseModelView {
         };
         self.workflow_step_input
             .update(cx, |input, cx| input.set_value(reset, window, cx));
+        if self.workflow_draft.kind == WorkflowStepKind::OpenApplication {
+            self.workflow_open_target
+                .update(cx, |s, cx| s.reset("", window, cx));
+        }
         cx.notify();
     }
 
@@ -835,10 +900,11 @@ impl MouseModelView {
             search: &self.action_search,
             freehand_search: &self.freehand_search,
             shortcut_input: &self.custom_shortcut_input,
-            application_input: &self.custom_application_input,
+            application_target: &self.custom_application_target,
             command_input: &self.custom_command_input,
             type_text_input: &self.custom_type_text_input,
             workflow_step_input: &self.workflow_step_input,
+            workflow_open_target: &self.workflow_open_target,
             long_press_ms_input: &self.long_press_ms_input,
             workflow_steps: &self.workflow_steps,
             workflow_draft: &self.workflow_draft,
@@ -1538,24 +1604,25 @@ impl MouseModelView {
             window,
             cx,
         );
-        crate::ui::components::localize_placeholder(
-            &self.custom_application_input,
-            tr!("action_ring.application_folder_path_or_url"),
-            window,
-            cx,
-        );
+        self.custom_application_target
+            .update(cx, |state, cx| state.sync_locale(window, cx));
         crate::ui::components::localize_placeholder(
             &self.custom_type_text_input,
             tr!("actions.type_text_placeholder"),
             window,
             cx,
         );
-        crate::ui::components::localize_placeholder(
-            &self.workflow_step_input,
-            self.workflow_draft.kind.placeholder(),
-            window,
-            cx,
-        );
+        if self.workflow_draft.kind == WorkflowStepKind::OpenApplication {
+            self.workflow_open_target
+                .update(cx, |state, cx| state.sync_locale(window, cx));
+        } else {
+            crate::ui::components::localize_placeholder(
+                &self.workflow_step_input,
+                self.workflow_draft.kind.placeholder(),
+                window,
+                cx,
+            );
+        }
         crate::ui::components::localize_placeholder(
             &self.long_press_ms_input,
             tr!("actions.hold_duration_custom_placeholder"),

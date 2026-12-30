@@ -34,7 +34,10 @@ use openlogi_core::smart_actions::{
 };
 use openlogi_ui::action_icons::SMART_ACTIONS_ICON;
 
-use crate::features::binding_editor::{Recording, RecordsShortcut, ShortcutRecorder};
+use crate::features::binding_editor::{
+    OpenTargetModeSet, OpenTargetState, Recording, RecordsShortcut, ShortcutRecorder,
+    open_target_fields,
+};
 use crate::features::workflow_editor::{
     DELAY_PRESETS_MS, MOUSE_BUTTONS, WorkflowDraft, WorkflowStepKind, mouse_button_short_label,
     move_step_down, move_step_up, remove_step, step_presentation, upsert_step,
@@ -117,6 +120,7 @@ pub struct SmartActionsPanel {
     repeat_interval_input: Option<Entity<InputState>>,
     repeat_cap_input: Option<Entity<InputState>>,
     step_payload_input: Option<Entity<InputState>>,
+    step_open_target: Option<Entity<OpenTargetState>>,
     #[expect(dead_code, reason = "held to keep the AppState subscription alive")]
     state_obs: Subscription,
 }
@@ -171,6 +175,7 @@ impl SmartActionsPanel {
             repeat_interval_input: None,
             repeat_cap_input: None,
             step_payload_input: None,
+            step_open_target: None,
             state_obs,
         }
     }
@@ -295,7 +300,24 @@ impl SmartActionsPanel {
                 },
             )
             .detach();
-            self.step_payload_input = Some(payload_in);
+            self.step_payload_input = Some(payload_in.clone());
+            let view_weak = cx.weak_entity();
+            let on_edit: std::rc::Rc<dyn Fn(&mut App)> = std::rc::Rc::new(move |cx| {
+                let _ = view_weak.update(cx, |this, cx| {
+                    this.step_draft.invalid = false;
+                    cx.notify();
+                });
+            });
+            self.step_open_target = Some(cx.new(|cx| {
+                OpenTargetState::new_with_input(
+                    payload_in,
+                    OpenTargetModeSet::FilesystemOnly,
+                    "",
+                    Some(on_edit),
+                    window,
+                    cx,
+                )
+            }));
         }
     }
 
@@ -739,7 +761,17 @@ impl SmartActionsPanel {
             .step_payload_input
             .as_ref()
             .map_or_else(String::new, |i| i.read(cx).value().to_string());
-        let Some(step) = self.step_draft.build_step(&raw) else {
+        let step_opt = if self.step_draft.kind == WorkflowStepKind::OpenApplication
+            && let Some(ot) = &self.step_open_target
+        {
+            ot.read(cx)
+                .build_target(cx)
+                .ok()
+                .map(WorkflowStep::OpenApplication)
+        } else {
+            self.step_draft.build_step(&raw)
+        };
+        let Some(step) = step_opt else {
             self.step_draft.invalid = true;
             cx.notify();
             return;
@@ -753,6 +785,11 @@ impl SmartActionsPanel {
         self.step_draft.preserved_sequence = None;
         if let Some(input) = &self.step_payload_input {
             input.update(cx, |i, cx| i.set_value("", window, cx));
+        }
+        if self.step_draft.kind == WorkflowStepKind::OpenApplication
+            && let Some(ot) = &self.step_open_target
+        {
+            ot.update(cx, |s, cx| s.reset("", window, cx));
         }
         cx.notify();
     }
@@ -2167,8 +2204,14 @@ impl SmartActionsPanel {
                                 let loaded_step = step_for_edit.clone();
                                 v_edit.update(cx, |this, cx| {
                                     let seed = this.step_draft.load_step(idx, &loaded_step);
+                                    let seed_for_ot = seed.clone();
                                     if let Some(inp) = &this.step_payload_input {
                                         inp.update(cx, |i, cx| i.set_value(seed, window, cx));
+                                    }
+                                    if this.step_draft.kind == WorkflowStepKind::OpenApplication
+                                        && let Some(ot) = &this.step_open_target
+                                    {
+                                        ot.update(cx, |s, cx| s.reset(&seed_for_ot, window, cx));
                                     }
                                     cx.notify();
                                 });
@@ -2241,7 +2284,17 @@ impl SmartActionsPanel {
                             this.step_draft.kind = kind;
                             this.step_draft.invalid = false;
                             if let Some(inp) = &this.step_payload_input {
-                                inp.update(cx, |i, cx| i.set_value("", window, cx));
+                                inp.update(cx, |i, cx| {
+                                    i.set_value("", window, cx);
+                                    if kind != WorkflowStepKind::OpenApplication {
+                                        i.set_placeholder(kind.placeholder(), window, cx);
+                                    }
+                                });
+                            }
+                            if kind == WorkflowStepKind::OpenApplication
+                                && let Some(ot) = &this.step_open_target
+                            {
+                                ot.update(cx, |s, cx| s.reset("", window, cx));
                             }
                             cx.notify();
                         });
@@ -2555,9 +2608,12 @@ impl SmartActionsPanel {
                     })
                     .into_any_element()
             }
+            WorkflowStepKind::OpenApplication => self.step_open_target.as_ref().map_or_else(
+                || div().into_any_element(),
+                |ot| open_target_fields("sa-step", ot, pal).into_any_element(),
+            ),
             WorkflowStepKind::PressKey
             | WorkflowStepKind::TypeText
-            | WorkflowStepKind::OpenApplication
             | WorkflowStepKind::OpenUrl
             | WorkflowStepKind::RunShellCommand => self.step_payload_input.as_ref().map_or_else(
                 || div().into_any_element(),

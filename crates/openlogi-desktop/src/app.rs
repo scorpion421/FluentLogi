@@ -29,7 +29,7 @@ use crate::features::mouse::view::MouseModelView;
 use crate::features::pointer::dpi::DpiPanel;
 use crate::features::pointer::momentum::{MomentumPanel, MomentumScope};
 use crate::features::pointer::smartshift::SmartShiftPanel;
-use crate::features::profiles::{AppCatalogPicker, ProfileIconCache};
+use crate::features::profiles::{AppCatalogPicker, ProfileIconCache, SharedAppCatalog};
 use crate::features::smart_actions::SmartActionsPanel;
 use crate::features::touchpad::TouchpadPanel;
 use crate::services::assets::user_cache_root;
@@ -434,6 +434,10 @@ impl AppView {
             SettingsView::new_inline(SettingsPage::General, profile_icons.clone(), window, cx)
         });
         let app_catalog = cx.new(|cx| AppCatalogPicker::new(profile_icons.clone(), window, cx));
+        cx.set_global(SharedAppCatalog {
+            catalog: app_catalog.clone(),
+            icons: profile_icons.clone(),
+        });
         let app_catalog_obs = cx.observe(&app_catalog, |_, _, cx| cx.notify());
         let updater_obs = crate::platform::updater::shared(cx)
             .map(|updater| cx.observe(&updater, |_, _, cx| cx.notify()));

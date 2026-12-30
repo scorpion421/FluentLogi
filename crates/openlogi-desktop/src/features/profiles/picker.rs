@@ -1,12 +1,13 @@
 //! Add-application popover for per-application profiles.
 
 use crate::ui::theme::FocusRingStyle as _;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    Anchor, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement as _, Styled, UniformListScrollHandle, WeakEntity, div,
-    prelude::FluentBuilder as _, px, uniform_list, white,
+    Anchor, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
+    SharedString, StatefulInteractiveElement as _, Styled, UniformListScrollHandle, WeakEntity,
+    Window, div, prelude::FluentBuilder as _, px, uniform_list, white,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
@@ -35,6 +36,14 @@ const APP_ROW_H: f32 = 44.;
 /// Icon tile edge inside picker rows: the height of the two-line text block,
 /// so the 64 px source rendition maps 1:1 at 2x scale.
 const ROW_ICON_EDGE: f32 = 32.;
+
+pub(super) type LaunchPickFn = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
+
+#[derive(Clone)]
+enum RowSelectionAction {
+    Profile(ProfileScopeActions),
+    Launch(LaunchPickFn),
+}
 
 pub(super) fn add_app_popover(
     id_base: &'static str,
@@ -71,7 +80,15 @@ pub(super) fn add_app_popover(
                 cx,
             );
             add_app_content(
-                id_base, &choices, &catalog, &icons, &actions, scan_scope, pal, cx,
+                id_base,
+                tr!("profiles.add_app_profile"),
+                &choices,
+                &catalog,
+                &icons,
+                &RowSelectionAction::Profile(actions.clone()),
+                scan_scope,
+                pal,
+                cx,
             )
         })
 }
@@ -110,10 +127,57 @@ pub(super) fn pattern_picker_popover(
             );
             add_app_content(
                 id_base,
+                tr!("profiles.add_app_profile"),
                 &choices,
                 &catalog,
                 &icons,
-                &actions,
+                &RowSelectionAction::Profile(actions.clone()),
+                StarterScanScope::None,
+                pal,
+                cx,
+            )
+        })
+}
+
+pub(super) fn launch_app_picker_popover(
+    id_base: &'static str,
+    choices: AddAppChoices,
+    catalog: Entity<AppCatalogPicker>,
+    icons: ProfileIconCache,
+    on_pick: LaunchPickFn,
+    pal: Palette,
+) -> impl IntoElement {
+    let catalog_on_open = catalog.clone();
+    Popover::new(format!("{id_base}:launch-app-popover"))
+        .anchor(Anchor::TopRight)
+        .appearance(false)
+        .trigger(
+            control_button(format!("{id_base}:pick-installed-app"))
+                .debug_selector(move || format!("{id_base}:pick-installed-app"))
+                .outline()
+                .icon(IconName::Plus)
+                .label(tr!("pointer.smooth_pick_app")),
+        )
+        .on_open_change(move |open, window, cx| {
+            if *open {
+                catalog_on_open.update(cx, |catalog, cx| catalog.clear_search(window, cx));
+            }
+        })
+        .content(move |_state, window, cx| {
+            let search = catalog.read(cx).search();
+            crate::ui::components::localize_placeholder(
+                &search,
+                tr!("profiles.search_applications"),
+                window,
+                cx,
+            );
+            add_app_content(
+                id_base,
+                tr!("pointer.smooth_pick_app"),
+                &choices,
+                &catalog,
+                &icons,
+                &RowSelectionAction::Launch(on_pick.clone()),
                 StarterScanScope::None,
                 pal,
                 cx,
@@ -128,10 +192,11 @@ pub(super) fn pattern_picker_popover(
 )]
 fn add_app_content(
     id_base: &'static str,
+    heading: SharedString,
     choices: &AddAppChoices,
     catalog: &Entity<AppCatalogPicker>,
     icons: &ProfileIconCache,
-    actions: &ProfileScopeActions,
+    row_action: &RowSelectionAction,
     scan_scope: StarterScanScope,
     pal: Palette,
     cx: &mut Context<PopoverState>,
@@ -168,7 +233,14 @@ fn add_app_content(
         .cloned()
         .map(|choice| {
             let icon = icons.state(&choice.icon);
-            application_row(id_base, choice, icon, actions.clone(), pal, popover.clone())
+            application_row(
+                id_base,
+                choice,
+                icon,
+                row_action.clone(),
+                pal,
+                popover.clone(),
+            )
         })
         .collect::<Vec<_>>();
     let application_rows = match &choices.catalog {
@@ -190,26 +262,29 @@ fn add_app_content(
 
     let catalog_for_scan = catalog.clone();
     let starter_scan_panel = if can_scan_starter_apps {
-        scanned_starter_apps.map(|detected| {
-            starter_scan_results_section(
-                id_base,
-                &detected,
-                selected_starter_count,
-                scan_scope,
-                catalog,
-                actions,
-                popover.clone(),
-                pal,
-                cx,
-            )
-        })
+        match row_action {
+            RowSelectionAction::Profile(actions) => scanned_starter_apps.map(|detected| {
+                starter_scan_results_section(
+                    id_base,
+                    &detected,
+                    selected_starter_count,
+                    scan_scope,
+                    catalog,
+                    actions,
+                    popover.clone(),
+                    pal,
+                    cx,
+                )
+            }),
+            RowSelectionAction::Launch(_) => None,
+        }
     } else {
         None
     };
 
     compact_panel(pal)
         .w(px(320.))
-        .child(title(tr!("profiles.add_app_profile"), pal))
+        .child(title(heading, pal))
         .child(divider(pal))
         .child(
             control_input(&search)
@@ -271,7 +346,7 @@ fn add_app_content(
                 id_base,
                 application_rows,
                 list_catalog,
-                actions.clone(),
+                row_action.clone(),
                 list_popover,
                 &list_scroll,
                 pal,
@@ -289,7 +364,7 @@ fn catalog_list(
     id_base: &'static str,
     rows: Arc<Vec<ProfileChoice>>,
     catalog: Entity<AppCatalogPicker>,
-    actions: ProfileScopeActions,
+    row_action: RowSelectionAction,
     popover: WeakEntity<PopoverState>,
     scroll: &UniformListScrollHandle,
     pal: Palette,
@@ -312,7 +387,7 @@ fn catalog_list(
                                     id_base,
                                     choice,
                                     icon,
-                                    actions.clone(),
+                                    row_action.clone(),
                                     pal,
                                     popover.clone(),
                                 )
@@ -388,11 +463,12 @@ fn application_row(
     id_base: &'static str,
     choice: ProfileChoice,
     icon: ApplicationIconState,
-    actions: ProfileScopeActions,
+    row_action: RowSelectionAction,
     pal: Palette,
     popover: WeakEntity<PopoverState>,
 ) -> gpui::Div {
     let app = choice.app.clone();
+    let name_for_pick = choice.name.clone();
     let aria_label = format!("{}: {}", choice.name, choice.app);
     div().h(px(APP_ROW_H)).child(
         MenuRow::new(format!("{id_base}:catalog-app:{}", choice.app))
@@ -418,7 +494,12 @@ fn application_row(
                     ),
             )
             .on_click(move |_event, window, cx| {
-                actions.select(Some(app.clone()), cx);
+                match &row_action {
+                    RowSelectionAction::Profile(actions) => actions.select(Some(app.clone()), cx),
+                    RowSelectionAction::Launch(on_pick) => {
+                        (on_pick)(app.clone(), name_for_pick.clone(), window, cx);
+                    }
+                }
                 if let Some(popover) = popover.upgrade() {
                     popover.update(cx, |state, cx| state.dismiss(window, cx));
                 }

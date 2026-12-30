@@ -61,8 +61,8 @@ use super::editors::{
 };
 use crate::app::{glow_canvas, keyboard_glow, keys_tab_edits_app_profiles};
 use crate::features::binding_editor::{
-    ActionOffer, PickFn, Recording, RecordsShortcut, ShortcutRecorder, action_icon_path,
-    action_rows_with, editor_fill_scroll_list, editor_section,
+    ActionOffer, OpenTargetModeSet, OpenTargetState, PickFn, Recording, RecordsShortcut,
+    ShortcutRecorder, action_icon_path, action_rows_with, editor_fill_scroll_list, editor_section,
 };
 use crate::features::mouse::geometry::asset_dimensions_for_png;
 use crate::features::profiles::{profile_canvas_status, profile_name};
@@ -253,6 +253,7 @@ pub(crate) enum EditorState {
     Application {
         target: EditorTarget,
         input: Option<Entity<InputState>>,
+        open_target: Option<Entity<OpenTargetState>>,
         invalid: bool,
     },
     Workflow {
@@ -261,6 +262,7 @@ pub(crate) enum EditorState {
         seeded: bool,
         draft: WorkflowDraft,
         input: Option<Entity<InputState>>,
+        open_target: Option<Entity<OpenTargetState>>,
     },
 }
 
@@ -276,7 +278,9 @@ pub(crate) enum EditorTransition<'a> {
         current_action: Option<&'a Action>,
     },
     AttachInput(Entity<InputState>),
+    AttachOpenTarget(Entity<OpenTargetState>),
     MarkInvalid,
+    ClearInvalid,
     #[cfg(test)]
     PushWorkflowStep(WorkflowStep),
     RemoveWorkflowStep(usize),
@@ -888,6 +892,14 @@ impl FunctionRowView {
                 | EditorState::HoldModifier { .. }
                 | EditorState::ModifiedClick { .. } => EditorOutcome::Refused,
             },
+            EditorTransition::AttachOpenTarget(state) => match &mut self.editor {
+                EditorState::Application { open_target, .. }
+                | EditorState::Workflow { open_target, .. } => {
+                    *open_target = Some(state);
+                    EditorOutcome::Applied
+                }
+                _ => EditorOutcome::Refused,
+            },
             EditorTransition::MarkInvalid => match &mut self.editor {
                 EditorState::CustomShortcut { invalid, .. }
                 | EditorState::HoldModifier { invalid, .. }
@@ -899,6 +911,20 @@ impl FunctionRowView {
                 EditorState::Closed | EditorState::Text { .. } | EditorState::Workflow { .. } => {
                     EditorOutcome::Refused
                 }
+            },
+            EditorTransition::ClearInvalid => match &mut self.editor {
+                EditorState::CustomShortcut { invalid, .. }
+                | EditorState::HoldModifier { invalid, .. }
+                | EditorState::ModifiedClick { invalid, .. }
+                | EditorState::Application { invalid, .. } => {
+                    *invalid = false;
+                    EditorOutcome::Applied
+                }
+                EditorState::Workflow { draft, .. } => {
+                    draft.invalid = false;
+                    EditorOutcome::Applied
+                }
+                EditorState::Closed | EditorState::Text { .. } => EditorOutcome::Refused,
             },
             #[cfg(test)]
             EditorTransition::PushWorkflowStep(step) => match &mut self.editor {
@@ -1049,6 +1075,7 @@ impl FunctionRowView {
             PowerUserKind::OpenApplication => EditorState::Application {
                 target,
                 input: None,
+                open_target: None,
                 invalid: false,
             },
             PowerUserKind::Workflow => EditorState::Workflow {
@@ -1057,6 +1084,7 @@ impl FunctionRowView {
                 seeded: false,
                 draft: WorkflowDraft::default(),
                 input: None,
+                open_target: None,
             },
         };
         EditorOutcome::Applied
@@ -1254,6 +1282,21 @@ impl FunctionRowView {
         }
     }
 
+    pub(crate) fn clear_editor_invalid(&mut self, cx: &mut Context<Self>) {
+        if self.transition_editor(EditorTransition::ClearInvalid) == EditorOutcome::Applied {
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_target_state(&self) -> Option<Entity<OpenTargetState>> {
+        match &self.editor {
+            EditorState::Application { open_target, .. }
+            | EditorState::Workflow { open_target, .. } => open_target.clone(),
+            _ => None,
+        }
+    }
+
     #[must_use]
     pub(crate) fn active_editor_kind(&self) -> Option<PowerUserKind> {
         match &self.editor {
@@ -1405,6 +1448,7 @@ impl FunctionRowView {
             steps,
             draft,
             input,
+            open_target,
             ..
         } = &mut self.editor
         else {
@@ -1415,11 +1459,17 @@ impl FunctionRowView {
         };
         let seeded = draft.load_step(idx, &step);
         let placeholder = draft.kind.placeholder();
+        let is_open_app = draft.kind == WorkflowStepKind::OpenApplication;
+        let open_target = open_target.clone();
         if let Some(input) = input.clone() {
+            let seed_for_ot = seeded.clone();
             input.update(cx, |state, cx| {
                 state.set_value(seeded, window, cx);
                 state.set_placeholder(placeholder, window, cx);
             });
+            if is_open_app && let Some(ot) = open_target {
+                ot.update(cx, |s, cx| s.reset(&seed_for_ot, window, cx));
+            }
         }
         cx.notify();
     }
@@ -1456,11 +1506,27 @@ impl FunctionRowView {
     }
 
     pub(crate) fn submit_workflow_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let raw = match &self.editor {
-            EditorState::Workflow { input, .. } => input
-                .as_ref()
-                .map_or_else(String::new, |s| s.read(cx).value().to_string()),
+        let (raw, open_target_entity, is_open_app) = match &self.editor {
+            EditorState::Workflow {
+                input,
+                open_target,
+                draft,
+                ..
+            } => (
+                input
+                    .as_ref()
+                    .map_or_else(String::new, |s| s.read(cx).value().to_string()),
+                open_target.clone(),
+                draft.kind == WorkflowStepKind::OpenApplication,
+            ),
             _ => return,
+        };
+        let built_open_target = if is_open_app {
+            open_target_entity
+                .as_ref()
+                .map(|ot| ot.read(cx).build_target(cx).ok().map(WorkflowStep::OpenApplication))
+        } else {
+            None
         };
         let EditorState::Workflow {
             steps,
@@ -1472,7 +1538,11 @@ impl FunctionRowView {
         else {
             return;
         };
-        let Some(step) = draft.build_step(&raw) else {
+        let step_opt = match built_open_target {
+            Some(result) => result,
+            None => draft.build_step(&raw),
+        };
+        let Some(step) = step_opt else {
             draft.invalid = true;
             cx.notify();
             return;
@@ -1487,6 +1557,9 @@ impl FunctionRowView {
         };
         if let Some(input) = input.clone() {
             input.update(cx, |state, cx| state.set_value(reset_text, window, cx));
+        }
+        if is_open_app && let Some(ot) = open_target_entity {
+            ot.update(cx, |s, cx| s.reset("", window, cx));
         }
         cx.notify();
     }
@@ -2191,21 +2264,83 @@ impl Render for FunctionRowView {
                 if matches!(kind, PowerUserKind::HoldModifier | PowerUserKind::ModifiedClick) {
                     // Pure pill editor without a text InputState.
                 } else if kind == PowerUserKind::Workflow {
-                    let (existing_input, placeholder) = match &self.editor {
-                        EditorState::Workflow { input, draft, .. } => {
-                            (input.clone(), draft.kind.placeholder())
+                    let (existing_input, existing_ot, placeholder, is_open_app) =
+                        match &self.editor {
+                            EditorState::Workflow {
+                                input,
+                                open_target,
+                                draft,
+                                ..
+                            } => (
+                                input.clone(),
+                                open_target.clone(),
+                                draft.kind.placeholder(),
+                                draft.kind == WorkflowStepKind::OpenApplication,
+                            ),
+                            _ => (None, None, SharedString::new_static(""), false),
+                        };
+                    let input_state = if let Some(input_state) = existing_input {
+                        if !is_open_app {
+                            crate::ui::components::localize_placeholder(
+                                &input_state,
+                                placeholder,
+                                window,
+                                cx,
+                            );
                         }
-                        _ => (None, SharedString::new_static("")),
-                    };
-                    if let Some(input_state) = existing_input {
-                        crate::ui::components::localize_placeholder(
-                            &input_state,
-                            placeholder,
-                            window,
-                            cx,
-                        );
+                        input_state
                     } else {
-                        self.new_text_state(String::new(), placeholder, window, cx);
+                        self.new_text_state(String::new(), placeholder, window, cx)
+                    };
+                    if existing_ot.is_none() {
+                        let view_weak = cx.weak_entity();
+                        let on_edit: Rc<dyn Fn(&mut App)> = Rc::new(move |cx| {
+                            let _ = view_weak.update(cx, FunctionRowView::clear_editor_invalid);
+                        });
+                        let ot = cx.new(|cx| {
+                            OpenTargetState::new_with_input(
+                                input_state,
+                                OpenTargetModeSet::FilesystemOnly,
+                                "",
+                                Some(on_edit),
+                                window,
+                                cx,
+                            )
+                        });
+                        let _ = self.transition_editor(EditorTransition::AttachOpenTarget(ot));
+                    }
+                } else if kind == PowerUserKind::OpenApplication {
+                    let existing_ot = match &self.editor {
+                        EditorState::Application { open_target, .. } => open_target.clone(),
+                        _ => None,
+                    };
+                    if existing_ot.is_none() {
+                        let seed = text_editor_seed(current_action.as_ref(), kind);
+                        let input_state = if let Some(input_state) = self.text_state() {
+                            input_state
+                        } else {
+                            self.new_text_state(
+                                seed.clone(),
+                                text_editor_placeholder(kind),
+                                window,
+                                cx,
+                            )
+                        };
+                        let view_weak = cx.weak_entity();
+                        let on_edit: Rc<dyn Fn(&mut App)> = Rc::new(move |cx| {
+                            let _ = view_weak.update(cx, FunctionRowView::clear_editor_invalid);
+                        });
+                        let ot = cx.new(|cx| {
+                            OpenTargetState::new_with_input(
+                                input_state,
+                                OpenTargetModeSet::All,
+                                &seed,
+                                Some(on_edit),
+                                window,
+                                cx,
+                            )
+                        });
+                        let _ = self.transition_editor(EditorTransition::AttachOpenTarget(ot));
                     }
                 } else if let Some(input_state) = self.text_state() {
                     crate::ui::components::localize_placeholder(

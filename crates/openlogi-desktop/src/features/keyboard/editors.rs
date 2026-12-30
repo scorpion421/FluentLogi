@@ -18,7 +18,7 @@ use super::function_row::{
     EditorOutcome, EditorState, EditorTransition, FunctionRowView, KeyTarget, LongPressArm,
     bound_action, commit_key_action_with_arm,
 };
-use crate::features::binding_editor::{PickFn, application_editor};
+use crate::features::binding_editor::{OpenTargetState, PickFn, open_target_fields};
 use crate::features::workflow_editor::{
     MOUSE_BUTTONS, WorkflowDraft, WorkflowEditorCallbacks, mouse_button_short_label,
     render_workflow_editor,
@@ -27,7 +27,7 @@ use crate::state::AppState;
 use crate::ui::components::{Pill, control_input};
 use crate::ui::theme::{Palette, Typography as _};
 use gpui::{
-    App, Entity, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, div,
+    Entity, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, div,
     prelude::FluentBuilder as _,
 };
 use gpui_kit::component::{
@@ -265,7 +265,7 @@ impl PowerUserKind {
 pub(crate) fn text_editor_placeholder(kind: PowerUserKind) -> gpui::SharedString {
     match kind {
         PowerUserKind::CustomShortcut => crate::features::binding_editor::shortcut_placeholder(),
-        PowerUserKind::OpenApplication => tr!("action_ring.application_folder_path_or_url"),
+        PowerUserKind::OpenApplication => tr!("action_ring.open_target_file_placeholder"),
         PowerUserKind::TypeText => tr!("actions.type_text_placeholder"),
         PowerUserKind::RunAppleScript => "display dialog \"Hello\"".into(),
         PowerUserKind::RunShellCommand => "echo hello".into(),
@@ -374,6 +374,7 @@ pub(super) fn editor_card(
             steps,
             draft,
             input,
+            open_target,
             ..
         } => match input.clone() {
             Some(input_state) => workflow_editor_card(
@@ -382,13 +383,18 @@ pub(super) fn editor_card(
                 steps,
                 draft,
                 &input_state,
+                open_target.as_ref(),
                 long_press_arm,
                 view,
                 pal,
             ),
             None => unavailable_editor_shell(key_name, view, pal),
         },
-        EditorState::Application { input, invalid, .. } => match input.clone() {
+        EditorState::Application {
+            open_target,
+            invalid,
+            ..
+        } => match open_target.clone() {
             Some(state) => application_editor_card(
                 target,
                 key_name,
@@ -834,12 +840,13 @@ fn modified_click_editor_card(
     )
 }
 
-/// The mouse inspector's "Open Application or Folder" editor, committing to
-/// the key on Add, with a Cancel back to the list.
+/// Separated "Open application or folder" editor (File / Folder / URL
+/// dropdown, native `[...]` picker, and `+ Installed apps`), committing on Add
+/// with side-by-side Cancel / Add footer buttons.
 fn application_editor_card(
     target: KeyTarget,
     key_name: gpui::SharedString,
-    text_state: Entity<InputState>,
+    open_target: Entity<OpenTargetState>,
     invalid: bool,
     long_press_arm: Option<LongPressArm>,
     view: &Entity<FunctionRowView>,
@@ -869,10 +876,8 @@ fn application_editor_card(
         }
     });
     let view_invalid = view.clone();
-    let on_invalid = Rc::new(move |cx: &mut App| {
-        view_invalid.update(cx, |v, vcx| v.mark_editor_invalid(vcx));
-    });
     let view_cancel = view.clone();
+    let commit_state = open_target.clone();
 
     docked_editor_shell(heading, key_name, view, pal).child(
         v_flex()
@@ -881,23 +886,44 @@ fn application_editor_card(
             .overflow_hidden()
             .p_4()
             .gap_3()
-            .child(application_editor(
-                "key-editor",
-                &text_state,
-                invalid,
-                on_invalid,
-                &on_pick,
-                pal,
-            ))
+            .child(open_target_fields("key-editor", &open_target, pal))
+            .when(invalid, |editor| {
+                editor.child(
+                    div()
+                        .debug_selector(|| "key-editor-custom-application-error".into())
+                        .text_caption()
+                        .text_color(pal.text_danger)
+                        .child(tr!("action_ring.custom_action_invalid_input")),
+                )
+            })
             .child(
-                h_flex().justify_end().child(
-                    Button::new("editor-cancel")
-                        .ghost()
-                        .label(tr!("common.cancel"))
-                        .on_click(move |_e, _window, cx| {
-                            view_cancel.update(cx, |v, vcx| v.close_editor(vcx));
-                        }),
-                ),
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("editor-cancel")
+                            .ghost()
+                            .label(tr!("common.cancel"))
+                            .on_click(move |_e, _window, cx| {
+                                view_cancel.update(cx, |v, vcx| v.close_editor(vcx));
+                            }),
+                    )
+                    .child(
+                        Button::new("key-editor-custom-application-add")
+                            .debug_selector(|| "key-editor-custom-application-add".into())
+                            .primary()
+                            .label(tr!("common.add"))
+                            .on_click(move |_e, window, cx| {
+                                match commit_state.read(cx).build_target(cx) {
+                                    Ok(target) => {
+                                        (on_pick)(Action::OpenApplication(target), window, cx);
+                                    }
+                                    Err(()) => {
+                                        view_invalid.update(cx, |v, vcx| v.mark_editor_invalid(vcx));
+                                    }
+                                }
+                            }),
+                    ),
             ),
     )
 }
@@ -1072,6 +1098,7 @@ fn workflow_editor_card(
     steps: &[WorkflowStep],
     draft: &WorkflowDraft,
     input: &Entity<InputState>,
+    open_target: Option<&Entity<OpenTargetState>>,
     long_press_arm: Option<LongPressArm>,
     view: &Entity<FunctionRowView>,
     pal: Palette,
@@ -1087,7 +1114,13 @@ fn workflow_editor_card(
                 .overflow_y_scrollbar()
                 .p_4()
                 .child(render_workflow_editor(
-                    "key-wf", steps, draft, input, callbacks, pal,
+                    "key-wf",
+                    steps,
+                    draft,
+                    input,
+                    open_target,
+                    callbacks,
+                    pal,
                 )),
         ),
     )
