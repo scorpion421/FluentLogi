@@ -20,7 +20,7 @@ use gpui_kit::component::{
     select::{SelectEvent, SelectItem, SelectState},
     v_flex,
 };
-use openlogi_core::binding::{Action, ApplicationTarget};
+use openlogi_core::binding::{Action, ApplicationTarget, strip_windows_verbatim_prefix};
 
 use super::{PickFn, editor_section};
 use crate::features::profiles::{
@@ -60,18 +60,18 @@ impl OpenTargetKind {
     /// Infer the most appropriate target kind when reopening an existing target.
     #[must_use]
     pub(crate) fn infer_from_path(raw: &str, modes: OpenTargetModeSet) -> Self {
-        let trimmed = strip_surrounding_quotes(raw.trim());
+        let trimmed = strip_windows_verbatim_prefix(strip_surrounding_quotes(raw.trim()));
         if trimmed.is_empty() {
             return Self::File;
         }
-        if modes == OpenTargetModeSet::All && is_url_like(trimmed) {
+        if modes == OpenTargetModeSet::All && is_url_like(&trimmed) {
             return Self::Url;
         }
         let is_macos_bundle = trimmed.to_ascii_lowercase().ends_with(".app");
         let looks_like_dir = !is_macos_bundle
             && (trimmed.ends_with('\\')
                 || (trimmed.len() > 1 && trimmed.ends_with('/'))
-                || std::path::Path::new(trimmed).is_dir());
+                || std::path::Path::new(trimmed.as_ref()).is_dir());
         if looks_like_dir {
             Self::Folder
         } else {
@@ -202,14 +202,16 @@ pub(crate) fn normalize_and_validate_open_target(
     }
     match kind {
         OpenTargetKind::File | OpenTargetKind::Folder => {
-            let unquoted = strip_surrounding_quotes(trimmed);
-            if unquoted.is_empty() || is_url_like(unquoted) {
+            let unquoted = strip_windows_verbatim_prefix(strip_surrounding_quotes(trimmed));
+            if unquoted.is_empty() || is_url_like(&unquoted) {
                 return Err(());
             }
             let display_name = picked_display_name
-                .and_then(|(picked_path, name)| (picked_path == unquoted).then_some(name.as_str()))
+                .and_then(|(picked_path, name)| {
+                    (picked_path == unquoted.as_ref()).then_some(name.as_str())
+                })
                 .unwrap_or("");
-            ApplicationTarget::new(unquoted, display_name).map_err(|_| ())
+            ApplicationTarget::new(unquoted.into_owned(), display_name).map_err(|_| ())
         }
         OpenTargetKind::Url => {
             if trimmed
@@ -425,7 +427,8 @@ impl OpenTargetState {
                 let _ = this.update(cx, |state, cx| {
                     state.browsing = false;
                     if let Some(path) = chosen {
-                        let value = path.display().to_string();
+                        let value =
+                            strip_windows_verbatim_prefix(&path.display().to_string()).into_owned();
                         state.picked_display_name = None;
                         state.input.update(cx, |inp, cx| {
                             inp.set_value(value, win, cx);
@@ -444,15 +447,16 @@ impl OpenTargetState {
     /// Populate the editable path box from an `Installed apps` catalog selection.
     pub(crate) fn pick_installed_app(
         &mut self,
-        path: String,
+        path: &str,
         display_name: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let clean_path = strip_windows_verbatim_prefix(path.trim()).into_owned();
         self.apply_kind(OpenTargetKind::File, false, window, cx);
-        self.picked_display_name = Some((path.clone(), display_name));
+        self.picked_display_name = Some((clean_path.clone(), display_name));
         self.input.update(cx, |inp, cx| {
-            inp.set_value(path, window, cx);
+            inp.set_value(clean_path, window, cx);
         });
         if let Some(cb) = &self.on_edit {
             cb(cx);
@@ -512,7 +516,7 @@ impl RenderOnce for OpenTargetFields {
                 &shared.icons,
                 move |path, name, win, cx| {
                     state_for_pick.update(cx, |state, cx| {
-                        state.pick_installed_app(path, name, win, cx);
+                        state.pick_installed_app(&path, name, win, cx);
                     });
                 },
                 pal,
@@ -684,7 +688,8 @@ mod tests {
 
     #[test]
     fn validates_and_normalizes_each_separated_target_kind() {
-        // File mode strips Windows "Copy as path" quotes and preserves picked display name.
+        // File mode strips Windows "Copy as path" quotes and `\\?\` verbatim prefixes,
+        // and preserves the picked display name.
         let picked = (
             r"C:\Program Files\Mozilla Firefox\firefox.exe".to_owned(),
             "Mozilla Firefox".to_owned(),
@@ -697,6 +702,19 @@ mod tests {
         .expect("quoted Windows exe path must validate");
         assert_eq!(target.path(), r"C:\Program Files\Mozilla Firefox\firefox.exe");
         assert_eq!(target.display_name(), "Mozilla Firefox");
+
+        let shotcut_picked = (
+            r"C:\Program Files\Shotcut\shotcut.exe".to_owned(),
+            "Shotcut".to_owned(),
+        );
+        let verbatim = normalize_and_validate_open_target(
+            OpenTargetKind::File,
+            r#" "\\?\C:\Program Files\Shotcut\shotcut.exe" "#,
+            Some(&shotcut_picked),
+        )
+        .expect("quoted verbatim Windows exe path must normalize");
+        assert_eq!(verbatim.path(), r"C:\Program Files\Shotcut\shotcut.exe");
+        assert_eq!(verbatim.display_name(), "Shotcut");
 
         // Editing the path drops the stale picked display name.
         let edited = normalize_and_validate_open_target(

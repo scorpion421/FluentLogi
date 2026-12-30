@@ -5,6 +5,15 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.16.0-beta.4] - 2026-12-30
+
+Fixed Windows `\\?\` verbatim path prefixes in the **Installed apps** catalog and **Open application or folder** editor, restored genuine Start Menu application names, resolved Squirrel `Update.exe` shortcuts to real launchers, and cleaned up recent-app paths and list scroll clipping.
+
+### Fixed
+
+- **Removed Windows `\\?\` verbatim path prefixes across catalog, editor, config, and launcher**: Stripped Win32 extended-length `\\?\C:\...` and `\\?\UNC\...` canonicalization prefixes (`\\?\UNC\server\share` -> `\\server\share`) in the **Installed apps** picker, `[...]` browse dialog, **Open application or folder** input validation, `ApplicationTarget` deserialization (automatically healing previously saved `\\?\` entries in `config.toml`), and the OS action launcher so `ShellExecuteExW` reliably opens chosen applications and folders.
+- **Restored genuine Windows Start Menu `.lnk` application names and Squirrel `Update.exe` targets**: Preferred the Start Menu shortcut's filename over its `[MS-SHLLINK]` tooltip description so apps like `GitHub Desktop`, `FTPie`, and `Snapclear` display their real titles instead of marketing taglines, resolved Squirrel/Clowd.Squirrel `Update.exe` targets to their sibling launcher stub (or Start Menu `.lnk` when arguments are required) for launching and to version-resilient `exe:<app>.exe` selectors for per-app profiles, upgraded **Recent applications** paths from the Start Menu catalog or `%LOCALAPPDATA%\Microsoft\WindowsApps` execution aliases (`SnippingTool.exe`, `calc.exe`), and clipped scrolling inside **All applications** cleanly so scrolled rows never overlap the section toggle above.
+
 ## [0.16.0-beta.3] - 2026-12-30
 
 Separated the unified **Open application or folder** input across keyboard keys, mouse buttons, the Actions Ring, inline workflows, and Smart Actions 2.0 into dedicated **File**, **Folder**, and **URL** target modes with native Windows browse dialogs and one-click **Installed apps** selection.

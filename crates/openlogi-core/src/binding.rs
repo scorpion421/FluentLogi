@@ -38,7 +38,9 @@ pub use action_ring::{
     MIN_FOLDER_DWELL_MS, MIN_HOLD_THRESHOLD_MS, MIN_RING_OPACITY_PERCENT, MIN_RING_TIMEOUT_SECONDS,
     RingAction, RingActionError, RingAdjustSpec, RingSlotAccent,
 };
-pub use application_target::{ApplicationTarget, ApplicationTargetError};
+pub use application_target::{
+    ApplicationTarget, ApplicationTargetError, strip_windows_verbatim_prefix,
+};
 pub use button::{ButtonId, GridKey, GridSlot, KeypadPage, ParseButtonIdError};
 pub use category::Category;
 pub use control::{Cid, KNOWN_CONTROLS, KnownControl, UNKNOWN_CONTROL_TRANSLATION_KEY};

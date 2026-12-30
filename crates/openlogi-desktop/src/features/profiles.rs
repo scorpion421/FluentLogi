@@ -4,7 +4,8 @@ mod catalog;
 mod picker;
 mod shell;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{App, Entity, ParentElement, Styled, Window, div};
@@ -12,6 +13,7 @@ use gpui_kit::component::{
     WindowExt as _, button::ButtonVariant, dialog::DialogButtonProps, h_flex,
 };
 use openlogi_core::app::{AppAliases, profile_key_for};
+use openlogi_core::binding::strip_windows_verbatim_prefix;
 
 pub(crate) use self::catalog::{AppCatalogPicker, ProfileIconCache};
 use self::shell::ProfileScopeShell;
@@ -322,7 +324,20 @@ pub(crate) fn launch_app_picker_popover<F>(
 where
     F: Fn(String, String, &mut Window, &mut App) + 'static,
 {
-    let recent_apps: Vec<(String, String)> =
+    let full_catalog = catalog.read(cx).available_launch_targets(&HashSet::new());
+    let catalog_by_lower: HashMap<String, (String, String)> = match &full_catalog {
+        CatalogPresentation::Ready(entries) => entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.app.to_lowercase(),
+                    (entry.app.clone(), entry.name.clone()),
+                )
+            })
+            .collect(),
+        CatalogPresentation::Loading | CatalogPresentation::Failed => HashMap::new(),
+    };
+    let raw_recent: Vec<(String, String)> =
         AppState::try_read(cx).map_or_else(Vec::new, |state| {
             state
                 .recent_apps()
@@ -330,15 +345,23 @@ where
                 .map(|(app, name)| (app.to_string(), name.to_string()))
                 .collect()
         });
-    let observed_paths: HashSet<String> = recent_apps
-        .iter()
-        .map(|(app, _)| app.to_lowercase())
-        .collect();
-    let recent: Vec<ProfileChoice> = recent_apps
-        .into_iter()
-        .map(|(app, name)| ProfileChoice::application(app, name))
-        .collect();
-    let catalog_presentation = catalog.read(cx).available_launch_targets(&observed_paths);
+    let mut seen_recent = HashSet::new();
+    let mut recent = Vec::new();
+    for (raw_app, raw_name) in raw_recent {
+        let (path, name) = normalize_recent_launch_choice(&raw_app, &raw_name, &catalog_by_lower);
+        if seen_recent.insert(path.to_lowercase()) {
+            recent.push(ProfileChoice::application(path, name));
+        }
+    }
+    let catalog_presentation = match full_catalog {
+        CatalogPresentation::Ready(entries) => CatalogPresentation::Ready(
+            entries
+                .into_iter()
+                .filter(|entry| !seen_recent.contains(&entry.app.to_lowercase()))
+                .collect(),
+        ),
+        other @ (CatalogPresentation::Loading | CatalogPresentation::Failed) => other,
+    };
     let choices = AddAppChoices {
         recent,
         catalog: catalog_presentation,
@@ -351,6 +374,80 @@ where
         Rc::new(on_pick),
         pal,
     )
+}
+
+fn normalize_recent_launch_choice(
+    raw_app: &str,
+    raw_name: &str,
+    catalog_by_lower: &HashMap<String, (String, String)>,
+) -> (String, String) {
+    let clean = strip_windows_verbatim_prefix(raw_app.trim());
+    let lower = clean.to_lowercase();
+    if let Some((catalog_path, catalog_name)) = catalog_by_lower.get(&lower) {
+        return (catalog_path.clone(), catalog_name.clone());
+    }
+    if lower.contains(r"\windowsapps\")
+        && let Some(alias) = resolve_windowsapps_launch_alias(clean.as_ref())
+    {
+        return (alias, raw_name.to_owned());
+    }
+    (prettify_windows_path_casing(clean.as_ref()), raw_name.to_owned())
+}
+
+fn resolve_windowsapps_launch_alias(path: &str) -> Option<String> {
+    let file_name = path
+        .rsplit(['\\', '/'])
+        .find(|part| !part.is_empty())?;
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+    let system_root = std::env::var_os("SystemRoot").map(std::path::PathBuf::from);
+    resolve_windowsapps_launch_alias_in(
+        file_name,
+        local_app_data.as_deref(),
+        system_root.as_deref(),
+    )
+}
+
+fn resolve_windowsapps_launch_alias_in(
+    file_name: &str,
+    local_app_data: Option<&Path>,
+    system_root: Option<&Path>,
+) -> Option<String> {
+    if let Some(local) = local_app_data {
+        let alias = local.join("Microsoft").join("WindowsApps").join(file_name);
+        if std::fs::symlink_metadata(&alias).is_ok_and(|meta| !meta.is_dir()) {
+            return Some(strip_windows_verbatim_prefix(&alias.display().to_string()).into_owned());
+        }
+    }
+    if file_name.eq_ignore_ascii_case("calculatorapp.exe")
+        && let Some(root) = system_root
+    {
+        let calc = root.join("System32").join("calc.exe");
+        if std::fs::symlink_metadata(&calc).is_ok_and(|meta| !meta.is_dir()) {
+            return Some(strip_windows_verbatim_prefix(&calc.display().to_string()).into_owned());
+        }
+    }
+    None
+}
+
+fn prettify_windows_path_casing(path: &str) -> String {
+    let bytes = path.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
+        return path.to_owned();
+    }
+    let drive = bytes[0].to_ascii_uppercase() as char;
+    let rest = &path[2..];
+    for (needle, pretty) in [
+        (r"\program files (x86)\", r"\Program Files (x86)\"),
+        (r"\program files\", r"\Program Files\"),
+        (r"\windows\system32\", r"\Windows\System32\"),
+        (r"\windows\", r"\Windows\"),
+        (r"\users\", r"\Users\"),
+    ] {
+        if rest.len() >= needle.len() && rest[..needle.len()].eq_ignore_ascii_case(needle) {
+            return format!("{drive}:{pretty}{}", &rest[needle.len()..]);
+        }
+    }
+    format!("{drive}:{rest}")
 }
 
 /// An editor's profile tabs - its `saved` profile keys, plus the unsaved
@@ -662,7 +759,67 @@ fn friendly_app_name(identifier: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::friendly_app_name;
+    use std::collections::HashMap;
+
+    use super::{
+        friendly_app_name, normalize_recent_launch_choice, resolve_windowsapps_launch_alias_in,
+    };
+
+    #[test]
+    fn recent_launch_choices_upgrade_from_catalog_strip_verbatim_and_prettify_roots() {
+        let catalog = HashMap::from([(
+            r"c:\program files\mozilla firefox\firefox.exe".to_owned(),
+            (
+                r"C:\Program Files\Mozilla Firefox\firefox.exe".to_owned(),
+                "Firefox".to_owned(),
+            ),
+        )]);
+        assert_eq!(
+            normalize_recent_launch_choice(
+                r"c:\program files\mozilla firefox\firefox.exe",
+                "firefox",
+                &catalog,
+            ),
+            (
+                r"C:\Program Files\Mozilla Firefox\firefox.exe".to_owned(),
+                "Firefox".to_owned(),
+            )
+        );
+        assert_eq!(
+            normalize_recent_launch_choice(
+                r"\\?\c:\windows\explorer.exe",
+                "explorer",
+                &catalog,
+            ),
+            (r"C:\Windows\explorer.exe".to_owned(), "explorer".to_owned())
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let alias = dir
+            .path()
+            .join("Microsoft")
+            .join("WindowsApps")
+            .join("SnippingTool.exe");
+        std::fs::create_dir_all(alias.parent().unwrap()).unwrap();
+        std::fs::write(&alias, b"").unwrap();
+        assert_eq!(
+            resolve_windowsapps_launch_alias_in("SnippingTool.exe", Some(dir.path()), None),
+            Some(alias.display().to_string())
+        );
+
+        let sys_root = dir.path().join("Windows");
+        let calc = sys_root.join("System32").join("calc.exe");
+        std::fs::create_dir_all(calc.parent().unwrap()).unwrap();
+        std::fs::write(&calc, b"").unwrap();
+        assert_eq!(
+            resolve_windowsapps_launch_alias_in(
+                "CalculatorApp.exe",
+                Some(dir.path()),
+                Some(&sys_root),
+            ),
+            Some(calc.display().to_string())
+        );
+    }
 
     #[test]
     fn profile_identifiers_have_a_readable_fallback() {

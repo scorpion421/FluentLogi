@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -12,6 +13,7 @@ use gpui::{
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 use openlogi_core::app_discovery::{DetectedInstalledApp, scan_installed_starter_apps};
+use openlogi_core::binding::strip_windows_verbatim_prefix;
 
 use super::{CatalogPresentation, ProfileChoice, StarterScanScope};
 
@@ -317,7 +319,10 @@ impl AppCatalogPicker {
                 if unavailable(&app) || !seen.insert(app.clone()) {
                     return None;
                 }
-                Some(ProfileChoice::application(app, application.name.clone()))
+                Some(ProfileChoice::application(
+                    app,
+                    display_name_for_application(application),
+                ))
             })
             .collect::<Vec<_>>();
         profiles.sort_by(|left, right| {
@@ -346,7 +351,10 @@ impl AppCatalogPicker {
                 if !seen.insert(path.to_lowercase()) {
                     return None;
                 }
-                Some(ProfileChoice::application(path, application.name.clone()))
+                Some(ProfileChoice::application(
+                    path,
+                    display_name_for_application(application),
+                ))
             })
             .collect::<Vec<_>>();
         entries.sort_by(|left, right| {
@@ -357,6 +365,139 @@ impl AppCatalogPicker {
         });
         CatalogPresentation::Ready(entries)
     }
+}
+
+/// Human-readable display name for a catalog entry.
+///
+/// On Windows Start Menu `.lnk` shortcuts, `appcatalog` reads the `[MS-SHLLINK]`
+/// `NAME_STRING` field (which holds the shortcut tooltip description, such as
+/// `"Simple collaboration from your desktop"` for GitHub Desktop) ahead of the
+/// shortcut filename. Prefer the `.lnk` file stem so the picker shows the same
+/// title Windows Start Menu shows.
+fn display_name_for_application(application: &Application) -> String {
+    let is_shortcut = application
+        .registration
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"));
+    if is_shortcut
+        && let Some(stem) = application
+            .registration
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        return stem.to_owned();
+    }
+    application.name.clone()
+}
+
+fn clean_path_string(path: &Path) -> String {
+    strip_windows_verbatim_prefix(&path.display().to_string()).into_owned()
+}
+
+fn is_squirrel_updater(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("Update.exe"))
+}
+
+fn push_unique_exe_candidate(candidates: &mut Vec<String>, raw_stem: &str) {
+    let trimmed = raw_stem.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("update") {
+        return;
+    }
+    let exe_name = if trimmed.len() >= 4 && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".exe")
+    {
+        trimmed.to_owned()
+    } else {
+        format!("{trimmed}.exe")
+    };
+    if !candidates
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(&exe_name))
+    {
+        candidates.push(exe_name);
+    }
+}
+
+fn squirrel_candidate_names(parent: &Path, registration: &Path) -> Vec<String> {
+    let mut candidates = Vec::new();
+    if let Some(dir_name) = parent.file_name().and_then(|name| name.to_str()) {
+        push_unique_exe_candidate(&mut candidates, dir_name);
+    }
+    if let Some(stem) = registration.file_stem().and_then(|name| name.to_str()) {
+        let compact: String = stem.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+        push_unique_exe_candidate(&mut candidates, &compact);
+        push_unique_exe_candidate(&mut candidates, stem);
+    }
+    candidates
+}
+
+fn find_matching_exe_in_dir(dir: &Path, candidates: &[String]) -> Option<PathBuf> {
+    for candidate in candidates {
+        let direct = dir.join(candidate);
+        if direct.is_file() {
+            return Some(direct);
+        }
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if candidates.iter().any(|c| c.eq_ignore_ascii_case(name)) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// Resolve a Clowd.Squirrel / Squirrel.Windows root stub launcher (`<App>.exe`)
+/// sitting alongside `Update.exe` (for example `GitHubDesktop\GitHubDesktop.exe`).
+fn resolve_squirrel_root_stub(update_exe: &Path, registration: &Path) -> Option<PathBuf> {
+    let parent = update_exe.parent()?;
+    let candidates = squirrel_candidate_names(parent, registration);
+    find_matching_exe_in_dir(parent, &candidates)
+}
+
+/// Resolve the real executable filename for a Squirrel `Update.exe` install,
+/// checking root stubs first and then the newest `app-*` version directory.
+fn resolve_squirrel_versioned_exe_name(update_exe: &Path, registration: &Path) -> Option<String> {
+    if let Some(stub) = resolve_squirrel_root_stub(update_exe, registration) {
+        return stub
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_ascii_lowercase);
+    }
+    let parent = update_exe.parent()?;
+    let candidates = squirrel_candidate_names(parent, registration);
+    let mut app_dirs: Vec<PathBuf> = std::fs::read_dir(parent)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_dir()
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.to_ascii_lowercase().starts_with("app-"))
+        })
+        .collect();
+    app_dirs.sort();
+    for app_dir in app_dirs.into_iter().rev() {
+        if let Some(found) = find_matching_exe_in_dir(&app_dir, &candidates) {
+            return found
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_ascii_lowercase);
+        }
+    }
+    None
 }
 
 fn launch_path_for_application(application: &Application) -> Option<String> {
@@ -378,7 +519,20 @@ fn launch_path_for_application(application: &Application) -> Option<String> {
             .as_ref()
             .filter(|p| !p.as_os_str().is_empty())
         {
-            return Some(exe.display().to_string());
+            if is_squirrel_updater(exe) {
+                if let Some(stub) = resolve_squirrel_root_stub(exe, &application.registration) {
+                    return Some(clean_path_string(&stub));
+                }
+                if application
+                    .registration
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
+                    && application.registration.exists()
+                {
+                    return Some(clean_path_string(&application.registration));
+                }
+            }
+            return Some(clean_path_string(exe));
         }
         if let Some(win_exe) = application
             .identities
@@ -387,10 +541,10 @@ fn launch_path_for_application(application: &Application) -> Option<String> {
             .map(|id| id.value().trim())
             .filter(|value| !value.is_empty())
         {
-            return Some(win_exe.to_owned());
+            return Some(strip_windows_verbatim_prefix(win_exe).into_owned());
         }
         (!application.registration.as_os_str().is_empty() && application.registration.exists())
-            .then(|| application.registration.display().to_string())
+            .then(|| clean_path_string(&application.registration))
     }
 }
 
@@ -399,16 +553,17 @@ fn identity_for_application(
     observed: &HashSet<String>,
     preferred: IdentityKind,
 ) -> Option<String> {
-    application
+    if let Some(observed_match) = application
         .identities
         .iter()
         .find(|identity| observed.contains(identity.value()))
-        .or_else(|| {
-            application
-                .identities
-                .iter()
-                .find(|identity| identity.kind() == preferred)
-        })
+    {
+        return Some(observed_match.value().to_string());
+    }
+    let identity = application
+        .identities
+        .iter()
+        .find(|identity| identity.kind() == preferred)
         // `StartupWMClass` is optional in desktop files. Keep the installed
         // catalog complete on X11/GNOME by falling back to its stable desktop
         // ID. Recently observed candidates always take the exact runtime ID
@@ -421,8 +576,17 @@ fn identity_for_application(
                 .identities
                 .iter()
                 .find(|identity| identity.kind() == IdentityKind::LinuxDesktopId)
-        })
-        .map(|identity| identity.value().to_string())
+        })?;
+    let value = identity.value();
+    if identity.kind() == IdentityKind::WindowsExecutablePath
+        && (value.ends_with(r"\update.exe") || value.ends_with("/update.exe"))
+        && let Some(exe) = application.executable.as_deref()
+        && let Some(real_exe_name) =
+            resolve_squirrel_versioned_exe_name(exe, &application.registration)
+    {
+        return Some(format!("exe:{real_exe_name}"));
+    }
+    Some(value.to_string())
 }
 
 fn preferred_identity_kind(runtime: Option<IdentityKind>) -> IdentityKind {
@@ -502,7 +666,104 @@ mod tests {
 
     use appcatalog::{Application, ApplicationIdentity, IdentityKind};
 
-    use super::identity_for_application;
+    use super::{
+        display_name_for_application, identity_for_application, launch_path_for_application,
+    };
+
+    #[test]
+    fn lnk_shortcut_stem_overrides_tooltip_description_name() {
+        let app = Application {
+            name: "Simple collaboration from your desktop".into(),
+            identities: vec![ApplicationIdentity::new(
+                IdentityKind::WindowsExecutablePath,
+                r"c:\users\alice\appdata\local\githubdesktop\update.exe",
+            )],
+            executable: Some(r"\\?\C:\Program Files\Shotcut\shotcut.exe".into()),
+            registration: r"C:\Users\Alice\Start Menu\Programs\GitHub Desktop.lnk".into(),
+            icon: None,
+        };
+        assert_eq!(display_name_for_application(&app), "GitHub Desktop");
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(
+            launch_path_for_application(&app).as_deref(),
+            Some(r"C:\Program Files\Shotcut\shotcut.exe")
+        );
+    }
+
+    #[test]
+    fn squirrel_update_exe_resolves_root_stub_or_lnk_and_real_profile_selector() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // Clowd.Squirrel layout: root `GitHubDesktop.exe` sits alongside `Update.exe`.
+        let gh_dir = dir.path().join("GitHubDesktop");
+        std::fs::create_dir_all(&gh_dir).unwrap();
+        let gh_update = gh_dir.join("Update.exe");
+        let gh_stub = gh_dir.join("GitHubDesktop.exe");
+        std::fs::write(&gh_update, b"update").unwrap();
+        std::fs::write(&gh_stub, b"stub").unwrap();
+        let gh_lnk = dir.path().join("GitHub Desktop.lnk");
+        std::fs::write(&gh_lnk, b"lnk").unwrap();
+
+        let gh_app = Application {
+            name: "Simple collaboration from your desktop".into(),
+            identities: vec![ApplicationIdentity::new(
+                IdentityKind::WindowsExecutablePath,
+                gh_update.display().to_string().to_lowercase(),
+            )],
+            executable: Some(gh_update),
+            registration: gh_lnk,
+            icon: None,
+        };
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(
+            launch_path_for_application(&gh_app).as_deref(),
+            Some(gh_stub.display().to_string().as_str())
+        );
+        assert_eq!(
+            identity_for_application(
+                &gh_app,
+                &HashSet::new(),
+                IdentityKind::WindowsExecutablePath,
+            )
+            .as_deref(),
+            Some("exe:githubdesktop.exe")
+        );
+
+        // Classic Squirrel layout: only `app-1.0.9175/Discord.exe` exists; launch falls back to `.lnk`.
+        let discord_dir = dir.path().join("Discord");
+        let discord_ver = discord_dir.join("app-1.0.9175");
+        std::fs::create_dir_all(&discord_ver).unwrap();
+        let discord_update = discord_dir.join("Update.exe");
+        std::fs::write(&discord_update, b"update").unwrap();
+        std::fs::write(discord_ver.join("Discord.exe"), b"app").unwrap();
+        let discord_lnk = dir.path().join("Discord.lnk");
+        std::fs::write(&discord_lnk, b"lnk").unwrap();
+
+        let discord_app = Application {
+            name: "Discord".into(),
+            identities: vec![ApplicationIdentity::new(
+                IdentityKind::WindowsExecutablePath,
+                discord_update.display().to_string().to_lowercase(),
+            )],
+            executable: Some(discord_update),
+            registration: discord_lnk.clone(),
+            icon: None,
+        };
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(
+            launch_path_for_application(&discord_app).as_deref(),
+            Some(discord_lnk.display().to_string().as_str())
+        );
+        assert_eq!(
+            identity_for_application(
+                &discord_app,
+                &HashSet::new(),
+                IdentityKind::WindowsExecutablePath,
+            )
+            .as_deref(),
+            Some("exe:discord.exe")
+        );
+    }
 
     #[test]
     fn observed_identity_wins_over_the_platform_default() {

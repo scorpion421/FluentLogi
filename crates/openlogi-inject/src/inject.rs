@@ -678,17 +678,18 @@ fn run_workflow(steps: &[WorkflowStep]) {
 
 fn open_application_target(target: &ApplicationTarget) {
     let expanded = shellexpand::tilde(target.path());
+    let clean = openlogi_core::binding::strip_windows_verbatim_prefix(expanded.as_ref());
     // On Linux an executable path or a bare command name has to be spawned;
     // `xdg-open` would only try to open it. Everything the desktop can
     // genuinely open falls through to the opener below.
     #[cfg(target_os = "linux")]
-    if linux::launch_program(expanded.as_ref()) {
+    if linux::launch_program(clean.as_ref()) {
         return;
     }
-    if let Err(error) = opener::open(expanded.as_ref()) {
+    if let Err(error) = opener::open(clean.as_ref()) {
         tracing::warn!(
             %error,
-            path = target.path(),
+            path = clean.as_ref(),
             "could not open configured application, folder, or URL"
         );
     }

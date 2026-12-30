@@ -372,6 +372,8 @@ fn catalog_list(
     let count = rows.len();
     div()
         .relative()
+        .mt_1()
+        .overflow_hidden()
         .h(px(application_list_height(count)))
         .w_full()
         .child(

@@ -1451,7 +1451,7 @@ fn open_application_editor_separates_file_folder_url_and_installed_apps(
     cx.update(|window, cx| {
         ot2.update(cx, |state, cx| {
             state.pick_installed_app(
-                r"C:\Program Files\Mozilla Firefox\firefox.exe".to_owned(),
+                r"\\?\C:\Program Files\Mozilla Firefox\firefox.exe",
                 "Mozilla Firefox".to_owned(),
                 window,
                 cx,
