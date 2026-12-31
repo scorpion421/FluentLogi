@@ -258,6 +258,28 @@
             </p>
           </article>
         </div>
+
+        <article class="feat-card" id="firmware-policy" style="margin-top:20px;">
+          <span class="feat-tag">Official statement - Read-only firmware policy</span>
+          <h3>Why FluentLogi does not flash firmware</h3>
+          <p>
+            FluentLogi includes a strictly read-only Firmware Inspector so you can see installed firmware versions on your devices and receivers, get alerted to known security flaws (such as MouseJack / Bastille on outdated Unifying receivers), and check the public LVFS catalog on demand. However, we intentionally decided <strong>not</strong> to include firmware flashing and will not pursue it in the future, for two straightforward reasons:
+          </p>
+          <p style="margin-top:10px;">
+            <strong>1. No clean public source for current firmware files:</strong> The public Linux Vendor Firmware Service (LVFS) only hosts a small handful of older Unifying receiver updates, not modern MX or Bolt devices. Current Logitech firmware files live exclusively on Logitech's proprietary servers under proprietary licenses. Scraping, mirroring, or bundling those files in an open-source project would be legally unsafe (copyright, terms of service, and DMCA risk) and unreliable.
+          </p>
+          <p style="margin-top:8px;">
+            <strong>2. Zero brick risk:</strong> Writing to flash memory is the one operation that can permanently brick a mouse, keyboard, or receiver. Keeping all DFU flash registers unconditionally blocked in the write firewall guarantees FluentLogi can never permanently damage your hardware.
+          </p>
+          <p style="margin-top:10px;">
+            Whenever you actually need a firmware update, simply quit FluentLogi briefly and use one of Logitech's official tools (also linked directly inside FluentLogi's Firmware card):
+          </p>
+          <div class="dl-buttons" style="margin-top:12px;">
+            <a class="btn btn-primary btn-sm" href="https://logiwebconnect.com/" target="_blank" rel="noopener">Logi Web Connect (browser, no install)</a>
+            <a class="btn btn-sm" href="https://www.logitech.com/software/logi-options-plus.html" target="_blank" rel="noopener">Logi Options+</a>
+            <a class="btn btn-sm" href="https://support.logi.com/hc/articles/360035037273" target="_blank" rel="noopener">Logitech Firmware Update Tool</a>
+          </div>
+        </article>
       </div>
     </section>
 
@@ -326,6 +348,13 @@
                 <td>System-wide background auto-installer</td>
                 <td>Manual installer only</td>
                 <td>Manual GitHub download</td>
+              </tr>
+              <tr>
+                <td>Device firmware handling</td>
+                <td><strong>Read-only inspector + MouseJack alerts + official updater links (zero flash writes)</strong></td>
+                <td>Proprietary online firmware updater</td>
+                <td>Separate legacy Firmware Update Tool</td>
+                <td>Not included</td>
               </tr>
             </tbody>
           </table>
