@@ -824,6 +824,7 @@ impl SystemBackupMigrationEditor {
                     col.child(
                         v_flex()
                             .w_full()
+                            .min_w_0()
                             .p_2p5()
                             .gap_1p5()
                             .rounded(pal.control_radius)
@@ -847,6 +848,9 @@ impl SystemBackupMigrationEditor {
                             )))
                             .children(rep.devices.iter().map(|dev| {
                                 div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_caption()
                                     .text_color(pal.text_primary)
                                     .child(format!(
@@ -982,6 +986,7 @@ impl SystemBackupMigrationEditor {
                     col.child(
                         v_flex()
                             .w_full()
+                            .min_w_0()
                             .p_2p5()
                             .gap_1p5()
                             .rounded(pal.control_radius)
@@ -1004,6 +1009,9 @@ impl SystemBackupMigrationEditor {
                             )))
                             .children(rep.devices.iter().map(|dev| {
                                 div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_caption()
                                     .text_color(pal.text_primary)
                                     .child(format!(
@@ -1024,6 +1032,7 @@ impl SystemBackupMigrationEditor {
 fn sub_card(pal: Palette, body: impl IntoElement) -> gpui::Div {
     v_flex()
         .w_full()
+        .min_w_0()
         .p_3()
         .rounded(pal.card_radius)
         .border_1()

@@ -4,6 +4,7 @@
 //! Ring slot editor so every binding surface edits multi-step workflows with
 //! the same step types, validation, reordering, and inline editing UX.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
@@ -19,14 +20,165 @@ use gpui_kit::component::{
     v_flex,
 };
 use openlogi_core::binding::{Action, ApplicationTarget, KeyCombo, MouseButton, WorkflowStep};
-use openlogi_core::config::{DeviceWorkflowOp, SequenceEvent, SequenceTiming, WindowManagementOp};
+use openlogi_core::config::{
+    DeviceWorkflowOp, SequenceEvent, SequenceTiming, WheelMode, WindowManagementOp,
+};
 
 use crate::features::binding_editor::{OpenTargetState, open_target_fields};
+use crate::ui::action::localized_action_label;
 use crate::ui::components::{Pill, control_button, control_input};
 use crate::ui::theme::{self, FocusRingStyle as _, Palette, PressableStyle as _, Typography as _};
 
 /// Quick-pick delay intervals in milliseconds.
 pub(crate) const DELAY_PRESETS_MS: [u64; 8] = [25, 50, 100, 250, 500, 1000, 2000, 5000];
+
+/// Curated atomic system actions available inside `WorkflowStep::SystemAction`.
+pub(crate) const SYSTEM_STEP_ACTIONS: [Action; 12] = [
+    Action::ToggleMicMute,
+    Action::MuteMic,
+    Action::UnmuteMic,
+    Action::PlayPause,
+    Action::NextTrack,
+    Action::PrevTrack,
+    Action::VolumeUp,
+    Action::VolumeDown,
+    Action::MuteVolume,
+    Action::CaptureRegion,
+    Action::Screenshot,
+    Action::LockScreen,
+];
+
+/// Localized label for a [`WindowManagementOp`] pill.
+pub(crate) fn window_op_label(op: WindowManagementOp) -> SharedString {
+    match op {
+        WindowManagementOp::BringToForegroundOrLaunch => {
+            tr!("smart_actions.win_op_focus_or_launch")
+        }
+        WindowManagementOp::Minimize => tr!("smart_actions.win_op_minimize"),
+        WindowManagementOp::Maximize => tr!("smart_actions.win_op_maximize"),
+        WindowManagementOp::Close => tr!("smart_actions.win_op_close"),
+        WindowManagementOp::SnapLeft => tr!("smart_actions.win_op_snap_left"),
+        WindowManagementOp::SnapRight => tr!("smart_actions.win_op_snap_right"),
+        WindowManagementOp::MoveNextMonitor => tr!("smart_actions.win_op_next_monitor"),
+    }
+}
+
+/// Curated native Logitech hardware operations available inside `WorkflowStep::DeviceControl`.
+pub(crate) fn device_workflow_choices() -> Vec<(&'static str, SharedString, DeviceWorkflowOp)> {
+    vec![
+        (
+            "set-dpi",
+            tr!("smart_actions.dev_op_set_dpi"),
+            DeviceWorkflowOp::SetDpi { dpi: 1600 },
+        ),
+        (
+            "cycle-dpi",
+            tr!("smart_actions.dev_op_cycle_dpi"),
+            DeviceWorkflowOp::CycleDpiPresets,
+        ),
+        (
+            "ss-ratchet",
+            tr!("smart_actions.dev_op_smartshift_ratchet"),
+            DeviceWorkflowOp::SetSmartShiftMode {
+                mode: WheelMode::Ratchet,
+            },
+        ),
+        (
+            "ss-free",
+            tr!("smart_actions.dev_op_smartshift_free"),
+            DeviceWorkflowOp::SetSmartShiftMode {
+                mode: WheelMode::Free,
+            },
+        ),
+        (
+            "ss-toggle",
+            tr!("smart_actions.dev_op_toggle_smartshift"),
+            DeviceWorkflowOp::ToggleSmartShift,
+        ),
+        (
+            "sm-on",
+            tr!("smart_actions.dev_op_smooth_on"),
+            DeviceWorkflowOp::SetSmoothScrolling { enabled: true },
+        ),
+        (
+            "sm-off",
+            tr!("smart_actions.dev_op_smooth_off"),
+            DeviceWorkflowOp::SetSmoothScrolling { enabled: false },
+        ),
+        (
+            "sm-toggle",
+            tr!("smart_actions.dev_op_toggle_smooth"),
+            DeviceWorkflowOp::ToggleSmoothScrolling,
+        ),
+        (
+            "bl-level",
+            tr!("smart_actions.dev_op_backlight_level"),
+            DeviceWorkflowOp::SetBacklightLevel { level: 3 },
+        ),
+        (
+            "bl-cycle",
+            tr!("smart_actions.dev_op_cycle_backlight"),
+            DeviceWorkflowOp::CycleBacklightEffect,
+        ),
+        (
+            "haptic",
+            tr!("smart_actions.dev_op_haptic"),
+            DeviceWorkflowOp::PlayHapticWaveform { waveform: 1 },
+        ),
+        (
+            "easy-switch",
+            tr!("smart_actions.dev_op_easy_switch"),
+            DeviceWorkflowOp::SwitchEasySwitchChannel { channel: 1 },
+        ),
+        (
+            "flow-peer",
+            tr!("smart_actions.dev_op_flow_peer"),
+            DeviceWorkflowOp::FlowSwitchPeer {
+                peer: String::new(),
+            },
+        ),
+    ]
+}
+
+/// Whether two [`DeviceWorkflowOp`] values correspond to the same pill choice.
+#[must_use]
+pub(crate) fn device_op_matches(a: &DeviceWorkflowOp, b: &DeviceWorkflowOp) -> bool {
+    std::mem::discriminant(a) == std::mem::discriminant(b)
+        && match (a, b) {
+            (
+                DeviceWorkflowOp::SetSmartShiftMode { mode: left },
+                DeviceWorkflowOp::SetSmartShiftMode { mode: right },
+            ) => left == right,
+            (
+                DeviceWorkflowOp::SetSmoothScrolling { enabled: left },
+                DeviceWorkflowOp::SetSmoothScrolling { enabled: right },
+            ) => left == right,
+            _ => true,
+        }
+}
+
+/// Whether `op` expects a text parameter in the payload input box.
+#[must_use]
+pub(crate) const fn device_op_needs_param(op: &DeviceWorkflowOp) -> bool {
+    matches!(
+        op,
+        DeviceWorkflowOp::SetDpi { .. }
+            | DeviceWorkflowOp::SetBacklightLevel { .. }
+            | DeviceWorkflowOp::SwitchEasySwitchChannel { .. }
+            | DeviceWorkflowOp::FlowSwitchPeer { .. }
+    )
+}
+
+/// Default text seed placed into the payload input when selecting `op`.
+#[must_use]
+pub(crate) fn device_op_seed(op: &DeviceWorkflowOp) -> String {
+    match op {
+        DeviceWorkflowOp::SetDpi { dpi } => dpi.to_string(),
+        DeviceWorkflowOp::SetBacklightLevel { level } => level.to_string(),
+        DeviceWorkflowOp::SwitchEasySwitchChannel { channel } => channel.to_string(),
+        _ => String::new(),
+    }
+}
 
 /// Upper bound for a single workflow pause step (60 seconds).
 const MAX_DELAY_MS: u64 = 60_000;
@@ -133,6 +285,17 @@ pub(crate) fn mouse_button_short_label(button: MouseButton) -> SharedString {
     }
 }
 
+/// Interior-mutable pill selections updated directly by `render_workflow_editor`
+/// so every host view (Actions Ring, Mouse, Keyboard) supports configuring
+/// `WindowManagement`, `SystemAction`, and `DeviceControl` steps without extra
+/// host callbacks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct InlineStepSelection {
+    window_op: Option<WindowManagementOp>,
+    system_action: Option<Action>,
+    device_op: Option<DeviceWorkflowOp>,
+}
+
 /// Transient draft state for composing or editing one workflow step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WorkflowDraft {
@@ -146,6 +309,7 @@ pub(crate) struct WorkflowDraft {
     pub editing_index: Option<usize>,
     pub invalid: bool,
     pub is_applescript: bool,
+    inline: Rc<RefCell<InlineStepSelection>>,
 }
 
 impl Default for WorkflowDraft {
@@ -161,11 +325,35 @@ impl Default for WorkflowDraft {
             editing_index: None,
             invalid: false,
             is_applescript: false,
+            inline: Rc::new(RefCell::new(InlineStepSelection::default())),
         }
     }
 }
 
 impl WorkflowDraft {
+    #[must_use]
+    pub(crate) fn effective_window_op(&self) -> WindowManagementOp {
+        self.inline.borrow().window_op.unwrap_or(self.window_op)
+    }
+
+    #[must_use]
+    pub(crate) fn effective_system_action(&self) -> Action {
+        self.inline
+            .borrow()
+            .system_action
+            .clone()
+            .unwrap_or_else(|| self.system_action.clone())
+    }
+
+    #[must_use]
+    pub(crate) fn effective_device_op(&self) -> DeviceWorkflowOp {
+        self.inline
+            .borrow()
+            .device_op
+            .clone()
+            .unwrap_or_else(|| self.device_op.clone())
+    }
+
     /// Load `step` at `idx` for inline editing and return the string that
     /// should seed the shared payload `InputState`.
     pub(crate) fn load_step(&mut self, idx: usize, step: &WorkflowStep) -> String {
@@ -174,6 +362,7 @@ impl WorkflowDraft {
         self.is_applescript = matches!(step, WorkflowStep::RunAppleScript(_));
         self.kind = WorkflowStepKind::from_step(step);
         self.preserved_sequence = None;
+        *self.inline.borrow_mut() = InlineStepSelection::default();
         match step {
             WorkflowStep::PressKey(combo) => combo.rendered_label(),
             WorkflowStep::TypeText(text)
@@ -267,15 +456,16 @@ impl WorkflowDraft {
                 let app = raw_input.trim();
                 Some(WorkflowStep::WindowManagement {
                     target_app: (!app.is_empty()).then(|| app.to_owned()),
-                    operation: self.window_op,
+                    operation: self.effective_window_op(),
                 })
             }
             WorkflowStepKind::SystemAction => Some(WorkflowStep::SystemAction(Box::new(
-                self.system_action.clone(),
+                self.effective_system_action(),
             ))),
             WorkflowStepKind::DeviceControl => {
                 let trimmed = raw_input.trim();
-                let operation = match &self.device_op {
+                let active_op = self.effective_device_op();
+                let operation = match &active_op {
                     DeviceWorkflowOp::SetDpi { dpi } => {
                         let parsed = if trimmed.is_empty() {
                             *dpi
@@ -710,26 +900,104 @@ pub(crate) fn render_workflow_editor(
             },
             |target| open_target_fields(id_prefix, target, pal).into_any_element(),
         ),
+        WorkflowStepKind::WindowManagement => {
+            let active_op = draft.effective_window_op();
+            v_flex()
+                .w_full()
+                .gap_1p5()
+                .child(h_flex().w_full().flex_wrap().gap_1().children(
+                    WindowManagementOp::ALL.into_iter().map(|op| {
+                        let inline = draft.inline.clone();
+                        Pill::new(
+                            SharedString::from(format!("{id_prefix}-winop-{op:?}")),
+                            window_op_label(op),
+                        )
+                        .selected(active_op == op)
+                        .on_click(move |_, window, _| {
+                            inline.borrow_mut().window_op = Some(op);
+                            window.refresh();
+                        })
+                    }),
+                ))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .debug_selector(move || format!("{id_prefix}-step-input"))
+                        .child(control_input(input).cleanable(true)),
+                )
+                .into_any_element()
+        }
+        WorkflowStepKind::SystemAction => {
+            let active_action = draft.effective_system_action();
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .gap_1()
+                .children(SYSTEM_STEP_ACTIONS.iter().enumerate().map(|(ix, act)| {
+                    let inline = draft.inline.clone();
+                    let chosen = act.clone();
+                    Pill::new(
+                        SharedString::from(format!("{id_prefix}-sysact-{ix}")),
+                        localized_action_label(act),
+                    )
+                    .selected(active_action == *act)
+                    .on_click(move |_, window, _| {
+                        inline.borrow_mut().system_action = Some(chosen.clone());
+                        window.refresh();
+                    })
+                }))
+                .into_any_element()
+        }
+        WorkflowStepKind::DeviceControl => {
+            let active_op = draft.effective_device_op();
+            let needs_param = device_op_needs_param(&active_op);
+            v_flex()
+                .w_full()
+                .gap_1p5()
+                .child(h_flex().w_full().flex_wrap().gap_1().children(
+                    device_workflow_choices().into_iter().map(|(slug, label, op)| {
+                        let inline = draft.inline.clone();
+                        let input_for_seed = input.clone();
+                        let seed = device_op_seed(&op);
+                        let selected = device_op_matches(&active_op, &op);
+                        Pill::new(SharedString::from(format!("{id_prefix}-devop-{slug}")), label)
+                            .selected(selected)
+                            .on_click(move |_, window, cx| {
+                                inline.borrow_mut().device_op = Some(op.clone());
+                                let seed_val = seed.clone();
+                                input_for_seed.update(cx, |inp, cx| {
+                                    inp.set_value(seed_val, window, cx);
+                                });
+                                window.refresh();
+                            })
+                    }),
+                ))
+                .when(needs_param, |col| {
+                    col.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .debug_selector(move || format!("{id_prefix}-step-input"))
+                            .child(control_input(input).cleanable(true)),
+                    )
+                })
+                .into_any_element()
+        }
         WorkflowStepKind::PressKey
         | WorkflowStepKind::TypeText
         | WorkflowStepKind::OpenUrl
-        | WorkflowStepKind::WindowManagement
-        | WorkflowStepKind::DeviceControl
         | WorkflowStepKind::RunShellCommand => div()
             .w_full()
             .min_w_0()
             .debug_selector(move || format!("{id_prefix}-step-input"))
             .child(control_input(input).cleanable(true))
             .into_any_element(),
-        WorkflowStepKind::SystemAction | WorkflowStepKind::InputSequence => div()
+        WorkflowStepKind::InputSequence => div()
             .w_full()
             .text_caption()
             .text_color(pal.text_muted)
-            .child(if draft.kind == WorkflowStepKind::SystemAction {
-                crate::ui::action::localized_action_label(&draft.system_action)
-            } else {
-                tr!("actions.workflow_step_input_sequence")
-            })
+            .child(tr!("actions.workflow_step_input_sequence"))
             .into_any_element(),
     };
 

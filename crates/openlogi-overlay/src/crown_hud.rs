@@ -13,16 +13,15 @@ use gpui::{
 use openlogi_core::config::HudOverlaySettings;
 use openlogi_ipc::CrownHudPayload;
 use openlogi_ui::action_icons::CROWN_ICON;
-use openlogi_ui::color::{self, neutral};
+use openlogi_ui::color::neutral;
 use tracing::warn;
 
 use crate::fluent;
 use crate::platform::NoticePlacement;
 
-const WIDTH: f32 = 380.0;
+const WIDTH: f32 = 420.0;
 const HEIGHT_SINGLE_TOOL: f32 = 90.0;
 const HEIGHT_MULTI_TOOL: f32 = 106.0;
-const CONTROL_RADIUS: f32 = 4.0;
 const DOT_RADIUS: f32 = 2.0;
 const DOT_SIZE: f32 = 4.0;
 const ACTIVE_DOT_WIDTH: f32 = 10.0;
@@ -56,6 +55,9 @@ pub(crate) const fn tactile_mode_key(ratchet: bool) -> &'static str {
 }
 
 fn badge_fill(dark: bool, opacity_percent: u8) -> Hsla {
+    if let Some(hc) = fluent::high_contrast() {
+        return Hsla { a: 1.0, ..hc.window };
+    }
     let alpha = 0.08 * (f32::from(opacity_percent.clamp(30, 100)) / 100.0);
     if dark {
         neutral(1.0, alpha)
@@ -65,6 +67,12 @@ fn badge_fill(dark: bool, opacity_percent: u8) -> Hsla {
 }
 
 fn inactive_dot_fill(dark: bool, opacity_percent: u8) -> Hsla {
+    if let Some(hc) = fluent::high_contrast() {
+        return Hsla {
+            a: 1.0,
+            ..hc.gray_text
+        };
+    }
     let alpha = 0.28 * fluent::content_alpha(opacity_percent);
     if dark {
         neutral(1.0, alpha)
@@ -140,7 +148,7 @@ impl CrownHudView {
                                 .truncate()
                                 .px(px(6.0))
                                 .py(px(1.0))
-                                .rounded(px(CONTROL_RADIUS))
+                                .rounded(px(fluent::CONTROL_RADIUS))
                                 .bg(badge_fill(dark, opacity))
                                 .border_1()
                                 .border_color(fluent::border_for(dark, opacity))
@@ -155,7 +163,7 @@ impl CrownHudView {
                             .flex_none()
                             .px(px(6.0))
                             .py(px(1.0))
-                            .rounded(px(CONTROL_RADIUS))
+                            .rounded(px(fluent::CONTROL_RADIUS))
                             .bg(badge_fill(dark, opacity))
                             .border_1()
                             .border_color(fluent::border_for(dark, opacity))
@@ -230,10 +238,7 @@ impl Render for CrownHudView {
         let opacity = self.hud.opacity_percent;
         let dark = self.dark_mode;
         let size = hud_size(&self.payload);
-        let accent = Hsla {
-            a: fluent::content_alpha(opacity),
-            ..color::accent()
-        };
+        let accent = fluent::accent_for(dark, opacity);
         let secondary = fluent::text_secondary_for(dark, opacity);
         let dot_count = self.payload.tool_count.min(MAX_VISIBLE_DOTS);
         let active_dot = if dot_count > 0 {
@@ -242,44 +247,47 @@ impl Render for CrownHudView {
             0
         };
 
-        fluent::apply_overlay_font(div())
-            .flex()
-            .flex_col()
-            .justify_center()
-            .gap(px(8.0))
-            .w(size.width)
-            .h(size.height)
-            .px(px(20.0))
-            .rounded(px(fluent::OVERLAY_RADIUS))
-            .bg(fluent::surface_for(dark, opacity))
-            .border_1()
-            .border_color(fluent::border_for(dark, opacity))
-            .text_color(fluent::text_primary_for(dark, opacity))
-            .child(self.render_header_row(dark, opacity, accent, secondary))
-            .child(self.render_rotation_hints(secondary))
-            .when(dot_count > 1, |card| {
-                let inactive = inactive_dot_fill(dark, opacity);
-                card.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(5.0))
-                        .children((0..dot_count).map(move |idx| {
-                            let is_active = idx == active_dot;
-                            div()
-                                .w(px(if is_active {
-                                    ACTIVE_DOT_WIDTH
-                                } else {
-                                    DOT_SIZE
-                                }))
-                                .h(px(DOT_SIZE))
-                                .rounded(px(DOT_RADIUS))
-                                .bg(if is_active { accent } else { inactive })
-                        })),
-                )
-            })
+        div().size_full().p(px(fluent::STACK_INSET)).child(
+            fluent::apply_overlay_font(div())
+                .flex()
+                .flex_col()
+                .justify_center()
+                .gap(px(8.0))
+                .w(size.width)
+                .h(size.height)
+                .px(px(20.0))
+                .rounded(px(fluent::OVERLAY_RADIUS))
+                .bg(fluent::surface_for(dark, opacity))
+                .border_1()
+                .border_color(fluent::border_for(dark, opacity))
+                .shadow(fluent::card_shadow(dark))
+                .text_color(fluent::text_primary_for(dark, opacity))
+                .child(self.render_header_row(dark, opacity, accent, secondary))
+                .child(self.render_rotation_hints(secondary))
+                .when(dot_count > 1, |card| {
+                    let inactive = inactive_dot_fill(dark, opacity);
+                    card.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(5.0))
+                            .children((0..dot_count).map(move |idx| {
+                                let is_active = idx == active_dot;
+                                div()
+                                    .w(px(if is_active {
+                                        ACTIVE_DOT_WIDTH
+                                    } else {
+                                        DOT_SIZE
+                                    }))
+                                    .h(px(DOT_SIZE))
+                                    .rounded(px(DOT_RADIUS))
+                                    .bg(if is_active { accent } else { inactive })
+                            })),
+                    )
+                }),
+        )
     }
 }
 
@@ -351,7 +359,7 @@ fn open_hud_window(
     hud: HudOverlaySettings,
     dark_mode: bool,
 ) {
-    let size = hud_size(&payload);
+    let size = fluent::with_shadow_inset(hud_size(&payload));
     if cfg!(test) {
         let options = test_window_options(cx, size);
         if let Err(error) = cx.open_window(options, |window, cx| {
@@ -373,7 +381,14 @@ fn open_hud_window(
             reason = "only the macOS and Linux placements drain their openings"
         )
     )]
-    let mut placement = match NoticePlacement::capture_hud(cx, size, Some(APP_ID), hud, 0.0) {
+    let mut placement = match NoticePlacement::capture_hud(
+        cx,
+        size,
+        Some(APP_ID),
+        hud,
+        fluent::STACK_INSET,
+        true,
+    ) {
         Ok(placement) => placement,
         Err(error) => {
             warn!(%error, "could not locate the Crown HUD display");
@@ -414,11 +429,20 @@ fn reposition_hud_window(
     size: Size<gpui::Pixels>,
     hud: HudOverlaySettings,
 ) {
-    let Ok(placement) = NoticePlacement::capture_hud(cx, size, Some(APP_ID), hud, 0.0) else {
+    let Ok(placement) = NoticePlacement::capture_hud(
+        cx,
+        fluent::with_shadow_inset(size),
+        Some(APP_ID),
+        hud,
+        fluent::STACK_INSET,
+        true,
+    ) else {
         return;
     };
     let _ = handle.update(cx, |_, window, cx| {
-        let _ = placement.show(window).map(|()| window.bounds_changed(cx));
+        let _ = placement
+            .reposition(window)
+            .map(|()| window.bounds_changed(cx));
     });
 }
 

@@ -11,11 +11,9 @@
 
 use std::sync::OnceLock;
 
-#[cfg(test)]
-use gpui::rgb;
 use gpui::{
     App, BoxShadow, FontWeight, Global, Hsla, Pixels, Rems, Rgba, SharedString,
-    StatefulInteractiveElement, Styled, Window, px, rems,
+    StatefulInteractiveElement, Styled, Window, px, rems, rgb,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Theme, ThemeMode, ThemeRegistry, scroll::ScrollbarMode,
@@ -31,7 +29,7 @@ use super::spacing::DynamicSpacing;
 // this app does - it cannot depend on this crate, and a local copy is how the
 // ring ended up with a blue of its own. Re-exported so screens keep reading it
 // off `theme::`, beside the status hues and the appearance-derived [`Palette`].
-pub use openlogi_ui::color::{ACCENT_BLUE, accent};
+pub use openlogi_ui::color::accent;
 
 /// Status colors for the connectivity readouts. Fixed like the accent, while the
 /// overlay draws no status, so they stay with the desktop app.
@@ -39,6 +37,7 @@ pub const STATUS_CONNECTED: u32 = 0x0022_c55e;
 pub const STATUS_CONNECTING: u32 = 0x00ea_b308;
 pub const STATUS_OFFLINE: u32 = 0x006b_7280;
 /// Ring color for a device the user disabled ("Manage this device" off).
+#[cfg(test)]
 pub const STATUS_DISABLED: u32 = 0x00ef_4444;
 
 /// Sizes that several components need to agree on (strict 4px Fluent 2 grid).
@@ -227,8 +226,19 @@ pub struct Palette {
     pub control_radius: Pixels,
     /// Keyboard focus outer stroke token; see [`FocusRingStyle::focus_ring`].
     pub ring: Hsla,
-    /// Error caption text adjusted to clear `4.5:1` on both `page` and `panel`.
+    /// Accent text color adjusted to clear `4.5:1` on both `page` and `panel`.
+    pub text_accent: Hsla,
+    /// Error and critical status color adjusted to clear `4.5:1` on `page`/`panel`
+    /// and `3.0:1` on `muted` tracks (or High Contrast highlight when active).
     pub text_danger: Hsla,
+    /// Success status color adjusted to clear `4.5:1` on `page`/`panel` and
+    /// `3.0:1` on `muted` tracks (or High Contrast highlight when active).
+    pub status_success: Hsla,
+    /// Caution/warning status color adjusted to clear `4.5:1` on `page`/`panel`
+    /// and `3.0:1` on `muted` tracks (or High Contrast highlight when active).
+    pub status_warning: Hsla,
+    /// Whether Windows High Contrast mode is currently active.
+    pub is_high_contrast: bool,
 }
 
 /// Active UI font family currently installed on the global [`Theme`].
@@ -305,6 +315,21 @@ fn legible_tint(color: Hsla, background: Hsla, surface: Hsla) -> Hsla {
     let step = if background.l > 0.5 { -0.02 } else { 0.02 };
     let mut tint = color;
     while minimum_surface_contrast(tint, background, surface) < MIN_TEXT_CONTRAST
+        && (0.0..=1.0).contains(&(tint.l + step))
+    {
+        tint.l += step;
+    }
+    tint
+}
+
+/// `color` with its hue and saturation kept and its lightness moved away from
+/// `background` until it meets [`MIN_TEXT_CONTRAST`] on `background`/`surface`
+/// and [`MIN_NON_TEXT_CONTRAST`] on `muted` tracks (such as battery bars).
+fn legible_status_tint(color: Hsla, background: Hsla, surface: Hsla, muted: Hsla) -> Hsla {
+    let step = if background.l > 0.5 { -0.02 } else { 0.02 };
+    let mut tint = color;
+    while (minimum_surface_contrast(tint, background, surface) < MIN_TEXT_CONTRAST
+        || contrast_ratio(tint, muted) < MIN_NON_TEXT_CONTRAST)
         && (0.0..=1.0).contains(&(tint.l + step))
     {
         tint.l += step;
@@ -516,6 +541,34 @@ pub fn active_accent(cx: &App) -> Hsla {
 #[must_use]
 pub fn palette(cx: &App) -> Palette {
     let t = cx.theme();
+    let is_high_contrast = cx
+        .try_global::<HighContrastState>()
+        .is_some_and(|state| state.0);
+    let accent_color = active_accent(cx);
+    let text_danger = if is_high_contrast {
+        legible_tint(t.primary, t.background, t.group_box)
+    } else {
+        legible_status_tint(t.danger, t.background, t.group_box, t.muted)
+    };
+    let text_accent = legible_tint(accent_color, t.background, t.group_box);
+    let (status_success, status_warning) = if is_high_contrast {
+        (text_accent, text_accent)
+    } else {
+        (
+            legible_status_tint(
+                rgb(STATUS_CONNECTED).into(),
+                t.background,
+                t.group_box,
+                t.muted,
+            ),
+            legible_status_tint(
+                rgb(STATUS_CONNECTING).into(),
+                t.background,
+                t.group_box,
+                t.muted,
+            ),
+        )
+    };
     Palette {
         page: t.background,
         panel: t.group_box,
@@ -526,11 +579,15 @@ pub fn palette(cx: &App) -> Palette {
         border: t.border,
         text_primary: t.foreground,
         text_muted: t.muted_foreground,
-        accent: active_accent(cx),
+        accent: accent_color,
         card_radius: t.radius_lg.min(px(MAX_CARD_RADIUS)),
         control_radius: t.radius.min(px(MAX_CONTROL_RADIUS)),
         ring: t.ring,
-        text_danger: legible_tint(t.danger, t.background, t.group_box),
+        text_accent,
+        text_danger,
+        status_success,
+        status_warning,
+        is_high_contrast,
     }
 }
 
@@ -737,14 +794,16 @@ pub fn active_accent_tint(cx: &App) -> Hsla {
 }
 
 /// Faint brand-accent fill (`12%` opacity) derived directly from [`accent`].
+#[cfg(test)]
 #[must_use]
-pub fn accent_tint() -> Hsla {
+pub(crate) fn accent_tint() -> Hsla {
     accent_tint_for(accent())
 }
 
 /// [`accent_tint`] deepened (`18%` opacity) for hover on a selected row.
+#[cfg(test)]
 #[must_use]
-pub fn accent_tint_hover() -> Hsla {
+fn accent_tint_hover() -> Hsla {
     accent_tint_hover_for(accent())
 }
 
@@ -782,17 +841,6 @@ pub trait SelectableStyle: Styled + Sized {
     fn selected_border(self, selected: bool, pal: Palette) -> Self {
         self.border_1()
             .border_color(if selected { pal.accent } else { pal.border })
-    }
-
-    /// A faint accent fill when `selected`; leaves the background untouched
-    /// otherwise so the caller's resting fill shows through.
-    #[must_use]
-    fn selected_fill(self, selected: bool) -> Self {
-        if selected {
-            self.bg(accent_tint())
-        } else {
-            self
-        }
     }
 
     /// A faint accent fill derived from `pal.accent` when `selected`.
@@ -1323,6 +1371,47 @@ mod tests {
                 failures.join("\n")
             );
         });
+    }
+
+    #[test]
+    fn status_and_accent_text_tokens_clear_wcag_in_light_and_dark_themes() {
+        let Ok(theme_set) = serde_json::from_str::<serde_json::Value>(OPENLOGI_THEME_JSON) else {
+            panic!("FluentLogi theme JSON should parse");
+        };
+        let Some(themes) = theme_set["themes"].as_array() else {
+            panic!("FluentLogi theme JSON should contain themes");
+        };
+
+        for theme in themes {
+            let name = theme["name"].as_str().unwrap_or("unnamed theme");
+            let c = &theme["colors"];
+            let page = theme_color(c, "background");
+            let panel = theme_color(c, "group_box.background");
+            let muted = theme_color(c, "muted.background");
+            let primary = theme_color(c, "primary.background");
+
+            let text_accent = legible_tint(primary, page, panel);
+            assert!(
+                minimum_surface_contrast(text_accent, page, panel) >= MIN_TEXT_CONTRAST,
+                "{name}: text_accent fails 4.5:1"
+            );
+
+            for (label, raw) in [
+                ("status_success", STATUS_CONNECTED),
+                ("status_warning", STATUS_CONNECTING),
+                ("status_danger", STATUS_DISABLED),
+            ] {
+                let color = legible_status_tint(rgb(raw).into(), page, panel, muted);
+                assert!(
+                    minimum_surface_contrast(color, page, panel) >= MIN_TEXT_CONTRAST,
+                    "{name}: {label} fails 4.5:1 on page/panel"
+                );
+                assert!(
+                    contrast_ratio(color, muted) >= MIN_NON_TEXT_CONTRAST,
+                    "{name}: {label} fails 3.0:1 on muted track"
+                );
+            }
+        }
     }
 
     #[test]

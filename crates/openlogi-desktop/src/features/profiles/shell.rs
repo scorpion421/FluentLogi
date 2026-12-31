@@ -214,6 +214,7 @@ fn profile_tab(
         .items_center()
         .gap_1p5()
         .h(px(theme::CONTROL_H))
+        .max_w(px(200.))
         .px_2p5()
         .rounded(pal.control_radius)
         .cursor_pointer()
@@ -224,7 +225,7 @@ fn profile_tab(
         .pressable_fill(false, pal)
         .focus_visible(move |style| style.focus_ring(pal))
         .children(leading)
-        .child(label)
+        .child(div().min_w_0().truncate().child(label))
 }
 
 pub(super) fn application_mark(

@@ -7,10 +7,11 @@ use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle, Focusable,
     Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton as GpuiMouseButton,
     ParentElement, Pixels, Point, Render, RenderOnce, SharedString, Size,
-    StatefulInteractiveElement as _, Styled, Subscription, Window, canvas, div, hsla,
-    prelude::FluentBuilder as _, px, rgb, size,
+    StatefulInteractiveElement as _, Styled, Subscription, Window, canvas, div,
+    prelude::FluentBuilder as _, px, size,
 };
 use gpui_kit::base::{Button as BaseButton, ElementExt as _};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     h_flex,
     input::{InputEvent, InputState},
@@ -54,7 +55,7 @@ use crate::services::custom_hardware::{
 };
 use crate::state::{AppState, BindingLayer, DeviceKey, DeviceRecord, StateEvent};
 use crate::ui::layout_studio::{StudioOverlayState, paint_studio_overlays, snap_anchor_point};
-use crate::ui::theme::{self, ACCENT_BLUE};
+use crate::ui::theme;
 
 const SIDE_GAP: f32 = 24.;
 /// The narrowest a label card gets at standard two-sided or one-sided widths.
@@ -949,6 +950,7 @@ impl MouseModelView {
                 self.mode = EditorMode::Idle;
             }
             self.current_binding_scope = Some(binding_scope);
+            self.hovered = None;
             self.freehand_direction = None;
             self.workflow_steps.clear();
             self.workflow_draft = WorkflowDraft::default();
@@ -1001,6 +1003,7 @@ impl MouseModelView {
                     None,
                 )
             };
+        self.hovered = None;
         self.studio = Some(MouseStudioState::open(
             &depot_or_model,
             config_key.as_deref(),
@@ -1012,8 +1015,13 @@ impl MouseModelView {
     }
 
     pub(super) fn exit_studio(&mut self, cx: &mut Context<Self>) {
+        self.hovered = None;
         self.studio = None;
         cx.notify();
+    }
+
+    pub(super) fn is_studio_place_armed(&self) -> bool {
+        self.studio.as_ref().is_some_and(|s| s.place_armed.is_some())
     }
 
     pub(super) fn set_studio_active(&mut self, active: bool, cx: &mut Context<Self>) {
@@ -1607,6 +1615,12 @@ impl MouseModelView {
         self.custom_application_target
             .update(cx, |state, cx| state.sync_locale(window, cx));
         crate::ui::components::localize_placeholder(
+            &self.custom_command_input,
+            text_editor_placeholder(PowerUserKind::RunShellCommand),
+            window,
+            cx,
+        );
+        crate::ui::components::localize_placeholder(
             &self.custom_type_text_input,
             tr!("actions.type_text_placeholder"),
             window,
@@ -1802,8 +1816,18 @@ impl Render for MouseModelView {
             height: mouse_h,
             card,
         };
+        let hotspots_with_tooltips: Vec<(Hotspot, SharedString)> = hotspots_outer
+            .iter()
+            .copied()
+            .map(|hs| {
+                let binding = binding_label_for_control(hs.id, bindings, &gesture_buttons);
+                let tip: SharedString =
+                    format!("{}: {}", tr!(hs.id.translation_key()), binding.text).into();
+                (hs, tip)
+            })
+            .collect();
         let hotspots_layer = hotspots_layer(
-            &hotspots_outer,
+            &hotspots_with_tooltips,
             model,
             hovered,
             active,
@@ -1824,6 +1848,7 @@ impl Render for MouseModelView {
                     model,
                     selected == Some(label.id),
                     studio_mode,
+                    pal,
                     &view,
                 )
             }))
@@ -1835,6 +1860,7 @@ impl Render for MouseModelView {
                 mouse_left,
                 mouse_w,
                 CARD_EDGE_INSET,
+                pal,
                 &view,
             ));
         }
@@ -2224,8 +2250,9 @@ fn leader_canvas(
 ) -> impl IntoElement {
     canvas(
         move |_bounds, _, _| (hotspots, labels, highlight, studio_overlay),
-        move |bounds, payload, window, _app| {
+        move |bounds, payload, window, app| {
             let (hotspots, labels, highlight, studio_overlay) = payload;
+            let pal = theme::palette(app);
             paint_leader_lines(
                 bounds,
                 LeaderGeometry {
@@ -2236,6 +2263,7 @@ fn leader_canvas(
                 &hotspots,
                 &labels,
                 highlight,
+                pal,
                 window,
             );
             if let Some(overlay) = studio_overlay {
@@ -2245,6 +2273,7 @@ fn leader_canvas(
                     mouse_w,
                     mouse_h,
                     &overlay,
+                    pal,
                     window,
                 );
             }
@@ -2311,7 +2340,7 @@ struct ModelRect {
 }
 
 fn hotspots_layer(
-    hotspots: &[Hotspot],
+    hotspots: &[(Hotspot, SharedString)],
     model: ModelRect,
     hovered: Option<MouseControlId>,
     active: Option<MouseControlId>,
@@ -2325,17 +2354,23 @@ fn hotspots_layer(
         .top(px(0.))
         .w(px(model.width))
         .h(px(model.height))
-        .children(hotspots.iter().enumerate().map(|(idx, hotspot)| {
-            hotspot_control(
-                idx,
-                *hotspot,
-                hovered,
-                active,
-                selected == Some(hotspot.id),
-                studio_mode,
-                view,
-            )
-        }))
+        .children(
+            hotspots
+                .iter()
+                .enumerate()
+                .map(|(idx, (hotspot, tooltip))| {
+                    hotspot_control(
+                        idx,
+                        *hotspot,
+                        tooltip.clone(),
+                        hovered,
+                        active,
+                        selected == Some(hotspot.id),
+                        studio_mode,
+                        view,
+                    )
+                }),
+        )
 }
 
 /// Shape-based silhouette used when no asset is cached for the device.
@@ -2353,6 +2388,11 @@ impl RenderOnce for Silhouette {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self { w, h } = self;
         let pal = theme::palette(cx);
+        let detail_fill = if pal.is_high_contrast {
+            pal.border
+        } else {
+            pal.text_muted.opacity(0.45)
+        };
         div()
             .absolute()
             .inset_0()
@@ -2370,7 +2410,7 @@ impl RenderOnce for Silhouette {
                     .w(px(28.))
                     .h(px(110.))
                     .rounded_md()
-                    .bg(hsla(0., 0., 0.25, 1.0)),
+                    .bg(detail_fill),
             )
             .child(
                 div()
@@ -2389,14 +2429,19 @@ impl RenderOnce for Silhouette {
                     .w(px(34.))
                     .h(px(150.))
                     .rounded_md()
-                    .bg(hsla(0., 0., 0.25, 1.0)),
+                    .bg(detail_fill),
             )
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "positions one mouse hotspot dot with its tooltip and interaction state"
+)]
 fn hotspot_control(
     idx: usize,
     hotspot: Hotspot,
+    tooltip: SharedString,
     hovered: Option<MouseControlId>,
     active: Option<MouseControlId>,
     selected: bool,
@@ -2407,6 +2452,7 @@ fn hotspot_control(
     let trigger = HotspotTrigger {
         id: ("hotspot-trigger", idx).into(),
         hotspot,
+        tooltip,
         hovered: hovered == Some(hotspot.id) || active == Some(hotspot.id),
         view,
         selected,
@@ -2425,6 +2471,7 @@ fn hotspot_control(
 struct HotspotTrigger {
     id: ElementId,
     hotspot: Hotspot,
+    tooltip: SharedString,
     hovered: bool,
     view: Entity<MouseModelView>,
     selected: bool,
@@ -2437,6 +2484,7 @@ impl RenderOnce for HotspotTrigger {
         let highlighted = self.hovered || self.selected;
         let selected = self.selected;
         let studio_mode = self.studio_mode;
+        let tooltip = self.tooltip;
         let view = self.view;
         let click_view = view.clone();
         let drag_view = view.clone();
@@ -2451,6 +2499,8 @@ impl RenderOnce for HotspotTrigger {
                 name => tr!(btn.translation_key())
             ))
             .aria_selected(selected)
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .cursor_pointer()
             .flex()
             .items_center()
             .justify_center()
@@ -2471,25 +2521,27 @@ impl RenderOnce for HotspotTrigger {
                     .rounded_full()
                     .border_1()
                     .border_color(if highlighted || studio_mode {
-                        gpui::Hsla::from(rgb(ACCENT_BLUE))
+                        pal.accent
                     } else {
-                        hsla(0., 0., 0.95, 0.85)
+                        pal.text_primary
                     })
-                    .bg(if highlighted {
-                        gpui::Hsla::from(rgb(ACCENT_BLUE))
-                    } else {
-                        hsla(0., 0., 0.18, 0.85)
-                    }),
+                    .bg(if highlighted { pal.accent } else { pal.panel }),
             )
             .focus_visible(move |style| style.rounded_full().focus_ring(pal))
             .when(studio_mode, |el| {
                 el.on_mouse_down(GpuiMouseButton::Left, move |_, _, cx| {
+                    if drag_view.read(cx).is_studio_place_armed() {
+                        return;
+                    }
                     cx.stop_propagation();
                     drag_view.update(cx, |this, cx| {
                         this.start_studio_anchor_drag(btn, cx);
                     });
                 })
                 .on_mouse_down(GpuiMouseButton::Right, move |_, _, cx| {
+                    if reset_view.read(cx).is_studio_place_armed() {
+                        return;
+                    }
                     cx.stop_propagation();
                     reset_view.update(cx, |this, cx| {
                         this.reset_studio_control(btn, cx);

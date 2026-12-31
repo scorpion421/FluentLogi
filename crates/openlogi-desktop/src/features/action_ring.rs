@@ -7,14 +7,14 @@ mod editor;
 
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, Hsla, InteractiveElement,
-    IntoElement, ParentElement, PathPromptOptions, Render, SharedString,
+    App, AppContext as _, BoxShadow, Context, Entity, FocusHandle, Focusable, Hsla,
+    InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render, SharedString,
     StatefulInteractiveElement as _, Styled, StyledImage as _, Subscription, Window, div, img,
-    prelude::FluentBuilder as _, px, svg,
+    point, prelude::FluentBuilder as _, px, svg,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Icon, IconName, Selectable as _,
+    Disableable as _, Icon, IconName, Selectable as _,
     button::{Button, ButtonGroup, ButtonVariants as _},
     h_flex,
     input::{InputEvent, InputState},
@@ -53,7 +53,8 @@ use crate::ui::theme::{self, Palette, PressableStyle as _, SelectableStyle as _,
 pub(crate) const PREVIEW_SIZE: f32 = 340.0;
 const PREVIEW_RADIUS: f32 = 110.0;
 const PREVIEW_SLOT_SIZE: f32 = 52.0;
-const STACKED_BREAKPOINT_W: f32 = 680.0;
+const STACKED_BREAKPOINT_SHARED_W: f32 = 940.0;
+const STACKED_BREAKPOINT_DEVICE_W: f32 = 1100.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RingEditScope {
@@ -62,6 +63,7 @@ struct RingEditScope {
     app: Option<String>,
     sub_ring: Option<String>,
     slot: ActionRingSlot,
+    entry: Option<ActionRingEntry>,
 }
 
 #[derive(Clone)]
@@ -143,6 +145,8 @@ impl ActionRingPanel {
                     | StateEvent::SettingsChanged
                     | StateEvent::DeviceSelected(_)
                     | StateEvent::LanguageChanged
+                    | StateEvent::SmartActionsChanged
+                    | StateEvent::FlowChanged
             )
         });
         Self {
@@ -416,29 +420,40 @@ impl ActionRingPanel {
                 state.editing_action_ring_app().map(str::to_owned),
             )
         });
+        let current_entry = layout.slots.get(&self.selected_slot).cloned();
         let next_scope = RingEditScope {
             shared,
             device,
             app,
             sub_ring: active_sub_ring.map(str::to_owned),
             slot: self.selected_slot,
+            entry: current_entry,
         };
-        if self.edit_scope.as_ref() == Some(&next_scope) {
+        let scope_changed = self.edit_scope.as_ref().is_none_or(|prev| {
+            prev.shared != next_scope.shared
+                || prev.device != next_scope.device
+                || prev.app != next_scope.app
+                || prev.sub_ring != next_scope.sub_ring
+                || prev.slot != next_scope.slot
+        });
+        if !scope_changed && self.edit_scope.as_ref() == Some(&next_scope) {
             return;
         }
         self.edit_scope = Some(next_scope);
-        self.confirm_reset_all = false;
-        self.icon_import_error = None;
-        self.invalid = RingInvalidDrafts::default();
-        if self.expanded_tool == Some(RingPowerTool::Workflow) {
-            self.expanded_tool = None;
-        }
-        if self.is_recording_slot_shortcut() {
-            self.active_recorder = None;
-            Self::stop_recording(cx);
+        if scope_changed {
+            self.confirm_reset_all = false;
+            self.icon_import_error = None;
+            self.invalid = RingInvalidDrafts::default();
+            if self.expanded_tool == Some(RingPowerTool::Workflow) {
+                self.expanded_tool = None;
+            }
+            if self.is_recording_slot_shortcut() {
+                self.active_recorder = None;
+                Self::stop_recording(cx);
+            }
         }
         self.sync_slot_fields(layout.slots.get(&self.selected_slot), window, cx);
-        if let Some(input) = &self.hold_ms_input {
+        if scope_changed && let Some(input) = &self.hold_ms_input {
             input.update(cx, |input, cx| {
                 input.set_value(ring.hold_threshold_ms.to_string(), window, cx);
             });
@@ -499,6 +514,28 @@ impl ActionRingPanel {
         }
         if let Some(target_state) = &self.application_target {
             target_state.update(cx, |state, cx| state.reset(&current_app_path, window, cx));
+        }
+        let current_type_text = entry
+            .and_then(|e| match e.action() {
+                Action::TypeText(text) => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        if let Some(input) = &self.type_text_input {
+            input.update(cx, |input, cx| {
+                input.set_value(current_type_text, window, cx);
+            });
+        }
+        let current_shell_cmd = entry
+            .and_then(|e| match e.action() {
+                Action::RunShellCommand(cmd) | Action::RunAppleScript(cmd) => Some(cmd.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        if let Some(input) = &self.shell_command_input {
+            input.update(cx, |input, cx| {
+                input.set_value(current_shell_cmd, window, cx);
+            });
         }
         if let Some(input) = &self.workflow_step_input {
             input.update(cx, |input, cx| input.set_value("", window, cx));
@@ -794,13 +831,9 @@ impl Render for ActionRingPanel {
         let haptics_supported = current_device_supports_haptics(cx);
         let search_input = ensure_search_input(&mut self.search_input, window, cx);
         let shortcut_input = ensure_shortcut_input(&mut self.shortcut_input, window, cx);
-        let app_placeholder = self.application_target.as_ref().map_or_else(
-            || tr!("action_ring.open_target_file_placeholder"),
-            |ot| ot.read(cx).kind().placeholder(),
-        );
         let application_input = ensure_field_input(
             &mut self.application_input,
-            app_placeholder,
+            tr!("action_ring.open_target_file_placeholder"),
             |this| this.invalid.application = false,
             window,
             cx,
@@ -836,6 +869,13 @@ impl Render for ActionRingPanel {
             self.application_target = Some(created.clone());
             created
         };
+        let app_placeholder = application_target.read(cx).kind().placeholder();
+        crate::ui::components::localize_placeholder(
+            &application_input,
+            app_placeholder,
+            window,
+            cx,
+        );
         let shell_command_input = ensure_field_input(
             &mut self.shell_command_input,
             text_editor_placeholder(PowerUserKind::RunShellCommand),
@@ -861,19 +901,25 @@ impl Render for ActionRingPanel {
         let sub_ring_name_input =
             ensure_sub_ring_name_input(&mut self.sub_ring_name_input, window, cx);
         let hold_ms_input = editor_input(&mut self.hold_ms_input, "250", window, cx);
-        let wf_placeholder = if self.workflow_draft.kind == WorkflowStepKind::OpenApplication
-            && let Some(ot) = &self.workflow_open_target
-        {
-            ot.read(cx).kind().placeholder()
+        let workflow_step_input = if let Some(existing) = &self.workflow_step_input {
+            existing.clone()
         } else {
-            self.workflow_draft.kind.placeholder()
+            let created = cx.new(|cx| {
+                InputState::new(window, cx).placeholder(self.workflow_draft.kind.placeholder())
+            });
+            cx.subscribe_in(
+                &created,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.submit_workflow_step(window, cx);
+                    }
+                },
+            )
+            .detach();
+            self.workflow_step_input = Some(created.clone());
+            created
         };
-        let workflow_step_input = editor_input(
-            &mut self.workflow_step_input,
-            wf_placeholder,
-            window,
-            cx,
-        );
         let workflow_open_target = if let Some(existing) = &self.workflow_open_target {
             existing.clone()
         } else {
@@ -897,6 +943,17 @@ impl Render for ActionRingPanel {
             self.workflow_open_target = Some(created.clone());
             created
         };
+        let wf_placeholder = if self.workflow_draft.kind == WorkflowStepKind::OpenApplication {
+            workflow_open_target.read(cx).kind().placeholder()
+        } else {
+            self.workflow_draft.kind.placeholder()
+        };
+        crate::ui::components::localize_placeholder(
+            &workflow_step_input,
+            wf_placeholder,
+            window,
+            cx,
+        );
         self.sync_edit_scope(&ring, &layout, active_sub_ring.as_deref(), window, cx);
 
         let view = cx.entity();
@@ -913,7 +970,14 @@ impl Render for ActionRingPanel {
             open_target: Some(&workflow_open_target),
             callbacks: Self::workflow_callbacks(&view),
         };
-        let stacked = window.viewport_size().width < px(STACKED_BREAKPOINT_W);
+        let is_top_level_shared =
+            AppState::try_read(cx).is_some_and(AppState::force_shared_action_ring_editor);
+        let stacked_breakpoint = if is_top_level_shared {
+            STACKED_BREAKPOINT_SHARED_W
+        } else {
+            STACKED_BREAKPOINT_DEVICE_W
+        };
+        let stacked = window.viewport_size().width < px(stacked_breakpoint);
         let inspector = docked_slot_inspector(
             &SlotInspectorContext {
                 slot: self.selected_slot,
@@ -953,6 +1017,7 @@ impl Render for ActionRingPanel {
                 active_sub_ring.as_deref(),
                 &sub_ring_name_input,
                 pal,
+                cx,
             ))
             .child(
                 h_flex()
@@ -1001,12 +1066,31 @@ impl Render for ActionRingPanel {
 
         if stacked {
             return v_flex()
+                .flex_1()
                 .w_full()
-                .gap_4()
+                .min_w_0()
+                .min_h_0()
+                .h_full()
                 .tab_group()
                 .track_focus(&self.focus_handle)
-                .child(stage_content)
-                .child(inspector)
+                .child(
+                    div()
+                        .id("ring-studio-stacked-scroll")
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .h_full()
+                        .overflow_y_scrollbar()
+                        .p_5()
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap_4()
+                                .child(stage_content)
+                                .child(inspector),
+                        ),
+                )
                 .into_any_element();
         }
 
@@ -1046,6 +1130,8 @@ impl ActionRingPanel {
             .gap_3()
             .child(
                 v_flex()
+                    .flex_1()
+                    .min_w_0()
                     .gap_1()
                     .child(
                         div()
@@ -1317,14 +1403,18 @@ fn ensure_sub_ring_name_input(
     cx.subscribe_in(
         &created,
         window,
-        |_this, input, event: &InputEvent, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
+        |_this, input, event: &InputEvent, window, cx| match event {
+            InputEvent::Change => {
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => {
                 let name = input.read(cx).value().trim().to_string();
                 if !name.is_empty() {
                     AppState::apply(cx, |state| state.commit_create_action_ring_sub_ring(&name));
                     input.update(cx, |input, cx| input.set_value("", window, cx));
                 }
             }
+            _ => {}
         },
     )
     .detach();
@@ -1543,9 +1633,11 @@ fn sub_ring_selector_bar(
     active_sub_ring: Option<&str>,
     name_input: &Entity<InputState>,
     pal: Palette,
+    cx: &App,
 ) -> impl IntoElement {
     let create_input = name_input.clone();
     let active_delete = active_sub_ring.map(str::to_owned);
+    let name_blank = name_input.read(cx).value().trim().is_empty();
 
     h_flex()
         .w_full()
@@ -1589,11 +1681,14 @@ fn sub_ring_selector_bar(
             div()
                 .debug_selector(|| "ring-sub-name-input".into())
                 .w(px(220.0))
+                .max_w_full()
                 .child(control_input(name_input).cleanable(true)),
         )
         .child(
             Button::new("ring-sub-create")
+                .outline()
                 .compact()
+                .disabled(name_blank)
                 .label(tr!("common.new"))
                 .on_click(move |_, window, cx| {
                     let name = create_input.read(cx).value().trim().to_string();
@@ -1610,7 +1705,9 @@ fn sub_ring_selector_bar(
             let rename_target = sub_id.clone();
             bar.child(
                 Button::new("ring-sub-rename")
+                    .outline()
                     .compact()
+                    .disabled(name_blank)
                     .label(tr!("presets.rename_sub_ring"))
                     .on_click(move |_, window, cx| {
                         let next_name = rename_input.read(cx).value().trim().to_string();
@@ -1625,6 +1722,7 @@ fn sub_ring_selector_bar(
             )
             .child(
                 Button::new("ring-sub-delete")
+                    .danger()
                     .compact()
                     .label(tr!("tray.remove_item"))
                     .on_click(move |_, _, cx| {
@@ -1933,43 +2031,79 @@ fn current_device_supports_haptics(cx: &Context<ActionRingPanel>) -> bool {
     })
 }
 
-pub(crate) fn accent_preview_color(accent: RingSlotAccent) -> Hsla {
-    match accent {
-        RingSlotAccent::Blue => Hsla {
+pub(crate) fn accent_preview_color(accent: RingSlotAccent, is_dark: bool) -> Hsla {
+    match (accent, is_dark) {
+        (RingSlotAccent::Blue, true) => Hsla {
             h: 207.0 / 360.0,
             s: 0.90,
-            l: 0.54,
-            a: 0.95,
+            l: 0.58,
+            a: 1.0,
         },
-        RingSlotAccent::Teal => Hsla {
+        (RingSlotAccent::Blue, false) => Hsla {
+            h: 207.0 / 360.0,
+            s: 0.90,
+            l: 0.40,
+            a: 1.0,
+        },
+        (RingSlotAccent::Teal, true) => Hsla {
             h: 182.0 / 360.0,
             s: 0.72,
-            l: 0.46,
-            a: 0.95,
+            l: 0.50,
+            a: 1.0,
         },
-        RingSlotAccent::Green => Hsla {
+        (RingSlotAccent::Teal, false) => Hsla {
+            h: 182.0 / 360.0,
+            s: 0.78,
+            l: 0.33,
+            a: 1.0,
+        },
+        (RingSlotAccent::Green, true) => Hsla {
             h: 145.0 / 360.0,
             s: 0.64,
-            l: 0.46,
-            a: 0.95,
+            l: 0.50,
+            a: 1.0,
         },
-        RingSlotAccent::Amber => Hsla {
+        (RingSlotAccent::Green, false) => Hsla {
+            h: 145.0 / 360.0,
+            s: 0.68,
+            l: 0.32,
+            a: 1.0,
+        },
+        (RingSlotAccent::Amber, true) => Hsla {
             h: 38.0 / 360.0,
             s: 0.85,
-            l: 0.52,
-            a: 0.95,
+            l: 0.56,
+            a: 1.0,
         },
-        RingSlotAccent::Coral => Hsla {
+        (RingSlotAccent::Amber, false) => Hsla {
+            h: 34.0 / 360.0,
+            s: 0.88,
+            l: 0.36,
+            a: 1.0,
+        },
+        (RingSlotAccent::Coral, true) => Hsla {
             h: 10.0 / 360.0,
             s: 0.78,
-            l: 0.56,
-            a: 0.95,
+            l: 0.60,
+            a: 1.0,
         },
-        RingSlotAccent::Slate => Hsla {
+        (RingSlotAccent::Coral, false) => Hsla {
+            h: 10.0 / 360.0,
+            s: 0.78,
+            l: 0.40,
+            a: 1.0,
+        },
+        (RingSlotAccent::Slate, true) => Hsla {
             h: 215.0 / 360.0,
-            s: 0.18,
-            l: 0.56,
-            a: 0.90,
+            s: 0.20,
+            l: 0.62,
+            a: 1.0,
+        },
+        (RingSlotAccent::Slate, false) => Hsla {
+            h: 215.0 / 360.0,
+            s: 0.20,
+            l: 0.40,
+            a: 1.0,
         },
     }
 }
@@ -2000,7 +2134,11 @@ fn ring_preview(
                 .rounded_full()
                 .border_1()
                 .border_color(pal.border)
-                .bg(pal.panel),
+                .bg(if pal.is_high_contrast {
+                    pal.page
+                } else {
+                    pal.muted
+                }),
         )
         .child(
             div()
@@ -2012,7 +2150,9 @@ fn ring_preview(
                 .items_center()
                 .justify_center()
                 .rounded_full()
-                .bg(pal.muted)
+                .border_1()
+                .border_color(pal.border)
+                .bg(pal.panel)
                 .child(
                     svg()
                         .path(RING_CANCEL_ICON)
@@ -2075,12 +2215,13 @@ fn slot_button(
         .map(|spec| spec.default_icon().asset_path());
     let has_adjust = adjust_icon_path.is_some();
     let keep_open = entry.is_some_and(ActionRingEntry::keep_open);
-    let border_color = if selected {
-        pal.accent
-    } else if let Some(accent) = entry.and_then(ActionRingEntry::accent) {
-        accent_preview_color(accent)
-    } else {
-        pal.border
+    let custom_accent = entry
+        .and_then(ActionRingEntry::accent)
+        .map(|accent| accent_preview_color(accent, pal.page.l < 0.5));
+    let border_color = match (custom_accent, selected) {
+        (Some(custom), _) => custom,
+        (None, true) => pal.accent,
+        (None, false) => pal.border,
     };
     let accessible_label = label.clone();
     let drag_label = SharedString::from(label.clone());
@@ -2118,10 +2259,25 @@ fn slot_button(
                 .rounded_full()
                 .border_2()
                 .border_color(border_color)
-                .bg(if selected {
-                    theme::accent_tint_for(pal.accent)
-                } else {
-                    pal.control
+                .bg(pal.control)
+                .selected_palette_fill(selected, pal)
+                .when(selected && custom_accent.is_some(), |btn| {
+                    btn.shadow(vec![
+                        BoxShadow {
+                            color: pal.accent,
+                            offset: point(px(0.0), px(0.0)),
+                            blur_radius: px(0.0),
+                            spread_radius: px(3.0),
+                            inset: false,
+                        },
+                        BoxShadow {
+                            color: pal.panel,
+                            offset: point(px(0.0), px(0.0)),
+                            blur_radius: px(0.0),
+                            spread_radius: px(1.0),
+                            inset: false,
+                        },
+                    ])
                 })
                 .text_color(glyph_color)
                 .cursor_pointer()

@@ -9,8 +9,16 @@ mod windows;
 pub(crate) use windows::RingClickAwayDetector;
 #[cfg(target_os = "windows")]
 pub(crate) use windows::{
-    FlowEdgePlacement, NoticePlacement, RingPlacement, TrayPlacement, system_accent_color,
+    FlowEdgePlacement, NoticePlacement, OverlayHighContrast, RingPlacement, TrayPlacement,
+    query_high_contrast, system_accent_color,
 };
+#[cfg(all(not(target_os = "windows"), test))]
+pub(crate) use windows::OverlayHighContrast;
+#[cfg(not(target_os = "windows"))]
+#[must_use]
+pub(crate) const fn query_high_contrast() -> Option<OverlayHighContrast> {
+    None
+}
 #[cfg(test)]
 pub(crate) use windows::flow_edge_flash_bounds;
 

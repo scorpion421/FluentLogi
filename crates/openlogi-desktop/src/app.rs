@@ -2,7 +2,7 @@ use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
     App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable, InteractiveElement,
     IntoElement, MouseButton, NavigationDirection, ParentElement, Render, Styled, Subscription,
-    Window, div, prelude::FluentBuilder as _, rgb,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
@@ -695,7 +695,7 @@ impl AppView {
             .child(
                 Icon::new(IconName::TriangleAlert)
                     .size_8()
-                    .text_color(rgb(theme::STATUS_CONNECTING)),
+                    .text_color(pal.status_warning),
             )
             .child(
                 div()
@@ -732,6 +732,12 @@ impl AppView {
             .child(
                 BaseButton::new("skip-accessibility")
                     .accessibility_label(tr!("permissions.not_now_use_dpi_and_other_features_only"))
+                    .min_h(px(theme::COMPACT_CONTROL_H))
+                    .px_2()
+                    .py_1()
+                    .flex()
+                    .items_center()
+                    .rounded(pal.control_radius)
                     .text_caption()
                     .text_color(pal.text_muted)
                     .cursor_pointer()

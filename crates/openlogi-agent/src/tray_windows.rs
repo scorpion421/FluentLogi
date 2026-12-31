@@ -1102,7 +1102,7 @@ fn build_install_update_item(version: &str, actions: &mut Vec<TrayAction>) -> Tr
         title: t!("tray.item_install_update_version", version => version).into_owned(),
         subtitle: Some(t!("tray.item_install_update_subtitle").into_owned()),
         badge: Some(t!("tray.item_install_update_badge").into_owned()),
-        icon: Some(TrayFlyoutIcon::Refresh),
+        icon: Some(TrayFlyoutIcon::UpdateAvailable),
         checked: false,
         enabled: true,
         destructive: false,
@@ -2101,14 +2101,21 @@ pub(crate) fn paint_update_badge_bgra(
         return;
     }
     let min_dim = width.min(height) as f32;
-    let cx = width as f32 * 0.77;
-    let cy = height as f32 * 0.23;
-    let r_dot = (min_dim * 0.165).max(2.5);
-    let r_halo = r_dot + (min_dim * 0.055).max(1.25);
+    let cx = (width as f32 * 0.75)
+        .round()
+        .clamp(0.0, (width - 1) as f32)
+        + 0.5;
+    let cy = (height as f32 * 0.22)
+        .round()
+        .clamp(0.0, (height - 1) as f32)
+        + 0.5;
+    let r_dot = (min_dim * 0.155).max(2.5);
+    let r_halo = r_dot + (min_dim * 0.075).max(1.25);
 
-    // Accessible emerald green (`#189A56` on light taskbars, `#2ECC71` on dark taskbars).
+    // Accessible Fluent 2 emerald green (`#107C41` > 4.3:1 on light taskbars,
+    // `#2ECC71` on dark taskbars).
     let (dot_r, dot_g, dot_b): (f32, f32, f32) = if light_taskbar {
-        (24.0, 154.0, 86.0)
+        (16.0, 124.0, 65.0)
     } else {
         (46.0, 204.0, 113.0)
     };
@@ -3526,18 +3533,35 @@ mod tests {
             "top-right dot center must be crisp emerald green"
         );
 
-        // Halo moat pixel `(18, 7)` (`dist ~ 6.2`, between `r_dot=5.28` and `r_halo=7.04`)
-        // must have cleared alpha compared to the original `255` white glyph.
+        // Halo moat pixel `(18, 7)` (`dist = 6.0`, inside the `2.4 px` moat
+        // between `r_dot = 4.96` and `r_halo = 7.36`) must be fully cleared.
         let halo = (7 * 32 + 18) * 4;
         assert!(
             pixels[halo + 3] < 64,
             "cutout halo ring must separate the green dot from white icon pixels (got alpha {})",
             pixels[halo + 3]
         );
+        // Adjacent halo pixel `(17, 7)` (`dist = 7.0`) must also be mostly cleared
+        // so >= 1.1 px of transparent moat survives 2x downsampling at 100% DPI.
+        let outer_halo = (7 * 32 + 17) * 4;
+        assert!(
+            pixels[outer_halo + 3] < 96,
+            "widened halo moat must clear at dist=7.0 (got alpha {})",
+            pixels[outer_halo + 3]
+        );
 
         // Bottom-left icon body `(6, 24)` must remain completely untouched.
         let body = (24 * 32 + 6) * 4;
         assert_eq!(&pixels[body..body + 4], &[255, 255, 255, 255]);
+
+        // Light taskbar uses Fluent 2 `#107C41` (`B=65, G=124, R=16, A=255`).
+        let mut light_pixels = vec![255_u8; 32 * 32 * 4];
+        super::paint_update_badge_bgra(&mut light_pixels, 32, 32, true);
+        assert_eq!(
+            &light_pixels[center..center + 4],
+            &[65, 124, 16, 255],
+            "light taskbar dot must use high-contrast Fluent 2 #107C41"
+        );
     }
 
     #[test]
@@ -3577,7 +3601,14 @@ mod tests {
         snapshot.status.available_update = Some("0.16.0-beta.2".to_owned());
         let (nodes, actions) = build_flyout_menu(Some(&snapshot), &config, &HashMap::new());
         assert!(actions.contains(&TrayAction::OpenGui(DeeplinkCommand::InstallUpdate)));
-        assert!(matches!(&nodes[0], TrayFlyoutNode::Item { badge: Some(_), .. }));
+        assert!(matches!(
+            &nodes[0],
+            TrayFlyoutNode::Item {
+                badge: Some(_),
+                icon: Some(TrayFlyoutIcon::UpdateAvailable),
+                ..
+            }
+        ));
 
         let tip = build_tooltip_text(Some(&snapshot), &config, &HashMap::new(), None);
         assert!(tip.contains("0.16.0-beta.2"), "tooltip was: {tip}");

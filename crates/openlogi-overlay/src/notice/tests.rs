@@ -11,6 +11,7 @@ fn drawn_card(cx: &mut TestAppContext, name: &str) -> [Bounds<Pixels>; 3] {
         cards: vec![low_battery(1, Some(name), Some(15))],
         shelf: Rc::new(RefCell::new(NoticeShelf::default())),
         hud: HudOverlaySettings::default(),
+        dark_mode: true,
     };
     let window = cx.open_window(stack_size(1), |_, _| view);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
@@ -246,7 +247,10 @@ fn critical_and_charged_battery_cards_select_distinct_titles_and_accents() {
             charge: Some("5%".into()),
         }
     );
-    assert_eq!(notice_accent_color(&crit, alerts), CRITICAL);
+    assert_eq!(notice_accent_color(&crit, alerts, true), CRITICAL_DARK);
+    assert_eq!(notice_accent_color(&crit, alerts, false), CRITICAL_LIGHT);
+    assert!(notice_accent_color(&crit, alerts, false).l < notice_accent_color(&crit, alerts, true).l);
+    assert_eq!(notice_icon(&crit), LOW_BATTERY_ICON);
 
     let full = NoticeKind::BatteryCharged {
         name: Some("MX Mechanical".into()),
@@ -265,5 +269,9 @@ fn critical_and_charged_battery_cards_select_distinct_titles_and_accents() {
             charge: Some("100%".into()),
         }
     );
-    assert_eq!(notice_accent_color(&full, alerts), CHARGED);
+    assert_eq!(notice_accent_color(&full, alerts, true), CHARGED_DARK);
+    assert_eq!(notice_accent_color(&full, alerts, false), CHARGED_LIGHT);
+    assert!(notice_accent_color(&full, alerts, false).l < notice_accent_color(&full, alerts, true).l);
+    assert_eq!(notice_icon(&full), CHARGED_BATTERY_ICON);
+    assert!(openlogi_ui::action_icons::embedded_icon(CHARGED_BATTERY_ICON).is_some());
 }

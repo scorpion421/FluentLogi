@@ -1401,6 +1401,8 @@ pub enum TrayFlyoutIcon {
     Microphone,
     /// Muted microphone icon.
     MicrophoneOff,
+    /// Update available call-to-action icon (rendered with accent highlight).
+    UpdateAvailable,
 }
 
 /// One node in the Windows 11 Fluent 2 tray flyout menu tree.

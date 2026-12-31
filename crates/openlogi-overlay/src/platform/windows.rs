@@ -19,7 +19,19 @@ mod native;
 #[cfg(all(target_os = "windows", not(test)))]
 pub(crate) use native::RingClickAwayDetector;
 #[cfg(target_os = "windows")]
-pub(crate) use native::system_accent_color;
+pub(crate) use native::{query_high_contrast, system_accent_color};
+
+/// Windows High-Contrast system palette queried via `SPI_GETHIGHCONTRAST` +
+/// `GetSysColor`. All colors are fully opaque (`a == 1.0`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OverlayHighContrast {
+    pub(crate) window: gpui::Hsla,
+    pub(crate) window_text: gpui::Hsla,
+    pub(crate) gray_text: gpui::Hsla,
+    pub(crate) highlight: gpui::Hsla,
+    pub(crate) highlight_text: gpui::Hsla,
+    pub(crate) btn_text: gpui::Hsla,
+}
 
 /// One native cursor/monitor snapshot, kept through bootstrap-window creation.
 pub(crate) struct RingPlacement {
@@ -100,6 +112,9 @@ pub(crate) struct NoticePlacement {
     margin_logical: f32,
     /// Optional app_id override (defaults to [`crate::notice::NOTICE_APP_ID`]).
     app_id: Option<String>,
+    /// Whether the popup should be click-through (`WS_EX_TRANSPARENT`) so
+    /// non-interactive HUDs never swallow clicks over underlying windows.
+    click_through: bool,
 }
 
 impl NoticePlacement {
@@ -308,6 +323,7 @@ pub(crate) struct TrayPlacement {
     work: Bounds<DevicePixels>,
     dpi: u32,
     size: Size<Pixels>,
+    inset_logical: f32,
     opens_above: Option<bool>,
     #[cfg(target_os = "windows")]
     prior_foreground: Option<isize>,
@@ -349,7 +365,7 @@ impl TrayPlacement {
         };
         let width = scaled(self.size.width.as_f32());
         let height = scaled(self.size.height.as_f32());
-        let clearance = scaled(TRAY_EDGE_CLEARANCE_LOGICAL);
+        let clearance = scaled((TRAY_EDGE_CLEARANCE_LOGICAL - self.inset_logical).max(0.0));
         let (bounds, opens_above) = resolve_flyout_work_bounds(
             self.work,
             self.anchor,
@@ -467,8 +483,9 @@ fn scale_factor(dpi: u32) -> f32 {
 }
 
 /// Return `true` when physical screen `cursor` `(x, y)` lies outside the
-/// circular ring footprint of `footprint_logical` DIP centered on `rect`
-/// `(left, top, right, bottom)` at `dpi`.
+/// circular ring footprint of `footprint_logical` DIP (and, when inside a
+/// sub-ring, outside the centered header/back chrome rectangle) centered on
+/// `rect` `(left, top, right, bottom)` at `dpi`.
 #[cfg_attr(
     not(any(target_os = "windows", test)),
     expect(
@@ -477,19 +494,44 @@ fn scale_factor(dpi: u32) -> f32 {
     )
 )]
 #[must_use]
+pub(crate) fn point_outside_ring_hit_area(
+    cursor: (i32, i32),
+    rect: (i32, i32, i32, i32),
+    footprint_logical: f32,
+    sub_ring_chrome_half_extents: Option<(f32, f32)>,
+    dpi: u32,
+) -> bool {
+    let center_x = f64::midpoint(f64::from(rect.0), f64::from(rect.2));
+    let center_y = f64::midpoint(f64::from(rect.1), f64::from(rect.3));
+    let effective_dpi = if dpi == 0 { 96 } else { dpi };
+    let scale = f64::from(effective_dpi) / 96.0;
+    let dx = f64::from(cursor.0) - center_x;
+    let dy = f64::from(cursor.1) - center_y;
+    let radius_px = f64::from(footprint_logical) * 0.5 * scale;
+    if dx.hypot(dy) <= radius_px {
+        return false;
+    }
+    if let Some((half_w, half_h)) = sub_ring_chrome_half_extents
+        && dx.abs() <= f64::from(half_w) * scale
+        && dy.abs() <= f64::from(half_h) * scale
+    {
+        return false;
+    }
+    true
+}
+
+/// Return `true` when physical screen `cursor` `(x, y)` lies outside the
+/// circular ring footprint of `footprint_logical` DIP centered on `rect`
+/// `(left, top, right, bottom)` at `dpi`.
+#[cfg(test)]
+#[must_use]
 pub(crate) fn point_outside_ring_footprint(
     cursor: (i32, i32),
     rect: (i32, i32, i32, i32),
     footprint_logical: f32,
     dpi: u32,
 ) -> bool {
-    let center_x = f64::midpoint(f64::from(rect.0), f64::from(rect.2));
-    let center_y = f64::midpoint(f64::from(rect.1), f64::from(rect.3));
-    let effective_dpi = if dpi == 0 { 96 } else { dpi };
-    let radius_px = f64::from(footprint_logical) * 0.5 * (f64::from(effective_dpi) / 96.0);
-    let dx = f64::from(cursor.0) - center_x;
-    let dy = f64::from(cursor.1) - center_y;
-    dx.hypot(dy) > radius_px
+    point_outside_ring_hit_area(cursor, rect, footprint_logical, None, dpi)
 }
 
 #[cfg(test)]
@@ -647,6 +689,7 @@ mod tests {
             position: HudPosition::BottomCenter,
             margin_logical: BOTTOM_MARGIN,
             app_id: None,
+            click_through: false,
         }
     }
 
@@ -739,6 +782,7 @@ mod tests {
                 gpui::px(crate::tray_flyout::WIDTH),
                 gpui::px(logical_height),
             ),
+            inset_logical: 0.0,
             opens_above: None,
             #[cfg(target_os = "windows")]
             prior_foreground: None,
@@ -789,7 +833,8 @@ mod tests {
         let bounds = placement.resolve_bounds(192);
         // Clearance is 8 DIP * 2 = 16 px on both top and bottom edges:
         // max height = 984 - 32 = 952 px (476 DIP), sitting at y = 16..968.
-        assert_eq!(bounds.size, size(DevicePixels(576), DevicePixels(952)));
+        // Width is 336 DIP * 2 = 672 px.
+        assert_eq!(bounds.size, size(DevicePixels(672), DevicePixels(952)));
         assert_eq!(bounds.origin.y, DevicePixels(16));
         assert_eq!(bounds.bottom(), DevicePixels(968));
     }
@@ -852,5 +897,37 @@ mod tests {
         assert!(point_outside_ring_footprint((2020, 320), rect, 214.0, 192));
         // Off-window desktop click IS outside the ring.
         assert!(point_outside_ring_footprint((1200, 500), rect, 214.0, 192));
+    }
+
+    #[test]
+    fn sub_ring_chrome_bounds_protect_back_and_title_pills_from_click_away() {
+        // Medium ring (360x360 at 100% DPI -> 0..360, center 180, 180), footprint 214 (radius 107).
+        // Sub-ring chrome spans half-width 76, half-height 180 (covering y = 0..360 centered).
+        let rect = (0, 0, 360, 360);
+        let chrome = Some((76.0, 180.0));
+        // Clicking the bottom "Back to main ring" pill (x=180, y=348, dy=+168 > 107) stays INSIDE.
+        assert!(!point_outside_ring_hit_area(
+            (180, 348),
+            rect,
+            214.0,
+            chrome,
+            96
+        ));
+        // Clicking the top sub-ring title pill (x=180, y=12, dy=-168) stays INSIDE.
+        assert!(!point_outside_ring_hit_area(
+            (180, 12),
+            rect,
+            214.0,
+            chrome,
+            96
+        ));
+        // Clicking a transparent corner outside both the circle and the chrome column IS outside.
+        assert!(point_outside_ring_hit_area(
+            (20, 20),
+            rect,
+            214.0,
+            chrome,
+            96
+        ));
     }
 }

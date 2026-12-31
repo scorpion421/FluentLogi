@@ -7,7 +7,7 @@
 //!
 //! [`ModePicker`] owns the two [`SelectState`]s, which need a window to exist
 //! and keep their own selection and open/closed state. The preview owns the
-//! facts they show — the camera's modes and the saved choice — and hands them
+//! facts they show - the camera's modes and the saved choice - and hands them
 //! over each render through [`ModePicker::show`], which only touches a select
 //! whose contents actually differ.
 
@@ -239,7 +239,8 @@ impl Render for ModePicker {
         };
 
         v_flex()
-            .w(PREVIEW_W)
+            .w_full()
+            .max_w(PREVIEW_W)
             .gap_3()
             .child(
                 h_flex()

@@ -10,23 +10,24 @@ use std::time::Instant;
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, KeyDownEvent, KeyUpEvent, Modifiers, ModifiersChangedEvent, ParentElement as _,
-    PathPromptOptions, Render, SharedString, Styled as _, Subscription, Window, div,
-    prelude::FluentBuilder as _, px, svg,
+    PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, prelude::FluentBuilder as _, px, svg,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Disableable as _, IconName, Selectable as _,
+    ActiveTheme as _, Disableable as _, IconName, Selectable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{InputEvent, InputState},
     scroll::ScrollableElement as _,
+    tooltip::Tooltip,
     v_flex,
 };
-use openlogi_core::binding::{Action, KeyCombo, KeyboardUsage, WorkflowStep};
+use openlogi_core::binding::{KeyCombo, KeyboardUsage, WorkflowStep};
 use openlogi_core::config::{
-    AppLifecycleEvent, DeviceWorkflowOp, SequenceEvent, SequenceModifier, SequenceTiming,
-    SmartAction, SmartActionBundle, SmartActionCategory, SmartActionRepeatMode, SmartActionTrigger,
-    WheelMode, WindowManagementOp, builtin_smart_action_templates,
+    AppLifecycleEvent, SequenceEvent, SequenceModifier, SequenceTiming, SmartAction,
+    SmartActionBundle, SmartActionCategory, SmartActionRepeatMode, SmartActionTrigger,
+    WindowManagementOp, builtin_smart_action_templates,
 };
 use openlogi_core::smart_actions::{
     DEFAULT_MAX_LOOP_ITERATIONS, DEFAULT_REPEAT_INTERVAL_MS, DEFAULT_SEQUENCE_FIXED_DELAY_MS,
@@ -39,15 +40,19 @@ use crate::features::binding_editor::{
     open_target_fields,
 };
 use crate::features::workflow_editor::{
-    DELAY_PRESETS_MS, MOUSE_BUTTONS, WorkflowDraft, WorkflowStepKind, mouse_button_short_label,
-    move_step_down, move_step_up, remove_step, step_presentation, upsert_step,
+    DELAY_PRESETS_MS, MOUSE_BUTTONS, SYSTEM_STEP_ACTIONS, WorkflowDraft, WorkflowStepKind,
+    device_op_matches, device_op_needs_param, device_op_seed, device_workflow_choices,
+    mouse_button_short_label, move_step_down, move_step_up, remove_step, step_presentation,
+    upsert_step, window_op_label,
 };
 use crate::state::{AppState, StateEvent};
 use crate::ui::action::localized_action_label;
 use crate::ui::components::{
     Pill, Toggle, control_button, control_input, info_bar, localize_placeholder,
 };
-use crate::ui::theme::{self, FocusRingStyle as _, Palette, SelectableStyle as _, Typography as _};
+use crate::ui::theme::{
+    self, FocusRingStyle as _, Palette, PressableStyle as _, SelectableStyle as _, Typography as _,
+};
 
 const STUDIO_LIST_W: f32 = 296.0;
 
@@ -72,22 +77,6 @@ enum RepeatChoice {
     ToggleLoop,
 }
 
-/// Curated atomic system actions available inside `WorkflowStep::SystemAction`.
-const SYSTEM_STEP_ACTIONS: [Action; 12] = [
-    Action::ToggleMicMute,
-    Action::MuteMic,
-    Action::UnmuteMic,
-    Action::PlayPause,
-    Action::NextTrack,
-    Action::PrevTrack,
-    Action::VolumeUp,
-    Action::VolumeDown,
-    Action::MuteVolume,
-    Action::CaptureRegion,
-    Action::Screenshot,
-    Action::LockScreen,
-];
-
 /// Stateful Fluent 2 Smart Actions Studio view.
 pub struct SmartActionsPanel {
     focus_handle: FocusHandle,
@@ -96,12 +85,14 @@ pub struct SmartActionsPanel {
     filter: LibraryFilter,
     selected_id: Option<String>,
     loaded_id: Option<String>,
+    delete_armed: Option<String>,
     banner: Option<StudioBanner>,
     active_hotkey_recorder: Option<ShortcutRecorder>,
     hotkey_error: Option<SharedString>,
     // Live input sequence recorder state.
     sequence_recording: bool,
     sequence_interceptor: Option<Subscription>,
+    sequence_focus_out: Option<Subscription>,
     sequence_last_edge_at: Option<Instant>,
     sequence_held_mods: Modifiers,
     sequence_events: Vec<SequenceEvent>,
@@ -155,11 +146,13 @@ impl SmartActionsPanel {
             filter: LibraryFilter::All,
             selected_id: initial_id,
             loaded_id: None,
+            delete_armed: None,
             banner: None,
             active_hotkey_recorder: None,
             hotkey_error: None,
             sequence_recording: false,
             sequence_interceptor: None,
+            sequence_focus_out: None,
             sequence_last_edge_at: None,
             sequence_held_mods: Modifiers::default(),
             sequence_events: Vec::new(),
@@ -339,6 +332,13 @@ impl SmartActionsPanel {
         if self.loaded_id == self.selected_id {
             return;
         }
+        self.stop_sequence_recording(cx);
+        if self.active_hotkey_recorder.take().is_some()
+            && let Some(state) = AppState::try_read(cx)
+        {
+            state.set_smooth_scroll_hotkey_recording(false);
+        }
+        self.delete_armed = None;
         self.loaded_id.clone_from(&self.selected_id);
         self.step_draft = WorkflowDraft::default();
         let selected = self.selected_action(cx);
@@ -374,6 +374,34 @@ impl SmartActionsPanel {
         if let Some(step_in) = &self.step_payload_input {
             step_in.update(cx, |i, cx| i.set_value("", window, cx));
         }
+        if let Some(ot) = &self.step_open_target {
+            ot.update(cx, |s, cx| s.reset("", window, cx));
+        }
+    }
+
+    fn flush_pending_metadata_edits(&mut self, cx: &mut Context<Self>) {
+        let Some(mut current) = self.selected_action(cx) else {
+            return;
+        };
+        let mut changed = false;
+        if let Some(name_in) = &self.name_input {
+            let val = name_in.read(cx).value().trim().to_owned();
+            if !val.is_empty() && val != current.name {
+                current.name = val;
+                changed = true;
+            }
+        }
+        if let Some(desc_in) = &self.desc_input {
+            let val = desc_in.read(cx).value().trim().to_owned();
+            let next_desc = (!val.is_empty()).then_some(val);
+            if next_desc != current.description {
+                current.description = next_desc;
+                changed = true;
+            }
+        }
+        if changed {
+            AppState::apply(cx, |state| state.commit_upsert_smart_action(current));
+        }
     }
 
     fn selected_action(&self, cx: &App) -> Option<SmartAction> {
@@ -391,6 +419,7 @@ impl SmartActionsPanel {
     }
 
     fn create_new_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_pending_metadata_edits(cx);
         let default_name = tr!("smart_actions.default_new_name").to_string();
         let id = AppState::try_read(cx).map_or_else(
             || "new-smart-action".to_owned(),
@@ -421,6 +450,7 @@ impl SmartActionsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.flush_pending_metadata_edits(cx);
         let id = AppState::try_read(cx).map_or_else(
             || template.id.clone(),
             |s| s.next_unique_smart_action_id(&template.id),
@@ -440,6 +470,7 @@ impl SmartActionsPanel {
     }
 
     fn duplicate_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_pending_metadata_edits(cx);
         let Some(mut copy) = self.selected_action(cx) else {
             return;
         };
@@ -457,6 +488,7 @@ impl SmartActionsPanel {
     }
 
     fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.delete_armed = None;
         let Some(id) = self.selected_id.take() else {
             return;
         };
@@ -651,11 +683,24 @@ impl SmartActionsPanel {
 
         let area = self.sequence_focus.clone();
         let target = window.window_handle();
-        self.sequence_interceptor = Some(cx.intercept_keystrokes(move |_ev, win, cx| {
+        let view = cx.weak_entity();
+        self.sequence_interceptor = Some(cx.intercept_keystrokes(move |ev, win, cx| {
             if win.window_handle() == target && area.contains_focused(win, cx) {
+                if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {
+                    cx.stop_propagation();
+                    let _ = view.update(cx, Self::stop_sequence_recording);
+                    return;
+                }
                 cx.stop_propagation();
             }
         }));
+        self.sequence_focus_out = Some(cx.on_focus_out(
+            &self.sequence_focus,
+            window,
+            |this, _, _window, cx| {
+                this.stop_sequence_recording(cx);
+            },
+        ));
         cx.notify();
     }
 
@@ -665,6 +710,7 @@ impl SmartActionsPanel {
         }
         self.sequence_recording = false;
         self.sequence_interceptor = None;
+        self.sequence_focus_out = None;
         self.sequence_last_edge_at = None;
         if let Some(state) = AppState::try_read(cx) {
             state.set_smooth_scroll_hotkey_recording(false);
@@ -720,6 +766,10 @@ impl SmartActionsPanel {
         cx: &mut Context<Self>,
     ) {
         if !self.sequence_recording || event.is_held {
+            return;
+        }
+        if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+            self.stop_sequence_recording(cx);
             return;
         }
         if let Some(usage) = parse_gpui_bare_key(&event.keystroke.key) {
@@ -857,20 +907,6 @@ fn app_event_label(ev: AppLifecycleEvent) -> SharedString {
     }
 }
 
-fn window_op_label(op: WindowManagementOp) -> SharedString {
-    match op {
-        WindowManagementOp::BringToForegroundOrLaunch => {
-            tr!("smart_actions.win_op_focus_or_launch")
-        }
-        WindowManagementOp::Minimize => tr!("smart_actions.win_op_minimize"),
-        WindowManagementOp::Maximize => tr!("smart_actions.win_op_maximize"),
-        WindowManagementOp::Close => tr!("smart_actions.win_op_close"),
-        WindowManagementOp::SnapLeft => tr!("smart_actions.win_op_snap_left"),
-        WindowManagementOp::SnapRight => tr!("smart_actions.win_op_snap_right"),
-        WindowManagementOp::MoveNextMonitor => tr!("smart_actions.win_op_next_monitor"),
-    }
-}
-
 fn format_sequence_chip(ev: SequenceEvent) -> String {
     let key_name = |k: KeyboardUsage| {
         KeyCombo::new(openlogi_core::binding::Modifiers::empty(), k).rendered_label()
@@ -988,6 +1024,7 @@ impl SmartActionsPanel {
             .child(
                 h_flex()
                     .w_full()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap_2()
@@ -1064,12 +1101,16 @@ impl SmartActionsPanel {
                     ),
             )
             .child(
-                div()
-                    .id("smart-actions-list-scroll")
+                v_flex()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scrollbar()
+                    .overflow_hidden()
                     .child(
+                        div()
+                            .id("smart-actions-list-scroll")
+                            .min_h_0()
+                            .overflow_y_scrollbar()
+                            .child(
                         v_flex()
                             .w_full()
                             .gap_1p5()
@@ -1111,6 +1152,8 @@ impl SmartActionsPanel {
                                 let step_count = sa.steps.len();
                                 let trig_count = sa.triggers.len();
                                 let v_sel = view.clone();
+                                let badge_fill = cx.theme().primary;
+                                let badge_text = cx.theme().primary_foreground;
 
                                 h_flex()
                                     .w_full()
@@ -1132,13 +1175,16 @@ impl SmartActionsPanel {
                                             let id = sa.id.clone();
                                             move || format!("sa-select-{id}")
                                         })
+                                        .accessibility_label(sa.name.clone())
                                         .flex()
                                         .flex_1()
                                         .min_w_0()
                                         .flex_col()
                                         .items_start()
                                         .gap_0p5()
+                                        .rounded(pal.control_radius)
                                         .cursor_pointer()
+                                        .pressable_fill(selected, pal)
                                         .focus_visible(move |s| s.focus_ring(pal))
                                         .child(
                                             h_flex()
@@ -1168,9 +1214,9 @@ impl SmartActionsPanel {
                                                             .px_1p5()
                                                             .py_0p5()
                                                             .rounded(pal.control_radius)
-                                                            .bg(pal.accent)
+                                                            .bg(badge_fill)
                                                             .text_caption()
-                                                            .text_color(gpui::white())
+                                                            .text_color(badge_text)
                                                             .child(tr!(
                                                                 "smart_actions.running_badge"
                                                             )),
@@ -1179,6 +1225,8 @@ impl SmartActionsPanel {
                                         )
                                         .child(
                                             div()
+                                                .w_full()
+                                                .min_w_0()
                                                 .text_caption()
                                                 .text_color(pal.text_muted)
                                                 .truncate()
@@ -1190,6 +1238,7 @@ impl SmartActionsPanel {
                                         .on_click(move |_, window, cx| {
                                             let id = select_id.clone();
                                             v_sel.update(cx, |this, cx| {
+                                                this.flush_pending_metadata_edits(cx);
                                                 this.selected_id = Some(id);
                                                 this.loaded_id = None;
                                                 this.sync_loaded_action(window, cx);
@@ -1271,6 +1320,7 @@ impl SmartActionsPanel {
                                         )
                                 }))
                             }),
+                            ),
                     ),
             )
     }
@@ -1333,6 +1383,12 @@ impl SmartActionsPanel {
 
         let view = cx.entity();
         let test_id = action.id.clone();
+        let delete_armed = self.delete_armed.as_deref() == Some(action.id.as_str());
+        let arm_delete_id = action.id.clone();
+        let on_arm_delete = cx.listener(move |this, _, _, cx| {
+            this.delete_armed = Some(arm_delete_id.clone());
+            cx.notify();
+        });
 
         let header_card = studio_card(
             pal,
@@ -1348,6 +1404,9 @@ impl SmartActionsPanel {
                         .gap_2()
                         .child(
                             div()
+                                .min_w_0()
+                                .max_w_full()
+                                .truncate()
                                 .text_heading()
                                 .text_color(pal.text_primary)
                                 .child(action.name.clone()),
@@ -1363,11 +1422,12 @@ impl SmartActionsPanel {
                                         .primary()
                                         .disabled(action.steps.is_empty())
                                         .label(tr!("smart_actions.test_run"))
-                                        .on_click(move |_, _, cx| {
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.flush_pending_metadata_edits(cx);
                                             if let Some(state) = AppState::try_read(cx) {
                                                 state.test_run_smart_action(test_id.clone());
                                             }
-                                        }),
+                                        })),
                                 )
                                 .when(any_running, |row| {
                                     row.child(
@@ -1390,14 +1450,36 @@ impl SmartActionsPanel {
                                             this.duplicate_selected(window, cx);
                                         })),
                                 )
-                                .child(
-                                    control_button("sa-delete")
-                                        .outline()
-                                        .label(tr!("smart_actions.delete_action"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.delete_selected(window, cx);
-                                        })),
-                                ),
+                                .when(!delete_armed, |row| {
+                                    row.child(
+                                        control_button("sa-delete")
+                                            .debug_selector(|| "sa-delete".into())
+                                            .outline()
+                                            .label(tr!("smart_actions.delete_action"))
+                                            .on_click(on_arm_delete),
+                                    )
+                                })
+                                .when(delete_armed, |row| {
+                                    row.child(
+                                        control_button("sa-delete-confirm")
+                                            .debug_selector(|| "sa-delete-confirm".into())
+                                            .danger()
+                                            .label(tr!("smart_actions.delete_action"))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.delete_selected(window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        control_button("sa-delete-cancel")
+                                            .debug_selector(|| "sa-delete-cancel".into())
+                                            .ghost()
+                                            .label(tr!("common.cancel"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.delete_armed = None;
+                                                cx.notify();
+                                            })),
+                                    )
+                                }),
                         ),
                 )
                 .when_some(self.name_input.as_ref(), |col, name_in| {
@@ -2077,11 +2159,18 @@ impl SmartActionsPanel {
                         .rounded(pal.control_radius)
                         .border_1()
                         .border_color(if recording { pal.accent } else { pal.border })
-                        .bg(pal.control)
+                        .bg(pal.page)
                         .children(self.sequence_events.iter().enumerate().map(|(ix, ev)| {
                             let v = view.clone();
                             let is_wait = matches!(ev, SequenceEvent::WaitMs(_));
+                            let chip_text = format_sequence_chip(*ev);
+                            let remove_hint = tr!("tray.remove_item");
+                            let tooltip_text = format!("{chip_text} ({remove_hint})");
                             BaseButton::new(("sa-seq-chip", ix))
+                                .accessibility_label(tooltip_text.clone())
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(tooltip_text.clone()).build(window, cx)
+                                })
                                 .flex()
                                 .items_center()
                                 .gap_1()
@@ -2090,7 +2179,7 @@ impl SmartActionsPanel {
                                 .rounded(pal.control_radius)
                                 .border_1()
                                 .border_color(pal.border)
-                                .bg(if is_wait { pal.page } else { pal.panel })
+                                .bg(if is_wait { pal.muted } else { pal.panel })
                                 .text_caption()
                                 .text_color(if is_wait {
                                     pal.text_muted
@@ -2098,7 +2187,9 @@ impl SmartActionsPanel {
                                     pal.text_primary
                                 })
                                 .cursor_pointer()
-                                .child(format_sequence_chip(*ev))
+                                .pressable_fill(false, pal)
+                                .focus_visible(move |s| s.focus_ring(pal))
+                                .child(chip_text)
                                 .on_click(move |_, _, cx| {
                                     v.update(cx, |this, cx| {
                                         if ix < this.sequence_events.len() {
@@ -2115,7 +2206,7 @@ impl SmartActionsPanel {
                         .rounded(pal.control_radius)
                         .border_1()
                         .border_color(if recording { pal.accent } else { pal.border })
-                        .bg(pal.control)
+                        .bg(pal.page)
                         .text_caption()
                         .text_color(pal.text_muted)
                         .child(tr!("smart_actions.recorder_empty"))
@@ -2151,6 +2242,7 @@ impl SmartActionsPanel {
                 let v_down = view.clone();
                 let v_rm = view.clone();
 
+                let step_aria = format!("{}. {kind_label}: {preview}", idx + 1);
                 h_flex()
                     .w_full()
                     .items_center()
@@ -2161,14 +2253,19 @@ impl SmartActionsPanel {
                     .border_1()
                     .border_color(if is_editing { pal.accent } else { pal.border })
                     .bg(pal.control)
+                    .selected_palette_fill(is_editing, pal)
                     .child(
                         BaseButton::new(("sa-edit-step", idx))
+                            .accessibility_label(step_aria)
                             .flex()
                             .flex_1()
                             .min_w_0()
                             .items_center()
                             .gap_2()
+                            .rounded(pal.control_radius)
                             .cursor_pointer()
+                            .pressable_fill(is_editing, pal)
+                            .focus_visible(move |s| s.focus_ring(pal))
                             .child(
                                 div()
                                     .text_caption()
@@ -2353,6 +2450,9 @@ impl SmartActionsPanel {
                                                         i.set_value("", window, cx);
                                                     });
                                                 }
+                                                if let Some(ot) = &this.step_open_target {
+                                                    ot.update(cx, |s, cx| s.reset("", window, cx));
+                                                }
                                                 cx.notify();
                                             })),
                                     )
@@ -2477,113 +2577,15 @@ impl SmartActionsPanel {
                 }))
                 .into_any_element(),
             WorkflowStepKind::DeviceControl => {
-                let device_choices: Vec<(&'static str, SharedString, DeviceWorkflowOp)> = vec![
-                    (
-                        "set-dpi",
-                        tr!("smart_actions.dev_op_set_dpi"),
-                        DeviceWorkflowOp::SetDpi { dpi: 1600 },
-                    ),
-                    (
-                        "cycle-dpi",
-                        tr!("smart_actions.dev_op_cycle_dpi"),
-                        DeviceWorkflowOp::CycleDpiPresets,
-                    ),
-                    (
-                        "ss-ratchet",
-                        tr!("smart_actions.dev_op_smartshift_ratchet"),
-                        DeviceWorkflowOp::SetSmartShiftMode {
-                            mode: WheelMode::Ratchet,
-                        },
-                    ),
-                    (
-                        "ss-free",
-                        tr!("smart_actions.dev_op_smartshift_free"),
-                        DeviceWorkflowOp::SetSmartShiftMode {
-                            mode: WheelMode::Free,
-                        },
-                    ),
-                    (
-                        "ss-toggle",
-                        tr!("smart_actions.dev_op_toggle_smartshift"),
-                        DeviceWorkflowOp::ToggleSmartShift,
-                    ),
-                    (
-                        "sm-on",
-                        tr!("smart_actions.dev_op_smooth_on"),
-                        DeviceWorkflowOp::SetSmoothScrolling { enabled: true },
-                    ),
-                    (
-                        "sm-off",
-                        tr!("smart_actions.dev_op_smooth_off"),
-                        DeviceWorkflowOp::SetSmoothScrolling { enabled: false },
-                    ),
-                    (
-                        "sm-toggle",
-                        tr!("smart_actions.dev_op_toggle_smooth"),
-                        DeviceWorkflowOp::ToggleSmoothScrolling,
-                    ),
-                    (
-                        "bl-level",
-                        tr!("smart_actions.dev_op_backlight_level"),
-                        DeviceWorkflowOp::SetBacklightLevel { level: 3 },
-                    ),
-                    (
-                        "bl-cycle",
-                        tr!("smart_actions.dev_op_cycle_backlight"),
-                        DeviceWorkflowOp::CycleBacklightEffect,
-                    ),
-                    (
-                        "haptic",
-                        tr!("smart_actions.dev_op_haptic"),
-                        DeviceWorkflowOp::PlayHapticWaveform { waveform: 1 },
-                    ),
-                    (
-                        "easy-switch",
-                        tr!("smart_actions.dev_op_easy_switch"),
-                        DeviceWorkflowOp::SwitchEasySwitchChannel { channel: 1 },
-                    ),
-                    (
-                        "flow-peer",
-                        tr!("smart_actions.dev_op_flow_peer"),
-                        DeviceWorkflowOp::FlowSwitchPeer {
-                            peer: String::new(),
-                        },
-                    ),
-                ];
-                let needs_param = matches!(
-                    self.step_draft.device_op,
-                    DeviceWorkflowOp::SetDpi { .. }
-                        | DeviceWorkflowOp::SetBacklightLevel { .. }
-                        | DeviceWorkflowOp::SwitchEasySwitchChannel { .. }
-                        | DeviceWorkflowOp::FlowSwitchPeer { .. }
-                );
+                let needs_param = device_op_needs_param(&self.step_draft.device_op);
                 v_flex()
                     .w_full()
                     .gap_1p5()
                     .child(h_flex().w_full().flex_wrap().gap_1().children(
-                        device_choices.into_iter().map(|(slug, label, op)| {
+                        device_workflow_choices().into_iter().map(|(slug, label, op)| {
                             let v = view.clone();
-                            let selected = std::mem::discriminant(&self.step_draft.device_op)
-                                == std::mem::discriminant(&op)
-                                && (match (&self.step_draft.device_op, &op) {
-                                    (
-                                        DeviceWorkflowOp::SetSmartShiftMode { mode: a },
-                                        DeviceWorkflowOp::SetSmartShiftMode { mode: b },
-                                    ) => a == b,
-                                    (
-                                        DeviceWorkflowOp::SetSmoothScrolling { enabled: a },
-                                        DeviceWorkflowOp::SetSmoothScrolling { enabled: b },
-                                    ) => a == b,
-                                    _ => true,
-                                });
-                            let seed = match &op {
-                                DeviceWorkflowOp::SetDpi { dpi } => dpi.to_string(),
-                                DeviceWorkflowOp::SetBacklightLevel { level } => level.to_string(),
-                                DeviceWorkflowOp::SwitchEasySwitchChannel { channel } => {
-                                    channel.to_string()
-                                }
-                                _ => String::new(),
-                            };
+                            let selected = device_op_matches(&self.step_draft.device_op, &op);
+                            let seed = device_op_seed(&op);
                             Pill::new(SharedString::from(format!("sa-devop-{slug}")), label)
                                 .selected(selected)
                                 .on_click(move |_, window, cx| {

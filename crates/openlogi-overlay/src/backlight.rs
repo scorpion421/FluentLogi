@@ -1,15 +1,14 @@
 //! Compact transient keyboard-backlight indicator.
 
 use gpui::{
-    App, AppContext as _, Context, Hsla, IntoElement, ParentElement, Render, Size, Styled, Window,
-    div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, IntoElement, ParentElement, Render, Size, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 #[cfg(any(not(target_os = "windows"), test))]
 use gpui::{Bounds, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions};
 use openlogi_core::config::HudOverlaySettings;
 use openlogi_core::hid::backlight::max_backlight_level;
 use openlogi_ipc::{BacklightInhibitReason, BacklightObservation};
-use openlogi_ui::color;
 use tracing::debug;
 
 use crate::fluent;
@@ -18,7 +17,8 @@ use crate::platform::NoticePlacement;
 #[cfg(any(not(target_os = "windows"), test))]
 use crate::platform::{self, IndicatorBackend};
 
-const WIDTH: f32 = 280.0;
+const WIDTH: f32 = 348.0;
+const TRACK_WIDTH: f32 = 288.0;
 const HEIGHT: f32 = 88.0;
 const HEIGHT_INHIBITED: f32 = 108.0;
 
@@ -42,11 +42,20 @@ pub(crate) const fn card_height(observation: &BacklightObservation) -> f32 {
 pub(crate) struct BacklightView {
     pub(crate) observation: BacklightObservation,
     hud: HudOverlaySettings,
+    dark_mode: bool,
 }
 
 impl BacklightView {
-    pub(crate) fn new(observation: BacklightObservation, hud: HudOverlaySettings) -> Self {
-        Self { observation, hud }
+    pub(crate) fn new(
+        observation: BacklightObservation,
+        hud: HudOverlaySettings,
+        dark_mode: bool,
+    ) -> Self {
+        Self {
+            observation,
+            hud,
+            dark_mode,
+        }
     }
 }
 
@@ -54,10 +63,8 @@ impl Render for BacklightView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let max_level = max_backlight_level(self.observation.levels);
         let opacity = self.hud.opacity_percent;
-        let accent = Hsla {
-            a: fluent::content_alpha(opacity),
-            ..color::accent()
-        };
+        let dark = self.dark_mode;
+        let accent = fluent::accent_for(dark, opacity);
         // The settings app's own "Backlight" label, already translated in
         // every catalog; the level and its maximum are plain numbers.
         let level = format!(
@@ -66,57 +73,62 @@ impl Render for BacklightView {
             self.observation.current_level,
             max_level
         );
-        fluent::apply_overlay_font(div())
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .w(px(WIDTH))
-            .h(px(card_height(&self.observation)))
-            .px(px(16.0))
-            .rounded(px(fluent::OVERLAY_RADIUS))
-            .bg(fluent::surface_dark(opacity))
-            .border_1()
-            .border_color(fluent::border_dark(opacity))
-            .text_color(fluent::text_primary_dark(opacity))
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(fluent::TITLE_WEIGHT)
-                    .child(level),
-            )
-            .child(
-                div()
-                    .w(px(220.0))
-                    .h(px(fluent::PROGRESS_TRACK_HEIGHT))
-                    .rounded(px(fluent::PROGRESS_TRACK_RADIUS))
-                    .bg(fluent::progress_track_dark(opacity))
-                    .child(
-                        div()
-                            .h_full()
-                            .w(px(220.0
-                                * relative_level(
-                                    self.observation.current_level,
-                                    max_level,
-                                )))
-                            .rounded(px(fluent::PROGRESS_TRACK_RADIUS))
-                            // The brand accent, as the settings app and the
-                            // lock-key glyph paint it.
-                            .bg(accent),
-                    ),
-            )
-            .when_some(self.observation.inhibit_reason, |card, reason| {
-                card.child(
+        div().size_full().p(px(fluent::STACK_INSET)).child(
+            fluent::apply_overlay_font(div())
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .w(px(WIDTH))
+                .h(px(card_height(&self.observation)))
+                .px(px(16.0))
+                .rounded(px(fluent::OVERLAY_RADIUS))
+                .bg(fluent::surface_for(dark, opacity))
+                .border_1()
+                .border_color(fluent::border_for(dark, opacity))
+                .shadow(fluent::card_shadow(dark))
+                .text_color(fluent::text_primary_for(dark, opacity))
+                .child(
                     div()
-                        .max_w(px(248.0))
+                        .max_w_full()
+                        .min_w_0()
                         .truncate()
-                        .text_xs()
-                        .font_weight(fluent::BODY_WEIGHT)
-                        .text_color(fluent::text_secondary_dark(opacity))
-                        .child(fluent::tr_overlay(inhibit_reason_key(reason))),
+                        .text_sm()
+                        .font_weight(fluent::TITLE_WEIGHT)
+                        .child(level),
                 )
-            })
+                .child(
+                    div()
+                        .w(px(TRACK_WIDTH))
+                        .h(px(fluent::PROGRESS_TRACK_HEIGHT))
+                        .rounded(px(fluent::PROGRESS_TRACK_RADIUS))
+                        .bg(fluent::progress_track_for(dark, opacity))
+                        .child(
+                            div()
+                                .h_full()
+                                .w(px(TRACK_WIDTH
+                                    * relative_level(
+                                        self.observation.current_level,
+                                        max_level,
+                                    )))
+                                .rounded(px(fluent::PROGRESS_TRACK_RADIUS))
+                                .bg(accent),
+                        ),
+                )
+                .when_some(self.observation.inhibit_reason, |card, reason| {
+                    card.child(
+                        div()
+                            .max_w(px(WIDTH - 32.0))
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .font_weight(fluent::BODY_WEIGHT)
+                            .text_color(fluent::text_secondary_for(dark, opacity))
+                            .child(fluent::tr_overlay(inhibit_reason_key(reason))),
+                    )
+                }),
+        )
     }
 }
 
@@ -130,7 +142,11 @@ fn relative_level(level: u8, max_level: u8) -> f32 {
 
 #[cfg(any(not(target_os = "windows"), test))]
 pub(crate) fn window_options(cx: &mut App) -> WindowOptions {
-    let bounds = Bounds::centered(None, Size::new(px(WIDTH), px(HEIGHT)), cx);
+    let bounds = Bounds::centered(
+        None,
+        fluent::with_shadow_inset(Size::new(px(WIDTH), px(HEIGHT))),
+        cx,
+    );
     WindowOptions {
         titlebar: None,
         focus: false,
@@ -171,6 +187,7 @@ pub(crate) fn open_window<H>(
 /// `observation.visible` is `false`.
 pub(crate) fn present(cx: &mut App, observation: &BacklightObservation) {
     let hud = crate::hud_config::current();
+    let dark_mode = crate::hud_config::is_dark_mode();
     let title = window_title();
     let next_height = card_height(observation);
     for handle in cx.windows() {
@@ -180,6 +197,7 @@ pub(crate) fn present(cx: &mut App, observation: &BacklightObservation) {
                 let prev_height = card_height(&view.observation);
                 window.set_window_title(&title);
                 view.observation = observation.clone();
+                view.dark_mode = dark_mode;
                 if view.hud != hud || (prev_height - next_height).abs() > f32::EPSILON {
                     view.hud = hud;
                     layout_changed = true;
@@ -191,14 +209,17 @@ pub(crate) fn present(cx: &mut App, observation: &BacklightObservation) {
                 && observation.visible
                 && let Ok(placement) = NoticePlacement::capture_hud(
                     cx,
-                    Size::new(px(WIDTH), px(next_height)),
+                    fluent::with_shadow_inset(Size::new(px(WIDTH), px(next_height))),
                     Some("openlogi-backlight-osd"),
                     hud,
-                    0.0,
+                    fluent::STACK_INSET,
+                    true,
                 )
             {
                 let _ = view.update(cx, |_, window, cx| {
-                    let _ = placement.show(window).map(|()| window.bounds_changed(cx));
+                    let _ = placement
+                        .reposition(window)
+                        .map(|()| window.bounds_changed(cx));
                 });
             }
             #[cfg(not(all(target_os = "windows", not(test))))]
@@ -218,7 +239,7 @@ pub(crate) fn present(cx: &mut App, observation: &BacklightObservation) {
         .iter()
         .all(|handle| handle.downcast::<BacklightView>().is_none())
     {
-        open_backlight_indicator(cx, &title, observation, hud);
+        open_backlight_indicator(cx, &title, observation, hud, dark_mode);
     }
 }
 
@@ -228,13 +249,15 @@ fn open_backlight_indicator(
     title: &str,
     observation: &BacklightObservation,
     hud: HudOverlaySettings,
+    dark_mode: bool,
 ) {
     let Ok(placement) = NoticePlacement::capture_hud(
         cx,
-        Size::new(px(WIDTH), px(card_height(observation))),
+        fluent::with_shadow_inset(Size::new(px(WIDTH), px(card_height(observation)))),
         Some("openlogi-backlight-osd"),
         hud,
-        0.0,
+        fluent::STACK_INSET,
+        true,
     ) else {
         return;
     };
@@ -243,7 +266,7 @@ fn open_backlight_indicator(
     };
     let Ok(handle) = cx.open_window(options, |window, cx| {
         window.set_window_title(title);
-        cx.new(|_| BacklightView::new(observation.clone(), hud))
+        cx.new(|_| BacklightView::new(observation.clone(), hud, dark_mode))
     }) else {
         debug!(success = false, "backlight window opened");
         return;
@@ -265,12 +288,13 @@ fn open_backlight_indicator(
     title: &str,
     observation: &BacklightObservation,
     hud: HudOverlaySettings,
+    dark_mode: bool,
 ) {
     let options = window_options(cx);
     let opened = open_window(options, IndicatorBackend::current(), |options| {
         cx.open_window(options, |window, cx| {
             window.set_window_title(title);
-            cx.new(|_| BacklightView::new(observation.clone(), hud))
+            cx.new(|_| BacklightView::new(observation.clone(), hud, dark_mode))
         })
     });
     debug!(success = opened.is_some(), "backlight window opened");

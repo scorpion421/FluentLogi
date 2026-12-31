@@ -12,7 +12,6 @@ use gpui::{
 use gpui::{Bounds, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions};
 use openlogi_core::config::HudOverlaySettings;
 use openlogi_ui::action_icons::SMOOTH_SCROLL_ICON;
-use openlogi_ui::color::{self, neutral};
 use tracing::warn;
 
 use crate::fluent;
@@ -23,9 +22,6 @@ use crate::platform::NoticePlacement;
 const WIDTH: f32 = 360.0;
 const HEIGHT: f32 = 72.0;
 
-/// The glyph color when smooth scrolling is off.
-const RELEASED: Hsla = neutral(0.60, 1.0);
-
 /// The catalog key for the text that announces `enabled`.
 pub(crate) const fn title_key(enabled: bool) -> &'static str {
     if enabled {
@@ -35,52 +31,58 @@ pub(crate) const fn title_key(enabled: bool) -> &'static str {
     }
 }
 
-fn glyph_colour(enabled: bool) -> Hsla {
-    if enabled { color::accent() } else { RELEASED }
+fn glyph_colour(enabled: bool, dark: bool, opacity: u8) -> Hsla {
+    if enabled {
+        fluent::accent_for(dark, opacity)
+    } else {
+        fluent::inactive_glyph_for(dark, opacity)
+    }
 }
 
 /// The indicator window's view: the latest smooth-scrolling toggle state.
 pub(crate) struct SmoothScrollView {
     enabled: bool,
     hud: HudOverlaySettings,
+    dark_mode: bool,
 }
 
 impl Render for SmoothScrollView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let opacity = self.hud.opacity_percent;
-        let glyph = Hsla {
-            a: fluent::content_alpha(opacity),
-            ..glyph_colour(self.enabled)
-        };
-        fluent::apply_overlay_font(div())
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .gap(px(12.0))
-            .w(px(WIDTH))
-            .h(px(HEIGHT))
-            .px(px(20.0))
-            .rounded(px(fluent::OVERLAY_RADIUS))
-            .bg(fluent::surface_dark(opacity))
-            .border_1()
-            .border_color(fluent::border_dark(opacity))
-            .text_color(fluent::text_primary_dark(opacity))
-            .child(
-                svg()
-                    .path(SMOOTH_SCROLL_ICON)
-                    .size(px(24.0))
-                    .flex_none()
-                    .text_color(glyph),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .font_weight(fluent::TITLE_WEIGHT)
-                    .child(rust_i18n::t!(title_key(self.enabled)).into_owned()),
-            )
+        let dark = self.dark_mode;
+        let glyph = glyph_colour(self.enabled, dark, opacity);
+        div().size_full().p(px(fluent::STACK_INSET)).child(
+            fluent::apply_overlay_font(div())
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(12.0))
+                .w(px(WIDTH))
+                .h(px(HEIGHT))
+                .px(px(20.0))
+                .rounded(px(fluent::OVERLAY_RADIUS))
+                .bg(fluent::surface_for(dark, opacity))
+                .border_1()
+                .border_color(fluent::border_for(dark, opacity))
+                .shadow(fluent::card_shadow(dark))
+                .text_color(fluent::text_primary_for(dark, opacity))
+                .child(
+                    svg()
+                        .path(SMOOTH_SCROLL_ICON)
+                        .size(px(24.0))
+                        .flex_none()
+                        .text_color(glyph),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .font_weight(fluent::TITLE_WEIGHT)
+                        .child(rust_i18n::t!(title_key(self.enabled)).into_owned()),
+                ),
+        )
     }
 }
 
@@ -120,9 +122,10 @@ pub(crate) fn present(cx: &mut App, shown: Option<bool>) {
     crate::dpi_scrub::close_open(cx);
     crate::crown_hud::close_open(cx);
     let hud = crate::hud_config::current();
+    let dark_mode = crate::hud_config::is_dark_mode();
     let title = window_title();
     if open.is_empty() {
-        open_indicator_window(cx, &title, enabled, hud);
+        open_indicator_window(cx, &title, enabled, hud, dark_mode);
         return;
     }
     for view in open {
@@ -130,6 +133,7 @@ pub(crate) fn present(cx: &mut App, shown: Option<bool>) {
         let _ = view.update(cx, |view, window, cx| {
             window.set_window_title(&title);
             view.enabled = enabled;
+            view.dark_mode = dark_mode;
             if view.hud != hud {
                 view.hud = hud;
                 hud_changed = true;
@@ -146,13 +150,20 @@ pub(crate) fn present(cx: &mut App, shown: Option<bool>) {
 }
 
 #[cfg(all(target_os = "windows", not(test)))]
-fn open_indicator_window(cx: &mut App, title: &str, enabled: bool, hud: HudOverlaySettings) {
+fn open_indicator_window(
+    cx: &mut App,
+    title: &str,
+    enabled: bool,
+    hud: HudOverlaySettings,
+    dark_mode: bool,
+) {
     let placement = match NoticePlacement::capture_hud(
         cx,
-        Size::new(px(WIDTH), px(HEIGHT)),
+        fluent::with_shadow_inset(Size::new(px(WIDTH), px(HEIGHT))),
         Some("openlogi-smooth-scroll-osd"),
         hud,
-        0.0,
+        fluent::STACK_INSET,
+        true,
     ) {
         Ok(placement) => placement,
         Err(error) => {
@@ -165,7 +176,11 @@ fn open_indicator_window(cx: &mut App, title: &str, enabled: bool, hud: HudOverl
     };
     let handle = match cx.open_window(options, |window, cx| {
         window.set_window_title(title);
-        cx.new(|_| SmoothScrollView { enabled, hud })
+        cx.new(|_| SmoothScrollView {
+            enabled,
+            hud,
+            dark_mode,
+        })
     }) {
         Ok(handle) => handle,
         Err(error) => {
@@ -192,24 +207,37 @@ fn reposition_windows_indicator(
 ) {
     let Ok(placement) = NoticePlacement::capture_hud(
         cx,
-        Size::new(px(WIDTH), px(HEIGHT)),
+        fluent::with_shadow_inset(Size::new(px(WIDTH), px(HEIGHT))),
         Some("openlogi-smooth-scroll-osd"),
         hud,
-        0.0,
+        fluent::STACK_INSET,
+        true,
     ) else {
         return;
     };
     let _ = handle.update(cx, |_, window, cx| {
-        let _ = placement.show(window).map(|()| window.bounds_changed(cx));
+        let _ = placement
+            .reposition(window)
+            .map(|()| window.bounds_changed(cx));
     });
 }
 
 #[cfg(any(not(target_os = "windows"), test))]
-fn open_indicator_window(cx: &mut App, title: &str, enabled: bool, hud: HudOverlaySettings) {
+fn open_indicator_window(
+    cx: &mut App,
+    title: &str,
+    enabled: bool,
+    hud: HudOverlaySettings,
+    dark_mode: bool,
+) {
     let options = window_options(cx);
     if let Err(error) = cx.open_window(options, |window, cx| {
         window.set_window_title(title);
-        cx.new(|_| SmoothScrollView { enabled, hud })
+        cx.new(|_| SmoothScrollView {
+            enabled,
+            hud,
+            dark_mode,
+        })
     }) {
         warn!(%error, "could not open the smooth-scrolling indicator window");
     }
@@ -217,7 +245,11 @@ fn open_indicator_window(cx: &mut App, title: &str, enabled: bool, hud: HudOverl
 
 #[cfg(any(not(target_os = "windows"), test))]
 fn window_options(cx: &mut App) -> WindowOptions {
-    let bounds = Bounds::centered(None, Size::new(px(WIDTH), px(HEIGHT)), cx);
+    let bounds = Bounds::centered(
+        None,
+        fluent::with_shadow_inset(Size::new(px(WIDTH), px(HEIGHT))),
+        cx,
+    );
     WindowOptions {
         titlebar: None,
         focus: false,
@@ -241,5 +273,20 @@ mod tests {
     fn title_key_distinguishes_on_and_off() {
         assert_eq!(title_key(true), "overlay.smooth_scroll_on");
         assert_eq!(title_key(false), "overlay.smooth_scroll_off");
+    }
+
+    #[test]
+    fn glyph_colour_adapts_across_light_and_dark_modes() {
+        for dark in [true, false] {
+            assert_eq!(glyph_colour(true, dark, 100), fluent::accent_for(dark, 100));
+            assert_eq!(
+                glyph_colour(false, dark, 100),
+                fluent::inactive_glyph_for(dark, 100)
+            );
+            assert_ne!(
+                glyph_colour(true, dark, 100),
+                glyph_colour(false, dark, 100)
+            );
+        }
     }
 }

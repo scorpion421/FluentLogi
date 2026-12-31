@@ -24,6 +24,10 @@ use crate::windows::CAPTION_IN_HEADER;
 use crate::windows::settings::SettingsPage;
 
 /// Render the persistent Fluent 2 `NavigationView` left rail (`220px` wide).
+#[expect(
+    clippy::too_many_lines,
+    reason = "single top-level NavigationView rail assembling fixed sections and scrollable device rows"
+)]
 pub(super) fn navigation_rail(
     route: &Route,
     cx: &mut Context<AppView>,
@@ -85,7 +89,14 @@ pub(super) fn navigation_rail(
                             .children(device_rows),
                     )
                 })
-                .child(div().my_1().mx_2().h(px(1.)).bg(pal.border))
+                .child(
+                    div()
+                        .my_1()
+                        .mx_2()
+                        .h(px(1.))
+                        .flex_shrink_0()
+                        .bg(pal.border),
+                )
                 .child(nav_item(
                     "nav-actions-ring",
                     Icon::empty().path(openlogi_ui::action_icons::ACTIONS_RING_ICON),
@@ -141,14 +152,22 @@ fn rail_settings_footer(
             .debug_selector(|| "nav-settings-update-dot".into())
             .size(px(7.))
             .rounded_full()
-            .bg(gpui::rgb(theme::STATUS_CONNECTED))
+            .bg(pal.status_success)
     });
     v_flex()
         .mt_auto()
         .w_full()
+        .flex_shrink_0()
         .pt_1()
         .gap_1()
-        .child(div().mx_2().mb_1().h(px(1.)).bg(pal.border))
+        .child(
+            div()
+                .mx_2()
+                .mb_1()
+                .h(px(1.))
+                .flex_shrink_0()
+                .bg(pal.border),
+        )
         .child(nav_item(
             "nav-settings",
             Icon::new(IconName::Settings),
@@ -224,6 +243,7 @@ fn nav_item(
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .w_full()
         .h(px(CONTROL_H))
+        .flex_shrink_0()
         .px_2()
         .gap_2p5()
         .flex()
@@ -290,6 +310,7 @@ fn device_nav_item(
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .w_full()
         .h(px(CONTROL_H))
+        .flex_shrink_0()
         .px_2()
         .gap_2()
         .flex()

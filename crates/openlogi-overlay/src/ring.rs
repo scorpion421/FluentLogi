@@ -109,7 +109,47 @@ impl Geometry {
     pub(crate) fn footprint(self) -> f32 {
         2.0 * (self.radius + self.selected_slot / 2.0 + LABEL_GAP)
     }
+
+    /// Width of the centered sub-ring title and back pills, kept strictly
+    /// inside the horizontal clearance between diagonal hover bubbles.
+    fn sub_ring_hub_width(self) -> f32 {
+        let diag_clearance =
+            2.0 * (std::f32::consts::FRAC_1_SQRT_2 * (self.footprint() / 2.0) - 4.0);
+        diag_clearance.clamp(112.0, 168.0)
+    }
+
+    /// `(left, top, width, height)` of the sub-ring breadcrumb pill in panel
+    /// coordinates, positioned clear of every slot's hover bubble.
+    fn sub_ring_title_rect(self) -> (f32, f32, f32, f32) {
+        let width = self.sub_ring_hub_width();
+        let left = (self.window - width) / 2.0;
+        let top = if self.window >= 400.0 { 1.0 } else { 2.0 };
+        (left, top, width, SUB_RING_CHROME_HEIGHT)
+    }
+
+    /// `(left, top, width, height)` of the sub-ring back button in panel
+    /// coordinates, positioned clear of every slot's hover bubble.
+    fn sub_ring_back_rect(self) -> (f32, f32, f32, f32) {
+        let width = self.sub_ring_hub_width();
+        let left = (self.window - width) / 2.0;
+        let margin = if self.window >= 400.0 { 1.0 } else { 2.0 };
+        let top = self.window - margin - SUB_RING_CHROME_HEIGHT;
+        (left, top, width, SUB_RING_CHROME_HEIGHT)
+    }
+
+    /// Logical `(half_width, half_height)` around the ring center covering the
+    /// sub-ring header and back button so Windows click-away never fires on them.
+    #[cfg_attr(
+        not(any(target_os = "windows", test)),
+        expect(dead_code, reason = "used by Windows click-away detection and tests")
+    )]
+    pub(crate) fn sub_ring_chrome_half_extents(self) -> (f32, f32) {
+        (self.sub_ring_hub_width() / 2.0 + 4.0, self.window / 2.0)
+    }
 }
+
+/// Height of the sub-ring title and back pills.
+const SUB_RING_CHROME_HEIGHT: f32 = 20.0;
 
 /// Space between a hovered slot and its label.
 const LABEL_GAP: f32 = 6.0;
@@ -143,8 +183,15 @@ pub(crate) const RING_APP_ID: &str = "openlogi-action-ring";
 #[derive(Clone, Copy)]
 struct RingColors {
     dark: bool,
+    high_contrast: bool,
     slot: Hsla,
+    slot_border: Hsla,
     glyph: Hsla,
+    selected_fill: Hsla,
+    selected_border: Hsla,
+    selected_glyph: Hsla,
+    sub_ring_dot_idle: Hsla,
+    sub_ring_dot_selected: Hsla,
     cancel: Hsla,
     cancel_border: Hsla,
     cancel_hover: Hsla,
@@ -155,43 +202,129 @@ struct RingColors {
 }
 
 impl RingColors {
-    const LIGHT: Self = Self {
-        dark: false,
-        slot: neutral(0.94, 0.80),
-        glyph: fluent::TEXT_PRIMARY_LIGHT,
-        cancel: fluent::SURFACE_LIGHT,
-        cancel_border: fluent::BORDER_LIGHT,
-        cancel_hover: neutral(0.92, 0.96),
-        cancel_glyph: fluent::TEXT_PRIMARY_LIGHT,
-        label_fill: fluent::SURFACE_LIGHT,
-        label_border: fluent::BORDER_LIGHT,
-        label_text: fluent::TEXT_PRIMARY_LIGHT,
-    };
+    fn light() -> Self {
+        Self {
+            dark: false,
+            high_contrast: false,
+            slot: neutral(0.94, 0.80),
+            slot_border: fluent::BORDER_LIGHT,
+            glyph: fluent::TEXT_PRIMARY_LIGHT,
+            selected_fill: color::accent_at_lightness(SELECTED_FILL_L),
+            selected_border: color::accent_at_lightness(SELECTED_BORDER_L),
+            selected_glyph: SELECTED_GLYPH,
+            sub_ring_dot_idle: color::accent_at_lightness(0.44),
+            sub_ring_dot_selected: color::accent_at_lightness(SELECTED_BORDER_L),
+            cancel: fluent::SURFACE_LIGHT,
+            cancel_border: fluent::BORDER_LIGHT,
+            cancel_hover: neutral(0.92, 0.96),
+            cancel_glyph: fluent::TEXT_PRIMARY_LIGHT,
+            label_fill: fluent::SURFACE_LIGHT,
+            label_border: fluent::BORDER_LIGHT,
+            label_text: fluent::TEXT_PRIMARY_LIGHT,
+        }
+    }
 
-    const DARK: Self = Self {
-        dark: true,
-        slot: neutral(44.0 / 255.0, 0.82),
-        glyph: fluent::TEXT_PRIMARY_DARK,
-        cancel: fluent::SURFACE_DARK,
-        cancel_border: fluent::BORDER_DARK,
-        cancel_hover: neutral(58.0 / 255.0, 0.96),
-        cancel_glyph: fluent::TEXT_SECONDARY_DARK,
-        label_fill: fluent::SURFACE_DARK,
-        label_border: fluent::BORDER_DARK,
-        label_text: fluent::TEXT_PRIMARY_DARK,
-    };
+    fn dark() -> Self {
+        Self {
+            dark: true,
+            high_contrast: false,
+            slot: neutral(44.0 / 255.0, 0.82),
+            slot_border: fluent::BORDER_DARK,
+            glyph: fluent::TEXT_PRIMARY_DARK,
+            selected_fill: color::accent_at_lightness(SELECTED_FILL_L),
+            selected_border: color::accent_at_lightness(SELECTED_BORDER_L),
+            selected_glyph: SELECTED_GLYPH,
+            sub_ring_dot_idle: color::accent_at_lightness(0.72),
+            sub_ring_dot_selected: color::accent_at_lightness(SELECTED_BORDER_L),
+            cancel: fluent::SURFACE_DARK,
+            cancel_border: fluent::BORDER_DARK,
+            cancel_hover: neutral(58.0 / 255.0, 0.96),
+            cancel_glyph: fluent::TEXT_SECONDARY_DARK,
+            label_fill: fluent::SURFACE_DARK,
+            label_border: fluent::BORDER_DARK,
+            label_text: fluent::TEXT_PRIMARY_DARK,
+        }
+    }
 
     fn for_appearance(appearance: WindowAppearance, opacity_percent: u8) -> Self {
+        Self::resolve(appearance, opacity_percent, fluent::high_contrast())
+    }
+
+    fn resolve(
+        appearance: WindowAppearance,
+        opacity_percent: u8,
+        hc: Option<fluent::OverlayHighContrast>,
+    ) -> Self {
+        if let Some(hc) = hc {
+            return Self {
+                dark: matches!(
+                    appearance,
+                    WindowAppearance::Dark | WindowAppearance::VibrantDark
+                ),
+                high_contrast: true,
+                slot: Hsla { a: 1.0, ..hc.window },
+                slot_border: Hsla {
+                    a: 1.0,
+                    ..hc.window_text
+                },
+                glyph: Hsla {
+                    a: 1.0,
+                    ..hc.window_text
+                },
+                selected_fill: Hsla {
+                    a: 1.0,
+                    ..hc.highlight
+                },
+                selected_border: Hsla {
+                    a: 1.0,
+                    ..hc.highlight_text
+                },
+                selected_glyph: Hsla {
+                    a: 1.0,
+                    ..hc.highlight_text
+                },
+                sub_ring_dot_idle: Hsla {
+                    a: 1.0,
+                    ..hc.highlight
+                },
+                sub_ring_dot_selected: Hsla {
+                    a: 1.0,
+                    ..hc.highlight_text
+                },
+                cancel: Hsla { a: 1.0, ..hc.window },
+                cancel_border: Hsla {
+                    a: 1.0,
+                    ..hc.window_text
+                },
+                cancel_hover: Hsla {
+                    a: 1.0,
+                    ..hc.highlight
+                },
+                cancel_glyph: Hsla {
+                    a: 1.0,
+                    ..hc.window_text
+                },
+                label_fill: Hsla { a: 1.0, ..hc.window },
+                label_border: Hsla {
+                    a: 1.0,
+                    ..hc.window_text
+                },
+                label_text: Hsla {
+                    a: 1.0,
+                    ..hc.window_text
+                },
+            };
+        }
         let mut base = match appearance {
-            WindowAppearance::Light | WindowAppearance::VibrantLight => Self::LIGHT,
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::DARK,
+            WindowAppearance::Light | WindowAppearance::VibrantLight => Self::light(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::dark(),
         };
         let clamped = opacity_percent.clamp(40, 100);
         if clamped != 92 {
             let scale = f32::from(clamped) / 92.0;
-            base.slot.a = (base.slot.a * scale).clamp(0.32, 1.0);
-            base.cancel.a = (base.cancel.a * scale).clamp(0.40, 1.0);
-            base.label_fill.a = (base.label_fill.a * scale).clamp(0.55, 1.0);
+            base.slot.a = (base.slot.a * scale).clamp(0.55, 1.0);
+            base.cancel.a = (base.cancel.a * scale).clamp(0.65, 1.0);
+            base.label_fill.a = (base.label_fill.a * scale).clamp(0.82, 1.0);
         }
         base
     }
@@ -318,11 +451,11 @@ fn beam(slot: ActionRingSlot, geometry: Geometry) -> [Point<Pixels>; 4] {
 }
 
 /// The beam drawn under a highlighted `slot`, over the whole panel.
-fn beam_element(slot: ActionRingSlot, geometry: Geometry) -> impl IntoElement {
+fn beam_element(slot: ActionRingSlot, geometry: Geometry, colors: RingColors) -> impl IntoElement {
     let (x, y) = slot.unit_offset();
     // A gradient's angle starts at the top and turns clockwise.
     let toward_slot = x.atan2(-y).to_degrees().rem_euclid(360.0);
-    let accent = color::accent_at_lightness(SELECTED_FILL_L);
+    let accent = colors.selected_fill;
     let fill = linear_gradient(
         toward_slot,
         linear_color_stop(accent.alpha(BEAM_ALPHA_AT_CENTRE), 0.0),
@@ -893,7 +1026,7 @@ impl RingView {
             (
                 geometry.selected_slot,
                 geometry.selected_glyph,
-                SELECTED_GLYPH,
+                colors.selected_glyph,
             )
         } else {
             (geometry.slot, geometry.glyph, colors.glyph)
@@ -933,7 +1066,13 @@ impl RingView {
         };
         let is_adjustable = presentation.adjust_label.is_some();
         let is_toggled_on = presentation.toggled_on == Some(true);
-        let idle_border = if is_toggled_on {
+        let idle_border = if colors.high_contrast {
+            Some(if is_toggled_on {
+                colors.selected_fill
+            } else {
+                colors.slot_border
+            })
+        } else if is_toggled_on {
             Some(color::accent_at_lightness(if colors.dark {
                 0.68
             } else {
@@ -957,26 +1096,34 @@ impl RingView {
                 .items_center()
                 .justify_center()
                 .rounded_full()
+                .cursor_pointer()
                 .map(|slot_div| {
                     if selected {
                         // The chosen slot glows in its own colour, fading out
                         // into the desktop; the others stay crisp.
-                        let fill = color::accent_at_lightness(SELECTED_FILL_L);
-                        slot_div
+                        let fill = colors.selected_fill;
+                        let styled = slot_div
                             .border_2()
-                            .border_color(color::accent_at_lightness(SELECTED_BORDER_L))
-                            .bg(fill)
-                            .shadow(vec![BoxShadow {
+                            .border_color(colors.selected_border)
+                            .bg(fill);
+                        if colors.high_contrast {
+                            styled
+                        } else {
+                            styled.shadow(vec![BoxShadow {
                                 color: fill.alpha(SELECTED_GLOW_ALPHA),
                                 offset: point(px(0.0), px(0.0)),
                                 blur_radius: px(geometry.halo),
                                 spread_radius: px(geometry.halo / 4.0),
                                 inset: false,
                             }])
+                        }
                     } else if let Some(border) = idle_border {
                         slot_div.bg(colors.slot).border_1().border_color(border)
                     } else {
-                        slot_div.bg(colors.slot)
+                        slot_div
+                            .bg(colors.slot)
+                            .border_1()
+                            .border_color(colors.slot_border)
                     }
                 })
                 .child(icon_el)
@@ -989,7 +1136,11 @@ impl RingView {
                             .bottom(px(4.0))
                             .size(px(6.0))
                             .rounded_full()
-                            .bg(color::accent_at_lightness(SELECTED_BORDER_L)),
+                            .bg(if selected {
+                                colors.sub_ring_dot_selected
+                            } else {
+                                colors.sub_ring_dot_idle
+                            }),
                     )
                 })
                 .when(is_adjustable && !presentation.is_sub_ring, |slot_div| {
@@ -1004,7 +1155,9 @@ impl RingView {
                             .h(px(3.0))
                             .rounded_full()
                             .bg(if selected {
-                                SELECTED_GLYPH.alpha(0.88)
+                                colors.selected_glyph.alpha(0.88)
+                            } else if colors.high_contrast {
+                                colors.selected_fill
                             } else {
                                 color::accent_at_lightness(if colors.dark { 0.72 } else { 0.48 })
                             }),
@@ -1067,7 +1220,7 @@ impl RingView {
         clippy::too_many_lines,
         reason = "ring panel lays out footprint, beam, slots, cancel hub, sub-ring chrome, and label inline"
     )]
-    fn panel(&self, colors: RingColors) -> Div {
+    fn panel(&self, colors: RingColors, cx: &mut Context<Self>) -> Div {
         let geometry = self.geometry();
         let window = geometry.window;
         let footprint = geometry.footprint();
@@ -1130,7 +1283,7 @@ impl RingView {
                     .bg(FOOTPRINT_FILL),
             )
             .when_some(self.hovered, |ring, slot| {
-                ring.child(beam_element(slot, geometry))
+                ring.child(beam_element(slot, geometry, colors))
             })
             .children(slots)
             .child(
@@ -1143,10 +1296,11 @@ impl RingView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(fluent::OVERLAY_RADIUS))
+                    .rounded_full()
                     .border_1()
                     .border_color(colors.cancel_border)
                     .bg(colors.cancel)
+                    .cursor_pointer()
                     .hover(move |cancel| cancel.bg(colors.cancel_hover))
                     // An `svg` paints only with its own text colour; a parent's
                     // does not reach it.
@@ -1159,38 +1313,55 @@ impl RingView {
                     ),
             )
             .when_some(self.header_breadcrumb(), |ring, title| {
-                // Place sub-ring title and back hint outside the outer ring
-                // footprint (or constrained above/below the ring perimeter) so
-                // they never overlap diagonal slots on Small or Medium sizes.
-                let hub_w = (footprint - 8.0).clamp(112.0, 168.0);
-                let ring_top = (window - footprint) / 2.0;
-                let ring_bottom = f32::midpoint(window, footprint);
-                let title_top = (ring_top - 22.0).max(2.0);
-                let back_top = (ring_bottom + 4.0).min(window - 20.0);
+                // Place sub-ring title and back pills in dedicated top/bottom
+                // lanes outside every slot's hover bubble bounds.
+                let (title_left, title_top, hub_w, chrome_h) = geometry.sub_ring_title_rect();
+                let (back_left, back_top, _, _) = geometry.sub_ring_back_rect();
                 let back_label =
                     SharedString::from(rust_i18n::t!("action_ring.back_to_main_ring").into_owned());
+                let back_hover_text = if colors.high_contrast {
+                    Some(colors.selected_glyph)
+                } else {
+                    None
+                };
                 ring.child(
                     div()
                         .debug_selector(|| "ring-sub-ring-title".into())
                         .absolute()
-                        .left(px((window - hub_w) / 2.0))
+                        .left(px(title_left))
                         .top(px(title_top))
                         .w(px(hub_w))
+                        .h(px(chrome_h))
                         .flex()
+                        .items_center()
                         .justify_center()
                         .child(
                             fluent::apply_overlay_font(div())
+                                .id("ring-sub-ring-title-pill")
                                 .max_w(px(hub_w))
-                                .px(px(6.0))
-                                .py(px(1.0))
-                                .rounded(px(fluent::OVERLAY_RADIUS))
+                                .h(px(chrome_h))
+                                .px(px(8.0))
+                                .flex()
+                                .items_center()
+                                .rounded(px(fluent::CONTROL_RADIUS))
                                 .border_1()
                                 .border_color(colors.label_border)
                                 .bg(colors.label_fill)
-                                .text_xs()
+                                .text_size(px(11.0))
+                                .line_height(px(14.0))
                                 .font_weight(fluent::BODY_WEIGHT)
                                 .text_color(colors.label_text)
                                 .truncate()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_mouse_move(cx.listener(|this, _, _, cx| {
+                                    if this.hover(None, cx) {
+                                        cx.notify();
+                                    }
+                                    cx.stop_propagation();
+                                }))
+                                .on_click(|_, _, cx| cx.stop_propagation())
                                 .child(SharedString::from(title)),
                         ),
                 )
@@ -1198,24 +1369,52 @@ impl RingView {
                     div()
                         .debug_selector(|| "ring-sub-ring-back".into())
                         .absolute()
-                        .left(px((window - hub_w) / 2.0))
+                        .left(px(back_left))
                         .top(px(back_top))
                         .w(px(hub_w))
+                        .h(px(chrome_h))
                         .flex()
+                        .items_center()
                         .justify_center()
                         .child(
                             fluent::apply_overlay_font(div())
+                                .id("ring-sub-ring-back-btn")
                                 .max_w(px(hub_w))
-                                .px(px(6.0))
-                                .py(px(1.0))
-                                .rounded(px(fluent::OVERLAY_RADIUS))
+                                .h(px(chrome_h))
+                                .px(px(8.0))
+                                .flex()
+                                .items_center()
+                                .rounded(px(fluent::CONTROL_RADIUS))
                                 .border_1()
                                 .border_color(colors.label_border)
                                 .bg(colors.label_fill)
                                 .text_size(px(10.0))
+                                .line_height(px(14.0))
                                 .font_weight(fluent::BODY_WEIGHT)
                                 .text_color(colors.cancel_glyph)
+                                .cursor_pointer()
+                                .hover(move |s| {
+                                    let s = s.bg(colors.cancel_hover);
+                                    if let Some(hc_text) = back_hover_text {
+                                        s.text_color(hc_text)
+                                    } else {
+                                        s
+                                    }
+                                })
                                 .truncate()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_mouse_move(cx.listener(|this, _, _, cx| {
+                                    if this.hover(None, cx) {
+                                        cx.notify();
+                                    }
+                                    cx.stop_propagation();
+                                }))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.pop_or_close(false, window, cx);
+                                }))
                                 .child(back_label),
                         ),
                 )
@@ -1276,13 +1475,15 @@ fn label_bubble(place: LabelPlace, label: SharedString, colors: RingColors) -> D
         .bg(colors.label_fill)
         .border_1()
         .border_color(colors.label_border)
-        .shadow(vec![BoxShadow {
-            color: LABEL_SHADOW,
-            offset: point(px(0.0), px(1.0)),
-            blur_radius: px(6.0),
-            spread_radius: px(0.0),
-            inset: false,
-        }])
+        .when(!colors.high_contrast, |el| {
+            el.shadow(vec![BoxShadow {
+                color: LABEL_SHADOW,
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(6.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
+        })
         .text_xs()
         .font_weight(fluent::BODY_WEIGHT)
         .line_height(px(LABEL_LINE_HEIGHT))
@@ -1388,7 +1589,7 @@ impl Render for RingView {
                     .absolute()
                     .left(origin.x)
                     .top(origin.y)
-                    .child(self.panel(colors))
+                    .child(self.panel(colors, cx))
             });
 
         div()
@@ -1436,30 +1637,45 @@ impl Render for RingView {
                     }
                 }),
             )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
+                    if this.drag_adjust.take().is_some() {
+                        this.just_scrubbed = false;
+                        cx.notify();
+                    }
+                }),
+            )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 this.last_pointer = Some(event.position);
                 if let Some(mut drag) = this.drag_adjust {
-                    let dx = event.position.x.as_f32() - drag.start_x;
-                    if !drag.scrubbing && dx.abs() >= DRAG_SCRUB_START_PX {
-                        drag.scrubbing = true;
-                    }
-                    if drag.scrubbing {
-                        #[expect(
-                            clippy::cast_possible_truncation,
-                            reason = "horizontal drag step count across a screen fits in i32"
-                        )]
-                        let target_steps = (dx / DRAG_SCRUB_STEP_PX).trunc() as i32;
-                        let delta = target_steps - drag.emitted_steps;
-                        drag.emitted_steps = target_steps;
-                        this.drag_adjust = Some(drag);
-                        let _ = this.hover(Some(drag.slot), cx);
-                        if delta != 0 {
-                            this.emit_adjust(drag.slot, delta);
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        let dx = event.position.x.as_f32() - drag.start_x;
+                        if !drag.scrubbing && dx.abs() >= DRAG_SCRUB_START_PX {
+                            drag.scrubbing = true;
                         }
+                        if drag.scrubbing {
+                            #[expect(
+                                clippy::cast_possible_truncation,
+                                reason = "horizontal drag step count across a screen fits in i32"
+                            )]
+                            let target_steps = (dx / DRAG_SCRUB_STEP_PX).trunc() as i32;
+                            let delta = target_steps - drag.emitted_steps;
+                            drag.emitted_steps = target_steps;
+                            this.drag_adjust = Some(drag);
+                            let _ = this.hover(Some(drag.slot), cx);
+                            if delta != 0 {
+                                this.emit_adjust(drag.slot, delta);
+                            }
+                            cx.notify();
+                            return;
+                        }
+                        this.drag_adjust = Some(drag);
+                    } else {
+                        this.drag_adjust = None;
+                        this.just_scrubbed = false;
                         cx.notify();
-                        return;
                     }
-                    this.drag_adjust = Some(drag);
                 }
 
                 let heard_in = window.window_handle().window_id();
@@ -1582,14 +1798,14 @@ impl Render for RingView {
                     return;
                 }
                 let geometry = this.geometry();
-                let aimed = offset_from_centre(
+                let offset = offset_from_centre(
                     this.placement,
                     geometry,
                     this.pointer.read(cx),
                     window,
                     event.position(),
-                )
-                .and_then(|(x, y)| {
+                );
+                let aimed = offset.and_then(|(x, y)| {
                     aimed_slot(this.invocation.slots.keys().copied(), geometry, x, y)
                 });
                 match aimed {
@@ -1597,7 +1813,15 @@ impl Render for RingView {
                         this.trigger_slot(slot, event.modifiers().shift, window, cx);
                     }
                     None => {
-                        this.pop_or_close(false, window, cx);
+                        // Only center cancel (inside dead_zone) or clicks
+                        // outside the ring footprint close the ring; clicking
+                        // an empty 45-degree sector inside footprint is a no-op.
+                        if let Some((x, y)) = offset {
+                            let dist = x.hypot(y);
+                            if dist < geometry.dead_zone() || dist > geometry.footprint() / 2.0 {
+                                this.pop_or_close(false, window, cx);
+                            }
+                        }
                     }
                 }
             }))
@@ -1732,7 +1956,11 @@ pub(crate) fn spawn_session_monitors(
                             if view.session_id() != session_id {
                                 return None;
                             }
-                            Some(detector.is_outside_click(window, view.geometry().footprint()))
+                            let geometry = view.geometry();
+                            let chrome = view
+                                .in_sub_ring()
+                                .then(|| geometry.sub_ring_chrome_half_extents());
+                            Some(detector.is_outside_click(window, geometry.footprint(), chrome))
                         })
                         .ok()
                         .flatten()
@@ -2423,5 +2651,211 @@ mod tests {
             total_steps, 3,
             "expected +1 key and +2 drag steps: {adjustments:?}"
         );
+    }
+
+    #[test]
+    fn sub_ring_chrome_never_collides_with_any_hover_label() {
+        let rects_overlap = |a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)| -> bool {
+            a.0 < b.0 + b.2 && a.0 + a.2 > b.0 && a.1 < b.1 + b.3 && a.1 + a.3 > b.1
+        };
+        for size in ActionRingSize::ALL {
+            let geometry = Geometry::of(size);
+            let title = geometry.sub_ring_title_rect();
+            let back = geometry.sub_ring_back_rect();
+            let (chrome_half_width, chrome_half_height) = geometry.sub_ring_chrome_half_extents();
+            let centre = geometry.window / 2.0;
+            assert!(
+                title.2 / 2.0 <= chrome_half_width && (centre - title.1) <= chrome_half_height,
+                "{size:?} title rect {title:?} must sit inside click-away chrome extents"
+            );
+            assert!(
+                back.2 / 2.0 <= chrome_half_width
+                    && (back.1 + back.3 - centre) <= chrome_half_height,
+                "{size:?} back rect {back:?} must sit inside click-away chrome extents"
+            );
+            for slot in ActionRingSlot::ALL {
+                let place = LabelPlace::of(slot, geometry);
+                let label = (place.left, place.top, place.width, LABEL_MAX_HEIGHT);
+                assert!(
+                    !rects_overlap(label, title),
+                    "{size:?} {slot:?} label {label:?} overlaps sub-ring title {title:?}"
+                );
+                assert!(
+                    !rects_overlap(label, back),
+                    "{size:?} {slot:?} label {label:?} overlaps sub-ring back {back:?}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn sub_ring_back_button_pops_sub_ring_and_title_click_does_not_activate_top(
+        cx: &mut TestAppContext,
+    ) {
+        let live = Arc::new(ClickAwaySession::new());
+        let (commands, mut sent) = mpsc::unbounded_channel();
+        let pointer = cx.new(|_| RingPointer::default());
+        let mut inv = invocation();
+        inv.sub_ring_title = Some("Media Controls".to_string());
+        inv.slots.insert(
+            ActionRingSlot::Bottom,
+            ActionRingPresentation {
+                label: "Paste".to_string(),
+                literal: true,
+                icon: ActionRingIcon::Copy,
+                custom_icon_path: None,
+                is_sub_ring: false,
+                adjust_label: None,
+                status_value: None,
+                toggled_on: None,
+                keep_open: false,
+                accent: None,
+            },
+        );
+        let ring = cx.add_window(move |window, cx| {
+            RingView::new(inv, commands, &live, Placement::Window, pointer, window, cx)
+        });
+        let mut ring_cx = VisualTestContext::from_window(ring.into(), cx);
+        ring_cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let title_bounds = ring_cx
+            .debug_bounds("ring-sub-ring-title")
+            .expect("sub-ring title rendered");
+        ring_cx.simulate_click(title_bounds.center(), Modifiers::default());
+        while let Ok(cmd) = sent.try_recv() {
+            assert!(
+                !matches!(cmd, OverlayCommand::Activate { .. }),
+                "clicking sub-ring title must never fall through to slot 0: {cmd:?}"
+            );
+        }
+
+        let back_bounds = ring_cx
+            .debug_bounds("ring-sub-ring-back")
+            .expect("sub-ring back rendered");
+        ring_cx.simulate_click(back_bounds.center(), Modifiers::default());
+        let mut cmds = Vec::new();
+        while let Ok(cmd) = sent.try_recv() {
+            cmds.push(cmd);
+        }
+        assert!(
+            cmds.contains(&OverlayCommand::Cancel { session_id: 7 }),
+            "clicking sub-ring back button must send Cancel: {cmds:?}"
+        );
+        assert!(
+            !cmds
+                .iter()
+                .any(|cmd| matches!(cmd, OverlayCommand::Activate { .. })),
+            "clicking sub-ring back must never activate Bottom slot: {cmds:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn clicking_empty_sector_inside_footprint_keeps_ring_open(cx: &mut TestAppContext) {
+        let live = Arc::new(ClickAwaySession::new());
+        let (commands, mut sent) = mpsc::unbounded_channel();
+        let pointer = cx.new(|_| RingPointer::default());
+        let ring = cx.add_window(move |window, cx| {
+            RingView::new(
+                invocation(),
+                commands,
+                &live,
+                Placement::Window,
+                pointer,
+                window,
+                cx,
+            )
+        });
+        let mut ring_cx = VisualTestContext::from_window(ring.into(), cx);
+        let centre = MEDIUM.window / 2.0;
+        // Right slot is empty in `invocation()`, and radius (76) is strictly inside footprint/2 (107).
+        ring_cx.simulate_click(
+            point(px(centre + MEDIUM.radius), px(centre)),
+            Modifiers::default(),
+        );
+        cx.run_until_parked();
+        assert!(
+            !cx.windows().is_empty(),
+            "clicking an empty sector inside the ring footprint must not close the ring"
+        );
+        while let Ok(cmd) = sent.try_recv() {
+            assert!(
+                !matches!(
+                    cmd,
+                    OverlayCommand::Cancel { .. } | OverlayCommand::DismissAll { .. }
+                ),
+                "empty sector click must not dismiss: {cmd:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn moving_without_left_button_clears_stuck_drag_adjust(cx: &mut TestAppContext) {
+        let live = Arc::new(ClickAwaySession::new());
+        let (commands, _sent) = mpsc::unbounded_channel();
+        let pointer = cx.new(|_| RingPointer::default());
+        let mut inv = invocation();
+        inv.slots.insert(
+            ActionRingSlot::Right,
+            ActionRingPresentation {
+                label: "Volume".to_string(),
+                literal: true,
+                icon: ActionRingIcon::Volume,
+                custom_icon_path: None,
+                is_sub_ring: false,
+                adjust_label: Some("Volume".to_string()),
+                status_value: None,
+                toggled_on: None,
+                keep_open: true,
+                accent: None,
+            },
+        );
+        let ring = cx.add_window(move |window, cx| {
+            RingView::new(inv, commands, &live, Placement::Window, pointer, window, cx)
+        });
+        let mut ring_cx = VisualTestContext::from_window(ring.into(), cx);
+        let centre = MEDIUM.window / 2.0;
+        let right_pos = point(px(centre + MEDIUM.radius), px(centre));
+        ring_cx.simulate_mouse_down(right_pos, MouseButton::Left, Modifiers::default());
+        assert!(ring.read_with(&ring_cx, |v, _| v.drag_adjust.is_some()).unwrap());
+
+        // Simulate mouse moving back in after releasing left button outside the popup.
+        ring_cx.simulate_mouse_move(
+            point(right_pos.x + px(40.0), right_pos.y),
+            None,
+            Modifiers::default(),
+        );
+        assert!(
+            ring.read_with(&ring_cx, |v, _| v.drag_adjust.is_none())
+                .unwrap(),
+            "drag_adjust must clear when left mouse button is no longer held"
+        );
+    }
+
+    #[test]
+    fn ring_colors_clamp_low_opacity_and_respect_high_contrast() {
+        let low_dark = RingColors::resolve(WindowAppearance::Dark, 40, None);
+        assert!(low_dark.slot.a >= 0.55);
+        assert!(low_dark.label_fill.a >= 0.82);
+        assert!((low_dark.sub_ring_dot_idle.l - 0.72).abs() < 1e-5);
+
+        let low_light = RingColors::resolve(WindowAppearance::Light, 40, None);
+        assert!(low_light.slot.a >= 0.55);
+        assert!(low_light.label_fill.a >= 0.82);
+        assert!((low_light.sub_ring_dot_idle.l - 0.44).abs() < 1e-5);
+
+        let hc = fluent::OverlayHighContrast {
+            window: gpui::rgb(0x0000_0000).into(),
+            window_text: gpui::rgb(0x00FF_FFFF).into(),
+            gray_text: gpui::rgb(0x003F_F23F).into(),
+            highlight: gpui::rgb(0x001A_EBFF).into(),
+            highlight_text: gpui::rgb(0x0000_0000).into(),
+            btn_text: gpui::rgb(0x00FF_FF00).into(),
+        };
+        let resolved_hc = RingColors::resolve(WindowAppearance::Dark, 40, Some(hc));
+        assert!(resolved_hc.high_contrast);
+        assert!((resolved_hc.slot.a - 1.0).abs() < 1e-6);
+        assert_eq!(resolved_hc.slot_border, hc.window_text);
+        assert_eq!(resolved_hc.selected_fill, hc.highlight);
+        assert_eq!(resolved_hc.selected_glyph, hc.highlight_text);
     }
 }

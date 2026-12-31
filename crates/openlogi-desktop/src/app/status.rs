@@ -3,7 +3,7 @@
 //! the unreachable frame rendered in place of its content, and an attention
 //! bar shown only while something needs saying.
 
-use gpui::{App, Div, IntoElement, ParentElement, SharedString, Styled, div, px, rgb};
+use gpui::{App, Div, IntoElement, ParentElement, SharedString, Styled, div, px};
 use gpui_kit::component::{
     Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -50,7 +50,7 @@ pub(super) fn notice_body(headline: SharedString, caption: SharedString, cx: &Ap
         .child(
             Icon::new(IconName::TriangleAlert)
                 .size_8()
-                .text_color(rgb(theme::STATUS_CONNECTING)),
+                .text_color(pal.status_warning),
         )
         .child(div().text_title().child(headline))
         .child(
@@ -273,12 +273,7 @@ fn secure_input_status(app: Option<SharedString>, pal: Palette) -> impl IntoElem
         .items_center()
         .text_caption()
         .text_color(pal.text_primary)
-        .child(
-            div()
-                .size_1p5()
-                .rounded_full()
-                .bg(rgb(theme::STATUS_CONNECTING)),
-        )
+        .child(div().size_1p5().rounded_full().bg(pal.status_warning))
         .child(
             div()
                 .debug_selector(|| "secure-input-notice".into())
@@ -300,20 +295,19 @@ fn accessibility_status(pal: Palette) -> impl IntoElement {
 
     BaseButton::new("footer-accessibility")
         .accessibility_label(tr!("permissions.accessibility_not_granted_click_to_grant"))
+        .min_h(px(theme::COMPACT_CONTROL_H))
+        .px_2()
+        .py_1()
         .flex()
         .gap_2()
         .items_center()
+        .rounded(pal.control_radius)
         .text_caption()
         .text_color(pal.text_primary)
         .cursor_pointer()
         .hover(|style| style.text_color(pal.text_muted))
         .focus_visible(move |style| style.focus_ring(pal))
-        .child(
-            div()
-                .size_1p5()
-                .rounded_full()
-                .bg(rgb(theme::STATUS_CONNECTING)),
-        )
+        .child(div().size_1p5().rounded_full().bg(pal.status_warning))
         .child(div().child(tr!("permissions.accessibility_not_granted_click_to_grant")))
         .on_click(super::request_accessibility)
 }

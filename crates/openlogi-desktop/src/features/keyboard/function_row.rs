@@ -35,8 +35,8 @@ use gpui::{
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton as GpuiMouseButton, ParentElement,
     PathBuilder, Pixels, Point, Refineable as _, Render, RenderOnce, Role, ScrollHandle,
     SharedString, Size, StatefulInteractiveElement as _, Styled, Subscription, TextStyle, Window,
-    canvas, div, hsla, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px,
-    rems, rgb, size, svg,
+    canvas, div, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, rems,
+    size, svg,
 };
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::tooltip::Tooltip;
@@ -80,7 +80,7 @@ use crate::ui::action::localized_action_label;
 use crate::ui::components::{MenuRow, Pill, Toggle, control_button, control_input};
 use crate::ui::layout_studio::{StudioOverlayState, paint_studio_overlays, snap_anchor_point};
 use crate::ui::theme::{
-    self, ACCENT_BLUE, DETAIL_RAIL_W, NAV_RAIL_W, Palette, PressableStyle as _, Typography as _,
+    self, DETAIL_RAIL_W, NAV_RAIL_W, Palette, PressableStyle as _, Typography as _,
 };
 use gpui::{Animation, AnimationExt, ease_out_quint};
 use openlogi_core::hid::{KeypadDescriptor, PhysicalKeyboardLayout};
@@ -762,6 +762,7 @@ impl FunctionRowView {
                 self.g_profile = GKeyProfile::M1;
                 self.studio = None;
             }
+            self.hovered_key = None;
             self.drop_editor();
             self.edit_scope = scope;
         }
@@ -1600,6 +1601,7 @@ impl FunctionRowView {
                     None,
                 )
             };
+        self.hovered_key = None;
         self.studio = Some(KeyStudioState::open(
             &depot_or_model,
             config_key.as_deref(),
@@ -1611,8 +1613,15 @@ impl FunctionRowView {
     }
 
     pub(super) fn exit_studio(&mut self, cx: &mut Context<Self>) {
+        self.hovered_key = None;
         self.studio = None;
         cx.notify();
+    }
+
+    pub(super) fn is_studio_place_armed(&self) -> bool {
+        self.studio
+            .as_ref()
+            .is_some_and(|s| s.place_armed_key_id.is_some())
     }
 
     pub(super) fn set_studio_active(&mut self, active: bool, cx: &mut Context<Self>) {
@@ -2598,11 +2607,20 @@ fn render_inspector_content(inspector: Inspector) -> AnyElement {
 /// Compact Fluent 2 status pill centered beneath the keyboard hero: displays
 /// the hovered or selected key's icon, full localized name, and active action,
 /// or a quiet summary of programmable and customized keys at rest.
+#[expect(
+    clippy::too_many_lines,
+    reason = "builds the single-row Fluent 2 key readout pill with icon, key name, and bound action summary"
+)]
 fn key_readout_bar(slots: &[KeySlot], active_idx: Option<usize>, pal: &Palette) -> gpui::Div {
     if let Some(slot) = active_idx.and_then(|idx| slots.get(idx)) {
         let key_icon = native_key_icon(&slot.target);
-        let binding_color = if slot.bound {
+        let binding_icon_color = if slot.bound {
             pal.accent
+        } else {
+            pal.text_muted
+        };
+        let binding_text_color = if slot.bound {
+            pal.text_accent
         } else {
             pal.text_muted
         };
@@ -2645,14 +2663,14 @@ fn key_readout_bar(slots: &[KeySlot], active_idx: Option<usize>, pal: &Palette) 
                             .path(slot.binding_icon)
                             .size(px(13.))
                             .flex_none()
-                            .text_color(binding_color),
+                            .text_color(binding_icon_color),
                     )
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
                             .text_caption()
-                            .text_color(binding_color)
+                            .text_color(binding_text_color)
                             .when(slot.bound, |el| el.font_weight(FontWeight::SEMIBOLD))
                             .child(slot.binding.clone()),
                     ),
@@ -2696,7 +2714,7 @@ fn key_readout_bar(slots: &[KeySlot], active_idx: Option<usize>, pal: &Palette) 
                     .flex_none()
                     .text_caption()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(pal.accent)
+                    .text_color(pal.text_accent)
                     .child(format!("{customized} {}", tr!("profiles.customized"))),
             )
         })
@@ -2773,7 +2791,7 @@ fn binding_line(
                     .size(px(9.))
                     .flex_none()
                     .text_color(if highlighted {
-                        rgb(ACCENT_BLUE).into()
+                        pal.accent
                     } else {
                         pal.text_muted
                     }),
@@ -2787,7 +2805,7 @@ fn binding_line(
                 .whitespace_nowrap()
                 .text_caption()
                 .text_color(if highlighted {
-                    rgb(ACCENT_BLUE).into()
+                    pal.text_accent
                 } else {
                     pal.text_muted
                 })
@@ -3222,7 +3240,7 @@ fn key_overview(
                             div()
                                 .text_caption()
                                 .text_color(if customized > 0 {
-                                    pal.accent
+                                    pal.text_accent
                                 } else {
                                     pal.text_muted
                                 })
@@ -3257,7 +3275,7 @@ fn key_overview(
                             .child(
                                 div()
                                     .text_body()
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
                                     .child(tr!("keyboard.extended_keys")),
                             )
@@ -3537,7 +3555,7 @@ impl RenderOnce for KeyboardPane {
         let geom_slots = callout_slots.clone();
         let geom_layout = layout.clone();
         let elbow_layer = studio_mode.then(|| {
-            keyboard_elbow_handles_layer(&callout_slots, &layout, img_w, img_h, &view_clone)
+            keyboard_elbow_handles_layer(&callout_slots, &layout, img_w, img_h, pal, &view_clone)
         });
 
         div()
@@ -3615,6 +3633,7 @@ impl RenderOnce for KeyboardPane {
                                     highlighted,
                                     studio_mode,
                                     (img_w, img_h),
+                                    pal,
                                     &view_clone,
                                 )
                                 .into_any_element(),
@@ -3759,6 +3778,13 @@ impl RenderOnce for KeyCallout {
         } else {
             pal.text_muted
         };
+        let text_color = if highlighted || (is_mode_key && self.slot.bound) {
+            pal.text_accent
+        } else if customized {
+            pal.text_primary
+        } else {
+            pal.text_muted
+        };
         let border_color = if highlighted || (is_mode_key && self.slot.bound) {
             pal.accent
         } else if customized {
@@ -3798,7 +3824,7 @@ impl RenderOnce for KeyCallout {
                     .whitespace_nowrap()
                     .text_caption()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(icon_color)
+                    .text_color(text_color)
                     .child(legend)
                     .into_any_element(),
             }
@@ -3824,10 +3850,13 @@ impl RenderOnce for KeyCallout {
             .border_color(border_color)
             .bg(fill)
             .cursor_pointer()
-            .pressable_fill(highlighted, pal)
+            .when(!studio_mode, |el| el.pressable_fill(highlighted, pal))
             .child(badge)
             .when(studio_mode, |el| {
                 el.on_mouse_down(GpuiMouseButton::Left, move |event, _, cx| {
+                    if view_drag.read(cx).is_studio_place_armed() {
+                        return;
+                    }
                     cx.stop_propagation();
                     if event.modifiers.alt {
                         view_line.update(cx, |v, vcx| {
@@ -3845,6 +3874,9 @@ impl RenderOnce for KeyCallout {
                     }
                 })
                 .on_mouse_down(GpuiMouseButton::Right, move |_, _, cx| {
+                    if view_reset.read(cx).is_studio_place_armed() {
+                        return;
+                    }
                     cx.stop_propagation();
                     view_reset.update(cx, |v, vcx| v.reset_studio_key(k_reset.clone(), vcx));
                 })
@@ -3868,6 +3900,7 @@ fn key_click_target(
     highlighted: bool,
     studio_mode: bool,
     (img_w, img_h): (f32, f32),
+    pal: Palette,
     view: &Entity<FunctionRowView>,
 ) -> impl IntoElement {
     let idx = slot.idx;
@@ -3910,13 +3943,13 @@ fn key_click_target(
                             .h(px(KEY_HOTSPOT_DOT))
                             .rounded_full()
                             .border_1()
-                            .border_color(gpui::Hsla::from(rgb(ACCENT_BLUE)))
-                            .bg(gpui::Hsla::from(rgb(ACCENT_BLUE))),
+                            .border_color(pal.accent)
+                            .bg(pal.accent),
                     )
                     .rounded_full()
                     .border_1()
-                    .border_color(theme::accent_tint_hover())
-                    .bg(theme::accent_tint()),
+                    .border_color(theme::accent_tint_hover_for(pal.accent))
+                    .bg(theme::accent_tint_for(pal.accent)),
             )
         })
         .when(!highlighted && (customized || studio_mode), |el| {
@@ -3926,20 +3959,22 @@ fn key_click_target(
                     .h(px(if studio_mode { 10. } else { KEY_BOUND_DOT }))
                     .rounded_full()
                     .border_1()
-                    .border_color(gpui::Hsla::from(rgb(ACCENT_BLUE)))
-                    .bg(if studio_mode {
-                        hsla(0., 0., 0.15, 0.9)
-                    } else {
-                        gpui::Hsla::from(rgb(ACCENT_BLUE))
-                    }),
+                    .border_color(pal.accent)
+                    .bg(if studio_mode { pal.panel } else { pal.accent }),
             )
         })
         .when(studio_mode, |el| {
             el.on_mouse_down(GpuiMouseButton::Left, move |_, _, cx| {
+                if view_drag.read(cx).is_studio_place_armed() {
+                    return;
+                }
                 cx.stop_propagation();
                 view_drag.update(cx, |v, vcx| v.start_studio_anchor_drag(k_drag.clone(), vcx));
             })
             .on_mouse_down(GpuiMouseButton::Right, move |_, _, cx| {
+                if view_reset.read(cx).is_studio_place_armed() {
+                    return;
+                }
                 cx.stop_propagation();
                 view_reset.update(cx, |v, vcx| v.reset_studio_key(k_reset.clone(), vcx));
             })
@@ -4014,9 +4049,10 @@ fn keyboard_leader_canvas(
     let leaders = layout.leaders.clone();
     canvas(
         move |_bounds, _, _| (leaders, selected, hovered, studio_overlay),
-        move |bounds, payload, window, _app| {
+        move |bounds, payload, window, app| {
             let (leaders, selected, hovered, studio_overlay) = payload;
-            paint_keyboard_leaders(bounds, &leaders, selected, hovered, window);
+            let pal = theme::palette(app);
+            paint_keyboard_leaders(bounds, &leaders, selected, hovered, pal, window);
             if let Some(overlay) = studio_overlay {
                 paint_studio_overlays(
                     bounds,
@@ -4024,6 +4060,7 @@ fn keyboard_leader_canvas(
                     img_w,
                     img_h,
                     &overlay,
+                    pal,
                     window,
                 );
             }
@@ -4040,6 +4077,7 @@ fn paint_keyboard_leaders(
     leaders: &[Vec<(f32, f32)>],
     selected: Option<usize>,
     hovered: Option<usize>,
+    pal: Palette,
     window: &mut Window,
 ) {
     for (idx, corners) in leaders.iter().enumerate() {
@@ -4054,11 +4092,14 @@ fn paint_keyboard_leaders(
             }
         }
         if let Ok(path) = path.build() {
-            if highlighted {
-                window.paint_path(path, rgb(ACCENT_BLUE));
+            let color = if highlighted {
+                pal.accent
+            } else if pal.is_high_contrast {
+                pal.text_muted
             } else {
-                window.paint_path(path, hsla(0., 0., 0.55, 0.35));
-            }
+                pal.text_muted.opacity(0.45)
+            };
+            window.paint_path(path, color);
         }
     }
 }
@@ -4262,11 +4303,7 @@ impl FunctionRowView {
                                     .debug_selector(|| "key-panel-native-check".into())
                                     .flex_none()
                                     .size_3()
-                                    .child(
-                                        Icon::new(IconName::Check)
-                                            .size_3()
-                                            .text_color(rgb(ACCENT_BLUE)),
-                                    ),
+                                    .child(Icon::new(IconName::Check).size_3().text_color(pal.accent)),
                             )
                         })
                         .on_click(move |_ev, _window, cx| {
@@ -4553,7 +4590,7 @@ fn disable_keys_conflict_infobar(
     }
     let controls_enabled = state.disable_keys_controls_enabled(&device_key);
     let next_mask = dk_state.disabled & !dk.mask();
-    let caution = rgb(theme::STATUS_CONNECTING);
+    let caution = pal.status_warning;
     Some(
         v_flex()
             .w_full()
@@ -4716,7 +4753,7 @@ fn long_press_mode_section(
                                         .text_caption()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if active_arm == LongPressArm::Short {
-                                            pal.accent
+                                            pal.text_accent
                                         } else {
                                             pal.text_muted
                                         })
@@ -4760,7 +4797,7 @@ fn long_press_mode_section(
                                         .text_caption()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if active_arm == LongPressArm::Long {
-                                            pal.accent
+                                            pal.text_accent
                                         } else {
                                             pal.text_muted
                                         })
@@ -4823,7 +4860,7 @@ fn long_press_mode_section(
                                             FontWeight::NORMAL
                                         })
                                         .text_color(if is_custom_ms {
-                                            pal.accent
+                                            pal.text_accent
                                         } else {
                                             pal.text_primary
                                         })
@@ -4864,9 +4901,8 @@ fn long_press_mode_section(
                                             .child(control_input(input)),
                                     )
                                     .child(
-                                        Button::new("key-lp-custom-apply")
+                                        control_button("key-lp-custom-apply")
                                             .debug_selector(|| "key-lp-custom-apply".into())
-                                            .compact()
                                             .outline()
                                             .label(tr!("actions.hold_duration_apply"))
                                             .on_click(move |_, window, cx| {
@@ -5053,9 +5089,7 @@ fn panel_action_rows(
                                 )
                                 .when(selected, |s| {
                                     s.child(
-                                        Icon::new(IconName::Check)
-                                            .size_3()
-                                            .text_color(rgb(ACCENT_BLUE)),
+                                        Icon::new(IconName::Check).size_3().text_color(pal.accent),
                                     )
                                 })
                                 .on_click(move |_ev, _window, cx| {

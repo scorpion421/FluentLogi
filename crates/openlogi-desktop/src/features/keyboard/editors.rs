@@ -24,7 +24,7 @@ use crate::features::workflow_editor::{
     render_workflow_editor,
 };
 use crate::state::AppState;
-use crate::ui::components::{Pill, control_input};
+use crate::ui::components::{Pill, control_button, control_input};
 use crate::ui::theme::{Palette, Typography as _};
 use gpui::{
     Entity, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, div,
@@ -534,9 +534,8 @@ fn text_editor_card(
                     .when_some(shortcut_record, |row, (_, record_focus)| {
                         row.child(
                             div().track_focus(&record_focus).child(
-                                Button::new("key-editor-record")
+                                control_button("key-editor-record")
                                     .debug_selector(|| "key-editor-record".into())
-                                    .compact()
                                     .selected(recording)
                                     .label(if recording {
                                         tr!("common.cancel")

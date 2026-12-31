@@ -7,11 +7,11 @@ use std::sync::Arc;
 use gpui::{
     Anchor, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
     SharedString, StatefulInteractiveElement as _, Styled, UniformListScrollHandle, WeakEntity,
-    Window, div, prelude::FluentBuilder as _, px, uniform_list, white,
+    Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName,
+    ActiveTheme as _, Disableable as _, Icon, IconName,
     button::ButtonVariants as _,
     h_flex,
     popover::{Popover, PopoverState},
@@ -30,7 +30,7 @@ use super::{
 };
 use crate::features::binding_editor::{compact_panel, divider, title};
 use crate::ui::components::{MenuRow, control_button, control_input};
-use crate::ui::theme::{self, Palette, PressableStyle as _, SelectableStyle as _, Typography as _};
+use crate::ui::theme::{Palette, PressableStyle as _, SelectableStyle as _, Typography as _};
 
 const APP_ROW_H: f32 = 44.;
 /// Icon tile edge inside picker rows: the height of the two-line text block,
@@ -319,8 +319,21 @@ fn add_app_content(
                     .text_color(pal.text_muted)
                     .child(tr!("profiles.recent_applications")),
             )
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_h(px(APP_ROW_H * 4.))
+                    .overflow_hidden()
+                    .child(
+                        v_flex()
+                            .id(format!("{id_base}:recent-apps-scroll"))
+                            .w_full()
+                            .min_h_0()
+                            .overflow_y_scrollbar()
+                            .children(recent_rows),
+                    ),
+            )
         })
-        .children(recent_rows)
         .child(div().pt_1().w_full().child(divider(pal)))
         .child(applications_toggle(
             id_base,
@@ -422,6 +435,7 @@ fn applications_toggle(
         .px_2()
         .py_1p5()
         .rounded(pal.control_radius)
+        .cursor_pointer()
         .text_body()
         // Muted while collapsed so the section control reads apart from the
         // application rows; primary once open, over the accent fill.
@@ -430,7 +444,7 @@ fn applications_toggle(
         } else {
             pal.text_muted
         })
-        .selected_fill(expanded)
+        .selected_palette_fill(expanded, pal)
         .pressable_fill(expanded, pal)
         .focus_visible(move |style| style.focus_ring(pal))
         .child(
@@ -478,12 +492,14 @@ fn application_row(
             .aria_label(aria_label)
             .child(
                 h_flex()
+                    .flex_1()
                     .min_w_0()
                     .items_center()
                     .gap_2()
                     .child(application_mark(icon, &choice.name, ROW_ICON_EDGE, pal))
                     .child(
                         v_flex()
+                            .flex_1()
                             .min_w_0()
                             .child(div().truncate().text_body().child(choice.name))
                             .child(
@@ -586,6 +602,7 @@ fn starter_scan_results_section(
                 .px_2()
                 .py_1p5()
                 .rounded(pal.control_radius)
+                .cursor_pointer()
                 .pressable_fill(false, pal)
                 .focus_visible(move |style| style.focus_ring(pal))
                 .child(
@@ -594,7 +611,7 @@ fn starter_scan_results_section(
                         .min_w_0()
                         .items_center()
                         .gap_2()
-                        .child(fluent_checkbox_box(checked, pal))
+                        .child(fluent_checkbox_box(checked, pal, cx))
                         .child(
                             v_flex()
                                 .flex_1()
@@ -628,7 +645,7 @@ fn starter_scan_results_section(
                         .text_color(if configured {
                             pal.text_muted
                         } else {
-                            theme::accent()
+                            pal.text_accent
                         })
                         .child(badge_label),
                 )
@@ -646,12 +663,18 @@ fn starter_scan_results_section(
     section
         .child(
             v_flex()
-                .id(format!("{id_base}:starter-scan-scroll"))
                 .w_full()
                 .max_h(px(196.))
-                .overflow_y_scroll()
-                .gap_0p5()
-                .children(rows),
+                .overflow_hidden()
+                .child(
+                    v_flex()
+                        .id(format!("{id_base}:starter-scan-scroll"))
+                        .w_full()
+                        .min_h_0()
+                        .overflow_y_scrollbar()
+                        .gap_0p5()
+                        .children(rows),
+                ),
         )
         .child(
             div().pt_1().w_full().child(
@@ -701,7 +724,9 @@ fn starter_scan_results_section(
         )
 }
 
-fn fluent_checkbox_box(checked: bool, pal: Palette) -> gpui::Div {
+fn fluent_checkbox_box(checked: bool, pal: Palette, cx: &App) -> gpui::Div {
+    let primary = cx.theme().primary;
+    let primary_fg = cx.theme().primary_foreground;
     h_flex()
         .flex_none()
         .size(px(16.))
@@ -709,18 +734,10 @@ fn fluent_checkbox_box(checked: bool, pal: Palette) -> gpui::Div {
         .justify_center()
         .rounded(pal.control_radius)
         .border_1()
-        .border_color(if checked {
-            theme::accent()
-        } else {
-            pal.border
-        })
-        .bg(if checked {
-            theme::accent()
-        } else {
-            pal.control
-        })
+        .border_color(if checked { primary } else { pal.border })
+        .bg(if checked { primary } else { pal.control })
         .when(checked, |box_el| {
-            box_el.child(Icon::new(IconName::Check).size_3().text_color(white()))
+            box_el.child(Icon::new(IconName::Check).size_3().text_color(primary_fg))
         })
 }
 

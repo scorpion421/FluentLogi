@@ -6,8 +6,7 @@ use std::rc::Rc;
 
 use gpui::{
     Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, rgb,
-    svg,
+    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, svg,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
@@ -41,7 +40,7 @@ use crate::state::AppState;
 use crate::ui::action::{button_icon_path, button_translation_key, localized_action_label};
 use crate::ui::components::{MenuRow, Pill, Toggle, control_button, control_input, toggle_row};
 use crate::ui::theme::{
-    self, ACCENT_BLUE, Palette, PressableStyle as _, SelectableStyle as _, Typography as _,
+    self, Palette, PressableStyle as _, SelectableStyle as _, Typography as _,
 };
 
 pub(super) const INSPECTOR_W: f32 = 328.;
@@ -964,11 +963,7 @@ fn mx_shift_main_wheel_row(
                 ),
         )
         .when(is_selected, |row| {
-            row.child(
-                Icon::new(IconName::Check)
-                    .size_3()
-                    .text_color(rgb(ACCENT_BLUE)),
-            )
+            row.child(Icon::new(IconName::Check).size_3().text_color(pal.accent))
         })
         .on_click(move |_, window, cx| {
             view.update(cx, |this, cx| {
@@ -1516,11 +1511,7 @@ fn gesture_directions(
                                 ),
                         )
                         .when(selected, |row| {
-                            row.child(
-                                Icon::new(IconName::Check)
-                                    .size_3()
-                                    .text_color(rgb(ACCENT_BLUE)),
-                            )
+                            row.child(Icon::new(IconName::Check).size_3().text_color(pal.accent))
                         })
                         .on_click(move |_, _, cx| {
                             view.update(cx, |view, cx| {
@@ -1712,9 +1703,7 @@ fn thumbwheel_inspector(
                                 )
                                 .when(selected, |row| {
                                     row.child(
-                                        Icon::new(IconName::Check)
-                                            .size_3()
-                                            .text_color(rgb(ACCENT_BLUE)),
+                                        Icon::new(IconName::Check).size_3().text_color(pal.accent),
                                     )
                                 })
                                 .on_click(move |_, _, cx| {
@@ -2057,7 +2046,9 @@ fn thumbwheel_custom_editor(
                         .debug_selector(move || format!("inspector-thumbwheel-direction-{id}"))
                         .selected(selected)
                         .when(selected, |button| {
-                            button.selected_border(true, pal).selected_fill(true)
+                            button
+                                .selected_border(true, pal)
+                                .selected_palette_fill(true, pal)
                         })
                         .label(label)
                         .on_click(move |_, _, cx| {
@@ -2347,9 +2338,8 @@ fn custom_shortcut_editor(
                 )
                 .child(
                     div().track_focus(picker.shortcut_record_focus).child(
-                        Button::new(format!("{id_prefix}-custom-shortcut-record"))
+                        control_button(format!("{id_prefix}-custom-shortcut-record"))
                             .debug_selector(move || format!("{id_prefix}-custom-shortcut-record"))
-                            .compact()
                             .selected(recording)
                             .label(if recording {
                                 tr!("common.cancel")
@@ -2364,9 +2354,8 @@ fn custom_shortcut_editor(
                     ),
                 )
                 .child(
-                    Button::new(format!("{id_prefix}-custom-shortcut-add"))
+                    control_button(format!("{id_prefix}-custom-shortcut-add"))
                         .debug_selector(move || format!("{id_prefix}-custom-shortcut-add"))
-                        .compact()
                         .label(tr!("common.add"))
                         .on_click(move |_, window, cx| {
                             let shortcut = submit_input.read(cx).value().to_string();
@@ -2426,7 +2415,9 @@ fn shortcut_mode_button(
         .debug_selector(move || format!("{id_prefix}-shortcut-{id}"))
         .selected(selected)
         .when(selected, |button| {
-            button.selected_border(true, pal).selected_fill(true)
+            button
+                .selected_border(true, pal)
+                .selected_palette_fill(true, pal)
         })
         .label(label)
         .on_click(move |_, _, cx| {
@@ -2811,7 +2802,7 @@ fn mouse_long_press_mode_section(
                                         .text_caption()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if active_arm == MouseLongPressArm::Short {
-                                            pal.accent
+                                            pal.text_accent
                                         } else {
                                             pal.text_muted
                                         })
@@ -2856,7 +2847,7 @@ fn mouse_long_press_mode_section(
                                         .text_caption()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if active_arm == MouseLongPressArm::Long {
-                                            pal.accent
+                                            pal.text_accent
                                         } else {
                                             pal.text_muted
                                         })
@@ -2924,7 +2915,7 @@ fn mouse_long_press_mode_section(
                                             FontWeight::NORMAL
                                         })
                                         .text_color(if is_custom_ms {
-                                            pal.accent
+                                            pal.text_accent
                                         } else {
                                             pal.text_primary
                                         })
@@ -2970,9 +2961,8 @@ fn mouse_long_press_mode_section(
                                         .child(control_input(custom_ms_input)),
                                 )
                                 .child(
-                                    Button::new("mouse-lp-custom-apply")
+                                    control_button("mouse-lp-custom-apply")
                                         .debug_selector(|| "mouse-lp-custom-apply".into())
-                                        .compact()
                                         .outline()
                                         .label(tr!("actions.hold_duration_apply"))
                                         .on_click(move |_, window, cx| {
@@ -3030,9 +3020,8 @@ fn type_text_inline_editor(
                         .child(control_input(picker.type_text_input).cleanable(true)),
                 )
                 .child(
-                    Button::new(format!("{id_prefix}-type-text-add"))
+                    control_button(format!("{id_prefix}-type-text-add"))
                         .debug_selector(move || format!("{id_prefix}-type-text-add"))
-                        .compact()
                         .label(tr!("common.add"))
                         .on_click(move |_, window, cx| {
                             let text = input.read(cx).value().to_string();

@@ -1,15 +1,15 @@
 //! The glide-shape picker: one clickable tile per [`GlideShape`], each
 //! drawing its glide's speed over time with the curve the agent glides by
-//! ([`GlideCurve`]). The curves follow the other glide settings — a faster
+//! ([`GlideCurve`]). The curves follow the other glide settings - a faster
 //! max speed or a longer notch raises their top, a longer glide stretches
-//! them, a repeat speed-up shows as a faint, higher copy — with every effect
+//! them, a repeat speed-up shows as a faint, higher copy - with every effect
 //! exaggerated so a change is plain to see.
 
 use std::time::Duration;
 
 use gpui::{
     Bounds, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, SharedString, Styled, Window,
-    canvas, div, point, px, rgb,
+    canvas, div, point, px,
 };
 use gpui_kit::component::{Selectable as _, h_flex, v_flex};
 use openlogi_core::config::{GlideShape, MomentumParams, MomentumScrolling as M};
@@ -18,7 +18,7 @@ use openlogi_core::scroll::GlideCurve;
 use super::momentum::{MomentumScope, commit};
 use crate::ui::choice_card::ChoiceCard;
 use crate::ui::slider_row::SliderRow;
-use crate::ui::theme::{ACCENT_BLUE, Palette, Typography as _};
+use crate::ui::theme::{Palette, Typography as _};
 
 /// Points each curve is drawn through.
 const SAMPLES: u16 = 48;
@@ -43,7 +43,7 @@ fn position(value: f64, min: u16, max: u16) -> f64 {
     (value / min).ln() / (max / min).ln()
 }
 
-/// `shape`'s curve under `params` — the settings the sliders show, a dragged
+/// `shape`'s curve under `params` - the settings the sliders show, a dragged
 /// thumb's stop included, so the curves move with the drag.
 #[expect(
     clippy::cast_possible_truncation,
@@ -67,7 +67,7 @@ fn geometry(shape: GlideShape, params: &MomentumParams) -> CurveGeometry {
         M::GLIDE_MS_MAX,
     );
     // The top spans most of the plot across the speed range, and the notch
-    // distance — which sets how fast a spin launches — nudges it too.
+    // distance - which sets how fast a spin launches - nudges it too.
     let top = (0.3 + 0.7 * speed) * (0.7 + 0.3 * notch);
     // Every shape on one time axis, the floatiest at the longest length
     // spanning the plot; the length itself is exaggerated.
@@ -174,7 +174,7 @@ fn tile(
     pal: Palette,
 ) -> ChoiceCard {
     let selected = shape == current;
-    let accent = Hsla::from(rgb(ACCENT_BLUE));
+    let accent = pal.accent;
     let color = if selected { accent } else { pal.text_primary };
     let geometry = geometry(shape, params);
     let name = shape_name(shape);

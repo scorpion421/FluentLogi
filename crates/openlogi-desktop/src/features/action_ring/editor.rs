@@ -9,7 +9,7 @@ use std::rc::Rc;
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
     App, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-    StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px, rgb, svg,
+    StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px, svg,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
@@ -35,7 +35,7 @@ use crate::features::workflow_editor::{
 use crate::state::AppState;
 use crate::ui::action::localized_action_label;
 use crate::ui::components::{MenuRow, Pill, Toggle, control_button, control_input};
-use crate::ui::theme::{self, Palette, PressableStyle as _, Typography as _};
+use crate::ui::theme::{Palette, PressableStyle as _, SelectableStyle as _, Typography as _};
 
 pub(super) const RING_INSPECTOR_W: f32 = 352.0;
 const CATALOG_LIST_MAX_H: f32 = 280.0;
@@ -574,6 +574,8 @@ fn ring_nav_menu_row(
         .selected(selected)
         .child(
             h_flex()
+                .flex_1()
+                .min_w_0()
                 .items_center()
                 .gap_2()
                 .child(
@@ -583,13 +585,14 @@ fn ring_nav_menu_row(
                         .flex_none()
                         .text_color(pal.text_muted),
                 )
-                .child(label),
+                .child(div().flex_1().min_w_0().truncate().child(label)),
         )
         .when(selected, |row| {
             row.child(
                 Icon::new(IconName::Check)
                     .size_3()
-                    .text_color(rgb(theme::ACCENT_BLUE)),
+                    .flex_none()
+                    .text_color(pal.accent),
             )
         })
         .on_click(move |_, _, cx| commit_action(slot, action.clone(), cx))
@@ -606,19 +609,21 @@ fn ring_custom_shortcut_editor(ctx: &SlotInspectorContext<'_>, pal: Palette) -> 
         .child(editor_section(tr!("action_ring.custom_shortcut"), pal))
         .child(
             h_flex()
+                .w_full()
+                .flex_wrap()
+                .items_center()
                 .gap_2()
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
+                        .min_w(px(120.0))
                         .debug_selector(|| "ring-custom-shortcut-input".into())
                         .child(control_input(ctx.shortcut_input).cleanable(true)),
                 )
                 .child(
                     div().track_focus(ctx.slot_shortcut_focus).child(
-                        Button::new("ring-custom-shortcut-record")
+                        control_button("ring-custom-shortcut-record")
                             .debug_selector(|| "ring-custom-shortcut-record".into())
-                            .compact()
                             .selected(recording)
                             .label(if recording {
                                 tr!("common.cancel")
@@ -633,9 +638,8 @@ fn ring_custom_shortcut_editor(ctx: &SlotInspectorContext<'_>, pal: Palette) -> 
                     ),
                 )
                 .child(
-                    Button::new("ring-add-shortcut")
+                    control_button("ring-add-shortcut")
                         .debug_selector(|| "ring-add-shortcut".into())
-                        .compact()
                         .label(tr!("common.add"))
                         .on_click(move |_, _, cx| {
                             add_view.update(cx, ActionRingPanel::commit_slot_shortcut_from_input);
@@ -735,6 +739,7 @@ fn ring_type_text_editor(ctx: &SlotInspectorContext<'_>, pal: Palette) -> impl I
         .child(editor_section(tr!("actions.type_text_heading"), pal))
         .child(
             h_flex()
+                .items_center()
                 .gap_2()
                 .child(
                     div()
@@ -743,8 +748,7 @@ fn ring_type_text_editor(ctx: &SlotInspectorContext<'_>, pal: Palette) -> impl I
                         .child(control_input(ctx.type_text_input).cleanable(true)),
                 )
                 .child(
-                    Button::new("ring-add-type-text")
-                        .compact()
+                    control_button("ring-add-type-text")
                         .label(tr!("common.add"))
                         .on_click(move |_, _, cx| {
                             let text = submit_input.read(cx).value().to_string();
@@ -1042,14 +1046,29 @@ fn slot_accent_picker(
                         .enumerate()
                         .map(move |(idx, accent)| {
                             let label = accent_label(accent);
-                            let swatch = accent_preview_color(accent);
+                            let is_selected = current_accent == Some(accent);
+                            let swatch = accent_preview_color(accent, pal.page.l < 0.5);
                             Button::new(("ring-accent-swatch", idx))
                                 .compact()
                                 .outline()
-                                .selected(current_accent == Some(accent))
                                 .tooltip(label.clone())
-                                .child(div().size(px(10.0)).rounded_full().bg(swatch))
-                                .label(label)
+                                .when(is_selected, |b| {
+                                    b.selected_border(true, pal)
+                                        .selected_palette_fill(true, pal)
+                                })
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(
+                                            div()
+                                                .size(px(10.0))
+                                                .flex_none()
+                                                .rounded_full()
+                                                .bg(swatch),
+                                        )
+                                        .child(label),
+                                )
                                 .on_click(move |_, _, cx| {
                                     AppState::apply(cx, |state| {
                                         state.commit_action_ring_accent(slot, Some(accent))
@@ -1109,11 +1128,15 @@ fn custom_pair_card(
         .bg(pal.panel)
         .child(
             h_flex()
+                .w_full()
+                .min_w_0()
                 .items_center()
                 .justify_between()
                 .gap_2()
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .text_caption()
                         .text_color(pal.text_primary)
                         .truncate()
@@ -1142,11 +1165,15 @@ fn custom_pair_card(
         )
         .child(
             h_flex()
+                .w_full()
+                .min_w_0()
                 .items_center()
                 .justify_between()
                 .gap_2()
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .text_caption()
                         .text_color(pal.text_primary)
                         .truncate()
@@ -1291,6 +1318,8 @@ fn collapsible_icon_editor(
         .gap_1p5()
         .child(
             h_flex()
+                .w_full()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap_2()
@@ -1314,13 +1343,17 @@ fn collapsible_icon_editor(
                 )
                 .child(
                     h_flex()
+                        .flex_wrap()
                         .items_center()
                         .gap_1p5()
                         .child(
                             Button::new("ring-toggle-icon-gallery")
                                 .outline()
                                 .compact()
-                                .selected(gallery_open)
+                                .when(gallery_open, |b| {
+                                    b.selected_border(true, pal)
+                                        .selected_palette_fill(true, pal)
+                                })
                                 .label(tr!("action_ring.icon"))
                                 .on_click(move |_, _, cx| {
                                     toggle_view.update(cx, ActionRingPanel::toggle_icon_gallery);
@@ -1433,8 +1466,15 @@ fn icon_button(
     Button::new(id)
         .size(px(32.0))
         .rounded(pal.control_radius)
-        .selected(selected)
-        .icon(Icon::empty().path(path).text_color(pal.text_muted))
+        .when(selected, |b| {
+            b.selected_border(true, pal)
+                .selected_palette_fill(true, pal)
+        })
+        .icon(Icon::empty().path(path).text_color(if selected {
+            pal.text_primary
+        } else {
+            pal.text_muted
+        }))
         .tooltip(label)
 }
 
@@ -1513,6 +1553,8 @@ fn action_sections(
                         .selected(selected)
                         .child(
                             h_flex()
+                                .flex_1()
+                                .min_w_0()
                                 .items_center()
                                 .gap_2()
                                 .child(
@@ -1522,13 +1564,14 @@ fn action_sections(
                                         .flex_none()
                                         .text_color(pal.text_muted),
                                 )
-                                .child(label),
+                                .child(div().flex_1().min_w_0().truncate().child(label)),
                         )
                         .when(selected, |row| {
                             row.child(
                                 Icon::new(IconName::Check)
                                     .size_3()
-                                    .text_color(rgb(theme::ACCENT_BLUE)),
+                                    .flex_none()
+                                    .text_color(pal.accent),
                             )
                         })
                         .on_click(move |_, _, cx| {

@@ -527,7 +527,7 @@ impl BacklightPanel {
                                 })
                                 .text_caption()
                                 .text_color(if is_unlisted {
-                                    pal.accent
+                                    pal.text_accent
                                 } else {
                                     pal.text_muted
                                 })
@@ -609,7 +609,7 @@ impl BacklightPanel {
                             "backlight.quantum_snapped_hint",
                             value => duration_label(snapped.seconds())
                         ),
-                        pal.accent,
+                        pal.text_accent,
                     ),
                     TimerInputFeedback::Invalid => {
                         (tr!("backlight.quantum_invalid_hint"), pal.text_danger)

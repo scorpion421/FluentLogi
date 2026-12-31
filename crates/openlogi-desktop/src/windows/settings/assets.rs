@@ -5,9 +5,10 @@ use std::time::Duration;
 use crate::ui::components::{control_button, control_select};
 
 use super::{
-    App, AppState, AssetCommand, AssetControl, AssetSourcePreference, Entity, IconName, IndexPath,
-    InteractiveElement, IntoElement, Palette, ParentElement, SelectItem, SelectState, SettingField,
-    SettingGroup, SettingItem, SettingPage, SettingsView, SharedString, Styled, div, px,
+    App, AppState, AssetCommand, AssetControl, AssetSourcePreference, Button, Entity, IconName,
+    IndexPath, InteractiveElement, IntoElement, Palette, ParentElement, SelectItem, SelectState,
+    SettingField, SettingGroup, SettingItem, SettingPage, SettingsView, SharedString, Styled, div,
+    px,
 };
 
 #[derive(Clone)]
@@ -201,7 +202,7 @@ pub(super) fn action_button(
     label: SharedString,
     _pal: Palette,
     on_click: impl Fn(&mut App) + 'static,
-) -> impl IntoElement {
+) -> Button {
     let id = id.into();
     let selector = id.clone();
     control_button(id)

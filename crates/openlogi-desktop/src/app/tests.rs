@@ -1181,7 +1181,7 @@ fn record(kind: DeviceKind, capabilities: Option<Capabilities>) -> DeviceRecord 
 /// row's transport glyph blank. Every transport must carry the corner color.
 #[gpui::test]
 fn home_transport_icon_paints_in_its_transport_color(cx: &mut gpui::TestAppContext) {
-    use gpui::{Hsla, Styled as _, rgb};
+    use gpui::{Hsla, Styled as _};
 
     use super::home::transport_icon;
     use crate::ui::theme;
@@ -1209,9 +1209,9 @@ fn home_transport_icon_paints_in_its_transport_color(cx: &mut gpui::TestAppConte
     };
     let camera = record(DeviceKind::Camera, None);
     let expected: [(&DeviceRecord, Hsla); 4] = [
-        (&bolt, rgb(theme::STATUS_CONNECTED).into()),
-        (&lightspeed, rgb(theme::STATUS_CONNECTED).into()),
-        (&bluetooth, rgb(theme::ACCENT_BLUE).into()),
+        (&bolt, pal.status_success),
+        (&lightspeed, pal.status_success),
+        (&bluetooth, pal.accent),
         (&camera, pal.text_muted),
     ];
     for (record, color) in expected {

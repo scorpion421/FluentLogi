@@ -508,6 +508,9 @@ impl RenderOnce for MenuRow {
             .selected(selected)
             .aria_selected(selected)
             .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .cursor_pointer()
             .flex()
             .items_center()
             .justify_between()
@@ -546,6 +549,7 @@ pub(crate) fn segment(id: impl Into<ElementId>, selected: bool, pal: theme::Pale
 
 fn segment_style(base: BaseButton, selected: bool, pal: theme::Palette) -> BaseButton {
     base.selected(selected)
+        .cursor_pointer()
         .flex()
         .items_center()
         .justify_center()
@@ -669,6 +673,7 @@ impl RenderOnce for ProfileTab {
                     BaseButton::new(id)
                         .accessibility_label(remove.clone())
                         .tooltip(move |window, cx| Tooltip::new(remove.clone()).build(window, cx))
+                        .cursor_pointer()
                         .size(px(theme::COMPACT_CONTROL_H))
                         .flex()
                         .items_center()
@@ -732,8 +737,8 @@ impl RenderOnce for PresetChip {
         let selected = self.selected;
         self.base
             .h(px(theme::CONTROL_H))
-            .px_2()
-            .gap_2()
+            .px_1()
+            .gap_1()
             .items_center()
             .rounded(pal.control_radius)
             .selected_border(selected, pal)

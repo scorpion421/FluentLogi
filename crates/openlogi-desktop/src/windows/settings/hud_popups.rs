@@ -1125,8 +1125,10 @@ fn position_grid_picker(cx: &App) -> gpui::Div {
             .focus_visible(move |s| s.focus_ring(pal))
             .child(div().w(px(14.)).h(px(4.)).rounded(px(2.)).bg(if active {
                 on_accent
+            } else if pal.is_high_contrast {
+                pal.text_muted
             } else {
-                pal.border
+                pal.text_muted.opacity(0.6)
             }))
             .on_click(move |_, _, cx| {
                 update_hud(cx, |hud| hud.position = pos);
@@ -1349,7 +1351,7 @@ fn hud_duration_custom_controls(
                         })
                         .text_caption()
                         .text_color(if is_custom_ms {
-                            pal.accent
+                            pal.text_accent
                         } else {
                             pal.text_muted
                         })

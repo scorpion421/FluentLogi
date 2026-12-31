@@ -5,16 +5,17 @@ use std::collections::BTreeSet;
 #[cfg(target_os = "windows")]
 use super::ElevatedAutostartState;
 use super::{
-    App, AppState, Entity, FluentBuilder, Icon, IconName, InputState, InteractiveElement,
-    ParentElement, ProfileBanner, ProfileBannerTarget, SettingField, SettingGroup, SettingItem,
-    SettingPage, SettingsView, SharedString, Slider, SliderState, StatefulInteractiveElement,
-    Styled, ThumbwheelSensitivity, VerticalScrollSensitivity, div, h_flex, px, theme, v_flex,
+    ActiveTheme as _, App, AppState, Entity, FluentBuilder, Icon, IconName, InputState,
+    InteractiveElement, ParentElement, ProfileBanner, ProfileBannerTarget, SettingField,
+    SettingGroup, SettingItem, SettingPage, SettingsView, SharedString, Slider, SliderState,
+    StatefulInteractiveElement, Styled, ThumbwheelSensitivity, VerticalScrollSensitivity, div,
+    h_flex, px, theme, v_flex,
 };
 use crate::ui::commit_slider::SliderUnit;
 use crate::ui::components::{Pill, Toggle, control_button, control_input, info_bar};
 use crate::ui::slider_row::SliderRow;
 use crate::ui::theme::{FocusRingStyle as _, PressableStyle as _, Typography as _};
-use gpui::{FontWeight, Role, white};
+use gpui::{FontWeight, Role};
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::radio::{Radio, RadioGroup};
@@ -209,6 +210,8 @@ fn starter_templates_group(
         .item(
             SettingItem::render(move |_, _, cx| {
                 let pal = theme::palette(cx);
+                let primary = cx.theme().primary;
+                let primary_fg = cx.theme().primary_foreground;
                 let has_device = AppState::try_read(cx)
                     .is_some_and(|state| state.target_profile_device().is_some());
                 let trigger_view = scan_view.clone();
@@ -295,6 +298,7 @@ fn starter_templates_group(
                                 })
                                 .role(Role::CheckBox)
                                 .aria_selected(checked)
+                                .cursor_pointer()
                                 .w_full()
                                 .flex()
                                 .items_center()
@@ -323,12 +327,12 @@ fn starter_templates_group(
                                                 .rounded(pal.control_radius)
                                                 .border_1()
                                                 .border_color(if checked {
-                                                    theme::accent()
+                                                    primary
                                                 } else {
                                                     pal.border
                                                 })
                                                 .bg(if checked {
-                                                    theme::accent()
+                                                    primary
                                                 } else {
                                                     pal.panel
                                                 })
@@ -336,7 +340,7 @@ fn starter_templates_group(
                                                     box_el.child(
                                                         Icon::new(IconName::Check)
                                                             .size_3()
-                                                            .text_color(white()),
+                                                            .text_color(primary_fg),
                                                     )
                                                 }),
                                         )
@@ -373,7 +377,7 @@ fn starter_templates_group(
                                         .text_color(if configured {
                                             pal.text_muted
                                         } else {
-                                            theme::accent()
+                                            pal.text_accent
                                         })
                                         .child(badge_label),
                                 )

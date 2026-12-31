@@ -5,7 +5,7 @@ use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
     App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Rems, Role,
     SharedString, StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px,
-    rems, rgb,
+    rems,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
@@ -66,7 +66,9 @@ mod telemetry;
 /// one pixel at every interface scale, so keep a little slack for it below 100 %.
 const LIGHT_CONTROLS_W: Rems = rems(25.);
 const LIGHT_CONTROLS_MIN_W: Rems = rems(22.5);
-const POINTER_CARD_MIN_W: Rems = rems(20.75);
+/// Preferred width of a two-column Pointer tab card; clamped by
+/// `min_w_0().max_w_full()` so narrow 720 px windows stack cleanly without overflow.
+const POINTER_CARD_IDEAL_W: Rems = rems(20.75);
 
 /// Compact device identity bar. Section navigation belongs to the workspace
 /// rail below; pairing belongs to the Devices screen, so neither competes with
@@ -368,12 +370,16 @@ fn gshift_layer_bar(cx: &mut Context<AppView>) -> Option<impl IntoElement> {
     Some(
         h_flex()
             .w_full()
+            .min_w_0()
+            .flex_wrap()
             .px_5()
             .pt_3()
             .gap_3()
             .items_center()
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .text_caption()
                     .text_color(pal.text_muted)
                     .child(description),
@@ -385,22 +391,24 @@ fn gshift_layer_bar(cx: &mut Context<AppView>) -> Option<impl IntoElement> {
                         Button::new("gshift-layer-normal")
                             .label(tr!("actions.g_shift_normal"))
                             .selected(!gshift)
-                            .selected_segment(!gshift, cx),
+                            .selected_segment(!gshift, cx)
+                            .on_click(|_, _, cx| {
+                                AppState::apply(cx, |state| {
+                                    state.set_binding_layer(BindingLayer::Normal)
+                                });
+                            }),
                     )
                     .child(
                         Button::new("gshift-layer-shift")
                             .label(shift_label)
                             .selected(gshift)
-                            .selected_segment(gshift, cx),
-                    )
-                    .on_click(|indices, _window, cx| {
-                        let layer = if indices.first() == Some(&1) {
-                            BindingLayer::GShift
-                        } else {
-                            BindingLayer::Normal
-                        };
-                        AppState::apply(cx, |state| state.set_binding_layer(layer));
-                    }),
+                            .selected_segment(gshift, cx)
+                            .on_click(|_, _, cx| {
+                                AppState::apply(cx, |state| {
+                                    state.set_binding_layer(BindingLayer::GShift)
+                                });
+                            }),
+                    ),
             ),
     )
 }
@@ -434,7 +442,7 @@ fn os_layout_mismatch_infobar(pal: Palette, cx: &App) -> Option<gpui::Div> {
     let state = AppState::try_read(cx)?;
     let mismatch = state.current_os_layout_mismatch()?;
     let sync_in_flight = state.current_os_layout_sync_in_flight();
-    let caution = rgb(theme::STATUS_CONNECTING);
+    let caution = pal.status_warning;
     let layout_name = mismatch.active_platform.label();
 
     Some(
@@ -699,7 +707,6 @@ fn onboard_memory_control(
     choices: Vec<(OnboardMemory, String)>,
     cx: &gpui::App,
 ) -> impl IntoElement {
-    let values: Vec<OnboardMemory> = choices.iter().map(|(value, _)| *value).collect();
     ButtonGroup::new("onboard-memory")
         .w_full()
         .outline()
@@ -708,29 +715,29 @@ fn onboard_memory_control(
                 .into_iter()
                 .enumerate()
                 .map(|(index, (value, label))| {
+                    let active = selected == Some(value);
                     Button::new(("onboard-memory", index))
                         .flex_1()
                         .label(label)
-                        .selected(selected == Some(value))
-                        .selected_segment(selected == Some(value), cx)
+                        .selected(active)
+                        .selected_segment(active, cx)
+                        .on_click(move |_, _, cx| {
+                            AppState::apply(cx, |state| state.commit_onboard_memory(value));
+                            AppState::refresh_onboard_later(cx);
+                        })
                 }),
         )
-        .on_click(move |indices, _window, cx| {
-            if let Some(value) = indices.first().and_then(|i| values.get(*i)) {
-                AppState::apply(cx, |state| state.commit_onboard_memory(*value));
-                AppState::refresh_onboard_later(cx);
-            }
-        })
 }
 
 fn pointer_grid_card(card: impl IntoElement) -> impl IntoElement {
-    // At 100%, two cards plus one 16 px gap fit exactly inside the 720 px
-    // window minimum after this tab's 20 px side insets, while still leaving a
-    // usable slider: 332*2 + 16 + 20*2 = 720. In rems, the whole relationship
-    // scales together.
+    // Two columns when the pane has room; `min_w_0().max_w_full()` clamps each
+    // card to a single column inside narrow 720 px windows so cards never
+    // overflow the 292 px content column beside both navigation rails.
     div()
-        .min_w(POINTER_CARD_MIN_W)
-        .flex_1()
+        .w(POINTER_CARD_IDEAL_W)
+        .min_w_0()
+        .max_w_full()
+        .flex_auto()
         .h_full()
         .child(card)
 }
@@ -1206,11 +1213,6 @@ fn wheel_resolution_control(
     enabled: bool,
     cx: &gpui::App,
 ) -> impl IntoElement {
-    let values = [
-        None,
-        Some(ScrollResolution::Low),
-        Some(ScrollResolution::High),
-    ];
     ButtonGroup::new("wheel-resolution")
         .w_full()
         .outline()
@@ -1219,29 +1221,45 @@ fn wheel_resolution_control(
             Button::new("wheel-resolution-default")
                 .flex_1()
                 .label(tr!("pointer.device_default"))
+                .disabled(!enabled)
                 .selected(selected.is_none())
-                .selected_segment(enabled && selected.is_none(), cx),
+                .selected_segment(enabled && selected.is_none(), cx)
+                .on_click(move |_, _, cx| {
+                    if enabled {
+                        AppState::apply(cx, |state| state.commit_scroll_resolution(None));
+                    }
+                }),
         )
         .child(
             Button::new("wheel-resolution-low")
                 .flex_1()
                 .label(tr!("pointer.standard"))
+                .disabled(!enabled)
                 .selected(selected == Some(ScrollResolution::Low))
-                .selected_segment(enabled && selected == Some(ScrollResolution::Low), cx),
+                .selected_segment(enabled && selected == Some(ScrollResolution::Low), cx)
+                .on_click(move |_, _, cx| {
+                    if enabled {
+                        AppState::apply(cx, |state| {
+                            state.commit_scroll_resolution(Some(ScrollResolution::Low))
+                        });
+                    }
+                }),
         )
         .child(
             Button::new("wheel-resolution-high")
                 .flex_1()
                 .label(tr!("pointer.high_resolution"))
+                .disabled(!enabled)
                 .selected(selected == Some(ScrollResolution::High))
-                .selected_segment(enabled && selected == Some(ScrollResolution::High), cx),
+                .selected_segment(enabled && selected == Some(ScrollResolution::High), cx)
+                .on_click(move |_, _, cx| {
+                    if enabled {
+                        AppState::apply(cx, |state| {
+                            state.commit_scroll_resolution(Some(ScrollResolution::High))
+                        });
+                    }
+                }),
         )
-        .on_click(move |indices, _window, cx| {
-            let Some(value) = indices.first().and_then(|index| values.get(*index)) else {
-                return;
-            };
-            AppState::apply(cx, |state| state.commit_scroll_resolution(*value));
-        })
 }
 
 /// Audio tab: the headset's sidetone in one untitled card - the rail already
@@ -1715,6 +1733,9 @@ fn configuration_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoEleme
         .children(factory_reset_section)
         .child(
             h_flex()
+                .w_full()
+                .min_w_0()
+                .flex_wrap()
                 .gap_2()
                 .pt_1()
                 .child(sidebar_action(
@@ -1776,7 +1797,8 @@ fn factory_hardware_reset_section(pal: Palette, cx: &gpui::App) -> Option<gpui::
                     .child(tr!("device.factory_hardware_reset_description")),
             )
             .children(
-                report_caption.map(|text| div().text_caption().text_color(pal.accent).child(text)),
+                report_caption
+                    .map(|text| div().text_caption().text_color(pal.text_accent).child(text)),
             )
             .child(crate::ui::safety::panic_chord_hint(pal)),
     )
@@ -1877,19 +1899,22 @@ fn keyboard_report_rate_card(pal: Palette, cx: &gpui::App) -> Option<impl IntoEl
                         .w_full()
                         .outline()
                         .disabled(!online)
-                        .children(rates.iter().enumerate().map(|(index, rate)| {
-                            let selected = *rate == current;
+                        .children(rates.into_iter().enumerate().map(|(index, rate)| {
+                            let selected = rate == current;
                             Button::new(("keyboard-report-rate", index))
                                 .flex_1()
                                 .label(rate.to_string())
+                                .disabled(!online)
                                 .selected(selected)
                                 .selected_segment(online && selected, cx)
-                        }))
-                        .on_click(move |indices, _, cx| {
-                            if let Some(&rate) = indices.first().and_then(|i| rates.get(*i)) {
-                                AppState::apply(cx, |state| state.commit_report_rate(rate));
-                            }
-                        }),
+                                .on_click(move |_, _, cx| {
+                                    if online {
+                                        AppState::apply(cx, |state| {
+                                            state.commit_report_rate(rate)
+                                        });
+                                    }
+                                })
+                        })),
                 )
                 .into_any_element()
         }
@@ -1966,6 +1991,9 @@ fn device_management_row(record: &DeviceRecord) -> impl IntoElement {
     let display_name = record.display_name.clone();
     let removable = record.persistent || record.route.is_some();
     h_flex()
+        .w_full()
+        .min_w_0()
+        .flex_wrap()
         .gap_2()
         .pt_1()
         .child(
@@ -2058,7 +2086,7 @@ fn device_summary(
                         .child(subtitle),
                 ),
         )
-        .child(status_badge(online, pal))
+        .child(div().flex_none().child(status_badge(online, pal)))
 }
 
 fn localized_physical_layout(layout: openlogi_core::hid::PhysicalKeyboardLayout) -> String {

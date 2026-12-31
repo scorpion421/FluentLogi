@@ -404,6 +404,8 @@ impl Render for FlowView {
                             v_flex()
                                 .flex_1()
                                 .min_w_0()
+                                .min_h_0()
+                                .overflow_hidden()
                                 .child(arrangement::canvas(&model, &selected, pal, cx))
                                 .child(footer(&model, pal)),
                         )
@@ -598,7 +600,7 @@ fn transfer_banner(progress: &FlowTransferProgress, pal: Palette) -> impl IntoEl
                 .rounded(pal.control_radius)
                 .bg(pal.muted)
                 .overflow_hidden()
-                .child(div().h_full().w(gpui::relative(ratio)).bg(theme::accent())),
+                .child(div().h_full().w(gpui::relative(ratio)).bg(pal.accent)),
         )
 }
 

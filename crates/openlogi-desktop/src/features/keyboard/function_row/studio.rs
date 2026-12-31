@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use gpui::{
     App, Bounds, Context, Entity, FontWeight, InteractiveElement as _, KeyDownEvent, Modifiers,
     MouseButton, ParentElement as _, PathPromptOptions, Pixels, Point, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px, rgb,
+    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
     Disableable as _, IconName, Selectable as _,
@@ -32,7 +32,7 @@ use crate::ui::components::{Pill, Toggle, control_button};
 use crate::ui::layout_studio::{
     StudioHistory, StudioOverlayState, StudioSnapConfig, snap_anchor_point, snap_rail_offset,
 };
-use crate::ui::theme::{self, ACCENT_BLUE, Palette, Typography as _};
+use crate::ui::theme::{self, Palette, Typography as _};
 
 /// Cached keyboard pane geometry from the most recent frame.
 #[derive(Clone, Copy, Debug)]
@@ -477,7 +477,7 @@ pub(super) fn keys_studio_toolbar(
         .child(
             div()
                 .text_caption()
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(if studio_active {
                     pal.text_primary
                 } else {
@@ -661,7 +661,12 @@ pub(super) fn keys_studio_toolbar(
                     ),
             )
             .when_some(studio.status_notice.clone(), |bar, notice| {
-                bar.child(div().text_caption().text_color(pal.accent).child(notice))
+                bar.child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_accent)
+                        .child(notice),
+                )
             }),
     )
 }
@@ -747,7 +752,7 @@ pub(super) fn keys_studio_inspector(
                                     div()
                                         .truncate()
                                         .text_body()
-                                        .font_weight(FontWeight::MEDIUM)
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_primary)
                                         .child(slot.label.clone()),
                                 )
@@ -772,6 +777,7 @@ pub(super) fn keys_studio_inspector(
                                             tr!("developer.place_marker")
                                         })
                                         .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
                                             v_place.update(cx, |v, cx| {
                                                 v.arm_studio_place(k_place.clone(), cx);
                                             });
@@ -785,6 +791,7 @@ pub(super) fn keys_studio_inspector(
                                             .icon(IconName::Close)
                                             .tooltip(tr!("developer.hide_from_canvas"))
                                             .on_click(move |_, _, cx| {
+                                                cx.stop_propagation();
                                                 v_hide.update(cx, |v, cx| {
                                                     v.set_studio_key_placed(
                                                         k_hide.clone(),
@@ -803,6 +810,7 @@ pub(super) fn keys_studio_inspector(
                                             .icon(IconName::Undo)
                                             .tooltip(tr!("developer.reset_marker"))
                                             .on_click(move |_, _, cx| {
+                                                cx.stop_propagation();
                                                 v_reset.update(cx, |v, cx| {
                                                     v.reset_studio_key(k_reset.clone(), cx);
                                                 });
@@ -822,6 +830,7 @@ pub(super) fn keys_studio_inspector(
                                 Pill::new(("key-band-auto", slot.idx), tr!("developer.side_auto"))
                                     .selected(active_band.is_none())
                                     .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
                                         v_b_auto.update(cx, |v, cx| {
                                             v.set_studio_key_band(k_b_auto.clone(), None, cx);
                                         });
@@ -831,6 +840,7 @@ pub(super) fn keys_studio_inspector(
                                 Pill::new(("key-band-top", slot.idx), tr!("developer.band_top"))
                                     .selected(active_band == Some(CustomKeyBand::Top))
                                     .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
                                         v_b_top.update(cx, |v, cx| {
                                             v.set_studio_key_band(
                                                 k_b_top.clone(),
@@ -844,6 +854,7 @@ pub(super) fn keys_studio_inspector(
                                 Pill::new(("key-band-left", slot.idx), tr!("developer.side_left"))
                                     .selected(active_band == Some(CustomKeyBand::Left))
                                     .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
                                         v_b_left.update(cx, |v, cx| {
                                             v.set_studio_key_band(
                                                 k_b_left.clone(),
@@ -860,6 +871,7 @@ pub(super) fn keys_studio_inspector(
                                 )
                                 .selected(active_band == Some(CustomKeyBand::Bottom))
                                 .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
                                     v_b_bottom.update(cx, |v, cx| {
                                         v.set_studio_key_band(
                                             k_b_bottom.clone(),
@@ -876,6 +888,7 @@ pub(super) fn keys_studio_inspector(
                                 )
                                 .selected(active_band == Some(CustomKeyBand::Right))
                                 .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
                                     v_b_right.update(cx, |v, cx| {
                                         v.set_studio_key_band(
                                             k_b_right.clone(),
@@ -1092,6 +1105,7 @@ pub(super) fn keyboard_elbow_handles_layer(
     layout: &CalloutLayout,
     img_w: f32,
     img_h: f32,
+    pal: Palette,
     view: &Entity<FunctionRowView>,
 ) -> gpui::Div {
     let mut handles = Vec::new();
@@ -1112,30 +1126,38 @@ pub(super) fn keyboard_elbow_handles_layer(
             div()
                 .id(("keys-studio-elbow", pos))
                 .absolute()
-                .left(px(elbow_pt.0 - 5.0))
-                .top(px(elbow_pt.1 - 5.0))
-                .w(px(10.0))
-                .h(px(10.0))
+                .left(px(elbow_pt.0 - 8.0))
+                .top(px(elbow_pt.1 - 8.0))
+                .w(px(16.0))
+                .h(px(16.0))
+                .rounded_full()
                 .flex()
                 .items_center()
                 .justify_center()
+                .hover(move |style| style.bg(theme::accent_tint_hover_for(pal.accent)))
                 .cursor_pointer()
                 .child(
                     div()
-                        .w(px(7.0))
-                        .h(px(7.0))
+                        .w(px(8.0))
+                        .h(px(8.0))
                         .rounded_full()
                         .border_1()
-                        .border_color(rgb(ACCENT_BLUE))
-                        .bg(rgb(0x001e_293b)),
+                        .border_color(pal.accent)
+                        .bg(pal.panel),
                 )
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    if v_down.read(cx).is_studio_place_armed() {
+                        return;
+                    }
                     cx.stop_propagation();
                     v_down.update(cx, |v, cx| {
                         v.start_studio_elbow_drag(k_down.clone(), band, start, end, cx);
                     });
                 })
                 .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                    if v_reset.read(cx).is_studio_place_armed() {
+                        return;
+                    }
                     cx.stop_propagation();
                     v_reset.update(cx, |v, cx| v.reset_studio_elbow(k_reset.clone(), cx));
                 }),

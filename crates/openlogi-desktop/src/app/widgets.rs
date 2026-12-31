@@ -4,7 +4,7 @@
 
 use gpui::{
     App, Context, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, SharedString,
-    Styled, Window, WindowControlArea, div, prelude::FluentBuilder as _, px, rgb,
+    Styled, Window, WindowControlArea, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
     Disableable as _, IconName,
@@ -91,14 +91,10 @@ impl RenderOnce for HeaderUpdateButton {
                 tr!("updates.header_restart_to_update", version => version.clone())
             }
         };
+        let pal = theme::palette(cx);
         control_button("header-update-available")
             .outline()
-            .child(
-                div()
-                    .size(px(7.))
-                    .rounded_full()
-                    .bg(rgb(theme::STATUS_CONNECTED)),
-            )
+            .child(div().size(px(7.)).rounded_full().bg(pal.status_success))
             .label(label.clone())
             .tooltip(label)
             .debug_selector(|| "header-update-available".into())
@@ -262,6 +258,7 @@ impl RenderOnce for StatusBadge {
         let connectivity =
             Connectivity::new(online, AppState::try_read(cx).is_some_and(agent_live));
         h_flex()
+            .flex_none()
             .gap_1p5()
             .items_center()
             .text_caption()
@@ -279,8 +276,8 @@ pub(super) fn connectivity_dot(connectivity: Connectivity, pal: Palette) -> impl
     match connectivity {
         Connectivity::Connected => dot.border_color(pal.text_muted).bg(pal.text_primary),
         Connectivity::Reconnecting => dot
-            .border_color(rgb(theme::STATUS_CONNECTING))
-            .bg(rgb(theme::STATUS_CONNECTING))
+            .border_color(pal.status_warning)
+            .bg(pal.status_warning)
             .debug_selector(|| "device-reconnecting".into()),
         Connectivity::Offline => dot.border_color(pal.text_muted),
     }

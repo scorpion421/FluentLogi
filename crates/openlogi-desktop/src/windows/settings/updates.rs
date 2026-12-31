@@ -313,10 +313,12 @@ fn check_interval_segment(cx: &App) -> ButtonGroup {
                 .label(label)
                 .disabled(!checks_enabled)
                 .selected(current == interval)
-                .selected_segment(current == interval, cx)
+                .selected_segment(checks_enabled && current == interval, cx)
                 .debug_selector(move || id.into())
                 .on_click(move |_, _, cx| {
-                    AppState::apply(cx, |state| state.commit_update_check_interval(interval));
+                    if checks_enabled {
+                        AppState::apply(cx, |state| state.commit_update_check_interval(interval));
+                    }
                 })
         }))
 }

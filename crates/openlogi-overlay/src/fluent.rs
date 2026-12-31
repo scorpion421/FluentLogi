@@ -5,12 +5,19 @@
 //! Regular (400) and Semibold (600) weights with `Segoe UI Variable` on
 //! Windows, avoiding `FontWeight::BOLD` and oversized pill radii.
 
-use gpui::{FontWeight, Hsla, Styled};
-use openlogi_ui::color::neutral;
+use gpui::{BoxShadow, FontWeight, Hsla, Pixels, Size, Styled, point, px};
+use openlogi_ui::color::{self, neutral};
+
+pub(crate) use crate::platform::OverlayHighContrast;
 
 /// Fluent 2 `OverlayCornerRadius` (`8px`) shared by transient overlay cards,
 /// indicators, label bubbles, and the Actions Ring center pill.
 pub(crate) const OVERLAY_RADIUS: f32 = 8.0;
+/// Fluent 2 `ControlCornerRadius` (`4px`) for compact pills, badges, and buttons.
+pub(crate) const CONTROL_RADIUS: f32 = 4.0;
+/// Clear space around elevated overlay cards so Fluent 2 drop shadows never
+/// clip against the transparent window edge.
+pub(crate) const STACK_INSET: f32 = 12.0;
 
 /// Compact `4px`-tall progress track used by the keyboard-backlight indicator.
 pub(crate) const PROGRESS_TRACK_HEIGHT: f32 = 4.0;
@@ -81,10 +88,33 @@ pub(crate) fn progress_track_dark(opacity_percent: u8) -> Hsla {
     neutral(1.0, 0.16 * opacity_factor(opacity_percent))
 }
 
+/// Expand a logical card `size` by [`STACK_INSET`] on all four sides to leave
+/// room for [`card_shadow`].
+#[must_use]
+pub(crate) fn with_shadow_inset(size: Size<Pixels>) -> Size<Pixels> {
+    Size::new(
+        px(size.width.as_f32() + 2.0 * STACK_INSET),
+        px(size.height.as_f32() + 2.0 * STACK_INSET),
+    )
+}
+
+/// Active Windows High-Contrast palette, or `None` when High Contrast is off.
+#[must_use]
+pub(crate) fn high_contrast() -> Option<OverlayHighContrast> {
+    crate::platform::query_high_contrast()
+}
+
 /// Fluent 2 elevated overlay surface (`#2C2C2C` dark / `#FFFFFF` light) scaled
-/// to `opacity_percent`.
+/// to `opacity_percent`, or opaque `COLOR_WINDOW` in High Contrast.
 #[must_use]
 pub(crate) fn surface_for(dark: bool, opacity_percent: u8) -> Hsla {
+    surface_with_hc(dark, opacity_percent, high_contrast())
+}
+
+fn surface_with_hc(dark: bool, opacity_percent: u8, hc: Option<OverlayHighContrast>) -> Hsla {
+    if let Some(hc) = hc {
+        return Hsla { a: 1.0, ..hc.window };
+    }
     if dark {
         surface_dark(opacity_percent)
     } else {
@@ -93,9 +123,19 @@ pub(crate) fn surface_for(dark: bool, opacity_percent: u8) -> Hsla {
 }
 
 /// Crisp `1px` hairline border for dark or light overlay surfaces, scaled with
-/// `opacity_percent`.
+/// `opacity_percent`, or solid `COLOR_WINDOWTEXT` in High Contrast.
 #[must_use]
 pub(crate) fn border_for(dark: bool, opacity_percent: u8) -> Hsla {
+    border_with_hc(dark, opacity_percent, high_contrast())
+}
+
+fn border_with_hc(dark: bool, opacity_percent: u8, hc: Option<OverlayHighContrast>) -> Hsla {
+    if let Some(hc) = hc {
+        return Hsla {
+            a: 1.0,
+            ..hc.window_text
+        };
+    }
     if dark {
         border_dark(opacity_percent)
     } else {
@@ -104,9 +144,20 @@ pub(crate) fn border_for(dark: bool, opacity_percent: u8) -> Hsla {
     }
 }
 
-/// Primary text (`#FFFFFF` dark / `#1A1A1A` light) softened at lower opacities.
+/// Primary text (`#FFFFFF` dark / `#1A1A1A` light) softened at lower opacities,
+/// or opaque `COLOR_WINDOWTEXT` in High Contrast.
 #[must_use]
 pub(crate) fn text_primary_for(dark: bool, opacity_percent: u8) -> Hsla {
+    text_primary_with_hc(dark, opacity_percent, high_contrast())
+}
+
+fn text_primary_with_hc(dark: bool, opacity_percent: u8, hc: Option<OverlayHighContrast>) -> Hsla {
+    if let Some(hc) = hc {
+        return Hsla {
+            a: 1.0,
+            ..hc.window_text
+        };
+    }
     if dark {
         text_primary_dark(opacity_percent)
     } else {
@@ -114,9 +165,24 @@ pub(crate) fn text_primary_for(dark: bool, opacity_percent: u8) -> Hsla {
     }
 }
 
-/// Secondary text (`#CFCFCF` dark / `#606060` light) softened at lower opacities.
+/// Secondary text (`#CFCFCF` dark / `#606060` light) softened at lower opacities,
+/// or opaque `COLOR_BTNTEXT` in High Contrast.
 #[must_use]
 pub(crate) fn text_secondary_for(dark: bool, opacity_percent: u8) -> Hsla {
+    text_secondary_with_hc(dark, opacity_percent, high_contrast())
+}
+
+fn text_secondary_with_hc(
+    dark: bool,
+    opacity_percent: u8,
+    hc: Option<OverlayHighContrast>,
+) -> Hsla {
+    if let Some(hc) = hc {
+        return Hsla {
+            a: 1.0,
+            ..hc.btn_text
+        };
+    }
     if dark {
         text_secondary_dark(opacity_percent)
     } else {
@@ -124,9 +190,137 @@ pub(crate) fn text_secondary_for(dark: bool, opacity_percent: u8) -> Hsla {
     }
 }
 
-/// Fluent 2 subtle hover fill for interactive menu rows.
+/// Fluent 2 disabled text (`0.36` alpha white in dark / `0.36` alpha black in
+/// light), or `COLOR_GRAYTEXT` in High Contrast.
 #[must_use]
-pub(crate) const fn row_hover_for(dark: bool) -> Hsla {
+pub(crate) fn text_disabled_for(dark: bool) -> Hsla {
+    text_disabled_with_hc(dark, high_contrast())
+}
+
+fn text_disabled_with_hc(dark: bool, hc: Option<OverlayHighContrast>) -> Hsla {
+    if let Some(hc) = hc {
+        return Hsla {
+            a: 1.0,
+            ..hc.gray_text
+        };
+    }
+    if dark {
+        neutral(1.0, 0.36)
+    } else {
+        neutral(0.0, 0.36)
+    }
+}
+
+/// Accessible Fluent 2 accent color (`accent_at_lightness(0.68)` ~6.9:1 on dark
+/// `#2C2C2C`, `#005FB8` on light `#FFFFFF`, or `COLOR_HIGHLIGHT` in High Contrast).
+#[must_use]
+pub(crate) fn accent_for(dark: bool, opacity_percent: u8) -> Hsla {
+    accent_with_hc(dark, opacity_percent, high_contrast())
+}
+
+fn accent_with_hc(dark: bool, opacity_percent: u8, hc: Option<OverlayHighContrast>) -> Hsla {
+    if let Some(hc) = hc {
+        return Hsla {
+            a: 1.0,
+            ..hc.highlight
+        };
+    }
+    let base = if dark {
+        color::accent_at_lightness(0.68)
+    } else {
+        color::accent()
+    };
+    Hsla {
+        a: content_alpha(opacity_percent),
+        ..base
+    }
+}
+
+/// Accessible muted glyph color (`neutral(0.60, a)` in dark, `neutral(0.42, a)`
+/// >= 4.5:1 on `#FFFFFF` in light, or `COLOR_GRAYTEXT` in High Contrast).
+#[must_use]
+pub(crate) fn inactive_glyph_for(dark: bool, opacity_percent: u8) -> Hsla {
+    inactive_glyph_with_hc(dark, opacity_percent, high_contrast())
+}
+
+fn inactive_glyph_with_hc(
+    dark: bool,
+    opacity_percent: u8,
+    hc: Option<OverlayHighContrast>,
+) -> Hsla {
+    if let Some(hc) = hc {
+        return Hsla {
+            a: 1.0,
+            ..hc.gray_text
+        };
+    }
+    let alpha = content_alpha(opacity_percent);
+    if dark {
+        neutral(0.60, alpha)
+    } else {
+        neutral(0.42, alpha)
+    }
+}
+
+/// Subtle progress track fill for dark or light overlay cards, or
+/// `COLOR_GRAYTEXT` in High Contrast.
+#[must_use]
+pub(crate) fn progress_track_for(dark: bool, opacity_percent: u8) -> Hsla {
+    progress_track_with_hc(dark, opacity_percent, high_contrast())
+}
+
+fn progress_track_with_hc(
+    dark: bool,
+    opacity_percent: u8,
+    hc: Option<OverlayHighContrast>,
+) -> Hsla {
+    if let Some(hc) = hc {
+        return Hsla {
+            a: 1.0,
+            ..hc.gray_text
+        };
+    }
+    if dark {
+        progress_track_dark(opacity_percent)
+    } else {
+        neutral(0.0, 0.14 * opacity_factor(opacity_percent))
+    }
+}
+
+/// Subtle Fluent 2 elevation shadow sized to fit inside [`STACK_INSET`], empty
+/// in High Contrast mode.
+#[must_use]
+pub(crate) fn card_shadow(dark: bool) -> Vec<BoxShadow> {
+    card_shadow_with_hc(dark, high_contrast())
+}
+
+fn card_shadow_with_hc(dark: bool, hc: Option<OverlayHighContrast>) -> Vec<BoxShadow> {
+    if hc.is_some() {
+        return Vec::new();
+    }
+    vec![BoxShadow {
+        color: neutral(0.0, if dark { 0.36 } else { 0.16 }),
+        offset: point(px(0.0), px(2.0)),
+        blur_radius: px(10.0),
+        spread_radius: px(0.0),
+        inset: false,
+    }]
+}
+
+/// Fluent 2 subtle hover fill for interactive menu rows, or `COLOR_HIGHLIGHT`
+/// in High Contrast.
+#[must_use]
+pub(crate) fn row_hover_for(dark: bool) -> Hsla {
+    row_hover_with_hc(dark, high_contrast())
+}
+
+fn row_hover_with_hc(dark: bool, hc: Option<OverlayHighContrast>) -> Hsla {
+    if let Some(hc) = hc {
+        return Hsla {
+            a: 1.0,
+            ..hc.highlight
+        };
+    }
     if dark {
         neutral(1.0, 0.06)
     } else {
@@ -134,9 +328,20 @@ pub(crate) const fn row_hover_for(dark: bool) -> Hsla {
     }
 }
 
-/// Fluent 2 `1px` hairline divider stroke for dark or light surfaces.
+/// Fluent 2 `1px` hairline divider stroke for dark or light surfaces, or
+/// `COLOR_WINDOWTEXT` in High Contrast.
 #[must_use]
-pub(crate) const fn separator_for(dark: bool) -> Hsla {
+pub(crate) fn separator_for(dark: bool) -> Hsla {
+    separator_with_hc(dark, high_contrast())
+}
+
+fn separator_with_hc(dark: bool, hc: Option<OverlayHighContrast>) -> Hsla {
+    if let Some(hc) = hc {
+        return Hsla {
+            a: 1.0,
+            ..hc.window_text
+        };
+    }
     if dark {
         neutral(1.0, 0.08)
     } else {
@@ -247,6 +452,46 @@ mod tests {
         assert!((text_secondary_for(false, 100).l - TEXT_SECONDARY_LIGHT.l).abs() < 1e-6);
         assert!(row_hover_for(true).a > 0.0 && row_hover_for(false).a > 0.0);
         assert!(separator_for(true).a > 0.0 && separator_for(false).a > 0.0);
+    }
+
+    #[test]
+    fn accent_inactive_disabled_track_and_shadow_helpers_adapt_to_theme_and_high_contrast() {
+        let dark_accent = accent_with_hc(true, 100, None);
+        let light_accent = accent_with_hc(false, 100, None);
+        assert!((dark_accent.l - 0.68).abs() < 1e-5);
+        assert!((light_accent.l - color::accent().l).abs() < 1e-5);
+        assert!(dark_accent.l > light_accent.l);
+
+        let dark_inactive = inactive_glyph_with_hc(true, 100, None);
+        let light_inactive = inactive_glyph_with_hc(false, 100, None);
+        assert!((dark_inactive.l - 0.60).abs() < 1e-5);
+        assert!((light_inactive.l - 0.42).abs() < 1e-5);
+
+        assert!((text_disabled_with_hc(true, None).a - 0.36).abs() < 1e-5);
+        assert!((text_disabled_with_hc(false, None).a - 0.36).abs() < 1e-5);
+        assert!(progress_track_with_hc(false, 95, None).a > 0.0);
+        assert_eq!(card_shadow_with_hc(true, None).len(), 1);
+        assert_eq!(card_shadow_with_hc(false, None).len(), 1);
+
+        let hc = OverlayHighContrast {
+            window: gpui::rgb(0x0000_0000).into(),
+            window_text: gpui::rgb(0x00FF_FFFF).into(),
+            gray_text: gpui::rgb(0x003F_F23F).into(),
+            highlight: gpui::rgb(0x001A_EBFF).into(),
+            highlight_text: gpui::rgb(0x0000_0000).into(),
+            btn_text: gpui::rgb(0x00FF_FF00).into(),
+        };
+        assert!((surface_with_hc(true, 40, Some(hc)).a - 1.0).abs() < 1e-6);
+        assert_eq!(surface_with_hc(false, 40, Some(hc)), hc.window);
+        assert_eq!(border_with_hc(true, 40, Some(hc)), hc.window_text);
+        assert_eq!(text_primary_with_hc(false, 40, Some(hc)), hc.window_text);
+        assert_eq!(text_secondary_with_hc(true, 40, Some(hc)), hc.btn_text);
+        assert_eq!(text_disabled_with_hc(true, Some(hc)), hc.gray_text);
+        assert_eq!(accent_with_hc(true, 40, Some(hc)), hc.highlight);
+        assert_eq!(inactive_glyph_with_hc(false, 40, Some(hc)), hc.gray_text);
+        assert_eq!(row_hover_with_hc(true, Some(hc)), hc.highlight);
+        assert_eq!(separator_with_hc(false, Some(hc)), hc.window_text);
+        assert!(card_shadow_with_hc(true, Some(hc)).is_empty());
     }
 
     #[test]

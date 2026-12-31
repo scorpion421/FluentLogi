@@ -358,8 +358,9 @@ impl SettingItem {
                                 .when_some(description, |this, desc| {
                                     this.child(
                                         div()
-                                            .size_full()
-                                            .text_body()
+                                            .w_full()
+                                            .min_w_0()
+                                            .text_caption()
                                             .text_color(cx.theme().muted_foreground)
                                             .child(desc),
                                     )

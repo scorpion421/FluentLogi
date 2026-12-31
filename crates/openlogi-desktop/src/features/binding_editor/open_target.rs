@@ -10,12 +10,10 @@ use std::rc::Rc;
 use gpui::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, PathPromptOptions, RenderOnce, SharedString, Styled as _, Subscription,
-    Window, div, prelude::FluentBuilder as _,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
-    IndexPath,
-    button::Button,
-    h_flex,
+    IndexPath, h_flex,
     input::{InputEvent, InputState},
     select::{SelectEvent, SelectItem, SelectState},
     v_flex,
@@ -253,6 +251,9 @@ pub(crate) fn normalize_and_validate_open_target(
 /// picks an installed application so the host can clear stale validation errors.
 type EditCallback = Rc<dyn Fn(&mut App)>;
 
+/// Callback invoked when the user presses Enter inside the target path/URL input.
+type SubmitCallback = Rc<dyn Fn(Result<ApplicationTarget, ()>, &mut Window, &mut App)>;
+
 /// Stateful controller backing the separated `File` / `Folder` / `URL` editor.
 ///
 /// Wraps the caller's existing [`InputState`] so host views and existing tests
@@ -268,6 +269,7 @@ pub(crate) struct OpenTargetState {
     last_locale: String,
     fallback_catalog: Option<SharedAppCatalog>,
     on_edit: Option<EditCallback>,
+    on_submit: Option<SubmitCallback>,
     _select_sub: Subscription,
     _input_sub: Subscription,
 }
@@ -298,16 +300,27 @@ impl OpenTargetState {
                 }
             },
         );
-        let input_sub = cx.subscribe(&input, |this: &mut Self, input, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                let current = input.read(cx).value();
-                if let Some((picked_path, _)) = &this.picked_display_name
-                    && current.trim() != picked_path.as_str()
-                {
-                    this.picked_display_name = None;
+        let input_sub = cx.subscribe_in(
+            &input,
+            window,
+            |this: &mut Self, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    let current = input.read(cx).value();
+                    if let Some((picked_path, _)) = &this.picked_display_name
+                        && current.trim() != picked_path.as_str()
+                    {
+                        this.picked_display_name = None;
+                    }
                 }
-            }
-        });
+                InputEvent::PressEnter { .. } => {
+                    if let Some(cb) = this.on_submit.clone() {
+                        let result = this.build_target(cx);
+                        window.defer(cx, move |window, cx| cb(result, window, cx));
+                    }
+                }
+                _ => {}
+            },
+        );
         Self {
             modes,
             kind: initial_kind,
@@ -318,6 +331,7 @@ impl OpenTargetState {
             last_locale: rust_i18n::locale().to_string(),
             fallback_catalog: None,
             on_edit,
+            on_submit: None,
             _select_sub: select_sub,
             _input_sub: input_sub,
         }
@@ -470,6 +484,10 @@ impl OpenTargetState {
         normalize_and_validate_open_target(self.kind, &raw, self.picked_display_name.as_ref())
     }
 
+    pub(crate) fn set_on_submit(&mut self, on_submit: Option<SubmitCallback>) {
+        self.on_submit = on_submit;
+    }
+
     fn catalog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SharedAppCatalog {
         if let Some(shared) = cx.try_global::<SharedAppCatalog>() {
             return shared.clone();
@@ -493,6 +511,15 @@ pub(crate) struct OpenTargetFields {
     id_prefix: &'static str,
     target_state: Entity<OpenTargetState>,
     pal: Palette,
+    on_submit: Option<SubmitCallback>,
+}
+
+impl OpenTargetFields {
+    #[must_use]
+    pub(crate) fn on_submit(mut self, handler: SubmitCallback) -> Self {
+        self.on_submit = Some(handler);
+        self
+    }
 }
 
 impl RenderOnce for OpenTargetFields {
@@ -500,7 +527,9 @@ impl RenderOnce for OpenTargetFields {
         let id_prefix = self.id_prefix;
         let pal = self.pal;
         let target_state = self.target_state;
+        let on_submit = self.on_submit;
         let (kind, input, kind_select, shared_catalog) = target_state.update(cx, |state, cx| {
+            state.set_on_submit(on_submit);
             state.sync_locale(window, cx);
             let catalog =
                 (state.kind() == OpenTargetKind::File).then(|| state.catalog(window, cx));
@@ -532,12 +561,13 @@ impl RenderOnce for OpenTargetFields {
                 h_flex()
                     .w_full()
                     .min_w_0()
+                    .flex_wrap()
                     .items_center()
                     .gap_2()
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(px(120.))
                             .debug_selector(move || format!("{id_prefix}-open-kind-select"))
                             .child(control_select(&kind_select).w_full()),
                     )
@@ -589,6 +619,7 @@ pub(crate) fn open_target_fields(
         id_prefix,
         target_state: target_state.clone(),
         pal,
+        on_submit: None,
     }
 }
 
@@ -602,7 +633,9 @@ pub(crate) fn application_editor(
     on_pick: &PickFn,
     pal: Palette,
 ) -> impl IntoElement {
-    let on_pick = on_pick.clone();
+    let on_pick_click = on_pick.clone();
+    let on_pick_enter = on_pick.clone();
+    let on_invalid_enter = on_invalid.clone();
     let commit_state = target_state.clone();
     v_flex()
         .w_full()
@@ -612,7 +645,14 @@ pub(crate) fn application_editor(
             tr!("action_ring.open_application_or_folder"),
             pal,
         ))
-        .child(open_target_fields(id_prefix, target_state, pal))
+        .child(
+            open_target_fields(id_prefix, target_state, pal).on_submit(Rc::new(
+                move |result, window, cx| match result {
+                    Ok(target) => (on_pick_enter)(Action::OpenApplication(target), window, cx),
+                    Err(()) => (on_invalid_enter)(cx),
+                },
+            )),
+        )
         .when(invalid, |editor| {
             editor.child(
                 div()
@@ -624,13 +664,14 @@ pub(crate) fn application_editor(
         })
         .child(
             h_flex().w_full().justify_end().child(
-                Button::new(format!("{id_prefix}-custom-application-add"))
+                control_button(format!("{id_prefix}-custom-application-add"))
                     .debug_selector(move || format!("{id_prefix}-custom-application-add"))
-                    .compact()
                     .label(tr!("common.add"))
                     .on_click(move |_, window, cx| {
                         match commit_state.read(cx).build_target(cx) {
-                            Ok(target) => (on_pick)(Action::OpenApplication(target), window, cx),
+                            Ok(target) => {
+                                (on_pick_click)(Action::OpenApplication(target), window, cx);
+                            }
                             Err(()) => (on_invalid)(cx),
                         }
                     }),

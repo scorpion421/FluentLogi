@@ -12,7 +12,7 @@ use std::sync::Arc;
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Context, Div, ElementId, Hsla, InteractiveElement,
     IntoElement, ParentElement, SharedString, StatefulInteractiveElement as _, Styled, Svg, Window,
-    canvas, div, fill, point, prelude::FluentBuilder as _, px, rgb, svg,
+    canvas, div, fill, point, prelude::FluentBuilder as _, px, svg,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
@@ -66,12 +66,16 @@ pub(super) fn home_header(cx: &mut Context<AppView>) -> impl IntoElement {
                 .child(
                     div()
                         .debug_selector(|| "home-header-title".into())
+                        .min_w_0()
+                        .truncate()
                         .text_heading()
                         .child(tr!("device.devices")),
                 )
                 .child(
                     div()
                         .debug_selector(|| "home-header-count".into())
+                        .min_w_0()
+                        .truncate()
                         .text_body()
                         .text_color(pal.text_muted)
                         .child(device_count_label),
@@ -156,7 +160,7 @@ pub(crate) fn glow_canvas(geom: Arc<GlowGeometry>, color: Hsla) -> impl IntoElem
 /// the transport it is reachable over.
 /// Returns an unstyled semantic button so the gallery can add its activation
 /// handler without giving up keyboard behavior. The gallery marks the active
-/// device with [`SelectableStyle::selected_border`] and `selected_fill`, the
+/// device with [`SelectableStyle::selected_border`] and `selected_palette_fill`, the
 /// house selected look, and gives the other cards the accent ring on hover
 /// or keyboard focus; this card paints only the disabled ring itself.
 ///
@@ -184,7 +188,7 @@ fn device_card(
         .p_4()
         .rounded(pal.card_radius)
         .border_1()
-        .border_color(device_ring(enabled))
+        .border_color(device_ring(enabled, pal))
         .bg(pal.panel)
         .shadow_xs()
         .child(
@@ -297,9 +301,9 @@ pub(super) fn transport_icon(
         )
     };
     let color: Hsla = match glyph {
-        ConnectionGlyph::Bluetooth => rgb(theme::ACCENT_BLUE).into(),
+        ConnectionGlyph::Bluetooth => pal.accent,
         ConnectionGlyph::Bolt | ConnectionGlyph::Unifying | ConnectionGlyph::Dongle => {
-            rgb(theme::STATUS_CONNECTED).into()
+            pal.status_success
         }
         ConnectionGlyph::Cable | ConnectionGlyph::Unknown => pal.text_muted,
     };
@@ -362,11 +366,11 @@ fn battery_reading(reading: BatteryIndicator, connectivity: Connectivity) -> Div
         .child(reading)
 }
 
-fn device_ring(enabled: bool) -> Hsla {
+fn device_ring(enabled: bool, pal: Palette) -> Hsla {
     if enabled {
         gpui::transparent_black()
     } else {
-        rgb(theme::STATUS_DISABLED).into()
+        pal.text_danger
     }
 }
 

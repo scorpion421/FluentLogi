@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
-use gpui::{App, Entity, ParentElement, Styled, Window, div};
+use gpui::{App, Entity, ParentElement, Styled, Window, div, px};
 use gpui_kit::component::{
     WindowExt as _, button::ButtonVariant, dialog::DialogButtonProps, h_flex,
 };
@@ -624,6 +624,8 @@ pub(crate) fn profile_canvas_status(cx: &App) -> Option<gpui::Div> {
             .child(
                 div()
                     .flex_none()
+                    .max_w(px(240.))
+                    .truncate()
                     .child(tr!("profiles.active_profile_value", profile => active)),
             ),
     )

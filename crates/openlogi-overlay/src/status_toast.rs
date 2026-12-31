@@ -12,7 +12,6 @@ use gpui::{
 };
 use openlogi_core::config::HudOverlaySettings;
 use openlogi_ipc::{StatusToastAccent, StatusToastIcon, StatusToastPayload};
-use openlogi_ui::color::{self, neutral};
 use tracing::warn;
 
 use crate::fluent;
@@ -23,9 +22,6 @@ const HEIGHT_SINGLE: f32 = 72.0;
 const WIDTH_DETAIL: f32 = 380.0;
 const HEIGHT_DETAIL: f32 = 84.0;
 const APP_ID: &str = "openlogi-status-toast";
-
-/// Muted glyph color for inactive neutral or accent states.
-const INACTIVE_GLYPH: Hsla = neutral(0.60, 1.0);
 
 /// Resolve the embedded `action-icons/*.svg` path for `icon`.
 #[must_use]
@@ -64,44 +60,64 @@ pub(crate) const fn toast_size(payload: &StatusToastPayload) -> Size<gpui::Pixel
 
 /// Resolve the Fluent 2 glyph color for `accent` and `active` state.
 #[must_use]
-fn glyph_color(accent: StatusToastAccent, active: bool, dark: bool) -> Hsla {
+fn glyph_color(accent: StatusToastAccent, active: bool, dark: bool, opacity: u8) -> Hsla {
     match accent {
         StatusToastAccent::Neutral => {
             if active {
-                if dark {
-                    fluent::TEXT_PRIMARY_DARK
-                } else {
-                    fluent::TEXT_PRIMARY_LIGHT
-                }
+                fluent::text_primary_for(dark, opacity)
             } else {
-                INACTIVE_GLYPH
+                fluent::inactive_glyph_for(dark, opacity)
             }
         }
         StatusToastAccent::Accent => {
             if active {
-                color::accent()
+                fluent::accent_for(dark, opacity)
             } else {
-                INACTIVE_GLYPH
+                fluent::inactive_glyph_for(dark, opacity)
             }
         }
-        StatusToastAccent::Success => Hsla {
-            h: 142.0 / 360.0,
-            s: 0.64,
-            l: if dark { 0.56 } else { 0.38 },
-            a: 1.0,
-        },
-        StatusToastAccent::Caution => Hsla {
-            h: 38.0 / 360.0,
-            s: 0.92,
-            l: if dark { 0.56 } else { 0.42 },
-            a: 1.0,
-        },
-        StatusToastAccent::Critical => Hsla {
-            h: 4.0 / 360.0,
-            s: 0.82,
-            l: if dark { 0.62 } else { 0.48 },
-            a: 1.0,
-        },
+        StatusToastAccent::Success => {
+            if let Some(hc) = fluent::high_contrast() {
+                return Hsla {
+                    a: 1.0,
+                    ..hc.highlight
+                };
+            }
+            Hsla {
+                h: 142.0 / 360.0,
+                s: 0.64,
+                l: if dark { 0.56 } else { 0.38 },
+                a: fluent::content_alpha(opacity),
+            }
+        }
+        StatusToastAccent::Caution => {
+            if let Some(hc) = fluent::high_contrast() {
+                return Hsla {
+                    a: 1.0,
+                    ..hc.highlight
+                };
+            }
+            Hsla {
+                h: 38.0 / 360.0,
+                s: 0.92,
+                l: if dark { 0.56 } else { 0.42 },
+                a: fluent::content_alpha(opacity),
+            }
+        }
+        StatusToastAccent::Critical => {
+            if let Some(hc) = fluent::high_contrast() {
+                return Hsla {
+                    a: 1.0,
+                    ..hc.highlight
+                };
+            }
+            Hsla {
+                h: 4.0 / 360.0,
+                s: 0.82,
+                l: if dark { 0.62 } else { 0.48 },
+                a: fluent::content_alpha(opacity),
+            }
+        }
     }
 }
 
@@ -117,59 +133,59 @@ impl Render for StatusToastView {
         let opacity = self.hud.opacity_percent;
         let dark = self.dark_mode;
         let size = toast_size(&self.payload);
-        let glyph = Hsla {
-            a: fluent::content_alpha(opacity),
-            ..glyph_color(self.payload.accent, self.payload.active, dark)
-        };
+        let glyph = glyph_color(self.payload.accent, self.payload.active, dark, opacity);
         let has_subtitle = self.payload.subtitle.is_some();
 
-        fluent::apply_overlay_font(div())
-            .flex()
-            .flex_row()
-            .items_center()
-            .when(!has_subtitle, gpui::Styled::justify_center)
-            .gap(px(12.0))
-            .w(size.width)
-            .h(size.height)
-            .px(px(20.0))
-            .rounded(px(fluent::OVERLAY_RADIUS))
-            .bg(fluent::surface_for(dark, opacity))
-            .border_1()
-            .border_color(fluent::border_for(dark, opacity))
-            .text_color(fluent::text_primary_for(dark, opacity))
-            .child(
-                svg()
-                    .path(icon_path(self.payload.icon))
-                    .size(px(24.0))
-                    .flex_none()
-                    .text_color(glyph),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .gap(px(2.0))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .font_weight(fluent::TITLE_WEIGHT)
-                            .child(self.payload.title.clone()),
-                    )
-                    .when_some(self.payload.subtitle.clone(), |col, subtitle| {
-                        col.child(
+        div().size_full().p(px(fluent::STACK_INSET)).child(
+            fluent::apply_overlay_font(div())
+                .flex()
+                .flex_row()
+                .items_center()
+                .when(!has_subtitle, gpui::Styled::justify_center)
+                .gap(px(12.0))
+                .w(size.width)
+                .h(size.height)
+                .px(px(20.0))
+                .rounded(px(fluent::OVERLAY_RADIUS))
+                .bg(fluent::surface_for(dark, opacity))
+                .border_1()
+                .border_color(fluent::border_for(dark, opacity))
+                .shadow(fluent::card_shadow(dark))
+                .text_color(fluent::text_primary_for(dark, opacity))
+                .child(
+                    svg()
+                        .path(icon_path(self.payload.icon))
+                        .size(px(24.0))
+                        .flex_none()
+                        .text_color(glyph),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .gap(px(2.0))
+                        .child(
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_xs()
-                                .font_weight(fluent::BODY_WEIGHT)
-                                .text_color(fluent::text_secondary_for(dark, opacity))
-                                .child(subtitle),
+                                .text_sm()
+                                .font_weight(fluent::TITLE_WEIGHT)
+                                .child(self.payload.title.clone()),
                         )
-                    }),
-            )
+                        .when_some(self.payload.subtitle.clone(), |col, subtitle| {
+                            col.child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .font_weight(fluent::BODY_WEIGHT)
+                                    .text_color(fluent::text_secondary_for(dark, opacity))
+                                    .child(subtitle),
+                            )
+                        }),
+                ),
+        )
     }
 }
 
@@ -245,7 +261,7 @@ fn open_toast_window(
     hud: HudOverlaySettings,
     dark_mode: bool,
 ) {
-    let size = toast_size(&payload);
+    let size = fluent::with_shadow_inset(toast_size(&payload));
     if cfg!(test) {
         let options = test_window_options(cx, size);
         if let Err(error) = cx.open_window(options, |window, cx| {
@@ -267,7 +283,14 @@ fn open_toast_window(
             reason = "only the macOS and Linux placements drain their openings"
         )
     )]
-    let mut placement = match NoticePlacement::capture_hud(cx, size, Some(APP_ID), hud, 0.0) {
+    let mut placement = match NoticePlacement::capture_hud(
+        cx,
+        size,
+        Some(APP_ID),
+        hud,
+        fluent::STACK_INSET,
+        true,
+    ) {
         Ok(placement) => placement,
         Err(error) => {
             warn!(%error, "could not locate the status toast display");
@@ -308,11 +331,20 @@ fn reposition_toast_window(
     size: Size<gpui::Pixels>,
     hud: HudOverlaySettings,
 ) {
-    let Ok(placement) = NoticePlacement::capture_hud(cx, size, Some(APP_ID), hud, 0.0) else {
+    let Ok(placement) = NoticePlacement::capture_hud(
+        cx,
+        fluent::with_shadow_inset(size),
+        Some(APP_ID),
+        hud,
+        fluent::STACK_INSET,
+        true,
+    ) else {
         return;
     };
     let _ = handle.update(cx, |_, window, cx| {
-        let _ = placement.show(window).map(|()| window.bounds_changed(cx));
+        let _ = placement
+            .reposition(window)
+            .map(|()| window.bounds_changed(cx));
     });
 }
 

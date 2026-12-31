@@ -471,6 +471,7 @@ impl Render for CrownPanel {
 impl CrownPanel {
     #[expect(
         clippy::too_many_arguments,
+        clippy::too_many_lines,
         reason = "renders expandable Fluent 2 action picker row for one Crown press or tap gesture"
     )]
     fn render_action_slot(
@@ -525,15 +526,25 @@ impl CrownPanel {
                     .items_center()
                     .justify_between()
                     .gap_3()
-                    .child(div().text_body().text_color(pal.text_primary).child(title))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_body()
+                            .text_color(pal.text_primary)
+                            .child(title),
+                    )
                     .child(
                         BaseButton::new(SharedString::from(format!("crown-slot-{slot:?}")))
                             .disabled(!persistent)
                             .flex()
                             .items_center()
                             .gap_2()
+                            .h(px(theme::CONTROL_H))
+                            .min_w_0()
+                            .max_w_full()
                             .px_3()
-                            .py_1p5()
                             .rounded(pal.control_radius)
                             .border_1()
                             .border_color(if expanded { pal.accent } else { pal.border })
@@ -548,7 +559,15 @@ impl CrownPanel {
                                     .flex_none()
                                     .text_color(pal.text_muted),
                             )
-                            .child(div().text_body().text_color(pal.text_primary).child(label))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_body()
+                                    .text_color(pal.text_primary)
+                                    .child(label),
+                            )
                             .on_click(move |_, _, cx| {
                                 view.update(cx, |this, cx| this.toggle_slot(slot, cx));
                             }),
@@ -623,6 +642,7 @@ fn render_crown_profile_bar(
                         .child(
                             Pill::new("crown-prof-default", tr!("profiles.default_profile"))
                                 .selected(editing_app.is_none())
+                                .disabled(!persistent)
                                 .on_click(|_, _, cx| {
                                     AppState::apply(cx, |state| state.set_editing_crown_app(None));
                                 }),
@@ -631,6 +651,7 @@ fn render_crown_profile_bar(
                             let target = key.clone();
                             Pill::new(("crown-prof-app", ix), SharedString::from(key.clone()))
                                 .selected(editing_app == Some(key.as_str()))
+                                .disabled(!persistent)
                                 .on_click(move |_, _, cx| {
                                     let next = target.clone();
                                     AppState::apply(cx, |state| {
@@ -644,6 +665,7 @@ fn render_crown_profile_bar(
                         Button::new("crown-remove-app-prof")
                             .ghost()
                             .compact()
+                            .disabled(!persistent)
                             .icon(IconName::Close)
                             .label(tr!("profiles.remove_profile"))
                             .on_click(move |_, _, cx| {
@@ -710,6 +732,7 @@ fn render_preset_group(
                     preset_label(opt_spec.as_ref()),
                 )
                 .selected(selected)
+                .disabled(!persistent)
                 .on_click(move |_, _, cx| {
                     if !persistent {
                         return;
@@ -1171,6 +1194,7 @@ fn render_tool_cycle_card(
                                         preset_label(Some(spec))
                                     ));
                                     Pill::new(("crown-add-cycle-tool", ix), pill_label)
+                                        .disabled(!persistent)
                                         .on_click(move |_, _, cx| {
                                             if !persistent {
                                                 return;

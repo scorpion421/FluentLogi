@@ -13,21 +13,20 @@ use gpui::{
 };
 use openlogi_core::config::HudOverlaySettings;
 use openlogi_ipc::{DpiScrubPayload, DpiScrubUnit};
-use openlogi_ui::color::{self, neutral};
+use openlogi_ui::color::neutral;
 use tracing::warn;
 
 use crate::fluent;
 use crate::platform::NoticePlacement;
 
-const WIDTH: f32 = 380.0;
+const WIDTH: f32 = 420.0;
 const HEIGHT_COMPACT: f32 = 92.0;
 const HEIGHT_SCRUBBING: f32 = 112.0;
-const TRACK_WIDTH: f32 = 340.0;
+const TRACK_WIDTH: f32 = 380.0;
 const TRACK_CONTAINER_HEIGHT: f32 = 12.0;
 const THUMB_SIZE: f32 = 8.0;
 const MARKER_WIDTH: f32 = 2.0;
 const MARKER_HEIGHT: f32 = 10.0;
-const CONTROL_RADIUS: f32 = 4.0;
 const APP_ID: &str = "openlogi-dpi-scrub-osd";
 const GAUGE_ICON: &str = "action-icons/gauge.svg";
 
@@ -99,6 +98,9 @@ pub(crate) fn slot_badge_for_unit(payload: &DpiScrubPayload, unit: DpiScrubUnit)
 }
 
 fn badge_fill(dark: bool, opacity_percent: u8) -> Hsla {
+    if let Some(hc) = fluent::high_contrast() {
+        return Hsla { a: 1.0, ..hc.window };
+    }
     let alpha = 0.08 * (f32::from(opacity_percent.clamp(30, 100)) / 100.0);
     if dark {
         neutral(1.0, alpha)
@@ -107,16 +109,13 @@ fn badge_fill(dark: bool, opacity_percent: u8) -> Hsla {
     }
 }
 
-fn track_fill(dark: bool, opacity_percent: u8) -> Hsla {
-    if dark {
-        fluent::progress_track_dark(opacity_percent)
-    } else {
-        let alpha = 0.14 * (f32::from(opacity_percent.clamp(30, 100)) / 100.0);
-        neutral(0.0, alpha)
-    }
-}
-
 fn marker_fill(dark: bool, opacity_percent: u8) -> Hsla {
+    if let Some(hc) = fluent::high_contrast() {
+        return Hsla {
+            a: 1.0,
+            ..hc.window_text
+        };
+    }
     let alpha = 0.45 * fluent::content_alpha(opacity_percent);
     if dark {
         neutral(1.0, alpha)
@@ -173,7 +172,7 @@ impl DpiScrubView {
                     .w(px(TRACK_WIDTH))
                     .h(px(fluent::PROGRESS_TRACK_HEIGHT))
                     .rounded(px(fluent::PROGRESS_TRACK_RADIUS))
-                    .bg(track_fill(dark, opacity))
+                    .bg(fluent::progress_track_for(dark, opacity))
                     .child(
                         div()
                             .h_full()
@@ -210,7 +209,7 @@ impl DpiScrubView {
                     .left(px(thumb_x))
                     .top(px(thumb_top))
                     .size(px(THUMB_SIZE))
-                    .rounded(px(CONTROL_RADIUS))
+                    .rounded(px(fluent::CONTROL_RADIUS))
                     .bg(accent),
             )
     }
@@ -221,90 +220,92 @@ impl Render for DpiScrubView {
         let opacity = self.hud.opacity_percent;
         let dark = self.dark_mode;
         let size = hud_size(&self.payload);
-        let accent = Hsla {
-            a: fluent::content_alpha(opacity),
-            ..color::accent()
-        };
+        let accent = fluent::accent_for(dark, opacity);
         let readout = format_readout(self.payload.current_dpi, self.unit);
         let badge = slot_badge_for_unit(&self.payload, self.unit);
 
-        fluent::apply_overlay_font(div())
-            .flex()
-            .flex_col()
-            .justify_center()
-            .gap(px(8.0))
-            .w(size.width)
-            .h(size.height)
-            .px(px(20.0))
-            .rounded(px(fluent::OVERLAY_RADIUS))
-            .bg(fluent::surface_for(dark, opacity))
-            .border_1()
-            .border_color(fluent::border_for(dark, opacity))
-            .text_color(fluent::text_primary_for(dark, opacity))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .min_w_0()
-                            .gap(px(8.0))
-                            .child(
-                                svg()
-                                    .path(GAUGE_ICON)
-                                    .size(px(18.0))
-                                    .flex_none()
-                                    .text_color(accent),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_sm()
-                                    .font_weight(fluent::TITLE_WEIGHT)
-                                    .child(self.payload.device_name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .px(px(6.0))
-                                    .py(px(1.0))
-                                    .rounded(px(CONTROL_RADIUS))
-                                    .bg(badge_fill(dark, opacity))
-                                    .border_1()
-                                    .border_color(fluent::border_for(dark, opacity))
-                                    .text_xs()
-                                    .font_weight(fluent::BODY_WEIGHT)
-                                    .text_color(fluent::text_secondary_for(dark, opacity))
-                                    .child(badge),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_sm()
-                            .font_weight(fluent::TITLE_WEIGHT)
-                            .child(readout),
-                    ),
-            )
-            .child(self.render_slider_track(dark, opacity, accent))
-            .when(self.payload.scrubbing, |card| {
-                card.child(
+        div().size_full().p(px(fluent::STACK_INSET)).child(
+            fluent::apply_overlay_font(div())
+                .flex()
+                .flex_col()
+                .justify_center()
+                .gap(px(8.0))
+                .w(size.width)
+                .h(size.height)
+                .px(px(20.0))
+                .rounded(px(fluent::OVERLAY_RADIUS))
+                .bg(fluent::surface_for(dark, opacity))
+                .border_1()
+                .border_color(fluent::border_for(dark, opacity))
+                .shadow(fluent::card_shadow(dark))
+                .text_color(fluent::text_primary_for(dark, opacity))
+                .child(
                     div()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .font_weight(fluent::BODY_WEIGHT)
-                        .text_color(fluent::text_secondary_for(dark, opacity))
-                        .child(fluent::tr_overlay("pointer.dpi_scrub_hint")),
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .min_w_0()
+                                .gap(px(8.0))
+                                .child(
+                                    svg()
+                                        .path(GAUGE_ICON)
+                                        .size(px(18.0))
+                                        .flex_none()
+                                        .text_color(accent),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_sm()
+                                        .font_weight(fluent::TITLE_WEIGHT)
+                                        .child(self.payload.device_name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .max_w(px(164.0))
+                                        .truncate()
+                                        .px(px(6.0))
+                                        .py(px(1.0))
+                                        .rounded(px(fluent::CONTROL_RADIUS))
+                                        .bg(badge_fill(dark, opacity))
+                                        .border_1()
+                                        .border_color(fluent::border_for(dark, opacity))
+                                        .text_xs()
+                                        .font_weight(fluent::BODY_WEIGHT)
+                                        .text_color(fluent::text_secondary_for(dark, opacity))
+                                        .child(badge),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_sm()
+                                .font_weight(fluent::TITLE_WEIGHT)
+                                .child(readout),
+                        ),
                 )
-            })
+                .child(self.render_slider_track(dark, opacity, accent))
+                .when(self.payload.scrubbing, |card| {
+                    card.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .font_weight(fluent::BODY_WEIGHT)
+                            .text_color(fluent::text_secondary_for(dark, opacity))
+                            .child(fluent::tr_overlay("pointer.dpi_scrub_hint")),
+                    )
+                }),
+        )
     }
 }
 
@@ -378,7 +379,7 @@ fn open_hud_window(
     hud: HudOverlaySettings,
     dark_mode: bool,
 ) {
-    let size = hud_size(&payload);
+    let size = fluent::with_shadow_inset(hud_size(&payload));
     if cfg!(test) {
         let options = test_window_options(cx, size);
         if let Err(error) = cx.open_window(options, |window, cx| {
@@ -401,7 +402,14 @@ fn open_hud_window(
             reason = "only the macOS and Linux placements drain their openings"
         )
     )]
-    let mut placement = match NoticePlacement::capture_hud(cx, size, Some(APP_ID), hud, 0.0) {
+    let mut placement = match NoticePlacement::capture_hud(
+        cx,
+        size,
+        Some(APP_ID),
+        hud,
+        fluent::STACK_INSET,
+        true,
+    ) {
         Ok(placement) => placement,
         Err(error) => {
             warn!(%error, "could not locate the DPI scrub HUD display");
@@ -443,11 +451,20 @@ fn reposition_hud_window(
     size: Size<gpui::Pixels>,
     hud: HudOverlaySettings,
 ) {
-    let Ok(placement) = NoticePlacement::capture_hud(cx, size, Some(APP_ID), hud, 0.0) else {
+    let Ok(placement) = NoticePlacement::capture_hud(
+        cx,
+        fluent::with_shadow_inset(size),
+        Some(APP_ID),
+        hud,
+        fluent::STACK_INSET,
+        true,
+    ) else {
         return;
     };
     let _ = handle.update(cx, |_, window, cx| {
-        let _ = placement.show(window).map(|()| window.bounds_changed(cx));
+        let _ = placement
+            .reposition(window)
+            .map(|()| window.bounds_changed(cx));
     });
 }
 

@@ -393,6 +393,10 @@ impl Render for TouchpadPanel {
 }
 
 impl TouchpadPanel {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "renders expandable Fluent 2 action picker row for one touchpad swipe direction"
+    )]
     fn render_gesture_row(
         &self,
         dir: GestureDirection,
@@ -439,6 +443,9 @@ impl TouchpadPanel {
                     .gap_3()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_body()
                             .text_color(pal.text_primary)
                             .child(direction_label(dir)),
@@ -449,8 +456,10 @@ impl TouchpadPanel {
                             .flex()
                             .items_center()
                             .gap_2()
+                            .h(px(theme::CONTROL_H))
+                            .min_w_0()
+                            .max_w_full()
                             .px_3()
-                            .py_1p5()
                             .rounded(pal.control_radius)
                             .border_1()
                             .border_color(if expanded { pal.accent } else { pal.border })
@@ -465,7 +474,15 @@ impl TouchpadPanel {
                                     .flex_none()
                                     .text_color(pal.text_muted),
                             )
-                            .child(div().text_body().text_color(pal.text_primary).child(label))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_body()
+                                    .text_color(pal.text_primary)
+                                    .child(label),
+                            )
                             .on_click(move |_, _, cx| {
                                 view.update(cx, |this, cx| this.toggle_direction(dir, cx));
                             }),

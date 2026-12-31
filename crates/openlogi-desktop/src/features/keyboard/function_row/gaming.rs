@@ -92,6 +92,7 @@ pub(super) fn gaming_bar(
         .gap_1()
         .child(
             h_flex()
+                .flex_wrap()
                 .gap_4()
                 .items_center()
                 .child(takeover)

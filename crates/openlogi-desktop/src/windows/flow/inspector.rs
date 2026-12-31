@@ -99,7 +99,7 @@ fn fluent_card(title: SharedString, pal: Palette) -> gpui::Div {
         .rounded(pal.card_radius)
         .border_1()
         .border_color(pal.border)
-        .bg(pal.muted.opacity(0.3))
+        .bg(pal.control)
         .child(div().text_subheading().child(title))
 }
 
@@ -655,9 +655,9 @@ fn peer_section(
                                     .px_1p5()
                                     .rounded(pal.control_radius)
                                     .border_1()
-                                    .border_color(theme::accent())
-                                    .bg(theme::accent_tint())
-                                    .text_color(theme::accent())
+                                    .border_color(pal.accent)
+                                    .bg(theme::accent_tint_for(pal.accent))
+                                    .text_color(pal.text_accent)
                                     .child(tr!("flow.kvm_badge")),
                             )
                         })

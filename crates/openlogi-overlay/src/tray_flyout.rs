@@ -15,7 +15,7 @@ use gpui::{
     prelude::FluentBuilder as _, px, svg,
 };
 use openlogi_ipc::{TrayFlyoutIcon, TrayFlyoutInvocation, TrayFlyoutNode};
-use openlogi_ui::color;
+use openlogi_ui::color::neutral;
 use tokio::sync::mpsc;
 use tracing::warn;
 
@@ -27,7 +27,7 @@ use crate::platform::TrayPlacement;
 pub(crate) const TRAY_APP_ID: &str = "openlogi-tray-flyout";
 
 /// Logical width of the Fluent 2 tray flyout card.
-pub(crate) const WIDTH: f32 = 288.0;
+pub(crate) const WIDTH: f32 = 336.0;
 const MAX_HEIGHT: f32 = 520.0;
 const MIN_HEIGHT: f32 = 48.0;
 const CARD_PADDING_Y: f32 = 4.0;
@@ -37,7 +37,7 @@ const ROW_SUBTITLE_HEIGHT: f32 = 44.0;
 const HEADER_HEIGHT: f32 = 24.0;
 const SEPARATOR_HEIGHT: f32 = 9.0;
 const BACK_ROW_HEIGHT: f32 = 34.0;
-const ROW_RADIUS: f32 = 4.0;
+const ROW_RADIUS: f32 = fluent::CONTROL_RADIUS;
 
 const CHEVRON_RIGHT_ICON: &str = "action-icons/chevron-right.svg";
 const CHEVRON_LEFT_ICON: &str = "action-icons/chevron-left.svg";
@@ -51,7 +51,9 @@ pub(crate) const fn flyout_icon_path(icon: TrayFlyoutIcon) -> &'static str {
         TrayFlyoutIcon::DeviceGeneric => "action-icons/bolt.svg",
         TrayFlyoutIcon::Momentum => "action-icons/chevrons-down.svg",
         TrayFlyoutIcon::Dpi => "action-icons/gauge.svg",
-        TrayFlyoutIcon::WheelMode | TrayFlyoutIcon::Refresh => "action-icons/refresh-cw.svg",
+        TrayFlyoutIcon::WheelMode
+        | TrayFlyoutIcon::Refresh
+        | TrayFlyoutIcon::UpdateAvailable => "action-icons/refresh-cw.svg",
         TrayFlyoutIcon::Profile => "action-icons/layers.svg",
         TrayFlyoutIcon::Flow => "action-icons/arrow-left-right.svg",
         TrayFlyoutIcon::AddDevice => "action-icons/square-plus.svg",
@@ -66,9 +68,20 @@ pub(crate) const fn flyout_icon_path(icon: TrayFlyoutIcon) -> &'static str {
     }
 }
 
-/// Compute the logical card height for `nodes`, clamped to `[MIN_HEIGHT, MAX_HEIGHT]`.
+/// Whether an item represents the highlighted call-to-action row (such as
+/// `InstallUpdate`).
 #[must_use]
-pub(crate) fn compute_height(nodes: &[TrayFlyoutNode], has_back_header: bool) -> f32 {
+pub(crate) const fn is_highlighted_item(
+    icon: Option<TrayFlyoutIcon>,
+    enabled: bool,
+    destructive: bool,
+) -> bool {
+    enabled && !destructive && matches!(icon, Some(TrayFlyoutIcon::UpdateAvailable))
+}
+
+/// Compute the unclamped logical card height for `nodes`.
+#[must_use]
+pub(crate) fn raw_content_height(nodes: &[TrayFlyoutNode], has_back_header: bool) -> f32 {
     let mut height = CARD_PADDING_Y * 2.0 + 2.0;
     if has_back_header {
         height += BACK_ROW_HEIGHT + SEPARATOR_HEIGHT;
@@ -86,10 +99,26 @@ pub(crate) fn compute_height(nodes: &[TrayFlyoutNode], has_back_header: bool) ->
             }
         };
     }
-    height.clamp(MIN_HEIGHT, MAX_HEIGHT)
+    height
 }
 
-const fn destructive_color(dark: bool) -> Hsla {
+/// Compute the logical card height for `nodes`, clamped to `[MIN_HEIGHT, MAX_HEIGHT]`.
+#[must_use]
+pub(crate) fn compute_height(nodes: &[TrayFlyoutNode], has_back_header: bool) -> f32 {
+    raw_content_height(nodes, has_back_header).clamp(MIN_HEIGHT, MAX_HEIGHT)
+}
+
+fn flyout_window_size(card_height: f32) -> Size<Pixels> {
+    fluent::with_shadow_inset(Size::new(px(WIDTH), px(card_height)))
+}
+
+fn destructive_color(dark: bool) -> Hsla {
+    if let Some(hc) = fluent::high_contrast() {
+        return Hsla {
+            a: 1.0,
+            ..hc.window_text
+        };
+    }
     Hsla {
         h: 4.0 / 360.0,
         s: 0.78,
@@ -99,11 +128,7 @@ const fn destructive_color(dark: bool) -> Hsla {
 }
 
 fn accent_indicator_color(dark: bool) -> Hsla {
-    if dark {
-        color::accent_at_lightness(0.68)
-    } else {
-        color::accent()
-    }
+    fluent::accent_for(dark, 100)
 }
 
 struct SubmenuFrame {
@@ -194,10 +219,13 @@ impl TrayFlyoutView {
             .iter()
             .enumerate()
             .filter_map(|(idx, node)| match node {
-                TrayFlyoutNode::Item { enabled: true, .. } | TrayFlyoutNode::Submenu { .. } => {
-                    Some(idx)
+                TrayFlyoutNode::Item {
+                    enabled: true,
+                    action_id: Some(_),
+                    ..
                 }
-                TrayFlyoutNode::Item { enabled: false, .. }
+                | TrayFlyoutNode::Submenu { .. } => Some(idx),
+                TrayFlyoutNode::Item { .. }
                 | TrayFlyoutNode::Separator
                 | TrayFlyoutNode::SectionHeader { .. } => None,
             })
@@ -260,9 +288,10 @@ impl TrayFlyoutView {
     }
 
     fn resize_to_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let height = compute_height(self.current_nodes(), !self.nav_stack.is_empty());
+        let card_height = compute_height(self.current_nodes(), !self.nav_stack.is_empty());
+        let window_height = card_height + 2.0 * fluent::STACK_INSET;
         if let Some(placement) = self.placement.as_mut()
-            && placement.reposition_height(window, height).is_ok()
+            && placement.reposition_height(window, window_height).is_ok()
         {
             window.bounds_changed(cx);
         }
@@ -364,6 +393,12 @@ impl TrayFlyoutView {
                     .gap(px(8.0))
                     .cursor_pointer()
                     .hover(move |row| row.bg(hover_bg))
+                    .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                        if *hovered && this.focus_index.is_some() {
+                            this.focus_index = None;
+                            cx.notify();
+                        }
+                    }))
                     .on_click(cx.listener(|this, _, window, cx| this.pop_submenu(window, cx)))
                     .child(
                         svg()
@@ -469,21 +504,52 @@ impl TrayFlyoutView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let dark = self.dark_mode;
+        let hc = fluent::high_contrast();
         let hover_bg = fluent::row_hover_for(dark);
-        let focused = self.focus_index == Some(index);
-        let text_color = if row.destructive {
+        let interactive = row.enabled && row.action_id.is_some();
+        let focused = self.focus_index == Some(index) && interactive;
+        let highlighted = is_highlighted_item(row.icon, row.enabled, row.destructive);
+        let accent = accent_indicator_color(dark);
+        let hc_selected_text = focused.then_some(hc).flatten().map(|palette| Hsla {
+            a: 1.0,
+            ..palette.highlight_text
+        });
+        let text_color = if let Some(hc_text) = hc_selected_text {
+            hc_text
+        } else if row.destructive {
             destructive_color(dark)
         } else if row.enabled {
             fluent::text_primary_for(dark, 100)
         } else {
+            fluent::text_disabled_for(dark)
+        };
+        let secondary = if let Some(hc_text) = hc_selected_text {
+            hc_text
+        } else if !row.enabled {
+            fluent::text_disabled_for(dark)
+        } else {
             fluent::text_secondary_for(dark, 100)
         };
-        let secondary = fluent::text_secondary_for(dark, 100);
-        let accent = accent_indicator_color(dark);
+        let glyph_accent = hc_selected_text.unwrap_or(accent);
         let row_height = if row.subtitle.is_some() {
             ROW_SUBTITLE_HEIGHT
         } else {
             ROW_HEIGHT
+        };
+        let highlight_bg = if hc.is_some() {
+            fluent::surface_for(dark, 100)
+        } else {
+            accent.alpha(if dark { 0.14 } else { 0.10 })
+        };
+        let highlight_border = if hc.is_some() {
+            accent
+        } else {
+            accent.alpha(0.32)
+        };
+        let badge_border = if hc_selected_text.is_some() {
+            glyph_accent
+        } else {
+            highlight_border
         };
         let action_id = row.action_id;
 
@@ -497,27 +563,41 @@ impl TrayFlyoutView {
             .items_center()
             .gap(px(10.0))
             .flex_none()
-            .when(focused && row.enabled, |el| el.bg(hover_bg))
-            .when(row.enabled, |el| {
+            .when(highlighted && !focused, |el| {
+                el.bg(highlight_bg).border_1().border_color(highlight_border)
+            })
+            .when(focused, |el| el.bg(hover_bg))
+            .when(interactive, |el| {
                 el.cursor_pointer()
                     .hover(move |style| style.bg(hover_bg))
+                    .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                        if *hovered && this.focus_index != Some(index) {
+                            this.focus_index = Some(index);
+                            cx.notify();
+                        }
+                    }))
                     .when_some(action_id, |el, id| {
                         el.on_click(cx.listener(move |this, _, window, cx| {
                             this.activate(id, window, cx);
                         }))
                     })
             })
-            .child(leading_slot(row.icon, row.checked, text_color, accent))
+            .child(leading_slot(
+                row.icon,
+                row.checked || highlighted,
+                text_color,
+                glyph_accent,
+            ))
             .child(row_labels(row.title, row.subtitle, text_color, secondary))
             .when_some(row.badge, |el, badge| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .text_xs()
-                        .font_weight(fluent::BODY_WEIGHT)
-                        .text_color(if row.checked { accent } else { secondary })
-                        .child(badge.to_owned()),
-                )
+                el.child(render_item_badge(
+                    badge,
+                    highlighted,
+                    row.checked,
+                    glyph_accent,
+                    secondary,
+                    badge_border,
+                ))
             })
             .into_any_element()
     }
@@ -537,10 +617,15 @@ impl TrayFlyoutView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let dark = self.dark_mode;
+        let hc = fluent::high_contrast();
         let hover_bg = fluent::row_hover_for(dark);
         let focused = self.focus_index == Some(index);
-        let text_primary = fluent::text_primary_for(dark, 100);
-        let secondary = fluent::text_secondary_for(dark, 100);
+        let hc_selected_text = focused.then_some(hc).flatten().map(|palette| Hsla {
+            a: 1.0,
+            ..palette.highlight_text
+        });
+        let text_primary = hc_selected_text.unwrap_or_else(|| fluent::text_primary_for(dark, 100));
+        let secondary = hc_selected_text.unwrap_or_else(|| fluent::text_secondary_for(dark, 100));
         let row_height = if subtitle.is_some() {
             ROW_SUBTITLE_HEIGHT
         } else {
@@ -562,6 +647,12 @@ impl TrayFlyoutView {
             .cursor_pointer()
             .when(focused, |el| el.bg(hover_bg))
             .hover(move |style| style.bg(hover_bg))
+            .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                if *hovered && this.focus_index != Some(index) {
+                    this.focus_index = Some(index);
+                    cx.notify();
+                }
+            }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.push_submenu(next_title.clone(), next_items.clone(), window, cx);
             }))
@@ -569,7 +660,7 @@ impl TrayFlyoutView {
                 icon,
                 false,
                 text_primary,
-                accent_indicator_color(dark),
+                hc_selected_text.unwrap_or_else(|| accent_indicator_color(dark)),
             ))
             .child(row_labels(title, subtitle, text_primary, secondary))
             .when_some(badge, |el, badge| {
@@ -603,6 +694,35 @@ struct ItemRowData<'a> {
     enabled: bool,
     destructive: bool,
     action_id: Option<u32>,
+}
+
+fn render_item_badge(
+    badge: &str,
+    highlighted: bool,
+    checked: bool,
+    accent: Hsla,
+    secondary: Hsla,
+    border_color: Hsla,
+) -> AnyElement {
+    div()
+        .flex_none()
+        .when(highlighted, |b| {
+            b.px(px(6.0))
+                .py(px(1.0))
+                .rounded(px(ROW_RADIUS))
+                .border_1()
+                .border_color(border_color)
+                .font_weight(fluent::TITLE_WEIGHT)
+        })
+        .when(!highlighted, |b| b.font_weight(fluent::BODY_WEIGHT))
+        .text_xs()
+        .text_color(if highlighted || checked {
+            accent
+        } else {
+            secondary
+        })
+        .child(badge.to_owned())
+        .into_any_element()
 }
 
 fn leading_slot(
@@ -665,8 +785,48 @@ fn row_labels(title: &str, subtitle: Option<&str>, primary: Hsla, secondary: Hsl
 }
 
 impl Render for TrayFlyoutView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = self.dark_mode;
+        let has_back = !self.nav_stack.is_empty();
+        let content_h = raw_content_height(self.current_nodes(), has_back);
+        let visible_card_h = (window.viewport_size().height.as_f32() - 2.0 * fluent::STACK_INSET)
+            .max(MIN_HEIGHT);
+        let chrome_overhead = CARD_PADDING_Y * 2.0
+            + 2.0
+            + if has_back {
+                BACK_ROW_HEIGHT + SEPARATOR_HEIGHT
+            } else {
+                0.0
+            };
+        let list_content_h = (content_h - chrome_overhead).max(1.0);
+        let list_viewport_h = (visible_card_h - chrome_overhead).max(1.0);
+        let scroll_range = (list_content_h - list_viewport_h).max(0.0);
+        let scrollable = content_h > MAX_HEIGHT || scroll_range > 1.0;
+        let scroll_thumb = scrollable.then(|| {
+            let thumb_h = ((list_viewport_h / list_content_h) * list_viewport_h)
+                .clamp(24.0, list_viewport_h);
+            let scrolled = (-self.scroll_handle.offset().y.as_f32()).clamp(0.0, scroll_range);
+            let thumb_y = if scroll_range > 0.0 {
+                (scrolled / scroll_range) * (list_viewport_h - thumb_h)
+            } else {
+                0.0
+            };
+            let thumb_color = fluent::high_contrast().map_or_else(
+                || {
+                    if dark {
+                        neutral(1.0, 0.30)
+                    } else {
+                        neutral(0.0, 0.26)
+                    }
+                },
+                |hc| Hsla {
+                    a: 1.0,
+                    ..hc.window_text
+                },
+            );
+            (thumb_y, thumb_h, thumb_color)
+        });
+
         let back_header = self
             .current_back_title()
             .map(|title| self.render_back_header(title, cx));
@@ -677,32 +837,57 @@ impl Render for TrayFlyoutView {
             .map(|(idx, node)| self.render_node(idx, node, cx))
             .collect();
 
-        fluent::apply_overlay_font(div())
-            .id("tray-flyout-root")
-            .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(Self::handle_key_down))
-            .size_full()
-            .flex()
-            .flex_col()
-            .py(px(CARD_PADDING_Y))
-            .px(px(CARD_PADDING_X))
-            .rounded(px(fluent::OVERLAY_RADIUS))
-            .bg(fluent::surface_for(dark, 96))
-            .border_1()
-            .border_color(fluent::border_for(dark, 100))
-            .text_color(fluent::text_primary_for(dark, 100))
-            .children(back_header)
-            .child(
-                div()
-                    .id("tray-flyout-scroll")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .track_scroll(&self.scroll_handle)
-                    .overflow_y_scroll()
-                    .children(rows),
-            )
+        div().size_full().p(px(fluent::STACK_INSET)).child(
+            fluent::apply_overlay_font(div())
+                .id("tray-flyout-root")
+                .track_focus(&self.focus_handle)
+                .on_key_down(cx.listener(Self::handle_key_down))
+                .size_full()
+                .flex()
+                .flex_col()
+                .py(px(CARD_PADDING_Y))
+                .px(px(CARD_PADDING_X))
+                .rounded(px(fluent::OVERLAY_RADIUS))
+                .bg(fluent::surface_for(dark, 96))
+                .border_1()
+                .border_color(fluent::border_for(dark, 100))
+                .shadow(fluent::card_shadow(dark))
+                .text_color(fluent::text_primary_for(dark, 100))
+                .children(back_header)
+                .child(
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            div()
+                                .id("tray-flyout-scroll")
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_h_0()
+                                .when(scrollable, |el| el.pr(px(6.0)))
+                                .track_scroll(&self.scroll_handle)
+                                .overflow_y_scroll()
+                                .children(rows),
+                        )
+                        .when_some(scroll_thumb, |container, (thumb_y, thumb_h, color)| {
+                            container.child(
+                                div()
+                                    .debug_selector(|| "tray-flyout-scroll-indicator".into())
+                                    .absolute()
+                                    .right(px(1.0))
+                                    .top(px(thumb_y))
+                                    .w(px(3.0))
+                                    .h(px(thumb_h))
+                                    .rounded(px(1.5))
+                                    .bg(color),
+                            )
+                        }),
+                ),
+        )
     }
 }
 
@@ -740,7 +925,7 @@ pub(crate) fn present(
     };
     let title = window_title();
     let height = compute_height(&invocation.nodes, false);
-    let initial_size = Size::new(px(WIDTH), px(height));
+    let initial_size = flyout_window_size(height);
 
     if cfg!(test) {
         let options = test_window_options(cx, initial_size);
@@ -751,8 +936,13 @@ pub(crate) fn present(
         return;
     }
 
-    let placement =
-        match TrayPlacement::capture(cx, invocation.anchor_x, invocation.anchor_y, initial_size) {
+    let placement = match TrayPlacement::capture(
+        cx,
+        invocation.anchor_x,
+        invocation.anchor_y,
+        initial_size,
+        fluent::STACK_INSET,
+    ) {
             Ok(placement) => placement,
             Err(error) => {
                 warn!(%error, "could not locate tray flyout display");
@@ -872,7 +1062,7 @@ mod tests {
 
     #[test]
     fn every_tray_flyout_icon_resolves_to_an_embedded_svg() {
-        const ALL: [TrayFlyoutIcon; 20] = [
+        const ALL: [TrayFlyoutIcon; 21] = [
             TrayFlyoutIcon::DeviceMouse,
             TrayFlyoutIcon::DeviceKeyboard,
             TrayFlyoutIcon::DeviceGeneric,
@@ -893,6 +1083,7 @@ mod tests {
             TrayFlyoutIcon::Quit,
             TrayFlyoutIcon::Microphone,
             TrayFlyoutIcon::MicrophoneOff,
+            TrayFlyoutIcon::UpdateAvailable,
         ];
         for icon in ALL {
             let path = flyout_icon_path(icon);
@@ -1052,6 +1243,90 @@ mod tests {
                 view.pop_submenu(window, cx);
                 assert!(view.nav_stack.is_empty());
                 assert_eq!(view.focus_index, Some(1));
+            })
+        });
+    }
+
+    #[test]
+    fn update_available_item_is_highlighted_and_flyout_width_accommodates_german_labels() {
+        assert_eq!(WIDTH, 336.0);
+        assert!(is_highlighted_item(
+            Some(TrayFlyoutIcon::UpdateAvailable),
+            true,
+            false
+        ));
+        assert!(!is_highlighted_item(
+            Some(TrayFlyoutIcon::Refresh),
+            true,
+            false
+        ));
+        assert!(!is_highlighted_item(
+            Some(TrayFlyoutIcon::UpdateAvailable),
+            false,
+            false
+        ));
+        assert!(!is_highlighted_item(
+            Some(TrayFlyoutIcon::UpdateAvailable),
+            true,
+            true
+        ));
+    }
+
+    #[gpui::test]
+    fn non_interactive_items_without_action_id_are_skipped_by_keyboard_selection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let invocation = TrayFlyoutInvocation {
+            session_id: 101,
+            anchor_x: 900,
+            anchor_y: 600,
+            dark_mode: true,
+            nodes: vec![
+                TrayFlyoutNode::Item {
+                    title: "Read-only info".to_owned(),
+                    subtitle: None,
+                    badge: None,
+                    icon: None,
+                    checked: false,
+                    enabled: true,
+                    destructive: false,
+                    action_id: None,
+                },
+                TrayFlyoutNode::Item {
+                    title: "Disabled".to_owned(),
+                    subtitle: None,
+                    badge: None,
+                    icon: None,
+                    checked: false,
+                    enabled: false,
+                    destructive: false,
+                    action_id: Some(1),
+                },
+                TrayFlyoutNode::Item {
+                    title: "Settings".to_owned(),
+                    subtitle: None,
+                    badge: None,
+                    icon: Some(TrayFlyoutIcon::Settings),
+                    checked: false,
+                    enabled: true,
+                    destructive: false,
+                    action_id: Some(2),
+                },
+            ],
+            language: None,
+        };
+        cx.update(|cx| present(cx, Some(invocation), tx));
+        let handle = cx
+            .update(|cx| {
+                cx.windows()
+                    .iter()
+                    .find_map(AnyWindowHandle::downcast::<TrayFlyoutView>)
+            })
+            .expect("expected open TrayFlyoutView window");
+        let _ = cx.update(|cx| {
+            handle.update(cx, |view, _, _| {
+                assert_eq!(view.selectable_indices(), vec![2]);
             })
         });
     }

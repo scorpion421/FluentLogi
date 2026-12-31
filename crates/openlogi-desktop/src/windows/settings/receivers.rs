@@ -97,7 +97,13 @@ fn occupant_field(
     name: &str,
     pal: Palette,
 ) -> gpui::Div {
-    let row = h_flex().items_center().gap_2().text_body();
+    let row = h_flex()
+        .min_w_0()
+        .max_w_full()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .text_body();
     match occupant {
         SlotOccupant::Empty => row
             .text_color(pal.text_muted)
@@ -110,53 +116,62 @@ fn occupant_field(
         } => {
             let occupant = occupant.clone();
             let record_key = record_key.clone();
-            row.child(div().text_color(pal.text_primary).child(name.to_string()))
-                .child(
-                    div()
-                        .text_caption()
-                        .text_color(pal.text_muted)
-                        .child(if *online {
-                            tr!("device.connected")
-                        } else {
-                            tr!("device.offline")
-                        }),
-                )
-                .when_some(route.clone(), |row, route| {
-                    row.child(action_button(
-                        SharedString::from(format!("receiver-{receiver_index}-unpair-{slot}")),
-                        tr!("receivers.unpair"),
-                        pal,
-                        move |cx| {
-                            let name = slot_name(cx, &occupant);
-                            AppState::apply(cx, |state| {
-                                if let Some(key) = record_key.as_deref()
-                                    && state
-                                        .devices()
-                                        .iter()
-                                        .any(|record| record.record_key() == key)
-                                {
-                                    state.forget_device(key)
-                                } else {
-                                    state.remove_stale_pairing(
-                                        route.clone(),
-                                        &name,
-                                        RemovalOrigin::Settings,
-                                    )
-                                }
-                            });
-                        },
-                    ))
-                })
+            row.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(pal.text_primary)
+                    .child(name.to_string()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_caption()
+                    .text_color(pal.text_muted)
+                    .child(if *online {
+                        tr!("device.connected")
+                    } else {
+                        tr!("device.offline")
+                    }),
+            )
+            .when_some(route.clone(), |row, route| {
+                row.child(div().flex_none().child(action_button(
+                    SharedString::from(format!("receiver-{receiver_index}-unpair-{slot}")),
+                    tr!("receivers.unpair"),
+                    pal,
+                    move |cx| {
+                        let name = slot_name(cx, &occupant);
+                        AppState::apply(cx, |state| {
+                            if let Some(key) = record_key.as_deref()
+                                && state
+                                    .devices()
+                                    .iter()
+                                    .any(|record| record.record_key() == key)
+                            {
+                                state.forget_device(key)
+                            } else {
+                                state.remove_stale_pairing(
+                                    route.clone(),
+                                    &name,
+                                    RemovalOrigin::Settings,
+                                )
+                            }
+                        });
+                    },
+                )))
+            })
         }
         SlotOccupant::OldPairing { route, .. } => {
             let occupant = occupant.clone();
             let route = route.clone();
             row.child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .text_color(pal.text_muted)
                     .child(tr!("receivers.old_pairing_of", name => name.to_string())),
             )
-            .child(action_button(
+            .child(div().flex_none().child(action_button(
                 SharedString::from(format!("receiver-{receiver_index}-unpair-{slot}")),
                 tr!("receivers.unpair"),
                 pal,
@@ -166,7 +181,7 @@ fn occupant_field(
                         state.remove_stale_pairing(route.clone(), &name, RemovalOrigin::Settings)
                     });
                 },
-            ))
+            )))
         }
     }
 }

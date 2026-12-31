@@ -121,23 +121,25 @@ fn telemetry_rows(
                 .flex_1()
                 .label(tr!("telemetry.scope_lifetime"))
                 .selected(lifetime_selected)
-                .selected_segment(lifetime_selected, cx),
+                .selected_segment(lifetime_selected, cx)
+                .on_click(|_, _, cx| {
+                    AppState::apply(cx, |state| {
+                        state.set_telemetry_scope(TelemetryScope::Lifetime)
+                    });
+                }),
         )
         .child(
             Button::new("telemetry-scope-session")
                 .flex_1()
                 .label(tr!("telemetry.scope_session"))
                 .selected(!lifetime_selected)
-                .selected_segment(!lifetime_selected, cx),
-        )
-        .on_click(|indices, _window, cx| {
-            let next = if indices.first() == Some(&1) {
-                TelemetryScope::Session
-            } else {
-                TelemetryScope::Lifetime
-            };
-            AppState::apply(cx, |state| state.set_telemetry_scope(next));
-        });
+                .selected_segment(!lifetime_selected, cx)
+                .on_click(|_, _, cx| {
+                    AppState::apply(cx, |state| {
+                        state.set_telemetry_scope(TelemetryScope::Session)
+                    });
+                }),
+        );
 
     let has_odometer = caps.xy_stats || caps.wheel_stats;
     let switches = visible_switches(reading, counters);

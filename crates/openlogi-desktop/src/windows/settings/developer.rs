@@ -8,9 +8,9 @@ use openlogi_core::config::LogLevel;
 
 use super::assets::{action_button, send_asset_command};
 use super::{
-    AppState, AssetCommand, Entity, IconName, IndexPath, IntoElement, ParentElement, SelectItem,
-    SelectState, SettingField, SettingGroup, SettingItem, SettingPage, SettingsView, SharedString,
-    Styled, div, h_flex, px, v_flex,
+    AppState, AssetCommand, Disableable as _, Entity, IconName, IndexPath, IntoElement,
+    ParentElement, SelectItem, SelectState, SettingField, SettingGroup, SettingItem, SettingPage,
+    SettingsView, SharedString, Styled, div, h_flex, px, v_flex,
 };
 use crate::services::custom_hardware::{self, CustomHardwareSummary};
 use crate::ui::components::{control_select, info_bar};
@@ -160,6 +160,7 @@ pub(super) fn developer_page(
                             }
                         },
                     )
+                    .disabled(disabled)
                 }),
             )
             .disabled(!developer_mode)
@@ -182,6 +183,7 @@ pub(super) fn developer_page(
                             }
                         },
                     )
+                    .disabled(disabled)
                 }),
             )
             .disabled(!developer_mode)
@@ -243,6 +245,7 @@ pub(super) fn developer_page(
                             }
                         },
                     )
+                    .disabled(disabled)
                 }),
             )
             .disabled(!developer_mode)
@@ -443,9 +446,9 @@ fn hardware_inspector_group(cx: &App) -> SettingGroup {
             .asset
             .as_ref()
             .and_then(|a| a.custom_scope_slug.clone());
+        let display_key = elide_middle(&record.config_key, 32, 10);
         let subtitle: SharedString = format!(
-            "depot: {depot} | key: {} | image: {dims} | {cids_summary}",
-            record.config_key
+            "depot: {depot} | key: {display_key} | image: {dims} | {cids_summary}",
         )
         .into();
 
@@ -455,10 +458,14 @@ fn hardware_inspector_group(cx: &App) -> SettingGroup {
                 SettingField::render(move |_, _, cx| {
                     let pal = theme::palette(cx);
                     v_flex()
+                        .min_w_0()
                         .items_end()
                         .when_some(custom_tag.clone(), |col, slug| {
                             col.child(
                                 div()
+                                    .min_w_0()
+                                    .max_w_full()
+                                    .truncate()
                                     .px_2()
                                     .py_0p5()
                                     .rounded(pal.control_radius)
@@ -477,6 +484,18 @@ fn hardware_inspector_group(cx: &App) -> SettingGroup {
     }
 
     group
+}
+
+/// Elide long unbreakable identifiers or USB paths so Settings rows keep their
+/// trailing controls inside the viewport.
+fn elide_middle(value: &str, head: usize, tail: usize) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() <= head + tail + 3 {
+        return value.to_owned();
+    }
+    let start: String = chars[..head].iter().collect();
+    let end: String = chars[chars.len() - tail..].iter().collect();
+    format!("{start}...{end}")
 }
 
 fn trigger_import_pack(view: &Entity<SettingsView>, cx: &mut App) {

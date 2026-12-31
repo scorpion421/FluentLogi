@@ -9,7 +9,7 @@
 use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled, Window, div, hsla, prelude::FluentBuilder as _, px,
-    rgb, svg,
+    svg,
 };
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogButtonProps;
@@ -31,7 +31,7 @@ use crate::features::mouse::geometry::asset_dimensions_for_png;
 use crate::services::assets::ResolvedAsset;
 use crate::state::AppState;
 use crate::ui::theme::{
-    self, ACCENT_BLUE, Palette, PressableStyle as _, SelectableStyle as _, Typography as _,
+    self, Palette, PressableStyle as _, SelectableStyle as _, Typography as _,
 };
 
 /// A keypad's last binding page - the one the page bar can remove.
@@ -116,6 +116,7 @@ pub(super) fn keypad_page_bar(
             });
         });
     h_flex()
+        .flex_wrap()
         .gap_2()
         .items_center()
         .child(
@@ -320,7 +321,8 @@ struct PhotoKey {
 }
 
 impl RenderOnce for PhotoKey {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let pal = theme::palette(cx);
         let shape = self.shape;
         let idx = self.slot.idx;
         let state = self.state;
@@ -329,8 +331,8 @@ impl RenderOnce for PhotoKey {
         let top = self.slot.y_frac * self.render.1 - shape.h / 2. - outer;
         let tooltip = self.slot.summary();
         let ring = match state {
-            KeyState::Selected => rgb(ACCENT_BLUE).into(),
-            KeyState::Hovered => hsla(0., 0., 1., 0.55),
+            KeyState::Selected => pal.accent,
+            KeyState::Hovered => pal.accent.opacity(0.65),
             KeyState::Rest => hsla(0., 0., 0., 0.),
         };
         let face = matches!(self.slot.target, KeyTarget::Grid(_))
@@ -455,7 +457,7 @@ impl RenderOnce for KeyCap {
         let idx = self.slot.idx;
         let glyph = keycap_glyph(&self.slot.target);
         let highlighted = self.highlighted;
-        let tooltip = self.slot.label.clone();
+        let tooltip = self.slot.summary();
         let legend = self.slot.label;
         let binding = self.slot.binding;
         let binding_icon = self.slot.bound.then_some(self.slot.binding_icon);
@@ -477,15 +479,11 @@ impl RenderOnce for KeyCap {
             .items_center()
             .justify_center()
             .gap(px(1.))
-            .rounded_md()
+            .rounded(pal.control_radius)
             .border_1()
-            .border_color(if highlighted {
-                rgb(ACCENT_BLUE).into()
-            } else {
-                pal.border
-            })
+            .border_color(if highlighted { pal.accent } else { pal.border })
             .bg(if highlighted {
-                theme::accent_tint()
+                theme::accent_tint_for(pal.accent)
             } else {
                 pal.control
             })
@@ -499,7 +497,7 @@ impl RenderOnce for KeyCap {
                     .text_ellipsis()
                     .text_subheading()
                     .text_color(if highlighted {
-                        rgb(ACCENT_BLUE).into()
+                        pal.text_accent
                     } else {
                         pal.text_primary
                     })

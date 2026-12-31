@@ -6,9 +6,10 @@
 
 use gpui::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
+use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
     Disableable as _, IconName, Selectable as _,
     button::{Button, ButtonVariants as _},
@@ -26,7 +27,9 @@ use openlogi_core::hid::{SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStat
 use super::{AppState, StateEvent, theme};
 use crate::state::DeviceRecord;
 use crate::ui::components::{Toggle, control_button, control_input, localize_placeholder};
-use crate::ui::theme::{Palette, SelectableStyle as _, Typography as _};
+use crate::ui::theme::{
+    FocusRingStyle as _, Palette, PressableStyle as _, SelectableStyle as _, Typography as _,
+};
 
 /// Interactive Fluent 2 editor for `[app_settings.tray_menu.tooltip]`.
 pub(super) struct TrayTooltipEditor {
@@ -285,16 +288,19 @@ impl TrayTooltipEditor {
         entry: &TrayTooltipEntry,
         pal: Palette,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    ) -> BaseButton {
         let selected = self.selected_index == Some(index);
         let title = tooltip_entry_title(&entry.item);
         let subtitle = tooltip_entry_subtitle(&entry.item);
         let view = cx.entity();
 
-        h_flex()
-            .id(("tray-tooltip-row", index))
+        BaseButton::new(("tray-tooltip-row", index))
             .debug_selector(move || format!("tray-tooltip-row-{index}"))
+            .role(Role::ListItem)
+            .accessibility_label(title.clone())
+            .aria_selected(selected)
             .w_full()
+            .flex()
             .items_center()
             .gap_2()
             .px_2()
@@ -303,7 +309,9 @@ impl TrayTooltipEditor {
             .selected_border(selected, pal)
             .bg(pal.control)
             .selected_palette_fill(selected, pal)
+            .pressable_fill(selected, pal)
             .cursor_pointer()
+            .focus_visible(move |style| style.focus_ring(pal))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.selected_index = Some(index);
                 cx.notify();

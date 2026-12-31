@@ -397,7 +397,14 @@ impl Render for MomentumPanel {
 /// has its own, with a button back to Settings → General's, or follows
 /// them. In Settings → General: how many mice have their own.
 fn scope_line(scope: MomentumScope, shown: Snapshot, pal: Palette) -> impl IntoElement {
-    let caption = |text: SharedString| div().text_caption().text_color(pal.text_muted).child(text);
+    let caption = |text: SharedString| {
+        div()
+            .flex_1()
+            .min_w_0()
+            .text_caption()
+            .text_color(pal.text_muted)
+            .child(text)
+    };
     match scope {
         MomentumScope::SelectedDevice if shown.has_override => {
             let custom = if shown.general.enabled {
@@ -406,6 +413,8 @@ fn scope_line(scope: MomentumScope, shown: Snapshot, pal: Palette) -> impl IntoE
                 tr!("pointer.momentum_custom_general_off")
             };
             h_flex()
+                .w_full()
+                .flex_wrap()
                 .gap_2()
                 .items_center()
                 .justify_between()
@@ -422,10 +431,11 @@ fn scope_line(scope: MomentumScope, shown: Snapshot, pal: Palette) -> impl IntoE
                         }),
                 )
         }
-        MomentumScope::SelectedDevice => {
-            h_flex().child(caption(tr!("pointer.momentum_follows_general")))
-        }
-        MomentumScope::General => h_flex().child(caption(
+        MomentumScope::SelectedDevice => h_flex()
+            .w_full()
+            .flex_wrap()
+            .child(caption(tr!("pointer.momentum_follows_general"))),
+        MomentumScope::General => h_flex().w_full().flex_wrap().child(caption(
             tr!("pointer.momentum_override_count", count => shown.override_count),
         )),
     }
