@@ -8,7 +8,6 @@
 //! configuration changes. The OS hook reaches the current generation's
 //! pointer thread through [`FlowInput`].
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
@@ -92,7 +91,6 @@ impl FlowController {
         channel_pool: ChannelPool,
         receiver_access: ReceiverAccess,
         device_io: DeviceIoGate,
-        dfu_quiescent: Arc<AtomicBool>,
     ) -> Self {
         let (config, _) = watch::channel(Arc::new(config.clone()));
         let (app_settings, _) = watch::channel(Arc::new(AppSettings::default()));
@@ -115,7 +113,6 @@ impl FlowController {
                     channel_pool,
                     receiver_access,
                     device_io,
-                    dfu_quiescent,
                 },
                 supervisor: Mutex::new(None),
             }),
@@ -180,11 +177,6 @@ impl FlowController {
     /// offline and Wake-on-LAN is enabled with a known MAC address, broadcasts
     /// a magic packet first.
     pub async fn switch_to_peer(&self, peer: FlowPeerName) -> Result<(), String> {
-        if self.inner.hardware.dfu_quiescent.load(Ordering::Acquire) {
-            return Err(
-                "Firmware DFU session is active; Flow device switching is paused".to_owned(),
-            );
-        }
         let current_cfg = Arc::clone(&self.inner.config.borrow());
         if !current_cfg.enabled {
             return Err("Flow is currently disabled".to_owned());
@@ -314,11 +306,6 @@ impl FlowController {
     /// live peer `AnnounceDevices` records to populate `[flow.devices]`
     /// Easy-Switch slots automatically.
     pub async fn auto_detect_channels(&self) -> Result<u32, String> {
-        if self.inner.hardware.dfu_quiescent.load(Ordering::Acquire) {
-            return Err(
-                "Firmware DFU session is active; Flow channel probing is paused".to_owned(),
-            );
-        }
         let inventory = Arc::clone(&self.inner.inventory.borrow());
         let mut local_probed = Vec::new();
         for record in inventory
@@ -383,7 +370,28 @@ impl FlowController {
             }
         }
 
-        let peer_announces = self.snapshot_peer_announces().await;
+        let peer_announces: Vec<PeerAnnouncedSnapshot> = {
+            let sender = self
+                .inner
+                .runtime_commands
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            if let Some(tx) = sender {
+                let (reply_tx, reply_rx) = oneshot::channel();
+                if tx
+                    .send(FlowControlCommand::SnapshotPeerAnnounces { reply: reply_tx })
+                    .await
+                    .is_ok()
+                {
+                    reply_rx.await.unwrap_or_default()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            }
+        };
 
         let path = openlogi_core::paths::config_path().map_err(|e| e.to_string())?;
         let count = tokio::task::spawn_blocking(move || {
@@ -398,28 +406,6 @@ impl FlowController {
             debug!(count, "Flow auto-detected Easy-Switch device channels");
         }
         Ok(count)
-    }
-
-    async fn snapshot_peer_announces(&self) -> Vec<PeerAnnouncedSnapshot> {
-        let sender = self
-            .inner
-            .runtime_commands
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let Some(tx) = sender else {
-            return Vec::new();
-        };
-        let (reply_tx, reply_rx) = oneshot::channel();
-        if tx
-            .send(FlowControlCommand::SnapshotPeerAnnounces { reply: reply_tx })
-            .await
-            .is_ok()
-        {
-            reply_rx.await.unwrap_or_default()
-        } else {
-            Vec::new()
-        }
     }
 
     /// Cancel any active incoming bulk clipboard or drag-and-drop file transfer.

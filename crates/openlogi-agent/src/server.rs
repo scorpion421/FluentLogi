@@ -40,8 +40,7 @@ use openlogi_hid::{
 use openlogi_ipc::transport;
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, Agent, AgentSnapshot, AgentStatus,
-    BacklightObservation, BootloaderRecoveryAction, ClientKind, ConfigReloadError,
-    DfuSessionStatus, FirmwareInventoryReport, FirmwareVerificationResult, FlowIdentity,
+    BacklightObservation, ClientKind, ConfigReloadError, FirmwareInventoryReport, FlowIdentity,
     FlowPairTarget, FlowPairingCommandError, Generation, Identity, LockKeyObservation,
     LvfsUpdateCandidate, MonitorEvent, NoticeKind, NoticeObservation, Observation,
     PROTOCOL_VERSION, PairingCommandError, PairingFailure, PairingUpdate, RingObservation,
@@ -80,7 +79,7 @@ pub struct AgentServer {
     pub(crate) crown_ws: Arc<crate::crown_ws::CrownPluginBridge>,
     /// Opt-in background update-feed poller for headless tray & snapshot awareness.
     pub(crate) update_monitor: Arc<crate::update_monitor::UpdateFeedMonitor>,
-    /// Firmware inspection, manual LVFS lookup, and hardware-signed DFU session manager.
+    /// Strictly read-only firmware inspector and manual LVFS metadata lookup.
     pub(crate) firmware: Arc<crate::firmware::FirmwareManager>,
     /// Rate-limits rapid 2-way analog scrubbing haptics to at most ~28 Hz (`35 ms`).
     pub last_adjust_haptic: Arc<std::sync::Mutex<Option<Instant>>>,
@@ -1496,61 +1495,6 @@ impl Agent for AgentServer {
         device_key: String,
     ) -> Result<Vec<LvfsUpdateCandidate>, String> {
         self.firmware.check_lvfs_updates(device_key).await
-    }
-
-    async fn verify_firmware_bundle(
-        self,
-        _: Context,
-        device_key: String,
-        bundle_path: String,
-        confirm_receiver_disconnect: bool,
-    ) -> Result<FirmwareVerificationResult, String> {
-        self.firmware
-            .verify_firmware_bundle(device_key, bundle_path, confirm_receiver_disconnect)
-            .await
-    }
-
-    async fn start_firmware_update(
-        self,
-        _: Context,
-        device_key: String,
-        bundle_path: String,
-        confirm_receiver_disconnect: bool,
-    ) -> Result<DfuSessionStatus, String> {
-        self.firmware
-            .start_firmware_update(device_key, bundle_path, confirm_receiver_disconnect)
-            .await
-    }
-
-    async fn confirm_firmware_bank_switch(
-        self,
-        _: Context,
-        session_id: String,
-    ) -> Result<DfuSessionStatus, String> {
-        self.firmware.confirm_firmware_bank_switch(&session_id)
-    }
-
-    async fn cancel_firmware_update(
-        self,
-        _: Context,
-        session_id: String,
-    ) -> Result<bool, String> {
-        self.firmware.cancel_firmware_update(&session_id)
-    }
-
-    async fn recover_bootloader_device(
-        self,
-        _: Context,
-        device_key: String,
-        action: BootloaderRecoveryAction,
-    ) -> Result<DfuSessionStatus, String> {
-        self.firmware
-            .recover_bootloader_device(device_key, action)
-            .await
-    }
-
-    async fn firmware_status(self, _: Context) -> Option<DfuSessionStatus> {
-        self.firmware.firmware_status()
     }
 }
 

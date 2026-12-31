@@ -27,9 +27,6 @@ use crate::{
         device_friendly_name::DeviceFriendlyNameFeature,
         device_information::DeviceInformationFeature,
         device_type_and_name::DeviceTypeAndNameFeature,
-        dfu::DfuFeature,
-        dfu_control::{DfuControlBoltFeature, DfuControlSignedFeature},
-        dfu_resumable::DfuResumableFeature,
         disable_keys::DisableKeysFeature,
         disable_keys_by_usage::DisableKeysByUsageFeature,
         dual_platform::DualPlatformFeature,
@@ -192,10 +189,10 @@ static KNOWN_FEATURES: LazyLock<HashMap<u16, KnownFeature>> = LazyLock::new(|| {
     0x0080 "WirelessSignalStrength",
     0x00c0 "DfuControlLegacy",
     0x00c1 "DfuControlUnsigned",
-    0x00c2 "DfuControlSigned" => DfuControlSignedFeature,
-    0x00c3 "DfuControlBolt" => DfuControlBoltFeature,
-    0x00d0 "Dfu" => DfuFeature,
-    0x00d1 "DfuResumable" => DfuResumableFeature,
+    0x00c2 "DfuControlSigned",
+    0x00c3 "DfuControlBolt",
+    0x00d0 "Dfu",
+    0x00d1 "DfuResumable",
     0x1000 "BatteryStatus" => BatteryStatusFeature,
     0x1001 "BatteryVoltage" => BatteryVoltageFeature,
     0x1004 "UnifiedBattery" => UnifiedBatteryFeature,
@@ -335,14 +332,14 @@ mod tests {
     }
 
     #[test]
-    fn dfu_features_have_registered_producers() {
-        for id in [0x00c2, 0x00c3, 0x00d0, 0x00d1] {
+    fn dfu_features_have_no_write_producers() {
+        for id in [0x00c0, 0x00c1, 0x00c2, 0x00c3, 0x00d0, 0x00d1] {
             let Some(versions) = super::lookup_version(id, 0) else {
-                panic!("missing DFU feature {id:#06x} in registry");
+                panic!("missing DFU feature name {id:#06x} in registry");
             };
             assert!(
-                !versions.is_empty(),
-                "DFU feature {id:#06x} has no registered v0 producer"
+                versions.is_empty(),
+                "DFU feature {id:#06x} must never register a write producer"
             );
         }
     }

@@ -32,13 +32,6 @@ impl ChannelPool {
         }
     }
 
-    /// Enumerate live HID++ candidate nodes through this pool's backend.
-    pub async fn enumerate_hidpp_nodes(
-        &self,
-    ) -> Result<Vec<crate::backend::NodeInfo>, BackendError> {
-        self.backend.enumerate_hidpp().await
-    }
-
     /// Return a shared channel reaching `route`, opening it when necessary.
     pub async fn open(
         &self,

@@ -22,7 +22,7 @@ mod keypad_vendor;
 
 pub mod backend;
 pub mod backlight;
-pub mod dfu;
+pub mod firmware_inspect;
 pub mod host_lock;
 pub mod inventory;
 pub mod pairing;

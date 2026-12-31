@@ -901,55 +901,6 @@ impl Agent for TestAgent {
     ) -> Result<Vec<openlogi_ipc::LvfsUpdateCandidate>, String> {
         unreachable!("profile capture must never query LVFS")
     }
-
-    async fn verify_firmware_bundle(
-        self,
-        _: TarpcContext,
-        _device_key: String,
-        _bundle_path: String,
-        _confirm_receiver_disconnect: bool,
-    ) -> Result<openlogi_ipc::FirmwareVerificationResult, String> {
-        unreachable!("profile capture must never verify firmware bundles")
-    }
-
-    async fn start_firmware_update(
-        self,
-        _: TarpcContext,
-        _device_key: String,
-        _bundle_path: String,
-        _confirm_receiver_disconnect: bool,
-    ) -> Result<openlogi_ipc::DfuSessionStatus, String> {
-        unreachable!("profile capture must never start firmware updates")
-    }
-
-    async fn confirm_firmware_bank_switch(
-        self,
-        _: TarpcContext,
-        _session_id: String,
-    ) -> Result<openlogi_ipc::DfuSessionStatus, String> {
-        unreachable!("profile capture must never switch firmware banks")
-    }
-
-    async fn cancel_firmware_update(
-        self,
-        _: TarpcContext,
-        _session_id: String,
-    ) -> Result<bool, String> {
-        unreachable!("profile capture must never cancel firmware updates")
-    }
-
-    async fn recover_bootloader_device(
-        self,
-        _: TarpcContext,
-        _device_key: String,
-        _action: openlogi_ipc::BootloaderRecoveryAction,
-    ) -> Result<openlogi_ipc::DfuSessionStatus, String> {
-        unreachable!("profile capture must never run bootloader recovery")
-    }
-
-    async fn firmware_status(self, _: TarpcContext) -> Option<openlogi_ipc::DfuSessionStatus> {
-        None
-    }
 }
 
 /// The client end of an in-process agent, past the handshake `connect_as`

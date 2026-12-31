@@ -32,10 +32,6 @@ use crate::{app, windows};
 /// one thing here that still has to be asked on a timer.
 const CAMERA_SCAN_PERIOD: Duration = Duration::from_secs(2);
 
-/// How often the UI polls `firmware_status` while an active DFU session is
-/// running in the background agent (inert when idle).
-const DFU_STATUS_POLL_PERIOD: Duration = Duration::from_millis(500);
-
 /// Deliver a saved-reload verdict only to the transaction that requested it.
 fn apply_saved_config_reload(
     context: ipc::ConfigReloadContext,
@@ -153,7 +149,6 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
         let (sync_tx, mut sync_done) = tokio::sync::mpsc::unbounded_channel::<()>();
         let mut rt = Runtime::new(cams, sync_tx, swr, resolver);
         let mut camera_scan = Box::pin(cx.background_executor().timer(CAMERA_SCAN_PERIOD));
-        let mut dfu_poll = Box::pin(cx.background_executor().timer(DFU_STATUS_POLL_PERIOD));
         // Cleared when the IPC update channel closes (the client thread died),
         // so the select stops polling a closed receiver.
         let mut ipc_open = true;
@@ -188,16 +183,6 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
                 () = &mut camera_scan => {
                     camera_scan.set(cx.background_executor().timer(CAMERA_SCAN_PERIOD));
                     rt.rescan_cameras(cx).await;
-                }
-                () = &mut dfu_poll => {
-                    dfu_poll.set(cx.background_executor().timer(DFU_STATUS_POLL_PERIOD));
-                    cx.update(|cx| {
-                        if let Some(state) = AppState::try_read(cx)
-                            && state.has_active_dfu_session()
-                        {
-                            state.refresh_firmware_status();
-                        }
-                    });
                 }
                 Some(cmd) = asset_commands.recv() => rt.on_asset_command(cmd, cx),
                 // Unguarded: we hold a live `sync_tx`, so this arm simply pends
@@ -327,7 +312,6 @@ impl Runtime {
                             state.refresh_action_ring_hotkey_conflict();
                             state.refresh_smart_action_status();
                             state.refresh_crown_plugin_server_status();
-                            state.refresh_firmware_status();
                         }
                     });
                 }
@@ -562,42 +546,6 @@ impl Runtime {
                     AppState::apply(cx, |state| {
                         state.apply_lvfs_updates_checked(device_key, result)
                     });
-                });
-            }
-            ipc::GuiUpdate::FirmwareBundleVerified { device_key, result } => {
-                cx.update(|cx| {
-                    AppState::apply(cx, |state| {
-                        state.apply_firmware_bundle_verified(device_key, result)
-                    });
-                });
-            }
-            ipc::GuiUpdate::FirmwareUpdateStarted(result) => {
-                cx.update(|cx| {
-                    AppState::apply(cx, |state| state.apply_firmware_update_started(result));
-                });
-            }
-            ipc::GuiUpdate::FirmwareBankSwitchConfirmed(result) => {
-                cx.update(|cx| {
-                    AppState::apply(cx, |state| {
-                        state.apply_firmware_bank_switch_confirmed(result)
-                    });
-                });
-            }
-            ipc::GuiUpdate::FirmwareUpdateCancelled(result) => {
-                cx.update(|cx| {
-                    AppState::apply(cx, |state| state.apply_firmware_update_cancelled(result));
-                });
-            }
-            ipc::GuiUpdate::BootloaderRecoveryStarted(result) => {
-                cx.update(|cx| {
-                    AppState::apply(cx, |state| {
-                        state.apply_bootloader_recovery_started(result)
-                    });
-                });
-            }
-            ipc::GuiUpdate::FirmwareStatusLoaded(status) => {
-                cx.update(|cx| {
-                    AppState::apply(cx, |state| state.apply_firmware_status_loaded(status));
                 });
             }
         }

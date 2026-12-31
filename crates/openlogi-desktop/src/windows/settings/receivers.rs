@@ -66,7 +66,7 @@ fn receiver_group(index: usize, receiver: &ReceiverSlots) -> SettingGroup {
                     cx,
                 )
             })
-            .keywords(["firmware", "dfu", "update", "lvfs", "mousejack"]),
+            .keywords(["firmware", "update", "lvfs", "mousejack", "security"]),
         )
 }
 

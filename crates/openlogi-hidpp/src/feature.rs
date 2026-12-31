@@ -27,9 +27,6 @@ pub mod crown;
 pub mod device_friendly_name;
 pub mod device_information;
 pub mod device_type_and_name;
-pub mod dfu;
-pub mod dfu_control;
-pub mod dfu_resumable;
 pub mod disable_keys;
 pub mod disable_keys_by_usage;
 pub mod dual_platform;
@@ -276,20 +273,6 @@ impl FeatureEndpoint {
             .await
     }
 
-    /// Calls `function` with a 3-byte short-report payload, matching the reply
-    /// on `(device_index, feature_index, software_id)` even if firmware echoes a
-    /// non-standard `function_id` nibble (such as `0x00d1` `getCapabilities`
-    /// replying with `function_id = 0x7`).
-    pub(crate) async fn call_ignoring_function_id(
-        &self,
-        function: u8,
-        args: [u8; 3],
-    ) -> Result<v20::Message, Hidpp20Error> {
-        self.chan
-            .send_v20_ignoring_function_id(v20::Message::Short(self.header(function), args))
-            .await
-    }
-
     /// Short-report call that drains its native write before the response
     /// deadline. The owner must drive it to completion after cancellation.
     /// Unlike RGB ownership commands, it does not require a payload echo.
@@ -373,24 +356,6 @@ impl FeatureEndpoint {
     pub(crate) async fn notify(&self, function: u8, args: [u8; 3]) -> Result<(), Hidpp20Error> {
         self.chan
             .send_and_forget(v20::Message::Short(self.header(function), args).into())
-            .await?;
-        Ok(())
-    }
-
-    /// Sends `function` with a 16-byte long-report payload without waiting for a
-    /// response.
-    ///
-    /// Used by DFU commands whose immediate side effect resets the device into
-    /// bootloader or new firmware bank before any HID++ reply can be sent (such
-    /// as `0x00c3` `setDfuControl` with `action_type == 0` and `0x00d1` forced
-    /// `applyDfu`).
-    pub(crate) async fn notify_long(
-        &self,
-        function: u8,
-        args: [u8; 16],
-    ) -> Result<(), Hidpp20Error> {
-        self.chan
-            .send_and_forget(v20::Message::Long(self.header(function), args).into())
             .await?;
         Ok(())
     }

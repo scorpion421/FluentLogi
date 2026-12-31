@@ -18,10 +18,7 @@ use openlogi_core::config::{ConfigRevision, FlowPeerName, FlowPublicKey, Lightin
 use openlogi_core::device::{
     BatteryInfo, ChangedOnLight, DeviceInventory, DeviceKind, LightState, LockKey, StandaloneDevice,
 };
-pub use openlogi_core::firmware::{
-    BootloaderRecoveryAction, DfuPreflightReport, DfuSessionStatus, FirmwareInventoryReport,
-    LvfsUpdateCandidate, VerifiedFirmwareBundle,
-};
+pub use openlogi_core::firmware::{FirmwareInventoryReport, LvfsUpdateCandidate};
 pub use openlogi_core::hid::{HostOsPlatform, OsLayoutState};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, CrownState, CrownTactileMode, DeviceRoute, DisableKeysMask,
@@ -290,10 +287,11 @@ pub use succession::Identity;
 ///      crown_plugin_server_status}` appended.
 /// v66: `AgentStatus::available_update` appended for background update feed
 ///      awareness across the system tray badge, context menu, and desktop GUI.
-/// v67: firmware inspector, LVFS update check, offline bundle verification,
-///      hardware-signed DFU (`0x00d1` / `0x00c2..0x00d0`), and bootloader
-///      recovery RPCs appended (`PLAN-FL-0150-FIRMWARE-DFU` Option 2).
-pub const PROTOCOL_VERSION: u32 = 67;
+/// v67: firmware inspector and manual LVFS update check RPCs appended.
+/// v68: remove all DFU flashing, offline bundle verification, and bootloader
+///      recovery RPCs; firmware inspection and manual LVFS update checks are
+///      strictly read-only.
+pub const PROTOCOL_VERSION: u32 = 68;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -1581,16 +1579,6 @@ pub enum ClientKind {
     Overlay,
 }
 
-/// Result of verifying a local `.cab` or `.dfu` bundle against a device's
-/// live firmware inventory and all 10 preflight safety gates.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FirmwareVerificationResult {
-    /// Verified cryptographic, header, and version metadata of the bundle.
-    pub bundle: VerifiedFirmwareBundle,
-    /// Live 10-gate safety preflight result for the target device.
-    pub preflight: DfuPreflightReport,
-}
-
 #[tarpc::service]
 pub trait Agent {
     /// Wire-protocol version, for the connect handshake.
@@ -2045,36 +2033,12 @@ pub trait Agent {
     ) -> Observed<FlowEdgeFlashObservation>;
     /// Query the live status of the opt-in localhost Logi Craft SDK WebSocket server.
     async fn crown_plugin_server_status() -> CrownPluginServerStatus;
-    /// Inspect firmware entities, DFU safety class, and security advisories for
-    /// one device (`Some(device_key)`) or all connected devices (`None`).
+    /// Inspect firmware entities and read-only security advisories for one
+    /// device (`Some(device_key)`) or all connected devices (`None`).
     async fn inspect_firmware(
         device_key: Option<String>,
     ) -> Result<Vec<FirmwareInventoryReport>, String>;
-    /// Query the LVFS metadata feed for matching firmware updates for `device_key`.
+    /// Query the public LVFS metadata feed (manual opt-in, read-only) for
+    /// matching firmware release information for `device_key`.
     async fn check_lvfs_updates(device_key: String) -> Result<Vec<LvfsUpdateCandidate>, String>;
-    /// Verify a local `.cab` or `.dfu` bundle against `device_key`'s live
-    /// firmware inventory and evaluate all 10 preflight safety gates.
-    async fn verify_firmware_bundle(
-        device_key: String,
-        bundle_path: String,
-        confirm_receiver_disconnect: bool,
-    ) -> Result<FirmwareVerificationResult, String>;
-    /// Start a hardware-signed DFU session for `device_key` using `bundle_path`.
-    async fn start_firmware_update(
-        device_key: String,
-        bundle_path: String,
-        confirm_receiver_disconnect: bool,
-    ) -> Result<DfuSessionStatus, String>;
-    /// Confirm bank switch activation on a `0x00d1` dual-bank DFU session.
-    async fn confirm_firmware_bank_switch(session_id: String) -> Result<DfuSessionStatus, String>;
-    /// Cancel an active firmware update session when in a cancellable phase.
-    async fn cancel_firmware_update(session_id: String) -> Result<bool, String>;
-    /// Run a bootloader recovery action (`ExitBootloader` or `ReflashBundle`)
-    /// against a device currently operating in bootloader mode.
-    async fn recover_bootloader_device(
-        device_key: String,
-        action: BootloaderRecoveryAction,
-    ) -> Result<DfuSessionStatus, String>;
-    /// Return the latest live DFU session status, or `None` when idle.
-    async fn firmware_status() -> Option<DfuSessionStatus>;
 }

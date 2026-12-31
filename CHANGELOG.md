@@ -5,6 +5,19 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.17.0-beta.5] - 2026-12-31
+
+Returned FluentLogi's firmware support to a strictly read-only Firmware Inspector with security advisories, manual LVFS release lookup, and direct links to official Logitech updaters, completely removing all device flash-write and bootloader-flashing code to eliminate bricking and proprietary-firmware legal risks (`IPC v68`).
+
+### Changed
+
+- **Strictly read-only Firmware Inspector and official Logitech updater links**: Kept read-only `HID++ 2.0` (`0x0003`) device firmware entity inspection, read-only `HID++ 1.0` receiver inspection (`0xF1` Unifying `RQR12`/`RQR24` and `0xF4` Logi Bolt), live `Bastille` / `MouseJack` security advisories, a read-only `Bootloader mode` notice, and opt-in manual LVFS catalog checks (`fluentlogi firmware list|check` and the **Device** / **Settings -> Receivers** cards), paired with direct buttons opening **Logi Web Connect**, **Logi Options+**, and the **Logitech Firmware Update Tool** for installing official firmware updates.
+- **Unconditional `WriteFirewall` flash-write block (`IPC v68`)**: Bumped the local IPC protocol to `v68` with only `inspect_firmware` and `check_lvfs_updates`, updated all 24 `locales/*.toml` catalogs to the read-only firmware copy, and restored the unconditional hard-block on all DFU registers (`0x00c0..=0x00d3`) with zero execution permits anywhere in the codebase.
+
+### Removed
+
+- **All firmware flashing, bootloader-write, and offline `.cab` / `.dfu` installer code**: Removed the `0x00c2`, `0x00c3`, `0x00d0`, and `0x00d1` DFU write protocol layers, `.cab`/`.dfu` package verifier, 10-gate DFU engine, bootloader recovery actions, DFU audit journal, offline file-picker dialog, and flash/recovery CLI subcommands (`verify`, `apply`, `confirm-switch`, `cancel`, `recover`, `status`) so FluentLogi guarantees zero writes to device flash memory.
+
 ## [0.17.0-beta.4] - 2026-12-31
 
 Restricted the Windows offline firmware file dialog strictly to `.cab` and `.dfu` packages (preserving the native OS Open button and window title) and enforced immediate multi-stage file integrity and 10-gate hardware compatibility verification right after selecting a file across both normal offline installs and bootloader recovery reflashes.

@@ -792,14 +792,6 @@ impl Actor {
     /// Start handing the devices to the peer beyond the crossed edge. One
     /// transfer runs at a time, in either direction.
     fn crossed(&mut self, crossing: &EdgeCrossing) {
-        if self
-            .hardware
-            .dfu_quiescent
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            debug!(?crossing.side, "firmware DFU active; Flow crossing ignored");
-            return;
-        }
         if self.outgoing.is_some() || self.ledger.deadline().is_some() {
             debug!(?crossing.side, "Flow transfer in progress; crossing ignored");
             return;
@@ -817,15 +809,6 @@ impl Actor {
     }
 
     fn switch_to_peer_direct(&mut self, target: &FlowPeerName) -> Result<(), String> {
-        if self
-            .hardware
-            .dfu_quiescent
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            return Err(
-                "Firmware DFU session is active; Flow device switching is paused".to_owned(),
-            );
-        }
         if self.outgoing.is_some() || self.ledger.deadline().is_some() {
             return Err("a Flow handoff is already in progress".to_owned());
         }

@@ -86,13 +86,7 @@ impl RootPlugin for WindowActions {
     ) -> impl IntoElement {
         div()
             .size_full()
-            .on_action(|_: &CloseWindow, window, cx| {
-                if AppState::try_read(cx).is_some_and(AppState::is_firmware_write_in_progress) {
-                    AppState::apply(cx, AppState::note_firmware_close_blocked);
-                    return;
-                }
-                window.remove_window();
-            })
+            .on_action(|_: &CloseWindow, window, _| window.remove_window())
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
             .child(surface)
@@ -108,13 +102,7 @@ pub fn install(cx: &mut App) {
         cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
         cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     }
-    cx.on_action(|_: &Quit, cx| {
-        if AppState::try_read(cx).is_some_and(AppState::is_firmware_write_in_progress) {
-            AppState::apply(cx, AppState::note_firmware_close_blocked);
-            return;
-        }
-        cx.quit();
-    });
+    cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &OpenSettings, cx| crate::windows::settings::open(cx));
     cx.on_action(|_: &OpenAbout, cx| {
         crate::windows::settings::open_at(crate::windows::settings::SettingsPage::About, cx);

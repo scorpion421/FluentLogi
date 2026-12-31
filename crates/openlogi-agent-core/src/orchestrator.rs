@@ -50,7 +50,6 @@ use crate::capture_plan::{
     CapturePublication, PlanDevice, SharedCapturePlans, buttons_unlike_focus, hardware_remaps_for,
     hidpp_side_gesture_maps_for, plan_for_device, shift_bindings_for,
 };
-use crate::dfu_guard::{DfuQuiescentBusy, DfuQuiescentGuard, FirmwareDeviceTarget};
 use crate::flow::{FlowController, InventoryDevice};
 use crate::hardware::{
     DeviceAccess, DeviceOp, HardwareContext, KeptOsLayouts, VolatileMouseSettings, WriteOrder,
@@ -298,26 +297,9 @@ pub struct SharedHandles {
     pub hidpp10_specs: crate::watchers::hidpp10::SharedHidpp10Specs,
     /// Live `app_settings.media_hold_to_seek` flag shared with the button runtime.
     pub media_hold_to_seek: Arc<AtomicBool>,
-    /// Lock-free flag set while a hardware-signed firmware DFU session owns the
-    /// HID++ bus, pausing background polling, Flow switches, and Smart Action
-    /// hardware operations until [`DfuQuiescentGuard`] drops.
-    pub dfu_quiescent: Arc<AtomicBool>,
 }
 
 impl SharedHandles {
-    /// Whether a hardware-signed firmware DFU session currently holds exclusive
-    /// quiescence over background HID++ I/O.
-    #[must_use]
-    pub fn is_dfu_quiescent(&self) -> bool {
-        DfuQuiescentGuard::is_active(&self.dfu_quiescent)
-    }
-
-    /// Atomically acquire [`DfuQuiescentGuard`], rejecting concurrent DFU
-    /// sessions while pausing background HID++ I/O until dropped.
-    pub fn acquire_dfu_quiescent_guard(&self) -> Result<DfuQuiescentGuard, DfuQuiescentBusy> {
-        DfuQuiescentGuard::try_acquire(Arc::clone(&self.dfu_quiescent))
-    }
-
     /// The hardware context these handles were built on.
     #[must_use]
     pub fn hardware(&self) -> HardwareContext {
@@ -1360,14 +1342,12 @@ impl Orchestrator {
         let (hidpp10_specs_tx, hidpp10_specs) = watch::channel(Arc::new(Vec::new()));
         openlogi_inject::set_desktop_switch(desktop_switch(&config.app_settings));
         let receiver_access = ReceiverAccess::default();
-        let dfu_quiescent = Arc::new(AtomicBool::new(false));
         let flow = FlowController::new(
             &config.flow,
             Arc::clone(&observable),
             hardware.channel_pool(),
             receiver_access.clone(),
             hardware.device_io(),
-            Arc::clone(&dfu_quiescent),
         );
         let shared = SharedHandles {
             device_io: hardware.device_io(),
@@ -1411,7 +1391,6 @@ impl Orchestrator {
             crown_touchpad_specs,
             hidpp10_specs,
             media_hold_to_seek: Arc::new(AtomicBool::new(config.app_settings.media_hold_to_seek)),
-            dfu_quiescent,
         };
         let orch = Self {
             config,
@@ -1482,22 +1461,9 @@ impl Orchestrator {
         self.shared.clone()
     }
 
-    /// Whether a hardware-signed firmware DFU session currently holds exclusive
-    /// quiescence over background HID++ I/O.
-    #[must_use]
-    pub fn is_dfu_quiescent(&self) -> bool {
-        self.shared.is_dfu_quiescent()
-    }
-
-    /// Atomically acquire [`DfuQuiescentGuard`] via the orchestrator's shared
-    /// atomic flag.
-    pub fn acquire_dfu_quiescent_guard(&self) -> Result<DfuQuiescentGuard, DfuQuiescentBusy> {
-        self.shared.acquire_dfu_quiescent_guard()
-    }
-
     /// Snapshot connected HID++ receivers and peripherals with their resolved
-    /// config keys, routes, transport types, and battery readings for read-only
-    /// firmware inspection and DFU targeting.
+    /// config keys, routes, transport types, and battery readings for strictly
+    /// read-only firmware inspection.
     #[must_use]
     pub fn firmware_device_targets(&self) -> Vec<FirmwareDeviceTarget> {
         let mut targets = Vec::new();
@@ -2086,10 +2052,6 @@ impl Orchestrator {
     /// fired. A global function key reaches the hook too, but its binding
     /// never carries these actions (`Action::needs_firing_device`).
     pub fn switch_host_for_action(&self, device_key: Option<&str>, slot: u8) {
-        if self.shared.is_dfu_quiescent() {
-            debug!(slot, "Easy-Switch action skipped while firmware DFU is active");
-            return;
-        }
         let Some(key) = device_key.or_else(|| self.current_key()) else {
             debug!(slot, "Easy-Switch action without a device - ignored");
             return;
@@ -3483,9 +3445,6 @@ impl Orchestrator {
     /// Cycle the firing or active keyboard's `0x1982` backlight effect in the
     /// background and flash a status toast when applied.
     pub fn cycle_backlight_effect_for_action(&self, device_key: Option<&str>) {
-        if self.shared.is_dfu_quiescent() {
-            return;
-        }
         let Some((key, route)) = self.resolve_keyboard_target(device_key, |caps| caps.backlight)
         else {
             debug!("cycle backlight effect ignored - no online keyboard found");
@@ -3526,9 +3485,6 @@ impl Orchestrator {
     /// Set the firing or active keyboard's `0x1982` backlight brightness level
     /// directly from a Smart Action [`openlogi_core::config::DeviceWorkflowOp`].
     pub fn set_backlight_level_for_action(&self, device_key: Option<&str>, level: u8) {
-        if self.shared.is_dfu_quiescent() {
-            return;
-        }
         let Some((key, route)) = self.resolve_keyboard_target(device_key, |caps| caps.backlight)
         else {
             return;
@@ -3578,9 +3534,6 @@ impl Orchestrator {
         device_key: Option<&str>,
         preset: openlogi_core::config::BacklightEffectPreset,
     ) {
-        if self.shared.is_dfu_quiescent() {
-            return;
-        }
         let Some((_key, route)) = self.resolve_keyboard_target(device_key, |caps| caps.backlight)
         else {
             return;
@@ -3606,9 +3559,6 @@ impl Orchestrator {
     /// Play a `0x19b0` haptic waveform on the firing or active haptic-capable
     /// device from a Smart Action [`openlogi_core::config::DeviceWorkflowOp`].
     pub fn play_haptic_for_action(&self, device_key: Option<&str>, waveform_id: u8) {
-        if self.shared.is_dfu_quiescent() {
-            return;
-        }
         let target_route = device_key
             .and_then(|k| {
                 self.devices.iter().find(|d| {
@@ -3643,9 +3593,6 @@ impl Orchestrator {
     /// backlight indicator when ambient light saturation or low-battery power
     /// save suppresses illumination).
     pub fn step_backlight_level_for_action(&self, device_key: Option<&str>, up: bool) {
-        if self.shared.is_dfu_quiescent() {
-            return;
-        }
         let Some((key, route)) = self.resolve_keyboard_target(device_key, |caps| caps.backlight)
         else {
             debug!(
@@ -3732,9 +3679,6 @@ impl Orchestrator {
     /// Toggle Fn-lock on the firing or active keyboard in the background and
     /// flash a status toast when applied.
     pub fn toggle_fn_lock_for_action(&self, device_key: Option<&str>) {
-        if self.shared.is_dfu_quiescent() {
-            return;
-        }
         let Some((key, route)) = self.resolve_keyboard_target(device_key, |caps| caps.fn_lock)
         else {
             debug!("toggle Fn-lock ignored - no online keyboard found");
@@ -4507,10 +4451,6 @@ impl Orchestrator {
     /// online enabled devices without waiting for `HID_EVENT_SETTLE`.
     pub fn fast_reapply_online_wireless(&mut self) {
         self.reapply_reconnected_on_next_refresh();
-        if self.shared.is_dfu_quiescent() {
-            debug!("fast wireless reapply deferred while firmware DFU is active");
-            return;
-        }
         for dev in self
             .devices
             .iter()
@@ -4588,9 +4528,6 @@ impl Orchestrator {
     /// [`Self::refresh_inventory`] runs: there `dev` and the keyboards that
     /// came online with it would still look offline.
     fn reapply_volatile_settings(&self, dev: &AgentDevice, devices: &[AgentDevice]) {
-        if self.shared.is_dfu_quiescent() {
-            return;
-        }
         // A disabled device is left fully native - no writes of any kind.
         if !self.config.device_enabled(&dev.config_key) {
             return;
@@ -4807,9 +4744,6 @@ impl Orchestrator {
     /// it on every reload costs at most one wheel-mode read per device - and
     /// still recovers a device whose earlier write timed out while it was waking.
     fn apply_native_wheel_modes(&self) {
-        if self.shared.is_dfu_quiescent() {
-            return;
-        }
         for dev in self
             .devices
             .iter()
@@ -5498,9 +5432,6 @@ impl Orchestrator {
     /// Dispatch non-blocking per-app DPI and SmartShift updates when a
     /// foreground-app change alters the resolved target on any online mouse.
     fn apply_app_mouse_settings(&self, previous_app: Option<&str>) {
-        if self.shared.is_dfu_quiescent() {
-            return;
-        }
         let (next_app, _) = self.mouse_context();
         for dev in self
             .devices
@@ -5738,6 +5669,44 @@ impl Orchestrator {
     }
 }
 
+/// Snapshot of one connected HID++ receiver or peripheral for read-only
+/// firmware inspection.
+#[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "read-only firmware target metadata flags"
+)]
+pub struct FirmwareDeviceTarget {
+    /// Stable config or receiver key used across IPC and UI.
+    pub device_key: String,
+    /// Human-readable device display name.
+    pub device_name: String,
+    /// HID++ channel route reaching this target.
+    pub route: DeviceRoute,
+    /// HID++ device index (`0xFF` for receivers/direct, `1..=6` for paired slots).
+    pub device_index: u8,
+    /// Physical transport kind.
+    pub transport: FirmwareTransportKind,
+    /// Whether this target is a wireless receiver.
+    pub is_receiver: bool,
+    /// Whether the device is currently online.
+    pub online: bool,
+    /// Whether the device uses legacy HID++ 1.0 registers.
+    pub hidpp10: bool,
+    /// Whether this receiver uses the Unifying protocol.
+    pub is_unifying_receiver: bool,
+    /// Current battery percentage (`0..=100`), if known.
+    pub battery_percent: Option<u8>,
+    /// Whether the device is currently charging.
+    pub charging: bool,
+    /// USB/BLE vendor ID.
+    pub vendor_id: u16,
+    /// USB/BLE product ID.
+    pub product_id: u16,
+    /// Wireless product ID (`wpid`) for paired peripherals.
+    pub wpid: Option<u16>,
+}
+
 /// Resolve the physical transport class and `(vendor_id, product_id)` for one
 /// HID++ device route using the latest inventory snapshot.
 fn resolve_device_firmware_transport(
@@ -5789,24 +5758,14 @@ fn resolve_device_firmware_transport(
                         .flatten()
                 })
             });
-            let transport = match model_info.and_then(|info| info.transport_for_product_id(*product_id))
+            let transport = match model_info
+                .and_then(|info| info.transport_for_product_id(*product_id))
             {
-                Some(ModelTransport::Usb) => FirmwareTransportKind::Usb,
                 Some(ModelTransport::Bluetooth | ModelTransport::Btle) => {
                     FirmwareTransportKind::BluetoothDirect
                 }
                 Some(ModelTransport::Equad) => FirmwareTransportKind::BoltReceiver,
-                None => model_info.map_or(FirmwareTransportKind::Unknown, |info| {
-                    if info.transports.usb && !info.transports.btle && !info.transports.bluetooth {
-                        FirmwareTransportKind::Usb
-                    } else if (info.transports.btle || info.transports.bluetooth)
-                        && !info.transports.usb
-                    {
-                        FirmwareTransportKind::BluetoothDirect
-                    } else {
-                        FirmwareTransportKind::Unknown
-                    }
-                }),
+                Some(ModelTransport::Usb) | None => FirmwareTransportKind::Usb,
             };
             (transport, *vendor_id, *product_id)
         }
@@ -5814,7 +5773,7 @@ fn resolve_device_firmware_transport(
             vendor_id,
             product_id,
             ..
-        } => (FirmwareTransportKind::Unknown, *vendor_id, *product_id),
+        } => (FirmwareTransportKind::Usb, *vendor_id, *product_id),
     }
 }
 

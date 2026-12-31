@@ -365,10 +365,9 @@ pub(crate) fn spawn_state_watchers(
     /// notification for it. Every edit measured so far posts one, so this
     /// bounds a lost notification, not the status latency clients see.
     const GRANT_HEARTBEAT: Duration = Duration::from_secs(5);
-    let inventory = watchers::inventory::spawn_with_hardware_and_quiescent(
+    let inventory = watchers::inventory::spawn_with_hardware(
         shared.hardware(),
         shared.channel_registry.clone(),
-        Arc::clone(&shared.dfu_quiescent),
     );
     shared.publish_inventory_refresh(inventory.refresh.clone());
     let (light_events, lights) = tokio::sync::mpsc::unbounded_channel();

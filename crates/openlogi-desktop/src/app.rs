@@ -857,7 +857,7 @@ impl AppView {
                 .child(Self::navigation_shell(
                     rail,
                     header_el,
-                    self.top_banners(pal, cx),
+                    self.options_plus_conflict_banner(pal, cx),
                     content_el,
                     None,
                     pal,
@@ -894,7 +894,7 @@ impl AppView {
                     .child(Self::navigation_shell(
                         rail,
                         header_el,
-                        self.top_banners(pal, cx),
+                        self.options_plus_conflict_banner(pal, cx),
                         content_el,
                         None,
                         pal,
@@ -1066,37 +1066,17 @@ impl AppView {
         };
         let footer =
             attention.map(|attention| status::attention_footer(attention, cx).into_any_element());
-        let top_banners = self.top_banners(pal, cx);
+        let conflict_banner = self.options_plus_conflict_banner(pal, cx);
         let rail = nav::navigation_rail(&self.route, cx);
         root.child(Self::navigation_shell(
             rail,
             header_el,
-            top_banners,
+            conflict_banner,
             content_el,
             footer,
             pal,
         ))
         .into_any_element()
-    }
-
-    fn top_banners(
-        &self,
-        pal: theme::Palette,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui::AnyElement> {
-        let dfu_guard = crate::ui::safety::firmware_write_guard_banner(pal, cx);
-        let conflict = self.options_plus_conflict_banner(pal, cx);
-        if dfu_guard.is_none() && conflict.is_none() {
-            return None;
-        }
-        Some(
-            v_flex()
-                .w_full()
-                .flex_none()
-                .children(dfu_guard)
-                .children(conflict)
-                .into_any_element(),
-        )
     }
 
     fn options_plus_conflict_banner(
