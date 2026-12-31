@@ -57,14 +57,30 @@
         zipEl: "live-stable-zip"
       }
     ];
+    function parseSemver(raw) {
+      const m = String(raw || "").trim().replace(/^v/i, "").match(/^(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$/);
+      if (!m) return null;
+      return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : 0, m[4] === undefined ? 0 : Number(m[4])];
+    }
+    function isNewerOrEqual(a, b) {
+      const pa = parseSemver(a);
+      const pb = parseSemver(b);
+      if (!pa || !pb) return true;
+      for (let i = 0; i < pa.length; i++) {
+        if (pa[i] !== pb[i]) return pa[i] > pb[i];
+      }
+      return true;
+    }
+    const bust = Math.floor(Date.now() / 60000);
     for (const f of feeds) {
       try {
-        const resp = await fetch(f.url, { cache: "no-store" });
+        const resp = await fetch(`${f.url}?t=${bust}`, { cache: "no-store" });
         if (!resp.ok) continue;
         const data = await resp.json();
         if (!data || !data.version) continue;
         const ver = String(data.version).startsWith("v") ? String(data.version) : "v" + data.version;
         const verNode = document.getElementById(f.verEl);
+        if (verNode && !isNewerOrEqual(ver, verNode.textContent)) continue;
         if (verNode) verNode.textContent = ver;
         if (Array.isArray(data.assets)) {
           const msi = data.assets.find((a) => a.format === "msi" && a.url);
