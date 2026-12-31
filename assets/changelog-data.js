@@ -2,9 +2,26 @@
 // Written in clear, everyday prose first; expandable sections and GitHub links serve power users.
 window.FLUENTLOGI_RELEASES = [
   {
-    version: "0.16.0-beta.6",
+    version: "0.17.0-beta.1",
     channel: "beta",
     badge: "Latest Beta",
+    date: "December 31, 2026",
+    headline: "Hardware-protected Firmware Inspector, on-demand LVFS checks, 10-gate signed DFU, and Bootloader Recovery",
+    summary: "Inspect installed Logitech firmware versions, check LVFS manually for official updates, verify offline .cab or .dfu packages, run chip-signed updates behind 10 mandatory safety gates, and recover devices stuck in bootloader mode from either the Fluent 2 UI or the keyboard-only CLI. Risky legacy Class 3 Unifying ICP flashes remain permanently hard-blocked. Includes 4 new features and 1 security hardening.",
+    features: [
+      "Read-only firmware inventory on every Device tab and Settings > Receivers showing all active and inactive firmware components (MM.mm.BBBB), protocol safety class, and Bastille/MouseJack security advisories for outdated Unifying receivers.",
+      "On-demand LVFS update check (strictly manual click, zero background network traffic, zero serial numbers or unit IDs sent) plus pure-Rust .cab and .dfu verification checking JCat SHA-256 digests, model prefixes, and anti-downgrade rules.",
+      "10-gate hardware-protected DFU engine for chip-signed dual-bank (0x00d1 with explicit bank-switch confirmation) and signed bootloader (0x00c2/0x00c3 + 0x00d0) devices, with battery/power checks, conflicting Logitech process detection, Windows sleep inhibition, window close guard, and fsync flight-recorder journaling in logs/dfu-journal.jsonl.",
+      "Built-in Bootloader Recovery banner and keyboard-only fluentlogi firmware CLI (list, check, verify, apply, confirm-switch, cancel, recover, status) so a mouse in bootloader mode can always be rescued cleanly, fully translated across all 24 languages."
+    ],
+    improvements: [
+      "Permanently hard-blocked legacy Class 3 Unifying receiver raw ICP flashes (RQR12/RQR24) and unsigned legacy DFU paths inside the protocol write firewall so FluentLogi never writes unverified raw flash."
+    ],
+    fixes: []
+  },
+  {
+    version: "0.16.0-beta.6",
+    channel: "beta",
     date: "December 31, 2026",
     headline: "Full Windows 11 Fluent 2 UI audit: Light/Dark/High-Contrast contrast fixes, click-through HUDs, and sharper interactions",
     summary: "Audited every desktop screen, overlay HUD, and tray menu item for WCAG contrast, hover and click traps, keyboard support, and German text fit, fixing 30+ visual and interaction edge cases in one clean pass. Includes 4 fixes.",
