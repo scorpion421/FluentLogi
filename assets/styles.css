@@ -1778,3 +1778,947 @@ body.shot-mode .fl-window {
     gap: 6px;
   }
 }
+
+/* ==========================================================================
+   FLUENTLOGI 1.0 INTERACTIVE STUDIO DEMO - WINDOWS 11 FLUENT 2 LIGHT & DARK
+   ========================================================================== */
+
+.demo-tour-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.demo-tour-label {
+  font-size: 0.78125rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-right: 2px;
+}
+
+.demo-tour-chip {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+  transition: border-color 0.12s, background-color 0.12s;
+}
+
+.demo-tour-chip:hover {
+  border-color: var(--accent);
+  background: var(--bg-control-hover);
+}
+
+.demo-tour-chip.accent {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* Fluent 2 Theme Tokens scoped to the simulated FluentLogi 1.0 Window */
+.fl-window {
+  --fl-bg: #202020;
+  --fl-rail: #1c1c1c;
+  --fl-subrail: #242424;
+  --fl-panel: #2c2c2c;
+  --fl-panel-alt: #252525;
+  --fl-ctrl: rgba(255, 255, 255, 0.06);
+  --fl-ctrl-hover: rgba(255, 255, 255, 0.11);
+  --fl-border: rgba(255, 255, 255, 0.1);
+  --fl-border-soft: rgba(255, 255, 255, 0.07);
+  --fl-text: #ffffff;
+  --fl-text-sec: #d6d6d6;
+  --fl-muted: #a6a6a6;
+  --fl-accent: #60cdff;
+  --fl-accent-fg: #081219;
+  --fl-accent-bg: rgba(96, 205, 255, 0.14);
+  --fl-ok: #2ecc71;
+  --fl-warn: #f59e0b;
+  --fl-danger: #f87171;
+  position: relative;
+  background: var(--fl-bg);
+  color: var(--fl-text);
+  border-color: var(--fl-border);
+}
+
+.fl-window[data-fl-theme="light"] {
+  --fl-bg: #f3f3f3;
+  --fl-rail: #ebebeb;
+  --fl-subrail: #f7f7f7;
+  --fl-panel: #ffffff;
+  --fl-panel-alt: #fafafa;
+  --fl-ctrl: rgba(0, 0, 0, 0.04);
+  --fl-ctrl-hover: rgba(0, 0, 0, 0.08);
+  --fl-border: rgba(0, 0, 0, 0.12);
+  --fl-border-soft: rgba(0, 0, 0, 0.08);
+  --fl-text: #1a1a1a;
+  --fl-text-sec: #333333;
+  --fl-muted: #5c5c5c;
+  --fl-accent: #005fb8;
+  --fl-accent-fg: #ffffff;
+  --fl-accent-bg: rgba(0, 95, 184, 0.12);
+  --fl-ok: #107c10;
+  --fl-warn: #9d5d00;
+  --fl-danger: #c42b1c;
+}
+
+.fl-window .fl-rail {
+  background: var(--fl-rail);
+  border-right-color: var(--fl-border-soft);
+}
+
+.fl-window .fl-rail-brand {
+  color: var(--fl-text);
+}
+
+.fl-ver-mini {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--fl-accent-bg);
+  color: var(--fl-accent);
+  font-weight: 600;
+}
+
+.fl-window .fl-nav-btn {
+  color: var(--fl-text-sec);
+}
+
+.fl-window .fl-nav-btn:hover {
+  background: var(--fl-ctrl-hover);
+  color: var(--fl-text);
+}
+
+.fl-window .fl-nav-btn.active {
+  background: var(--fl-ctrl);
+  color: var(--fl-text);
+}
+
+.fl-window .fl-nav-btn.active::before {
+  background: var(--fl-accent);
+}
+
+.fl-window .fl-divider {
+  background: var(--fl-border-soft);
+}
+
+.fl-window .fl-main {
+  background: var(--fl-bg);
+}
+
+.fl-window .fl-topbar {
+  border-bottom-color: var(--fl-border-soft);
+}
+
+.fl-window .fl-topbar-title,
+.fl-back-link {
+  color: var(--fl-text);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.fl-back-link {
+  background: transparent;
+  border: none;
+  padding: 2px 6px;
+  margin-left: -6px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.fl-back-link:hover {
+  background: var(--fl-ctrl-hover);
+  color: var(--fl-accent);
+}
+
+.fl-window .fl-topbar-sub,
+.fl-window .fl-insp-sub {
+  color: var(--fl-muted);
+}
+
+.fl-window .fl-ctrl-btn {
+  background: var(--fl-ctrl);
+  border-color: var(--fl-border);
+  color: var(--fl-text);
+  text-decoration: none;
+}
+
+.fl-window .fl-ctrl-btn:hover {
+  background: var(--fl-ctrl-hover);
+}
+
+.fl-window .fl-ctrl-btn.primary {
+  background: var(--fl-accent);
+  border-color: var(--fl-accent);
+  color: var(--fl-accent-fg);
+}
+
+.fl-window .fl-ctrl-btn.active {
+  background: var(--fl-accent-bg);
+  border-color: var(--fl-accent);
+  color: var(--fl-accent);
+}
+
+.fl-window .fl-seg {
+  border-color: var(--fl-border);
+}
+
+.fl-window .fl-seg button {
+  background: var(--fl-ctrl);
+  border-right-color: var(--fl-border-soft);
+  color: var(--fl-text-sec);
+}
+
+.fl-window .fl-seg button.active {
+  background: var(--fl-accent);
+  color: var(--fl-accent-fg);
+}
+
+.fl-window .fl-subrail {
+  background: var(--fl-subrail);
+  border-right-color: var(--fl-border-soft);
+}
+
+.fl-window .fl-inspector {
+  background: var(--fl-panel-alt);
+  border-left-color: var(--fl-border-soft);
+}
+
+.fl-window .fl-insp-title {
+  color: var(--fl-text);
+}
+
+.fl-window .fl-stage-toolbar {
+  border-bottom-color: var(--fl-border-soft);
+}
+
+.fl-stage-scroll {
+  overflow-y: auto;
+  max-height: 556px;
+}
+
+.fl-devices-wrap {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.fl-window .fl-dev-card {
+  background: var(--fl-panel);
+  border-color: var(--fl-border);
+}
+
+.fl-window .fl-dev-card:hover {
+  border-color: var(--fl-accent);
+}
+
+.fl-window .fl-dev-name {
+  color: var(--fl-text);
+}
+
+.fl-window .fl-dev-top,
+.fl-window .fl-dev-foot {
+  color: var(--fl-muted);
+}
+
+.fl-window .fl-kind-tag {
+  background: var(--fl-ctrl);
+  color: var(--fl-text-sec);
+}
+
+.fl-home-status-strip {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+  padding: 0 20px 18px;
+}
+
+.fl-mini-stat {
+  background: var(--fl-panel);
+  border: 1px solid var(--fl-border);
+  border-radius: 6px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.78rem;
+}
+
+.fl-mini-lbl {
+  color: var(--fl-muted);
+  font-size: 0.72rem;
+}
+
+.fl-dot.warn-dot {
+  background: var(--fl-warn);
+}
+
+/* Mouse Stage with Live SVG Leader Lines & Clickable Hardware Hotspots */
+.mouse-canvas {
+  position: relative;
+}
+
+.leader-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.mouse-canvas .callout-stack,
+.mouse-canvas .mouse-photo-wrap {
+  position: relative;
+  z-index: 2;
+}
+
+.mouse-photo-wrap {
+  position: relative;
+}
+
+.hw-hotspot {
+  position: absolute;
+  width: 13px;
+  height: 13px;
+  margin-left: -6.5px;
+  margin-top: -6.5px;
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+  background: rgba(32, 32, 32, 0.85);
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.14s, background-color 0.14s, box-shadow 0.14s;
+  z-index: 3;
+}
+
+.hw-hotspot.unlocked {
+  border-color: #60cdff;
+}
+
+.hw-hotspot:hover,
+.hw-hotspot.active {
+  transform: scale(1.32);
+  background: #60cdff;
+  border-color: #ffffff;
+  box-shadow: 0 0 0 4px rgba(96, 205, 255, 0.35);
+}
+
+.fl-window .callout-card {
+  background: var(--fl-panel);
+  border-color: var(--fl-border);
+  color: var(--fl-text);
+}
+
+.fl-window .callout-card:hover {
+  background: var(--fl-ctrl-hover);
+}
+
+.fl-window .callout-card.unlocked-card {
+  border-color: rgba(96, 205, 255, 0.34);
+}
+
+.fl-window .callout-card.selected {
+  border-color: var(--fl-accent);
+  background: var(--fl-accent-bg);
+}
+
+.fl-window .callout-lbl {
+  color: var(--fl-muted);
+}
+
+.fl-window .callout-act {
+  color: var(--fl-text);
+}
+
+.fl-window .callout-card.selected .callout-act {
+  color: var(--fl-accent);
+}
+
+.fl-window .action-option {
+  background: var(--fl-panel);
+  border-color: var(--fl-border-soft);
+  color: var(--fl-text-sec);
+}
+
+.fl-window .action-option:hover {
+  background: var(--fl-ctrl-hover);
+}
+
+.fl-window .action-option.active {
+  border-color: var(--fl-accent);
+  background: var(--fl-accent-bg);
+  color: var(--fl-accent);
+}
+
+.action-cat-tag {
+  font-size: 0.67rem;
+  color: var(--fl-muted);
+  font-weight: 500;
+}
+
+.fl-action-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  overflow-y: auto;
+  max-height: 290px;
+}
+
+.fl-input,
+.fl-select {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--fl-border);
+  background: var(--fl-panel);
+  color: var(--fl-text);
+  font-family: inherit;
+  font-size: 0.78rem;
+  width: 100%;
+}
+
+.fl-select {
+  width: auto;
+}
+
+.launch-picker-box {
+  background: var(--fl-panel);
+  border: 1px solid var(--fl-border);
+  border-radius: 6px;
+  padding: 8px;
+}
+
+.installed-apps-pop {
+  margin-top: 6px;
+  max-height: 150px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: 1px solid var(--fl-border-soft);
+  border-radius: 4px;
+  padding: 4px;
+}
+
+/* Fluent 2 InfoBar Banners */
+.fl-infobar {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--fl-border);
+  background: var(--fl-panel);
+  font-size: 0.8rem;
+}
+
+.fl-infobar.warn {
+  border-color: var(--fl-warn);
+}
+
+.fl-infobar.danger {
+  border-color: var(--fl-danger);
+}
+
+/* Smooth Scroll + 2D Pan Sandbox */
+.fl-window .scroll-lane {
+  background: var(--fl-panel);
+  border-color: var(--fl-border);
+  height: 175px;
+}
+
+.fl-window .scroll-lane.featured-lane {
+  border-color: var(--fl-accent);
+}
+
+.fl-window .scroll-line-item {
+  background: var(--fl-ctrl);
+  color: var(--fl-text-sec);
+}
+
+.pan-sandbox-card {
+  background: var(--fl-panel);
+  border: 1px solid var(--fl-border);
+  border-radius: 6px;
+  padding: 10px 12px;
+}
+
+.pan-viewport {
+  height: 126px;
+  border-radius: 4px;
+  border: 1px solid var(--fl-border-soft);
+  background-color: var(--fl-bg);
+  background-image: radial-gradient(var(--fl-border) 1px, transparent 1px);
+  background-size: 16px 16px;
+  overflow: hidden;
+  position: relative;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+.pan-viewport:active {
+  cursor: grabbing;
+}
+
+.pan-grid-canvas {
+  position: absolute;
+  inset: -40px;
+  will-change: transform;
+}
+
+.pan-node {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 6px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--fl-border);
+  background: var(--fl-panel);
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pan-node.accent {
+  border-color: var(--fl-accent);
+  color: var(--fl-accent);
+}
+
+.fl-verdict-box {
+  background: var(--fl-panel);
+  border: 1px solid var(--fl-border);
+  border-radius: 6px;
+  padding: 10px;
+  font-size: 0.8rem;
+}
+
+.fl-verdict-box.ok {
+  border-color: var(--fl-ok);
+}
+
+.fl-stat-box {
+  background: var(--fl-panel);
+  border: 1px solid var(--fl-border);
+  border-radius: 6px;
+  padding: 12px;
+  text-align: center;
+}
+
+.fl-stat-val {
+  font-size: 1.15rem;
+  font-weight: 700;
+  margin-bottom: 2px;
+}
+
+/* Keyboard Backlight Effects */
+.fl-window .kb-chip {
+  background: var(--fl-panel);
+  border-color: var(--fl-border);
+  color: var(--fl-text-sec);
+}
+
+.fl-window .kb-chip.selected {
+  background: var(--fl-accent-bg);
+  border-color: var(--fl-accent);
+  color: var(--fl-accent);
+}
+
+.kb-photo-box.glow-off {
+  box-shadow: none;
+  opacity: 0.72;
+}
+
+@keyframes fl-kb-breathe {
+  0%, 100% { box-shadow: 0 0 12px rgba(96, 205, 255, 0.08); }
+  50% { box-shadow: 0 0 32px rgba(96, 205, 255, 0.34); }
+}
+
+.kb-photo-box.effect-breathing,
+.kb-photo-box.effect-waves {
+  animation: fl-kb-breathe 2.6s ease-in-out infinite;
+}
+
+/* Firmware Read-Only Cards */
+.fw-card {
+  background: var(--fl-panel);
+  border: 1px solid var(--fl-border);
+  border-radius: 8px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fw-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.fw-entities {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fw-entity-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--fl-border-soft);
+  background: var(--fl-bg);
+  font-size: 0.8rem;
+}
+
+.fw-subpanel {
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--fl-border-soft);
+  background: var(--fl-panel-alt);
+}
+
+.fw-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--fl-border);
+  background: var(--fl-ctrl);
+  color: var(--fl-muted);
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.fw-chip.ok {
+  color: var(--fl-ok);
+  border-color: var(--fl-ok);
+}
+
+/* Actions Ring Number Badges & Floating Overlay */
+.fl-window .ring-stage {
+  background: var(--fl-panel);
+  border-color: var(--fl-border);
+}
+
+.fl-window .ring-bubble {
+  background: var(--fl-panel-alt);
+  border-color: var(--fl-border);
+  color: var(--fl-text);
+  width: 72px;
+  height: 72px;
+  margin-left: -36px;
+  margin-top: -36px;
+}
+
+.fl-window .ring-center-btn {
+  background: var(--fl-bg);
+  border-color: var(--fl-border);
+  color: var(--fl-text-sec);
+}
+
+.ring-num-badge {
+  position: absolute;
+  top: 3px;
+  right: 6px;
+  font-size: 0.62rem;
+  font-family: var(--font-mono);
+  color: var(--fl-muted);
+}
+
+.fl-ring-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.56);
+  backdrop-filter: blur(4px);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.fl-ring-overlay-hint {
+  background: var(--fl-panel);
+  border: 1px solid var(--fl-border);
+  color: var(--fl-text);
+  padding: 6px 12px;
+  border-radius: 6px;
+  font-size: 0.76rem;
+}
+
+.ring-overlay-stage {
+  width: 336px;
+  height: 336px;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55);
+}
+
+/* Smart Actions 2.0 Steps & Keystroke Recorder */
+.macro-steps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.macro-step-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--fl-border);
+  background: var(--fl-panel);
+  font-size: 0.8rem;
+  transition: border-color 0.14s, background-color 0.14s;
+}
+
+.macro-step-row.running {
+  border-color: var(--fl-accent);
+  background: var(--fl-accent-bg);
+}
+
+.macro-step-row.done {
+  border-color: var(--fl-ok);
+}
+
+.macro-step-idx {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  background: var(--fl-ctrl);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.macro-step-kind {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--fl-ctrl);
+  color: var(--fl-accent);
+}
+
+.rec-keys-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 28px;
+  align-items: center;
+}
+
+.rec-key-pill {
+  padding: 3px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--fl-border);
+  background: var(--fl-panel);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+}
+
+/* Flow 2.0 Interactive Virtual Desk */
+.flow-arena {
+  display: grid;
+  grid-template-columns: 1fr 6px 1fr;
+  align-items: stretch;
+  background: var(--fl-panel-alt);
+  border: 1px solid var(--fl-border);
+  border-radius: 8px;
+  padding: 14px;
+  min-height: 270px;
+  position: relative;
+}
+
+.flow-monitor {
+  background: var(--fl-panel);
+  border: 2px solid var(--fl-border);
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: hidden;
+  transition: border-color 0.14s;
+}
+
+.flow-monitor.active {
+  border-color: var(--fl-accent);
+}
+
+.flow-mon-body {
+  padding: 18px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.flow-corner-zone {
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.68rem;
+  color: transparent;
+  transition: background-color 0.14s, color 0.14s;
+}
+
+.flow-corner-zone.on {
+  background: rgba(245, 158, 11, 0.12);
+  color: var(--fl-warn);
+  border-bottom: 1px dashed rgba(245, 158, 11, 0.35);
+}
+
+.flow-corner-zone.bottom.on {
+  border-bottom: none;
+  border-top: 1px dashed rgba(245, 158, 11, 0.35);
+}
+
+.flow-seam {
+  width: 3px;
+  margin: 0 auto;
+  border-radius: 2px;
+  background: transparent;
+  transition: background-color 0.12s, box-shadow 0.12s;
+}
+
+.flow-seam.flash {
+  background: var(--fl-accent);
+  box-shadow: 0 0 12px var(--fl-accent);
+}
+
+.flow-seam.blocked {
+  background: var(--fl-warn);
+  box-shadow: 0 0 10px var(--fl-warn);
+}
+
+/* Live Floating Status HUD Overlay inside Demo */
+.fl-hud-toast {
+  position: absolute;
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--fl-border);
+  background: var(--fl-panel);
+  color: var(--fl-text);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.38);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+  font-size: 0.78rem;
+}
+
+.fl-hud-toast.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.fl-hud-toast.pos-bottom-center {
+  bottom: 16px;
+  left: 50%;
+  transform: translate(-50%, 8px);
+}
+
+.fl-hud-toast.pos-bottom-center.visible {
+  transform: translate(-50%, 0);
+}
+
+.fl-hud-toast.pos-top-right {
+  top: 58px;
+  right: 16px;
+}
+
+.fl-hud-toast.pos-bottom-right {
+  bottom: 16px;
+  right: 16px;
+}
+
+.fl-hud-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--fl-accent);
+  flex-shrink: 0;
+}
+
+.fl-hud-toast.accent-ok .fl-hud-dot { background: var(--fl-ok); }
+.fl-hud-toast.accent-warn .fl-hud-dot { background: var(--fl-warn); }
+
+.fl-hud-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.fl-hud-text span {
+  font-size: 0.72rem;
+  color: var(--fl-muted);
+}
+
+/* Light-mode support for simulated Windows 11 Taskbar & Tray Flyout */
+.win11-taskbar[data-fl-theme="light"] {
+  background: #ececec;
+  border-color: rgba(0, 0, 0, 0.12);
+  color: #333333;
+}
+
+.win11-taskbar[data-fl-theme="light"] .tray-icon-btn {
+  border-color: rgba(0, 0, 0, 0.12);
+  background: rgba(0, 0, 0, 0.04);
+}
+
+.win11-taskbar[data-fl-theme="light"] .tray-flyout {
+  background: #ffffff;
+  border-color: rgba(0, 0, 0, 0.14);
+  color: #1a1a1a;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.18);
+}
+
+.win11-taskbar[data-fl-theme="light"] .tray-item {
+  color: #1a1a1a;
+}
+
+.win11-taskbar[data-fl-theme="light"] .tray-item:hover {
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.tray-item.accent-row {
+  background: rgba(46, 204, 113, 0.12);
+  font-weight: 600;
+}
+
+@media (max-width: 980px) {
+  .fl-home-status-strip {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .mouse-canvas {
+    grid-template-columns: 1fr;
+  }
+  .leader-svg {
+    display: none;
+  }
+}
