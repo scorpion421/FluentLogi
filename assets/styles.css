@@ -2002,9 +2002,10 @@ body.shot-mode .fl-window {
   border-bottom-color: var(--fl-border-soft);
 }
 
-.fl-stage-scroll {
+.fl-stage-scroll,
+.fl-window .fl-stage {
   overflow-y: auto;
-  max-height: 556px;
+  max-height: 580px;
 }
 
 .fl-devices-wrap {

@@ -53,17 +53,18 @@
   ];
 
   // Coordinates (% of image box) for real MX Master 3S hotspots & SVG leader lines
+  // Placed on matching left/right sides so leader lines stay clean and non-crossing.
   const MOUSE_BUTTON_META = [
-    { id: "middle", side: "left", label: "Middle Click", hx: 50, hy: 22 },
-    { id: "dpi_btn", side: "left", label: "Mode Shift / DPI", hx: 50, hy: 37 },
-    { id: "forward", side: "left", label: "Forward Button", hx: 30, hy: 44 },
-    { id: "back", side: "left", label: "Back Button", hx: 29, hy: 55 },
-    { id: "gesture", side: "left", label: "Thumb Gesture Pad", hx: 23, hy: 70 },
-    { id: "left", side: "right", label: "Left Click (Protected)", hx: 37, hy: 18 },
-    { id: "right", side: "right", label: "Right Click", hx: 66, hy: 18 },
-    { id: "thumb_wheel", side: "right", label: "Thumb Wheel Roll", hx: 32, hy: 35 },
-    { id: "thumb_tap", side: "right", label: "Thumb Wheel Tap (Unlocked)", hx: 31, hy: 38, unlocked: true },
-    { id: "thumb_double", side: "right", label: "Thumb Wheel Double Tap", hx: 33, hy: 41, unlocked: true }
+    { id: "left", side: "left", label: "Left Click (Protected)", hx: 36, hy: 18 },
+    { id: "thumb_wheel", side: "left", label: "Thumb Wheel Roll", hx: 30, hy: 32 },
+    { id: "thumb_tap", side: "left", label: "Thumb Wheel Tap (Unlocked)", hx: 34, hy: 41, unlocked: true },
+    { id: "forward", side: "left", label: "Forward Button", hx: 27, hy: 52 },
+    { id: "back", side: "left", label: "Back Button", hx: 26, hy: 63 },
+    { id: "gesture", side: "left", label: "Thumb Gesture Pad", hx: 20, hy: 75 },
+    { id: "right", side: "right", label: "Right Click", hx: 67, hy: 18 },
+    { id: "middle", side: "right", label: "Middle Click", hx: 51, hy: 26 },
+    { id: "dpi_btn", side: "right", label: "Mode Shift / DPI", hx: 51, hy: 39 },
+    { id: "thumb_double", side: "right", label: "Thumb Wheel Double Tap", hx: 41, hy: 49, unlocked: true }
   ];
 
   const KB_HOTSPOTS = {
@@ -284,7 +285,7 @@
       // About & Tray
       updateChannel: "stable",
       updateInterval: "Every 6 hours",
-      hudPosition: "bottom-center", // bottom-center | top-right | bottom-right
+      hudPosition: "top-right", // top-right | bottom-center | bottom-right
       showHeaderUpdate: true,
       showTrayBadge: false,
       showTrayMenuUpdate: true,
@@ -1467,7 +1468,7 @@
 
       const activeId = state.hoveredMouseBtn || state.selectedMouseBtn;
       const accentColor = state.flTheme === "light" ? "#005fb8" : "#60cdff";
-      const mutedColor = state.flTheme === "light" ? "rgba(0,0,0,0.18)" : "rgba(255,255,255,0.16)";
+      const mutedColor = state.flTheme === "light" ? "rgba(0,0,0,0.32)" : "rgba(255,255,255,0.20)";
       let paths = "";
 
       MOUSE_BUTTON_META.forEach((b) => {
