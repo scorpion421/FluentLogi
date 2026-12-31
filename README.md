@@ -15,6 +15,7 @@ FluentLogi is a lightweight, local-first Windows 11 companion for Logitech HID++
 
 - [Executive summary](#executive-summary)
   - [Key differences from OpenLogi](#key-differences-from-openlogi)
+  - [Why FluentLogi does not flash firmware](#why-fluentlogi-does-not-flash-firmware)
 - [Installation and quickstart](#installation-and-quickstart)
 - [Usage and commands](#usage-and-commands)
 - [Architecture](#architecture)
@@ -57,6 +58,19 @@ FluentLogi builds on the Rust HID++ and GPUI foundation of [AprilNEA/OpenLogi](h
 | Cross-machine Flow 2.0 | 1D left/right peer strip with basic plain-text/image clipboard sync and manual Easy-Switch slot setup. | Fluent 2 Flow Studio 2.0 with 2D multi-monitor topology sync (`LayoutSync`), corner/drag/fullscreen edge guards and elevated UIPI cursor fallback, one-click `0x1815` Easy-Switch channel auto-detection, unified Switch Together on mice and keyboards, Bluetooth transition keystroke buffer and encrypted QUIC software KVM, `CF_HTML` and deferred disk-streamed multi-gigabyte file clipboard with cross-border drag and drop, Wake-on-LAN, bindable Flow actions, interactive tray submenu, and `fluentlogi flow` CLI automation. |
 | Actions Ring 2.0 | Per-device eight-slot ring triggered only from a diverted Logitech mouse button, single-click actions only, and single-level sub-rings. | Top-level Fluent 2 **Actions Ring** workspace in the main navigation rail backed by a cross-device shared ring (plus optional per-device overrides), global Windows keyboard shortcut and system tray launcher, two-way wheel/drag/`-+` analog scrubbing across 12 system/hardware controls and custom action pairs, `keep_open` multi-step toggles, live audio/DPI/SmartShift/scroll/Flow status badges, three-level acyclic sub-ring folders with hover dwell and in-place center transitions, `1-8` keyboard quick-pick badges, portable custom icon imports (`data/custom_icons/`), and `fluentlogi ring` CLI automation. |
 | Windows packaging and updates | Source-oriented and macOS Sparkle update pipeline. | Per-user Windows `.msi` installer and portable `.zip` packages with Ed25519 minisign-verified in-app updates on **Settings -> About** (instant live **Stable** / **Beta** channel switching with CDN cache-busting, staged `msiexec` upgrades for `.msi` installs, and self-contained in-place `.zip` updates preserving `config.toml`, `data\`, `state\`, and `logs\` for portable copies). |
+
+### Why FluentLogi does not flash firmware
+
+FluentLogi includes a strictly **read-only Firmware Inspector** that displays installed firmware versions on your devices and receivers, alerts you to known security flaws (such as `MouseJack` / `Bastille` on outdated Unifying receivers), and lets you check the public `LVFS` catalog on demand. However, we intentionally decided **not** to include firmware flashing and will not add it in the future, for two straightforward reasons:
+
+1. **No clean public source for current firmware files**: The public Linux Vendor Firmware Service (`LVFS`) only carries a small handful of older Unifying receiver updates; virtually no current Logitech devices (MX Master 3S, MX Mechanical, Logi Bolt receivers, etc.) publish firmware there. Current firmware images live exclusively on Logitech's proprietary update servers under proprietary licenses. Fetching, mirroring, or bundling those files inside an open-source project would be legally unsafe (copyright, terms of service, and DMCA risk) and fragile for users.
+2. **Zero risk of bricking your hardware**: Writing to flash memory is the one action that can permanently brick a mouse, keyboard, or USB receiver if an unofficial file or interrupted write goes wrong. By keeping all DFU flash registers (`0x00c0..=0x00d3`) unconditionally blocked in the protocol write firewall, FluentLogi guarantees it can never permanently damage your hardware.
+
+**How to update firmware when needed:** Quit FluentLogi briefly and use Logitech's official tools (also linked directly inside FluentLogi's Firmware card):
+
+- **[Logi Web Connect](https://logiwebconnect.com/)** (runs right in your browser, no software installation required for supported Bolt and MX devices)
+- **[Logi Options+](https://www.logitech.com/software/logi-options-plus.html)** (for modern MX and Bolt hardware)
+- **[Logitech Firmware Update Tool](https://support.logi.com/hc/articles/360035037273)** (for legacy Unifying receivers and older wireless devices)
 
 ## Installation and quickstart
 
