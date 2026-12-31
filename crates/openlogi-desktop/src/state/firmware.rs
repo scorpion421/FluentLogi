@@ -205,6 +205,27 @@ impl AppState {
         StateEvent::FirmwareChanged.into()
     }
 
+    /// Mark local offline firmware package validation as in progress before
+    /// handing off to the background agent's 10-gate hardware preflight.
+    pub fn begin_local_firmware_check(&mut self) -> StateEvents {
+        self.firmware.firmware_busy = true;
+        self.firmware.firmware_error = None;
+        self.firmware.pending_verification = None;
+        self.firmware.receiver_disconnect_confirmed = false;
+        StateEvent::FirmwareChanged.into()
+    }
+
+    /// Surface an immediate offline file validation error (wrong extension,
+    /// corrupt `.cab`/`.dfu` header, tampered `SHA-256`, or Class 3 block)
+    /// without sending any request to the hardware agent.
+    pub fn fail_local_firmware_check(&mut self, message: String) -> StateEvents {
+        self.firmware.firmware_busy = false;
+        self.firmware.pending_verification = None;
+        self.firmware.receiver_disconnect_confirmed = false;
+        self.firmware.firmware_error = Some(message);
+        StateEvent::FirmwareChanged.into()
+    }
+
     /// Verify a user-selected `.cab` or `.dfu` file against `device_key` and
     /// run all 10 DFU safety preflight gates.
     pub fn verify_firmware_bundle(
@@ -252,12 +273,24 @@ impl AppState {
         StateEvent::FirmwareChanged.into()
     }
 
-    /// Start a verified hardware-signed DFU session owned by the background agent.
+    /// Start a verified hardware-signed DFU session owned by the background
+    /// agent, automatically routing bootloader-recovery devices through
+    /// `RecoverBootloaderDevice(ReflashBundle)` after the user confirms the
+    /// passed 10-gate preflight summary.
     pub fn start_firmware_update(
         &mut self,
         device_key: String,
         bundle_path: String,
     ) -> StateEvents {
+        let in_bootloader = self
+            .firmware_report(&device_key)
+            .is_some_and(|report| report.in_bootloader_recovery);
+        if in_bootloader {
+            return self.recover_bootloader_device(
+                device_key,
+                BootloaderRecoveryAction::ReflashBundle { bundle_path },
+            );
+        }
         let confirmed = self.firmware.receiver_disconnect_confirmed;
         self.firmware.firmware_busy = true;
         self.firmware.firmware_error = None;
@@ -430,6 +463,8 @@ impl AppState {
         match result {
             Ok(session) => {
                 self.firmware.firmware_error = None;
+                self.firmware.pending_verification = None;
+                self.firmware.receiver_disconnect_confirmed = false;
                 self.update_dfu_session(Some(session));
             }
             Err(error) => {
@@ -498,7 +533,12 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use openlogi_core::config::Config;
-    use openlogi_core::firmware::{DfuProgressPhase, DfuProtocolClass, DfuSessionStatus};
+    use openlogi_core::firmware::{
+        DfuPreflightReport, DfuProgressPhase, DfuProtocolClass, DfuSessionStatus,
+        FirmwareBundleFormat, FirmwareInventoryReport, FirmwareTransportKind,
+        VerifiedFirmwareBundle,
+    };
+    use openlogi_ipc::FirmwareVerificationResult;
 
     use crate::services::assets::AssetResolver;
     use crate::state::{AppState, Sources, StateEvent};
@@ -549,5 +589,73 @@ mod tests {
         )));
         assert!(!state.is_firmware_write_in_progress());
         assert!(!state.firmware_close_blocked_notice());
+    }
+
+    #[test]
+    fn local_bundle_check_and_bootloader_reflash_preflight_clear_pending_state() {
+        let (commands, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = AppState::new(Sources::in_memory(
+            Config::ephemeral(),
+            &AssetResolver::new(),
+            commands,
+        ));
+
+        let _ = state.begin_local_firmware_check();
+        assert!(state.firmware_busy());
+        assert!(state.firmware_error().is_none());
+
+        let _ = state.fail_local_firmware_check("corrupt .cab archive".to_owned());
+        assert!(!state.firmware_busy());
+        assert_eq!(state.firmware_error(), Some("corrupt .cab archive"));
+
+        state.set_firmware_report_for_test(FirmwareInventoryReport {
+            device_key: "unit:a393cae0".to_owned(),
+            device_name: "MX Master 3S".to_owned(),
+            transport: FirmwareTransportKind::BoltReceiver,
+            is_receiver: false,
+            entities: Vec::new(),
+            protocol_class: DfuProtocolClass::SignedBootloaderD0,
+            in_bootloader_recovery: true,
+            battery_percent: None,
+            charging: false,
+            advisories: Vec::new(),
+            lvfs_guid_hint: None,
+        });
+        state.set_pending_verification_for_test(Some((
+            "unit:a393cae0".to_owned(),
+            FirmwareVerificationResult {
+                bundle: VerifiedFirmwareBundle {
+                    source_path: "MPM22.02.dfu".to_owned(),
+                    format: FirmwareBundleFormat::SignedDfu,
+                    sha256_hex: "a".repeat(64),
+                    magic_prefix: "MPM".to_owned(),
+                    target_entity_index: 0,
+                    major: 22,
+                    minor: 2,
+                    build: 9,
+                    security_level: 1,
+                    payload_len: 128,
+                    jcat_verified: false,
+                    pkcs7_signature_present: false,
+                    release_notes: None,
+                    warnings: Vec::new(),
+                },
+                preflight: DfuPreflightReport {
+                    ready: true,
+                    requires_receiver_disconnect_confirm: false,
+                    checks: Vec::new(),
+                    blocking_reasons: Vec::new(),
+                },
+            },
+        )));
+
+        let _ = state.start_firmware_update("unit:a393cae0".to_owned(), "MPM22.02.dfu".to_owned());
+        assert!(state.firmware_busy());
+
+        let _ = state.apply_bootloader_recovery_started(Ok(session_in_phase(
+            DfuProgressPhase::QuiescingAgent,
+        )));
+        assert!(!state.firmware_busy());
+        assert!(state.pending_firmware_verification().is_none());
     }
 }

@@ -5,6 +5,15 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.17.0-beta.4] - 2026-12-31
+
+Restricted the Windows offline firmware file dialog strictly to `.cab` and `.dfu` packages (preserving the native OS Open button and window title) and enforced immediate multi-stage file integrity and 10-gate hardware compatibility verification right after selecting a file across both normal offline installs and bootloader recovery reflashes.
+
+### Fixed
+
+- **Strict `*.cab; *.dfu` Windows 11 file-open filter and native Open button**: Replaced GPUI's unfiltered `prompt_for_paths` dialog (which showed every file in Explorer and overwrote the Open button label with the prompt text) with a native Win32 `GetOpenFileNameW` Explorer dialog filtered strictly to `*.cab;*.dfu` with no `*.*` wildcard fallback, keeping the localized prompt in the window title bar and the native OS `Open` / `Öffnen` button intact across all 24 languages.
+- **Immediate post-selection validity verification and mandatory two-step preflight on Bootloader Reflash**: Validated every selected offline firmware file immediately upon selection (extension guard, Microsoft Cabinet `MSCF` magic check on `.cab` files, `JCat` / `metainfo.xml` `SHA-256` verification, strict `0x00d0` 16-byte header range bounds rejecting renamed non-firmware files, and Class 3 hard-blocks) before automatically running the live 10-gate hardware compatibility preflight, and routed **Reflash firmware...** in Bootloader Recovery through the same two-step preflight summary before any flash command can start.
+
 ## [0.17.0-beta.3] - 2026-12-31
 
 Completed a second independent hardware-protocol and recovery audit across the firmware inspection, LVFS matching, and `0x00d0` / `0x00d1` DFU engine, eliminating bootloader recovery deadlocks, Direct USB and BLE reboot handle drops, `0x00d1` hardware quirk timeouts, and receiver version inspection gaps without changing `config.toml` (`schema v18`) or IPC (`v67`) compatibility.

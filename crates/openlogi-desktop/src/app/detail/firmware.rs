@@ -8,7 +8,7 @@
 
 use gpui::{
     AnyElement, App, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathPromptOptions, SharedString, Styled as _, div, prelude::FluentBuilder as _, px, relative,
+    SharedString, Styled as _, div, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, button::ButtonVariants as _,
@@ -22,6 +22,7 @@ use openlogi_core::firmware::{
 };
 use openlogi_ipc::FirmwareVerificationResult;
 
+use crate::platform::file_dialog::{has_allowed_extension, pick_open_file_filtered};
 use crate::state::{AppState, ReceiverSlots};
 use crate::ui::components::{PanelCard, Toggle, control_button, toggle_row};
 use crate::ui::section::section_label;
@@ -324,15 +325,7 @@ fn bootloader_recovery_banner(
                         .icon(IconName::FolderOpen)
                         .label(tr!("firmware.reflash_firmware"))
                         .on_click(move |_, _, cx| {
-                            let key = reflash_key.clone();
-                            pick_firmware_package(cx, move |bundle_path, cx| {
-                                AppState::apply(cx, |state| {
-                                    state.recover_bootloader_device(
-                                        key,
-                                        BootloaderRecoveryAction::ReflashBundle { bundle_path },
-                                    )
-                                });
-                            });
+                            pick_and_verify_firmware_package(reflash_key.clone(), cx);
                         }),
                 ),
         )
@@ -574,12 +567,7 @@ fn manual_actions_row(
                 .icon(IconName::FolderOpen)
                 .label(tr!("firmware.install_offline"))
                 .on_click(move |_, _, cx| {
-                    let key = offline_key.clone();
-                    pick_firmware_package(cx, move |bundle_path, cx| {
-                        AppState::apply(cx, |state| {
-                            state.verify_firmware_bundle(key, bundle_path)
-                        });
-                    });
+                    pick_and_verify_firmware_package(offline_key.clone(), cx);
                 }),
         )
 }
@@ -1285,22 +1273,85 @@ fn elide_middle(text: &str, head: usize, tail: usize) -> String {
     format!("{start}...{end}")
 }
 
-fn pick_firmware_package(cx: &mut App, on_selected: impl FnOnce(String, &mut App) + 'static) {
-    let receiver = cx.prompt_for_paths(PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
-        prompt: Some(tr!("firmware.pick_package_prompt")),
-    });
+/// Allowed file extensions in the native Windows offline firmware file dialog.
+const ALLOWED_FIRMWARE_EXTENSIONS: &[&str] = &["cab", "dfu"];
+
+/// Open a native Windows `.cab` / `.dfu` file dialog (hiding all unrelated file
+/// types), immediately validate the selected archive's format, checksums, and
+/// DFU header locally, and then run the agent's 10-gate hardware compatibility
+/// preflight before allowing any DFU session to start.
+fn pick_and_verify_firmware_package(device_key: String, cx: &mut App) {
+    let title = tr!("firmware.pick_package_prompt").to_string();
+    let filter_label = tr!("firmware.file_filter_label").to_string();
+    let invalid_ext_msg = tr!("firmware.invalid_package_extension").to_string();
+    let receiver = pick_open_file_filtered(title, filter_label, ALLOWED_FIRMWARE_EXTENSIONS);
+
     cx.spawn(async move |cx| {
-        let Ok(Ok(Some(paths))) = receiver.await else {
+        let Ok(Some(path)) = receiver.await else {
             return;
         };
-        let Some(path) = paths.into_iter().next() else {
+
+        if !has_allowed_extension(&path, ALLOWED_FIRMWARE_EXTENSIONS) {
+            cx.update(|cx| {
+                AppState::apply(cx, |state| {
+                    state.fail_local_firmware_check(invalid_ext_msg)
+                });
+            });
             return;
-        };
-        let bundle_path = path.display().to_string();
-        cx.update(|cx| on_selected(bundle_path, cx));
+        }
+
+        cx.update(|cx| {
+            AppState::apply(cx, AppState::begin_local_firmware_check);
+        });
+
+        // Run immediate local cryptographic (JCat/SHA-256) and 16-byte DFU
+        // header validation on a worker thread before contacting the agent.
+        let (verify_tx, verify_rx) = tokio::sync::oneshot::channel();
+        let path_for_check = path.clone();
+        if std::thread::Builder::new()
+            .name("fluentlogi-fw-verify".to_owned())
+            .spawn(move || {
+                let res = openlogi_core::firmware::verify::load_and_verify_bundle(&path_for_check)
+                    .map(|_| ())
+                    .map_err(|err| err.to_string());
+                let _ = verify_tx.send(res);
+            })
+            .is_err()
+        {
+            cx.update(|cx| {
+                AppState::apply(cx, |state| {
+                    state.fail_local_firmware_check(
+                        "Failed to start local firmware package verification worker.".to_owned(),
+                    )
+                });
+            });
+            return;
+        }
+
+        match verify_rx.await {
+            Ok(Ok(())) => {
+                let bundle_path = path.display().to_string();
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.verify_firmware_bundle(device_key, bundle_path)
+                    });
+                });
+            }
+            Ok(Err(err_msg)) => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| state.fail_local_firmware_check(err_msg));
+                });
+            }
+            Err(_) => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.fail_local_firmware_check(
+                            "Local firmware package verification was interrupted.".to_owned(),
+                        )
+                    });
+                });
+            }
+        }
     })
     .detach();
 }

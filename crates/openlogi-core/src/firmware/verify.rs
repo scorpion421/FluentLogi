@@ -177,8 +177,16 @@ pub fn parse_and_verify_bundle_bytes(
     source_name: &str,
     bytes: &[u8],
 ) -> Result<LoadedFirmwareBundle, BundleVerifyError> {
+    let ext_is_cab = Path::new(source_name)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cab"));
     if bytes.starts_with(CAB_MAGIC) {
         verify_lvfs_cab_bytes(source_name, bytes)
+    } else if ext_is_cab {
+        Err(BundleVerifyError::InvalidDfuHeader(
+            "file has .cab extension but is missing the Microsoft Cabinet (MSCF) magic header"
+                .to_owned(),
+        ))
     } else if looks_like_rdfu_json(bytes) {
         verify_raw_rdfu_bytes(source_name, bytes)
     } else {
@@ -223,10 +231,24 @@ fn parse_dfu_header_with_hint(
         });
     }
 
+    if header[0] > 0x1f {
+        return Err(BundleVerifyError::InvalidDfuHeader(format!(
+            "target firmware entity index ({:#04x}) is out of range (expected 0x00..=0x1f)",
+            header[0]
+        )));
+    }
+    if header[11] > 0x0f {
+        return Err(BundleVerifyError::InvalidDfuHeader(format!(
+            "encryption mode byte ({:#04x}) is out of range for Logitech 0x00d0 DFU",
+            header[11]
+        )));
+    }
+
     let canonical_prefix = &header[1..4];
-    let has_ascii_prefix = canonical_prefix
-        .iter()
-        .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit());
+    let has_ascii_prefix = canonical_prefix[0].is_ascii_uppercase()
+        && canonical_prefix
+            .iter()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit());
     let has_lowercase_ascii_prefix = canonical_prefix.iter().all(u8::is_ascii_alphanumeric)
         && canonical_prefix.iter().any(u8::is_ascii_lowercase);
 
@@ -2001,6 +2023,18 @@ mod tests {
         assert!(matches!(
             parse_and_verify_bundle_bytes("unifying-rqr12.cab", &unifying_cab),
             Err(BundleVerifyError::HardBlockedClass3 { ref prefix }) if prefix == "RQR12"
+        ));
+
+        // Corrupt or HTML error file saved as .cab must fail with explicit MSCF header error.
+        assert!(matches!(
+            parse_and_verify_bundle_bytes("corrupt-download.cab", b"<html>404 Not Found</html>______"),
+            Err(BundleVerifyError::InvalidDfuHeader(ref msg)) if msg.contains("MSCF")
+        ));
+
+        // Arbitrary 32-byte ASCII text file renamed to .dfu must be rejected by header bounds.
+        assert!(matches!(
+            parse_and_verify_bundle_bytes("renamed-notes.dfu", b"README_THIS_IS_NOT_FIRMWARE_DATA"),
+            Err(BundleVerifyError::InvalidDfuHeader(_))
         ));
     }
 
