@@ -5,6 +5,22 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-31
+
+Promotes the complete `v0.12.0` through `v0.17.0-beta.5` development cycle to **FluentLogi 1.0.0 Stable**, delivering a dedicated, 100% local-first Windows 11 companion covering both modern `Logi Options+` and discontinued classic `Logitech Options` (`10.26.14`) peripherals with automatic lossless migration from `v0.11.0` (`config.toml` `schema v18`, automatic pre-migration rollback snapshot, `IPC v68`).
+
+### Added
+
+- **Full `Logi Options+` and classic `Logitech Options` hardware coverage (130+ models)**: Supports modern `Bolt`, `BLE`, `Lightspeed`, and `USB` peripherals alongside legacy `HID++ 1.0` (`Performance MX`, `Anywhere MX`, `M705`, `M570`, `K800`, `K350`, `K520`), `K750` solar light metering (`0x4301`), `Craft` `Crown` (`0x4600` capacitive touch HUD, `Shift + Tap` reverse cycling, per-tool electromagnet modes, and opt-in local `127.0.0.1:10134` plugin server), `Touchpad` and touch-mouse surfaces (`T650`/`T620`/`T630`/`T400`), `Spotlight` `0x1a01` 3D gyro air-mouse control, and corded USB mice/keyboards.
+- **Unlocked hidden sensors, `DuoLink`, and creative 2D controls**: Unlocks capacitive **Thumb Wheel Tap** and **Double Tap** on `MX Master 3` / `3S`, 13 extra remappable keys on `MX Mechanical` / `MX Keys`, independent `Hands-In` / `Hands-Out` backlight timers, on-chip click/wheel odometers (`0x2250` / `0x2251`), `DuoLink` (`Fn` + mouse gestures, buttonless free-hand motion, and shifted main vertical scroll wheel), true 2D free-angle `Pan`, `InjectTouchInput` touch pan, `Space + Drag` hand-tool pan, dual-axis `Zoom & rotate`, 4-way `Wheel Tilt` gestures, interactive hold-and-move `DPI` and `0x2205` trackball speed scrubbing, and hold-to-seek media keys.
+- **Actions Ring Studio 2.0, Smart Actions 2.0, and Flow 2.0**: Ships top-level Fluent 2 **Actions Ring 2.0** (cross-device shared ring, global hotkey, two-way wheel/drag scrubbing, three-level sub-rings, and portable custom icons), **Smart Actions 2.0** (reusable multi-step workflows, live keystroke recording with panic-safe LIFO release, app-lifecycle triggers, and `Logi Options+` macro import/export), separated **`File` / `Folder` / `URL`** target pickers with native `[...]` browse dialogs and **Installed apps**, and mTLS QUIC **Flow 2.0** with 2D multi-monitor topology sync, `32 px` corner guards, `3 px` edge flash, `4 GiB` file clipboard streaming, Wake-on-LAN, and encrypted Software KVM.
+- **Strictly read-only Firmware Inspector, offline backups, and profile migration**: Inspects `HID++ 2.0` (`0x0003`) device firmware and `HID++ 1.0` receiver versions (`0xF1` Unifying / `0xF4` Bolt) with live `Bastille` / `MouseJack` security advisories, manual LVFS release lookup, direct links to official Logitech updaters (`Logi Web Connect`, `Logi Options+`, `Logitech Firmware Update Tool`), complete offline `.fluentlogi-backup.zip` backups with `SHA-256` verification and automatic rollback snapshots, and strictly read-only importers for both `Logi Options+` and discontinued classic `Logitech Options`.
+- **Passive live update awareness and WCAG-audited Windows 11 Fluent 2 polish**: Includes a dedicated Windows-native build with lazy 24-language loading, audited Light/Dark/High-Contrast/DWM-accent contrast across desktop views and click-through HUD overlays, a configurable `Settings -> Developer` log level, an optional green tray update badge with one-click tray installation, and Ed25519 minisign-verified in-place portable `.zip` and `.msi` upgrades.
+
+### Security
+
+- **Guaranteed zero flash writes and multi-layer anti-brick safety**: Permanently blocks all DFU flash registers (`0x00c0..=0x00d3`) inside `WriteFirewall` with zero flash-write paths in the binary, paired with `Last-Left-Click-Standing`, 15-second auto-revert confirmation on critical controls, and the global `Left Shift + Right Shift + Esc` (2 s) panic reset chord.
+
 ## [0.17.0-beta.5] - 2026-12-31
 
 Returned FluentLogi's firmware support to a strictly read-only Firmware Inspector with security advisories, manual LVFS release lookup, and direct links to official Logitech updaters, completely removing all device flash-write and bootloader-flashing code to eliminate bricking and proprietary-firmware legal risks (`IPC v68`).

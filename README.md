@@ -1,15 +1,11 @@
 # FluentLogi
 
-![Beta](https://img.shields.io/badge/beta-0.17.0--beta.5-8764B8?style=flat)
-![Stable](https://img.shields.io/badge/stable-0.11.0-0078D4?style=flat)
+![Version](https://img.shields.io/badge/version-1.0.0-0078D4?style=flat)
 ![Tests](https://img.shields.io/badge/tests-5%2C088%20passing-107C10?style=flat)
 ![Stack](https://img.shields.io/badge/stack-Rust%201.99%20%2B%20GPUI%20%2B%20Fluent%202-B7410E?style=flat)
 ![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-5C2D91?style=flat)
 
 FluentLogi is a lightweight, local-first Windows 11 companion for Logitech HID++ mice, keyboards, receivers, Litra lights, and UVC webcams, built in Rust with GPUI and native Fluent 2 styling. Its Windows smooth-scrolling engine is modeled directly on Logitech Options+'s scroll dynamics and rewritten from scratch in pure Rust, combining authentic display-synced (`DwmFlush` VSync) high-resolution wheel smoothing with a selective four-tier per-application gate so browsers and editors scroll smoothly while games and legacy desktop apps keep crisp discrete `120` `WHEEL_DELTA` notches. FluentLogi is forked from and credits upstream [AprilNEA/OpenLogi](https://github.com/AprilNEA/OpenLogi).
-
-> [!NOTE]
-> **Active Beta branch preview (`v0.17.0-beta.5`, ahead of Stable `v0.11.0`):** You are viewing the `beta` branch, where upcoming `1.0` capabilities undergo real-hardware testing before promotion to `main` (**Stable**). Compared to Stable `v0.11.0`, the Beta channel now adds a **strictly read-only Firmware Inspector and Security Advisory suite** (read-only `0x0003` entity inspection, `HID++ 1.0` Unifying `0xF1` and Logi Bolt `0xF4` receiver version inspection, `Bastille`/`MouseJack` vulnerability advisories, on-demand Zstandard LVFS release lookup via UI and `fluentlogi firmware list|check`, direct links to official Logitech updaters, and an unconditional `WriteFirewall` block guaranteeing zero writes to device flash memory), **Actions Ring Studio 2.0**, **Smart Actions 2.0**, a separated **`File` / `Folder` / `URL`** target editor with native OS `[...]` pickers and **`+ Installed apps`**, offline `.fluentlogi-backup.zip` system backups, strictly read-only **`Logi Options+`** and discontinued classic **`Logitech Options` (`10.26.14`)** profile importers, full **`HID++ 1.0`** register and **`K750` solar light meter** support, **`DuoLink`** (`Fn` + mouse gestures, free-hand motion, and shifted main vertical wheel), 2D free-angle **`Pan`** and **`Zoom & rotate`**, live **`DPI` and trackball speed OSD scrubbing**, 4-way **`Wheel Tilt`** gestures, **`Thumb Wheel Double Tap`**, native **`Crown`** and **`Touchpad`** tabs, **`0x1a01` 3D gyro air-mouse** control, **hold-to-seek** media keys, **`Flow` screen-edge highlights**, `0x4531` OS-layout mismatch detection, configurable **battery alerts**, and passive **Stable / Beta** update awareness (header update pill, optional green tray badge, and tray menu install action). Pre-release builds automatically save a rollback snapshot before migrating `config.toml` (`schema v18`); pick Stable `v0.11.0` on `main` if you prefer conservative production updates.
 
 ## Table of contents
 
@@ -96,8 +92,8 @@ FluentLogi includes a strictly **read-only Firmware Inspector** that displays in
 
 Release packages are staged under `dist/` with matching checksums in `dist/SHA256SUMS.txt`:
 
-- **Windows installer (`.msi`)**: Run `dist/FluentLogi-0.17.0-beta.5-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). Settings, data, backups, and diagnostic logs live in `%APPDATA%\FluentLogi`, editable translation catalogs live in `locales\`, license and attribution notices (`LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`) are installed beside the binaries, and `bin\fluentlogi.exe` is added to your user `PATH`.
-- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-0.17.0-beta.5-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker keeps `config.toml`, `locales\`, `data\`, `backups\`, `state\`, and `logs\` completely self-contained inside the executable directory, updates in place from the signed `-portable.zip` feed without invoking `msiexec`, and provides the CLI at `bin/fluentlogi.exe`.
+- **Windows installer (`.msi`)**: Run `dist/FluentLogi-1.0.0-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). Settings, data, backups, and diagnostic logs live in `%APPDATA%\FluentLogi`, editable translation catalogs live in `locales\`, license and attribution notices (`LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`) are installed beside the binaries, and `bin\fluentlogi.exe` is added to your user `PATH`.
+- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-1.0.0-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker keeps `config.toml`, `locales\`, `data\`, `backups\`, `state\`, and `logs\` completely self-contained inside the executable directory, updates in place from the signed `-portable.zip` feed without invoking `msiexec`, and provides the CLI at `bin/fluentlogi.exe`.
 
 ### Building from source
 
@@ -117,7 +113,7 @@ cargo test --workspace
 cargo build --release -p openlogi -p openlogi-desktop -p openlogi-agent -p openlogi-overlay
 
 # Package signed portable ZIP, MSI installer, .minisig signatures, and SHA256SUMS.txt into dist/
-pwsh -File scripts/package-windows.ps1 -Version 0.17.0-beta.5 -Channel beta
+pwsh -File scripts/package-windows.ps1 -Version 1.0.0 -Channel stable
 ```
 
 ## Usage and commands
@@ -208,12 +204,12 @@ Evaluation order follows four deterministic tiers:
 3. `enabled_apps` -> `smooth_hi_dpi` (user-defined executables and glob patterns in `selective` mode)
 4. `unmatched_fallback` -> `standard120` (default discrete detents for games, CAD tools, and unlisted apps)
 
-### Configuration (schema v16)
+### Configuration (schema v18)
 
-Settings are stored in plain TOML at `%APPDATA%\FluentLogi\config.toml` for installed Windows copies (or next to `FluentLogi.exe` for portable copies). Existing schema v15 and older files migrate automatically on load.
+Settings are stored in plain TOML at `%APPDATA%\FluentLogi\config.toml` for installed Windows copies (or next to `FluentLogi.exe` for portable copies). Existing schema v17 and older files migrate automatically on load with an automatic rollback snapshot.
 
 ```toml
-schema_version = 16
+schema_version = 18
 selected_device = "unit:12345678"
 
 [action_ring]
@@ -269,7 +265,7 @@ Logitech Mouse (HID++ 0x2121 HiResWheel diverted reports)
 
 ```text
 FluentLogi/
-|-- Cargo.toml                  Workspace manifest and unified SemVer 0.17.0-beta.5
+|-- Cargo.toml                  Workspace manifest and unified SemVer 1.0.0
 |-- crates/
 |   |-- openlogi/               `fluentlogi.exe` CLI binary entrypoint
 |   |-- openlogi-cli/           CLI subcommands (`firmware`, `macro`, `backup`, `import-options-plus`, `import-legacy-options`, `ring`, `flow`, `api`)
