@@ -411,6 +411,7 @@ input:focus-visible {
 
 .hero-hw-stage img.hw-mouse {
   width: 100%;
+  height: auto;
   max-height: 185px;
   object-fit: contain;
 }
@@ -1287,6 +1288,7 @@ input:focus-visible {
 
 .shot-card img {
   width: 100%;
+  height: auto;
   aspect-ratio: 16 / 10;
   object-fit: cover;
   display: block;
@@ -1384,6 +1386,7 @@ input:focus-visible {
 .rn-tab-bar {
   border-bottom: 1px solid var(--border-subtle);
   overflow-x: auto;
+  overflow-y: hidden;
 }
 
 .rn-tabs {
@@ -1418,7 +1421,7 @@ input:focus-visible {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: -1px;
+  bottom: 0;
   height: 2px;
   border-radius: 2px 2px 0 0;
   background: var(--accent);
