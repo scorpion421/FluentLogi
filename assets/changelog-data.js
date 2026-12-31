@@ -2,9 +2,24 @@
 // Written in clear, everyday prose first; expandable sections and GitHub links serve power users.
 window.FLUENTLOGI_RELEASES = [
   {
-    version: "0.16.0-beta.5",
+    version: "0.16.0-beta.6",
     channel: "beta",
     badge: "Latest Beta",
+    date: "December 31, 2026",
+    headline: "Full Windows 11 Fluent 2 UI audit: Light/Dark/High-Contrast contrast fixes, click-through HUDs, and sharper interactions",
+    summary: "Audited every desktop screen, overlay HUD, and tray menu item for WCAG contrast, hover and click traps, keyboard support, and German text fit, fixing 30+ visual and interaction edge cases in one clean pass. Includes 4 fixes.",
+    features: [],
+    improvements: [],
+    fixes: [
+      "Eliminated hardcoded Light-mode accent blues, low-contrast yellow warnings, white-on-cyan badges, and invisible grid/leader lines across Flow 2.0, Smart Actions 2.0, Actions Ring Studio, Mouse/Keyboard bindings, Layout Studio, and 6 overlay HUDs so Light, Dark, High-Contrast, and custom Windows accent themes stay crisp.",
+      "Fixed overlay Light Mode under Appearance: System (live AppsUseLightTheme detection), added Light/Dark/High-Contrast palettes and drop shadows to Lock Key, Smooth Scroll, Backlight, and Notice HUDs, enabled WS_EX_TRANSPARENT click-through on non-interactive toasts so they never swallow clicks underneath, and sharpened the green tray update dot on light taskbars.",
+      "Fixed Actions Ring Overlay sub-ring Back button click-away dismissal and hover-bubble overlap, aligned the center cancel hit area, cleared drag-scrubbing on outside release, highlighted the Tray Flyout Install update row, and synced keyboard focus with mouse hover.",
+      "Restored Enter/Space keyboard activation on 8 segmented controls, fixed disabled button visuals, stopped Layout Studio Hide/Reset clicks from bubbling to row selection, hardened Smart Actions recording and delete confirmation, fixed narrow-window breakpoints and German overlay widths, and replaced macOS traffic-light dots in the Appearance preview with Windows 11 window controls."
+    ]
+  },
+  {
+    version: "0.16.0-beta.5",
+    channel: "beta",
     date: "December 30, 2026",
     headline: "100% Windows-native build cleanup, lazy locale loader, and faster ThinLTO releases",
     summary: "Removed all legacy macOS and Linux platform backends, unused dependencies, and non-Windows packaging inherited from upstream OpenLogi, replaced heavy compile-time translation macro expansion with a lazy on-demand loader, and switched Windows release builds to parallel ThinLTO for dramatically faster turnaround. Includes 3 improvements.",
