@@ -2,9 +2,22 @@
 // Written in clear, everyday prose first; expandable sections and GitHub links serve power users.
 window.FLUENTLOGI_RELEASES = [
   {
-    version: "0.17.0-beta.3",
+    version: "0.17.0-beta.4",
     channel: "beta",
     badge: "Latest Beta",
+    date: "December 31, 2026",
+    headline: "Strict .cab and .dfu Windows file filter and immediate post-selection firmware validity check",
+    summary: "Restricted the Windows 11 offline firmware picker strictly to .cab and .dfu packages (preserving the native Open button and window title) and enforced immediate local cryptographic/header validation plus the 10-gate preflight assistant right after file selection across both normal updates and bootloader recovery reflashes. Includes 2 safety and UX fixes.",
+    features: [],
+    improvements: [],
+    fixes: [
+      "Replaced the unfiltered file picker with a native Windows 11 Explorer dialog filtered strictly to *.cab; *.dfu (no *.* wildcard fallback), keeping the localized prompt in the window title bar and the native Open button intact across all 24 languages.",
+      "Added immediate local file validation right after choosing an offline package (extension check, MSCF cabinet header check, JCat/metainfo SHA-256 verification, and strict 16-byte DFU header bounds rejecting renamed files) and routed Bootloader Recovery Reflash through the same two-step 10-gate preflight screen before flashing."
+    ]
+  },
+  {
+    version: "0.17.0-beta.3",
+    channel: "beta",
     date: "December 31, 2026",
     headline: "Real-hardware DFU recovery, Direct USB/BLE reboot re-enumeration, 0x00d1 hardware quirk handling, and Unifying/Bolt receiver readouts",
     summary: "Completed a second deep hardware audit across all Logitech firmware protocols, fixing wireless bootloader recovery edge cases, re-acquiring Direct USB and Bluetooth handles across DFU reboots, handling the 0x00d1 getCapabilities firmware quirk and true shadow-bank resume, and displaying live Unifying (0xF1) and Logi Bolt (0xF4) receiver firmware versions. Includes 4 critical hardware fixes.",
@@ -20,10 +33,10 @@ window.FLUENTLOGI_RELEASES = [
   {
     version: "0.17.0-beta.2",
     channel: "beta",
-    supersededBy: "0.17.0-beta.3",
+    supersededBy: "0.17.0-beta.4",
     date: "December 31, 2026",
     headline: "Hardware-verified HID++ DFU wire protocol, 0x00d1 RDFU JSON support, and live Zstandard LVFS catalog",
-    summary: "Cross-checked every HID++ DFU command, status byte, firmware container format, and LVFS catalog endpoint so real Logitech devices enter bootloader mode cleanly, stream packets accurately, unpack ZIP-wrapped .cab and RDFU JSON bundles, and discover real Logitech updates on LVFS. (Downloads removed in favor of v0.17.0-beta.3.)",
+    summary: "Cross-checked every HID++ DFU command, status byte, firmware container format, and LVFS catalog endpoint so real Logitech devices enter bootloader mode cleanly, stream packets accurately, unpack ZIP-wrapped .cab and RDFU JSON bundles, and discover real Logitech updates on LVFS. (Downloads removed in favor of v0.17.0-beta.4.)",
     features: [],
     improvements: [],
     fixes: [
@@ -36,10 +49,10 @@ window.FLUENTLOGI_RELEASES = [
   {
     version: "0.17.0-beta.1",
     channel: "beta",
-    supersededBy: "0.17.0-beta.3",
+    supersededBy: "0.17.0-beta.4",
     date: "December 31, 2026",
     headline: "Hardware-protected Firmware Inspector, on-demand LVFS checks, 10-gate signed DFU, and Bootloader Recovery",
-    summary: "Inspect installed Logitech firmware versions, check LVFS manually for official updates, verify offline .cab or .dfu packages, run chip-signed updates behind 10 mandatory safety gates, and recover devices stuck in bootloader mode from either the Fluent 2 UI or the keyboard-only CLI. Risky legacy Class 3 Unifying ICP flashes remain permanently hard-blocked. (Downloads removed in favor of v0.17.0-beta.3.)",
+    summary: "Inspect installed Logitech firmware versions, check LVFS manually for official updates, verify offline .cab or .dfu packages, run chip-signed updates behind 10 mandatory safety gates, and recover devices stuck in bootloader mode from either the Fluent 2 UI or the keyboard-only CLI. Risky legacy Class 3 Unifying ICP flashes remain permanently hard-blocked. (Downloads removed in favor of v0.17.0-beta.4.)",
     features: [
       "Read-only firmware inventory on every Device tab and Settings > Receivers showing all active and inactive firmware components (MM.mm.BBBB), protocol safety class, and Bastille/MouseJack security advisories for outdated Unifying receivers.",
       "On-demand LVFS update check (strictly manual click, zero background network traffic, zero serial numbers or unit IDs sent) plus pure-Rust .cab and .dfu verification checking JCat SHA-256 digests, model prefixes, and anti-downgrade rules.",
