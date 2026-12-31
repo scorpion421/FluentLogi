@@ -30,10 +30,6 @@ const LONG_REPORT_USAGE: u16 = 0x0002;
 /// stage and is not directly related to potential implementations of this
 /// trait.
 #[async_trait]
-#[expect(
-    clippy::double_must_use,
-    reason = "async_trait attaches #[must_use] to generated boxed Future trait methods"
-)]
 pub trait RawHidChannel: Sync + Send + 'static {
     /// Provides the vendor ID of the connected HID device.
     fn vendor_id(&self) -> u16;

@@ -134,10 +134,6 @@ pub type HotplugStream = Box<dyn Stream<Item = HotplugEvent> + Send + Unpin>;
 /// expected - Logitech's Litra lights, driven over their own vendor protocol -
 /// and that is all this is for.
 #[async_trait]
-#[expect(
-    clippy::double_must_use,
-    reason = "async_trait attaches #[must_use] to generated boxed Future trait methods"
-)]
 pub trait RawWriter: Send + Sync {
     /// Write one output report, report id included as the first byte.
     async fn write_output_report(&mut self, report: &[u8]) -> Result<(), BackendError>;
@@ -155,10 +151,6 @@ pub trait RawWriter: Send + Sync {
 /// a backend may hold OS handles from that enumeration rather than re-finding
 /// the node, so an unknown [`NodeInfo`] is [`BackendError::Disconnected`].
 #[async_trait]
-#[expect(
-    clippy::double_must_use,
-    reason = "async_trait attaches #[must_use] to generated boxed Future trait methods"
-)]
 pub trait HidBackend: Send + Sync {
     /// Every HID node the host currently reports.
     async fn enumerate(&self) -> Result<Vec<NodeInfo>, BackendError>;

@@ -104,6 +104,10 @@ doc_markdown = "allow"
 # the leftover on failure, but the cast and the `Debug + PartialEq` bound on every
 # element type cost the tests more than that message is worth.
 assert_is_empty = "allow"
+# Clippy 1.99 flags `#[async_trait]` boxed Future methods with `double_must_use`,
+# whereas Clippy 1.101+ fixed the proc-macro false positive (making per-trait
+# `#[expect(clippy::double_must_use)]` fail with `unfulfilled_lint_expectations`).
+double_must_use = "allow"
 # Machine-checks the suppression policy in .claude/rules/rust.md: every
 # suppression states a reason, and reaches for `expect` unless it cannot work.
 # `allow_attributes` only sees outer `#[allow]`. The module-wide `#![allow(…)]`
