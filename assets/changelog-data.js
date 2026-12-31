@@ -2,9 +2,24 @@
 // Written in clear, everyday prose first; expandable sections and GitHub links serve power users.
 window.FLUENTLOGI_RELEASES = [
   {
-    version: "0.17.0-beta.2",
+    version: "0.17.0-beta.3",
     channel: "beta",
     badge: "Latest Beta",
+    date: "December 31, 2026",
+    headline: "Real-hardware DFU recovery, Direct USB/BLE reboot re-enumeration, 0x00d1 hardware quirk handling, and Unifying/Bolt receiver readouts",
+    summary: "Completed a second deep hardware audit across all Logitech firmware protocols, fixing wireless bootloader recovery edge cases, re-acquiring Direct USB and Bluetooth handles across DFU reboots, handling the 0x00d1 getCapabilities firmware quirk and true shadow-bank resume, and displaying live Unifying (0xF1) and Logi Bolt (0xF4) receiver firmware versions. Includes 4 critical hardware fixes.",
+    features: [],
+    improvements: [],
+    fixes: [
+      "Eliminated wireless bootloader recovery deadlocks when a device in minimal 0x00d0 recovery mode reports no battery telemetry or only its BOT bootloader entity, switched 0x00d0 restart to a 20-byte long report (0x11) so minimal bootloaders never drop exit commands, and confirmed restored versions after ExitBootloader.",
+      "Handled the Logitech 0x00d1 firmware quirk where getCapabilities replies with function_id = 0x7, checked getDfuStatus before startDfu so interrupted dual-bank transfers resume from their saved block instead of resetting to block 0, aligned RDFU JSON BCD/hex build parsing with 0x0003, and validated RDFU modelId against live hardware.",
+      "Evicted disconnected Windows HID handles from the channel pool, automatically reopened Direct USB and BLE channels across bootloader PID transitions, and fixed 0x00c2 getDfuStatus decoding so control parameters are never misread as short power-cycle timeouts.",
+      "Added strictly read-only HID++ 1.0 receiver firmware inspection for Unifying (0xF1, enabling live Bastille/MouseJack security advisories while keeping Class 3 flashing permanently blocked) and Logi Bolt (0xF4) receivers, plus HIDRAW MOD_<12hex> and UFY PID_<4hex> LVFS GUID matching."
+    ]
+  },
+  {
+    version: "0.17.0-beta.2",
+    channel: "beta",
     date: "December 31, 2026",
     headline: "Hardware-verified HID++ DFU wire protocol, 0x00d1 RDFU JSON support, and live Zstandard LVFS catalog",
     summary: "Cross-checked every HID++ DFU command, status byte, firmware container format, and LVFS catalog endpoint so real Logitech devices enter bootloader mode cleanly, stream packets accurately, unpack ZIP-wrapped .cab and RDFU JSON bundles, and discover real Logitech updates on LVFS. Includes 4 critical fixes.",
