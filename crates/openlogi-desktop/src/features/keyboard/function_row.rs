@@ -35,8 +35,8 @@ use gpui::{
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton as GpuiMouseButton, ParentElement,
     PathBuilder, Pixels, Point, Refineable as _, Render, RenderOnce, Role, ScrollHandle,
     SharedString, Size, StatefulInteractiveElement as _, Styled, Subscription, TextStyle, Window,
-    canvas, div, hsla, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px,
-    rems, rgb, size, svg,
+    canvas, div, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, rems,
+    size, svg,
 };
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::tooltip::Tooltip;
@@ -49,20 +49,20 @@ use gpui_kit::component::{
     v_flex,
 };
 use openlogi_core::binding::{
-    Action, ActionRingIcon, Binding, ButtonId, Cid, GKeyProfile, KeypadPage,
+    Action, ActionRingIcon, Binding, ButtonId, Cid, ClickCount, GKeyProfile, KeypadPage,
     LONG_PRESS_PRESET_THRESHOLDS_MS, MAX_LONG_PRESS_THRESHOLD_MS, MIN_LONG_PRESS_THRESHOLD_MS,
     MouseButton, WarningTier, WorkflowStep, warning_tier_for_button,
 };
 use openlogi_core::config::{DisableKey, GamingKeyMode};
 
 use super::editors::{
-    HoldModifierDraft, HoldModifierFlag, KeyboardShortcutMode, PowerUserKind,
-    text_editor_placeholder, text_editor_seed, workflow_editor_seed,
+    HoldModifierDraft, HoldModifierFlag, KeyboardModifiedClickDraft, KeyboardShortcutMode,
+    PowerUserKind, text_editor_placeholder, text_editor_seed, workflow_editor_seed,
 };
 use crate::app::{glow_canvas, keyboard_glow, keys_tab_edits_app_profiles};
 use crate::features::binding_editor::{
-    ActionOffer, PickFn, Recording, RecordsShortcut, ShortcutRecorder, action_icon_path,
-    action_rows_with, editor_fill_scroll_list, editor_section,
+    ActionOffer, OpenTargetModeSet, OpenTargetState, PickFn, Recording, RecordsShortcut,
+    ShortcutRecorder, action_icon_path, action_rows_with, editor_fill_scroll_list, editor_section,
 };
 use crate::features::mouse::geometry::asset_dimensions_for_png;
 use crate::features::profiles::{profile_canvas_status, profile_name};
@@ -80,7 +80,7 @@ use crate::ui::action::localized_action_label;
 use crate::ui::components::{MenuRow, Pill, Toggle, control_button, control_input};
 use crate::ui::layout_studio::{StudioOverlayState, paint_studio_overlays, snap_anchor_point};
 use crate::ui::theme::{
-    self, ACCENT_BLUE, DETAIL_RAIL_W, NAV_RAIL_W, Palette, PressableStyle as _, Typography as _,
+    self, DETAIL_RAIL_W, NAV_RAIL_W, Palette, PressableStyle as _, Typography as _,
 };
 use gpui::{Animation, AnimationExt, ease_out_quint};
 use openlogi_core::hid::{KeypadDescriptor, PhysicalKeyboardLayout};
@@ -239,6 +239,12 @@ pub(crate) enum EditorState {
         seeded: bool,
         invalid: bool,
     },
+    ModifiedClick {
+        target: EditorTarget,
+        draft: KeyboardModifiedClickDraft,
+        seeded: bool,
+        invalid: bool,
+    },
     Text {
         target: EditorTarget,
         kind: TextEditorKind,
@@ -247,6 +253,7 @@ pub(crate) enum EditorState {
     Application {
         target: EditorTarget,
         input: Option<Entity<InputState>>,
+        open_target: Option<Entity<OpenTargetState>>,
         invalid: bool,
     },
     Workflow {
@@ -255,6 +262,7 @@ pub(crate) enum EditorState {
         seeded: bool,
         draft: WorkflowDraft,
         input: Option<Entity<InputState>>,
+        open_target: Option<Entity<OpenTargetState>>,
     },
 }
 
@@ -270,7 +278,9 @@ pub(crate) enum EditorTransition<'a> {
         current_action: Option<&'a Action>,
     },
     AttachInput(Entity<InputState>),
+    AttachOpenTarget(Entity<OpenTargetState>),
     MarkInvalid,
+    ClearInvalid,
     #[cfg(test)]
     PushWorkflowStep(WorkflowStep),
     RemoveWorkflowStep(usize),
@@ -279,6 +289,9 @@ pub(crate) enum EditorTransition<'a> {
         raw_text: String,
     },
     CommitHoldModifier {
+        expected_target: &'a KeyTarget,
+    },
+    CommitModifiedClick {
         expected_target: &'a KeyTarget,
     },
     CommitApplication {
@@ -447,6 +460,59 @@ impl FunctionRowView {
         } = &mut self.editor
         {
             draft.toggle(flag);
+            *seeded = true;
+            *invalid = false;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_modified_click_flag(
+        &mut self,
+        flag: HoldModifierFlag,
+        cx: &mut Context<Self>,
+    ) {
+        if let EditorState::ModifiedClick {
+            draft,
+            seeded,
+            invalid,
+            ..
+        } = &mut self.editor
+        {
+            draft.toggle_modifier(flag);
+            *seeded = true;
+            *invalid = false;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_modified_click_button(
+        &mut self,
+        button: MouseButton,
+        cx: &mut Context<Self>,
+    ) {
+        if let EditorState::ModifiedClick {
+            draft,
+            seeded,
+            invalid,
+            ..
+        } = &mut self.editor
+        {
+            draft.button = button;
+            *seeded = true;
+            *invalid = false;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_modified_click_count(&mut self, count: ClickCount, cx: &mut Context<Self>) {
+        if let EditorState::ModifiedClick {
+            draft,
+            seeded,
+            invalid,
+            ..
+        } = &mut self.editor
+        {
+            draft.count = count;
             *seeded = true;
             *invalid = false;
             cx.notify();
@@ -696,6 +762,7 @@ impl FunctionRowView {
                 self.g_profile = GKeyProfile::M1;
                 self.studio = None;
             }
+            self.hovered_key = None;
             self.drop_editor();
             self.edit_scope = scope;
         }
@@ -822,11 +889,22 @@ impl FunctionRowView {
                     *input = Some(state);
                     EditorOutcome::Applied
                 }
-                EditorState::Closed | EditorState::HoldModifier { .. } => EditorOutcome::Refused,
+                EditorState::Closed
+                | EditorState::HoldModifier { .. }
+                | EditorState::ModifiedClick { .. } => EditorOutcome::Refused,
+            },
+            EditorTransition::AttachOpenTarget(state) => match &mut self.editor {
+                EditorState::Application { open_target, .. }
+                | EditorState::Workflow { open_target, .. } => {
+                    *open_target = Some(state);
+                    EditorOutcome::Applied
+                }
+                _ => EditorOutcome::Refused,
             },
             EditorTransition::MarkInvalid => match &mut self.editor {
                 EditorState::CustomShortcut { invalid, .. }
                 | EditorState::HoldModifier { invalid, .. }
+                | EditorState::ModifiedClick { invalid, .. }
                 | EditorState::Application { invalid, .. } => {
                     *invalid = true;
                     EditorOutcome::Applied
@@ -834,6 +912,20 @@ impl FunctionRowView {
                 EditorState::Closed | EditorState::Text { .. } | EditorState::Workflow { .. } => {
                     EditorOutcome::Refused
                 }
+            },
+            EditorTransition::ClearInvalid => match &mut self.editor {
+                EditorState::CustomShortcut { invalid, .. }
+                | EditorState::HoldModifier { invalid, .. }
+                | EditorState::ModifiedClick { invalid, .. }
+                | EditorState::Application { invalid, .. } => {
+                    *invalid = false;
+                    EditorOutcome::Applied
+                }
+                EditorState::Workflow { draft, .. } => {
+                    draft.invalid = false;
+                    EditorOutcome::Applied
+                }
+                EditorState::Closed | EditorState::Text { .. } => EditorOutcome::Refused,
             },
             #[cfg(test)]
             EditorTransition::PushWorkflowStep(step) => match &mut self.editor {
@@ -845,6 +937,7 @@ impl FunctionRowView {
                 EditorState::Closed
                 | EditorState::CustomShortcut { .. }
                 | EditorState::HoldModifier { .. }
+                | EditorState::ModifiedClick { .. }
                 | EditorState::Text { .. }
                 | EditorState::Application { .. } => EditorOutcome::Refused,
             },
@@ -881,6 +974,30 @@ impl FunctionRowView {
                     }
                 } else {
                     if let EditorState::HoldModifier { invalid, .. } = &mut self.editor {
+                        *invalid = true;
+                    }
+                    EditorOutcome::InvalidInput
+                }
+            }
+            EditorTransition::CommitModifiedClick { expected_target } => {
+                let EditorState::ModifiedClick { target, draft, .. } = &self.editor else {
+                    return EditorOutcome::Refused;
+                };
+                let (target, draft) = (target.clone(), *draft);
+                if !self.target_matches_live_context(&target)
+                    || target.key_target.as_ref() != Some(expected_target)
+                {
+                    self.editor = EditorState::Closed;
+                    return EditorOutcome::Refused;
+                }
+                if let Some(action) = draft.build() {
+                    self.editor = EditorState::Closed;
+                    EditorOutcome::Commit {
+                        target: expected_target.clone(),
+                        action,
+                    }
+                } else {
+                    if let EditorState::ModifiedClick { invalid, .. } = &mut self.editor {
                         *invalid = true;
                     }
                     EditorOutcome::InvalidInput
@@ -935,6 +1052,12 @@ impl FunctionRowView {
                 seeded: false,
                 invalid: false,
             },
+            PowerUserKind::ModifiedClick => EditorState::ModifiedClick {
+                target,
+                draft: KeyboardModifiedClickDraft::default(),
+                seeded: false,
+                invalid: false,
+            },
             PowerUserKind::TypeText => EditorState::Text {
                 target,
                 kind: TextEditorKind::TypeText,
@@ -953,6 +1076,7 @@ impl FunctionRowView {
             PowerUserKind::OpenApplication => EditorState::Application {
                 target,
                 input: None,
+                open_target: None,
                 invalid: false,
             },
             PowerUserKind::Workflow => EditorState::Workflow {
@@ -961,6 +1085,7 @@ impl FunctionRowView {
                 seeded: false,
                 draft: WorkflowDraft::default(),
                 input: None,
+                open_target: None,
             },
         };
         EditorOutcome::Applied
@@ -976,6 +1101,7 @@ impl FunctionRowView {
             EditorState::Closed => return EditorOutcome::Refused,
             EditorState::CustomShortcut { target, .. }
             | EditorState::HoldModifier { target, .. }
+            | EditorState::ModifiedClick { target, .. }
             | EditorState::Text { target, .. }
             | EditorState::Application { target, .. }
             | EditorState::Workflow { target, .. } => {
@@ -1016,6 +1142,18 @@ impl FunctionRowView {
             } => {
                 if !*seeded {
                     *draft = HoldModifierDraft::from_action(current_action);
+                    *seeded = true;
+                }
+                target.key_target = Some(key_target);
+            }
+            EditorState::ModifiedClick {
+                target,
+                draft,
+                seeded,
+                ..
+            } => {
+                if !*seeded {
+                    *draft = KeyboardModifiedClickDraft::from_action(current_action);
                     *seeded = true;
                 }
                 target.key_target = Some(key_target);
@@ -1083,6 +1221,7 @@ impl FunctionRowView {
             }
             EditorState::Closed
             | EditorState::HoldModifier { .. }
+            | EditorState::ModifiedClick { .. }
             | EditorState::Application { .. }
             | EditorState::Workflow { .. } => EditorOutcome::Refused,
         }
@@ -1144,12 +1283,28 @@ impl FunctionRowView {
         }
     }
 
+    pub(crate) fn clear_editor_invalid(&mut self, cx: &mut Context<Self>) {
+        if self.transition_editor(EditorTransition::ClearInvalid) == EditorOutcome::Applied {
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_target_state(&self) -> Option<Entity<OpenTargetState>> {
+        match &self.editor {
+            EditorState::Application { open_target, .. }
+            | EditorState::Workflow { open_target, .. } => open_target.clone(),
+            _ => None,
+        }
+    }
+
     #[must_use]
     pub(crate) fn active_editor_kind(&self) -> Option<PowerUserKind> {
         match &self.editor {
             EditorState::Closed => None,
             EditorState::CustomShortcut { .. } => Some(PowerUserKind::CustomShortcut),
             EditorState::HoldModifier { .. } => Some(PowerUserKind::HoldModifier),
+            EditorState::ModifiedClick { .. } => Some(PowerUserKind::ModifiedClick),
             EditorState::Text { kind, .. } => Some(kind.power_user_kind()),
             EditorState::Application { .. } => Some(PowerUserKind::OpenApplication),
             EditorState::Workflow { .. } => Some(PowerUserKind::Workflow),
@@ -1162,6 +1317,7 @@ impl FunctionRowView {
         match &self.editor {
             EditorState::CustomShortcut { invalid, .. }
             | EditorState::HoldModifier { invalid, .. }
+            | EditorState::ModifiedClick { invalid, .. }
             | EditorState::Application { invalid, .. } => *invalid,
             EditorState::Closed | EditorState::Text { .. } | EditorState::Workflow { .. } => false,
         }
@@ -1174,6 +1330,7 @@ impl FunctionRowView {
             | EditorState::Application { input, .. } => input.clone(),
             EditorState::Closed
             | EditorState::HoldModifier { .. }
+            | EditorState::ModifiedClick { .. }
             | EditorState::Workflow { .. } => None,
         }
     }
@@ -1203,6 +1360,7 @@ impl FunctionRowView {
             EditorState::Closed
             | EditorState::CustomShortcut { .. }
             | EditorState::HoldModifier { .. }
+            | EditorState::ModifiedClick { .. }
             | EditorState::Text { .. }
             | EditorState::Application { .. } => &[],
         }
@@ -1291,6 +1449,7 @@ impl FunctionRowView {
             steps,
             draft,
             input,
+            open_target,
             ..
         } = &mut self.editor
         else {
@@ -1301,11 +1460,17 @@ impl FunctionRowView {
         };
         let seeded = draft.load_step(idx, &step);
         let placeholder = draft.kind.placeholder();
+        let is_open_app = draft.kind == WorkflowStepKind::OpenApplication;
+        let open_target = open_target.clone();
         if let Some(input) = input.clone() {
+            let seed_for_ot = seeded.clone();
             input.update(cx, |state, cx| {
                 state.set_value(seeded, window, cx);
                 state.set_placeholder(placeholder, window, cx);
             });
+            if is_open_app && let Some(ot) = open_target {
+                ot.update(cx, |s, cx| s.reset(&seed_for_ot, window, cx));
+            }
         }
         cx.notify();
     }
@@ -1342,11 +1507,27 @@ impl FunctionRowView {
     }
 
     pub(crate) fn submit_workflow_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let raw = match &self.editor {
-            EditorState::Workflow { input, .. } => input
-                .as_ref()
-                .map_or_else(String::new, |s| s.read(cx).value().to_string()),
+        let (raw, open_target_entity, is_open_app) = match &self.editor {
+            EditorState::Workflow {
+                input,
+                open_target,
+                draft,
+                ..
+            } => (
+                input
+                    .as_ref()
+                    .map_or_else(String::new, |s| s.read(cx).value().to_string()),
+                open_target.clone(),
+                draft.kind == WorkflowStepKind::OpenApplication,
+            ),
             _ => return,
+        };
+        let built_open_target = if is_open_app {
+            open_target_entity
+                .as_ref()
+                .map(|ot| ot.read(cx).build_target(cx).ok().map(WorkflowStep::OpenApplication))
+        } else {
+            None
         };
         let EditorState::Workflow {
             steps,
@@ -1358,7 +1539,11 @@ impl FunctionRowView {
         else {
             return;
         };
-        let Some(step) = draft.build_step(&raw) else {
+        let step_opt = match built_open_target {
+            Some(result) => result,
+            None => draft.build_step(&raw),
+        };
+        let Some(step) = step_opt else {
             draft.invalid = true;
             cx.notify();
             return;
@@ -1373,6 +1558,9 @@ impl FunctionRowView {
         };
         if let Some(input) = input.clone() {
             input.update(cx, |state, cx| state.set_value(reset_text, window, cx));
+        }
+        if is_open_app && let Some(ot) = open_target_entity {
+            ot.update(cx, |s, cx| s.reset("", window, cx));
         }
         cx.notify();
     }
@@ -1413,6 +1601,7 @@ impl FunctionRowView {
                     None,
                 )
             };
+        self.hovered_key = None;
         self.studio = Some(KeyStudioState::open(
             &depot_or_model,
             config_key.as_deref(),
@@ -1424,8 +1613,15 @@ impl FunctionRowView {
     }
 
     pub(super) fn exit_studio(&mut self, cx: &mut Context<Self>) {
+        self.hovered_key = None;
         self.studio = None;
         cx.notify();
+    }
+
+    pub(super) fn is_studio_place_armed(&self) -> bool {
+        self.studio
+            .as_ref()
+            .is_some_and(|s| s.place_armed_key_id.is_some())
     }
 
     pub(super) fn set_studio_active(&mut self, active: bool, cx: &mut Context<Self>) {
@@ -2074,24 +2270,86 @@ impl Render for FunctionRowView {
                 current_action: current_action.as_ref(),
             }) == EditorOutcome::Applied
             {
-                if kind == PowerUserKind::HoldModifier {
+                if matches!(kind, PowerUserKind::HoldModifier | PowerUserKind::ModifiedClick) {
                     // Pure pill editor without a text InputState.
                 } else if kind == PowerUserKind::Workflow {
-                    let (existing_input, placeholder) = match &self.editor {
-                        EditorState::Workflow { input, draft, .. } => {
-                            (input.clone(), draft.kind.placeholder())
+                    let (existing_input, existing_ot, placeholder, is_open_app) =
+                        match &self.editor {
+                            EditorState::Workflow {
+                                input,
+                                open_target,
+                                draft,
+                                ..
+                            } => (
+                                input.clone(),
+                                open_target.clone(),
+                                draft.kind.placeholder(),
+                                draft.kind == WorkflowStepKind::OpenApplication,
+                            ),
+                            _ => (None, None, SharedString::new_static(""), false),
+                        };
+                    let input_state = if let Some(input_state) = existing_input {
+                        if !is_open_app {
+                            crate::ui::components::localize_placeholder(
+                                &input_state,
+                                placeholder,
+                                window,
+                                cx,
+                            );
                         }
-                        _ => (None, SharedString::new_static("")),
-                    };
-                    if let Some(input_state) = existing_input {
-                        crate::ui::components::localize_placeholder(
-                            &input_state,
-                            placeholder,
-                            window,
-                            cx,
-                        );
+                        input_state
                     } else {
-                        self.new_text_state(String::new(), placeholder, window, cx);
+                        self.new_text_state(String::new(), placeholder, window, cx)
+                    };
+                    if existing_ot.is_none() {
+                        let view_weak = cx.weak_entity();
+                        let on_edit: Rc<dyn Fn(&mut App)> = Rc::new(move |cx| {
+                            let _ = view_weak.update(cx, FunctionRowView::clear_editor_invalid);
+                        });
+                        let ot = cx.new(|cx| {
+                            OpenTargetState::new_with_input(
+                                input_state,
+                                OpenTargetModeSet::FilesystemOnly,
+                                "",
+                                Some(on_edit),
+                                window,
+                                cx,
+                            )
+                        });
+                        let _ = self.transition_editor(EditorTransition::AttachOpenTarget(ot));
+                    }
+                } else if kind == PowerUserKind::OpenApplication {
+                    let existing_ot = match &self.editor {
+                        EditorState::Application { open_target, .. } => open_target.clone(),
+                        _ => None,
+                    };
+                    if existing_ot.is_none() {
+                        let seed = text_editor_seed(current_action.as_ref(), kind);
+                        let input_state = if let Some(input_state) = self.text_state() {
+                            input_state
+                        } else {
+                            self.new_text_state(
+                                seed.clone(),
+                                text_editor_placeholder(kind),
+                                window,
+                                cx,
+                            )
+                        };
+                        let view_weak = cx.weak_entity();
+                        let on_edit: Rc<dyn Fn(&mut App)> = Rc::new(move |cx| {
+                            let _ = view_weak.update(cx, FunctionRowView::clear_editor_invalid);
+                        });
+                        let ot = cx.new(|cx| {
+                            OpenTargetState::new_with_input(
+                                input_state,
+                                OpenTargetModeSet::All,
+                                &seed,
+                                Some(on_edit),
+                                window,
+                                cx,
+                            )
+                        });
+                        let _ = self.transition_editor(EditorTransition::AttachOpenTarget(ot));
                     }
                 } else if let Some(input_state) = self.text_state() {
                     crate::ui::components::localize_placeholder(
@@ -2349,11 +2607,20 @@ fn render_inspector_content(inspector: Inspector) -> AnyElement {
 /// Compact Fluent 2 status pill centered beneath the keyboard hero: displays
 /// the hovered or selected key's icon, full localized name, and active action,
 /// or a quiet summary of programmable and customized keys at rest.
+#[expect(
+    clippy::too_many_lines,
+    reason = "builds the single-row Fluent 2 key readout pill with icon, key name, and bound action summary"
+)]
 fn key_readout_bar(slots: &[KeySlot], active_idx: Option<usize>, pal: &Palette) -> gpui::Div {
     if let Some(slot) = active_idx.and_then(|idx| slots.get(idx)) {
         let key_icon = native_key_icon(&slot.target);
-        let binding_color = if slot.bound {
+        let binding_icon_color = if slot.bound {
             pal.accent
+        } else {
+            pal.text_muted
+        };
+        let binding_text_color = if slot.bound {
+            pal.text_accent
         } else {
             pal.text_muted
         };
@@ -2396,14 +2663,14 @@ fn key_readout_bar(slots: &[KeySlot], active_idx: Option<usize>, pal: &Palette) 
                             .path(slot.binding_icon)
                             .size(px(13.))
                             .flex_none()
-                            .text_color(binding_color),
+                            .text_color(binding_icon_color),
                     )
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
                             .text_caption()
-                            .text_color(binding_color)
+                            .text_color(binding_text_color)
                             .when(slot.bound, |el| el.font_weight(FontWeight::SEMIBOLD))
                             .child(slot.binding.clone()),
                     ),
@@ -2447,7 +2714,7 @@ fn key_readout_bar(slots: &[KeySlot], active_idx: Option<usize>, pal: &Palette) 
                     .flex_none()
                     .text_caption()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(pal.accent)
+                    .text_color(pal.text_accent)
                     .child(format!("{customized} {}", tr!("profiles.customized"))),
             )
         })
@@ -2524,7 +2791,7 @@ fn binding_line(
                     .size(px(9.))
                     .flex_none()
                     .text_color(if highlighted {
-                        rgb(ACCENT_BLUE).into()
+                        pal.accent
                     } else {
                         pal.text_muted
                     }),
@@ -2538,7 +2805,7 @@ fn binding_line(
                 .whitespace_nowrap()
                 .text_caption()
                 .text_color(if highlighted {
-                    rgb(ACCENT_BLUE).into()
+                    pal.text_accent
                 } else {
                     pal.text_muted
                 })
@@ -2807,7 +3074,6 @@ pub(super) fn commit_key_action_with_arm(
 /// respecting `Binding::LongPress` arm selection on the Default/Normal layer.
 fn active_editor_action(state: &AppState, target: &KeyTarget, arm: LongPressArm) -> Option<Action> {
     if let StoredAs::Device(button) = target.stored_as()
-        && state.editing_app().is_none()
         && state.binding_layer() == BindingLayer::Normal
         && let Some(Binding::LongPress(lp)) = state.current_full_binding(button)
     {
@@ -2974,7 +3240,7 @@ fn key_overview(
                             div()
                                 .text_caption()
                                 .text_color(if customized > 0 {
-                                    pal.accent
+                                    pal.text_accent
                                 } else {
                                     pal.text_muted
                                 })
@@ -3009,7 +3275,7 @@ fn key_overview(
                             .child(
                                 div()
                                     .text_body()
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
                                     .child(tr!("keyboard.extended_keys")),
                             )
@@ -3289,7 +3555,7 @@ impl RenderOnce for KeyboardPane {
         let geom_slots = callout_slots.clone();
         let geom_layout = layout.clone();
         let elbow_layer = studio_mode.then(|| {
-            keyboard_elbow_handles_layer(&callout_slots, &layout, img_w, img_h, &view_clone)
+            keyboard_elbow_handles_layer(&callout_slots, &layout, img_w, img_h, pal, &view_clone)
         });
 
         div()
@@ -3367,6 +3633,7 @@ impl RenderOnce for KeyboardPane {
                                     highlighted,
                                     studio_mode,
                                     (img_w, img_h),
+                                    pal,
                                     &view_clone,
                                 )
                                 .into_any_element(),
@@ -3511,6 +3778,13 @@ impl RenderOnce for KeyCallout {
         } else {
             pal.text_muted
         };
+        let text_color = if highlighted || (is_mode_key && self.slot.bound) {
+            pal.text_accent
+        } else if customized {
+            pal.text_primary
+        } else {
+            pal.text_muted
+        };
         let border_color = if highlighted || (is_mode_key && self.slot.bound) {
             pal.accent
         } else if customized {
@@ -3550,7 +3824,7 @@ impl RenderOnce for KeyCallout {
                     .whitespace_nowrap()
                     .text_caption()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(icon_color)
+                    .text_color(text_color)
                     .child(legend)
                     .into_any_element(),
             }
@@ -3576,10 +3850,13 @@ impl RenderOnce for KeyCallout {
             .border_color(border_color)
             .bg(fill)
             .cursor_pointer()
-            .pressable_fill(highlighted, pal)
+            .when(!studio_mode, |el| el.pressable_fill(highlighted, pal))
             .child(badge)
             .when(studio_mode, |el| {
                 el.on_mouse_down(GpuiMouseButton::Left, move |event, _, cx| {
+                    if view_drag.read(cx).is_studio_place_armed() {
+                        return;
+                    }
                     cx.stop_propagation();
                     if event.modifiers.alt {
                         view_line.update(cx, |v, vcx| {
@@ -3597,6 +3874,9 @@ impl RenderOnce for KeyCallout {
                     }
                 })
                 .on_mouse_down(GpuiMouseButton::Right, move |_, _, cx| {
+                    if view_reset.read(cx).is_studio_place_armed() {
+                        return;
+                    }
                     cx.stop_propagation();
                     view_reset.update(cx, |v, vcx| v.reset_studio_key(k_reset.clone(), vcx));
                 })
@@ -3620,6 +3900,7 @@ fn key_click_target(
     highlighted: bool,
     studio_mode: bool,
     (img_w, img_h): (f32, f32),
+    pal: Palette,
     view: &Entity<FunctionRowView>,
 ) -> impl IntoElement {
     let idx = slot.idx;
@@ -3662,13 +3943,13 @@ fn key_click_target(
                             .h(px(KEY_HOTSPOT_DOT))
                             .rounded_full()
                             .border_1()
-                            .border_color(gpui::Hsla::from(rgb(ACCENT_BLUE)))
-                            .bg(gpui::Hsla::from(rgb(ACCENT_BLUE))),
+                            .border_color(pal.accent)
+                            .bg(pal.accent),
                     )
                     .rounded_full()
                     .border_1()
-                    .border_color(theme::accent_tint_hover())
-                    .bg(theme::accent_tint()),
+                    .border_color(theme::accent_tint_hover_for(pal.accent))
+                    .bg(theme::accent_tint_for(pal.accent)),
             )
         })
         .when(!highlighted && (customized || studio_mode), |el| {
@@ -3678,20 +3959,22 @@ fn key_click_target(
                     .h(px(if studio_mode { 10. } else { KEY_BOUND_DOT }))
                     .rounded_full()
                     .border_1()
-                    .border_color(gpui::Hsla::from(rgb(ACCENT_BLUE)))
-                    .bg(if studio_mode {
-                        hsla(0., 0., 0.15, 0.9)
-                    } else {
-                        gpui::Hsla::from(rgb(ACCENT_BLUE))
-                    }),
+                    .border_color(pal.accent)
+                    .bg(if studio_mode { pal.panel } else { pal.accent }),
             )
         })
         .when(studio_mode, |el| {
             el.on_mouse_down(GpuiMouseButton::Left, move |_, _, cx| {
+                if view_drag.read(cx).is_studio_place_armed() {
+                    return;
+                }
                 cx.stop_propagation();
                 view_drag.update(cx, |v, vcx| v.start_studio_anchor_drag(k_drag.clone(), vcx));
             })
             .on_mouse_down(GpuiMouseButton::Right, move |_, _, cx| {
+                if view_reset.read(cx).is_studio_place_armed() {
+                    return;
+                }
                 cx.stop_propagation();
                 view_reset.update(cx, |v, vcx| v.reset_studio_key(k_reset.clone(), vcx));
             })
@@ -3766,9 +4049,10 @@ fn keyboard_leader_canvas(
     let leaders = layout.leaders.clone();
     canvas(
         move |_bounds, _, _| (leaders, selected, hovered, studio_overlay),
-        move |bounds, payload, window, _app| {
+        move |bounds, payload, window, app| {
             let (leaders, selected, hovered, studio_overlay) = payload;
-            paint_keyboard_leaders(bounds, &leaders, selected, hovered, window);
+            let pal = theme::palette(app);
+            paint_keyboard_leaders(bounds, &leaders, selected, hovered, pal, window);
             if let Some(overlay) = studio_overlay {
                 paint_studio_overlays(
                     bounds,
@@ -3776,6 +4060,7 @@ fn keyboard_leader_canvas(
                     img_w,
                     img_h,
                     &overlay,
+                    pal,
                     window,
                 );
             }
@@ -3792,6 +4077,7 @@ fn paint_keyboard_leaders(
     leaders: &[Vec<(f32, f32)>],
     selected: Option<usize>,
     hovered: Option<usize>,
+    pal: Palette,
     window: &mut Window,
 ) {
     for (idx, corners) in leaders.iter().enumerate() {
@@ -3806,11 +4092,14 @@ fn paint_keyboard_leaders(
             }
         }
         if let Ok(path) = path.build() {
-            if highlighted {
-                window.paint_path(path, rgb(ACCENT_BLUE));
+            let color = if highlighted {
+                pal.accent
+            } else if pal.is_high_contrast {
+                pal.text_muted
             } else {
-                window.paint_path(path, hsla(0., 0., 0.55, 0.35));
-            }
+                pal.text_muted.opacity(0.45)
+            };
+            window.paint_path(path, color);
         }
     }
 }
@@ -3857,9 +4146,7 @@ impl FunctionRowView {
 
         let state = AppState::try_read(cx);
         let can_long_press = matches!(target.stored_as(), StoredAs::Device(_))
-            && state.is_some_and(|s| {
-                s.editing_app().is_none() && s.binding_layer() == BindingLayer::Normal
-            });
+            && state.is_some_and(|s| s.binding_layer() == BindingLayer::Normal);
         let full_binding = match target.stored_as() {
             StoredAs::Device(button) if can_long_press => {
                 state.and_then(|s| s.current_full_binding(button))
@@ -3906,7 +4193,19 @@ impl FunctionRowView {
             state.and_then(|state| selected_key_action(state, &target))
         };
         let effective = state.and_then(|state| bound_action(state, &target));
-        let uses_default = active_long_press.is_none() && current.is_none();
+        let has_app_override = match target.stored_as() {
+            StoredAs::Device(button) if state.is_some_and(|s| s.editing_app().is_some()) => state
+                .and_then(AppState::editing_app_overrides)
+                .is_some_and(|ov| ov.contains_key(&button)),
+            _ => false,
+        };
+        let uses_default = if state.is_some_and(|s| s.editing_app().is_some())
+            && matches!(target.stored_as(), StoredAs::Device(_))
+        {
+            !has_app_override
+        } else {
+            active_long_press.is_none() && current.is_none()
+        };
         let app = state.and_then(|state| binding_app(state, &target));
         let status = key_inspector_status(app.as_deref(), !uses_default, effective.is_some());
         let query = self
@@ -4004,11 +4303,7 @@ impl FunctionRowView {
                                     .debug_selector(|| "key-panel-native-check".into())
                                     .flex_none()
                                     .size_3()
-                                    .child(
-                                        Icon::new(IconName::Check)
-                                            .size_3()
-                                            .text_color(rgb(ACCENT_BLUE)),
-                                    ),
+                                    .child(Icon::new(IconName::Check).size_3().text_color(pal.accent)),
                             )
                         })
                         .on_click(move |_ev, _window, cx| {
@@ -4022,12 +4317,14 @@ impl FunctionRowView {
         }
 
         let flow_peer_actions = crate::features::binding_editor::paired_flow_peer_actions(cx);
+        let has_sensor_3d = crate::features::binding_editor::current_device_has_sensor_3d(cx);
         let catalog_rows = panel_action_rows(
             &target,
             current.as_ref(),
             &query,
             normal_layer,
             active_long_press.is_some(),
+            has_sensor_3d,
             &flow_peer_actions,
             &on_pick,
             view,
@@ -4053,6 +4350,15 @@ impl FunctionRowView {
                 tr!("profiles.reset_to_factory_default")
             }
         });
+        let apply_all_target = match target.stored_as() {
+            StoredAs::Device(button)
+                if normal_layer && state.is_some_and(|s| s.app_profiles().next().is_some()) =>
+            {
+                let applied_count = state.and_then(|s| s.last_applied_to_all_apps_count(button));
+                Some((button, applied_count))
+            }
+            _ => None,
+        };
 
         v_flex()
             .debug_selector(|| "key-config-panel".into())
@@ -4066,6 +4372,7 @@ impl FunctionRowView {
                 &status,
                 &target,
                 reset_label,
+                apply_all_target,
                 self.action_search.as_ref(),
                 view,
                 &pal,
@@ -4083,11 +4390,16 @@ fn key_inspector_status(app: Option<&str>, overridden: bool, bound: bool) -> Sha
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "docked key header renders title, status, reset, apply-to-all-apps, and live search filter"
+)]
 fn docked_key_header(
     key_name: &SharedString,
     status: &SharedString,
     target: &KeyTarget,
     reset_label: Option<SharedString>,
+    apply_all_target: Option<(ButtonId, Option<usize>)>,
     search: Option<&Entity<InputState>>,
     view: &Entity<FunctionRowView>,
     pal: &Palette,
@@ -4096,6 +4408,7 @@ fn docked_key_header(
     let key_icon = native_key_icon(target);
     let target_for_reset = target.clone();
     let view_for_reset = view.clone();
+    let view_for_apply_all = view.clone();
     v_flex()
         .flex_shrink_0()
         .w_full()
@@ -4155,6 +4468,32 @@ fn docked_key_header(
                     }),
             )
         })
+        .when_some(apply_all_target, |header, (button, applied_count)| {
+            header
+                .child(
+                    control_button("key-inspector-apply-all-apps")
+                        .debug_selector(|| "key-inspector-apply-all-apps".into())
+                        .w_full()
+                        .outline()
+                        .label(tr!("classic_gems.apply_to_all_apps"))
+                        .on_click(move |_, _, cx| {
+                            AppState::apply(cx, |state| state.apply_binding_to_all_apps(button).1);
+                            view_for_apply_all.update(cx, |_, vcx| vcx.notify());
+                        }),
+                )
+                .when_some(applied_count, |col, count| {
+                    col.child(
+                        div()
+                            .debug_selector(|| "key-inspector-applied-all-apps".into())
+                            .text_caption()
+                            .text_color(pal.text_muted)
+                            .child(tr!(
+                                "classic_gems.applied_to_all_apps",
+                                count => count.to_string()
+                            )),
+                    )
+                })
+        })
         .when_some(search, |header, search_input| {
             header.child(
                 div().debug_selector(|| "key-panel-search".into()).child(
@@ -4208,7 +4547,7 @@ fn profile_key_panel(
             .overflow_hidden()
             .bg(pal.panel)
             .child(docked_key_header(
-                &title, &status, target, None, None, view, pal,
+                &title, &status, target, None, None, None, view, pal,
             ))
             .child(
                 v_flex()
@@ -4251,7 +4590,7 @@ fn disable_keys_conflict_infobar(
     }
     let controls_enabled = state.disable_keys_controls_enabled(&device_key);
     let next_mask = dk_state.disabled & !dk.mask();
-    let caution = rgb(theme::STATUS_CONNECTING);
+    let caution = pal.status_warning;
     Some(
         v_flex()
             .w_full()
@@ -4414,7 +4753,7 @@ fn long_press_mode_section(
                                         .text_caption()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if active_arm == LongPressArm::Short {
-                                            pal.accent
+                                            pal.text_accent
                                         } else {
                                             pal.text_muted
                                         })
@@ -4458,7 +4797,7 @@ fn long_press_mode_section(
                                         .text_caption()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if active_arm == LongPressArm::Long {
-                                            pal.accent
+                                            pal.text_accent
                                         } else {
                                             pal.text_muted
                                         })
@@ -4521,38 +4860,28 @@ fn long_press_mode_section(
                                             FontWeight::NORMAL
                                         })
                                         .text_color(if is_custom_ms {
-                                            pal.accent
+                                            pal.text_accent
                                         } else {
                                             pal.text_primary
                                         })
                                         .child(format!("{current_ms} ms")),
                                 ),
                         )
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .min_w_0()
-                                .flex_wrap()
-                                .gap_1()
-                                .children(LONG_PRESS_PRESET_THRESHOLDS_MS.into_iter().map(|ms| {
-                                    let short_c = short_action.clone();
-                                    let long_c = long_action.clone();
-                                    Pill::new(("key-lp-ms", usize::from(ms)), format!("{ms} ms"))
-                                        .selected(current_ms == ms)
-                                        .on_click(move |_, _, cx| {
-                                            let s = short_c.clone();
-                                            let l = long_c.clone();
-                                            AppState::apply(cx, move |state| {
-                                                state.commit_long_press_binding(
-                                                    button,
-                                                    s,
-                                                    l,
-                                                    Some(ms),
-                                                )
-                                            });
-                                        })
-                                })),
-                        )
+                        .child(h_flex().w_full().min_w_0().flex_wrap().gap_1().children(
+                            LONG_PRESS_PRESET_THRESHOLDS_MS.into_iter().map(|ms| {
+                                let short_c = short_action.clone();
+                                let long_c = long_action.clone();
+                                Pill::new(("key-lp-ms", usize::from(ms)), format!("{ms} ms"))
+                                    .selected(current_ms == ms)
+                                    .on_click(move |_, _, cx| {
+                                        let s = short_c.clone();
+                                        let l = long_c.clone();
+                                        AppState::apply(cx, move |state| {
+                                            state.commit_long_press_binding(button, s, l, Some(ms))
+                                        });
+                                    })
+                            }),
+                        ))
                         .when_some(custom_ms_input, |col, input| {
                             let input_for_apply = input.clone();
                             let short_for_apply = short_action.clone();
@@ -4572,9 +4901,8 @@ fn long_press_mode_section(
                                             .child(control_input(input)),
                                     )
                                     .child(
-                                        Button::new("key-lp-custom-apply")
+                                        control_button("key-lp-custom-apply")
                                             .debug_selector(|| "key-lp-custom-apply".into())
-                                            .compact()
                                             .outline()
                                             .label(tr!("actions.hold_duration_apply"))
                                             .on_click(move |_, window, cx| {
@@ -4635,6 +4963,11 @@ fn power_user_catalog(
     }
     actions.extend([
         (
+            PowerUserKind::ModifiedClick,
+            tr!("actions.modified_click"),
+            "action-icons/mouse-pointer-click.svg",
+        ),
+        (
             PowerUserKind::OpenApplication,
             tr!("action_ring.open_application_or_folder"),
             "action-icons/grid-3x3.svg",
@@ -4670,7 +5003,7 @@ fn power_user_catalog(
 /// The action rows + a Power User section, filtered live by `query`.
 #[expect(
     clippy::too_many_arguments,
-    reason = "catalog rows need target, active layer, long-press context, search query, and callbacks"
+    reason = "catalog rows need target, active layer, long-press context, sensor_3d capability, search query, and callbacks"
 )]
 fn panel_action_rows(
     target: &KeyTarget,
@@ -4678,6 +5011,7 @@ fn panel_action_rows(
     query: &str,
     normal_layer: bool,
     in_long_press: bool,
+    has_sensor_3d: bool,
     flow_peer_actions: &[Action],
     on_pick: &PickFn,
     view: &Entity<FunctionRowView>,
@@ -4686,10 +5020,13 @@ fn panel_action_rows(
     // A function key binds globally, so the agent cannot tell which keyboard
     // pressed it; every other target belongs to its device.
     let is_device_target = matches!(target.stored_as(), StoredAs::Device(_));
-    let hidden: &[Action] = match target {
-        KeyTarget::FunctionKey(_) => &Action::NEEDS_FIRING_DEVICE,
-        _ => &[],
+    let mut hidden: Vec<Action> = match target {
+        KeyTarget::FunctionKey(_) => Action::NEEDS_FIRING_DEVICE.to_vec(),
+        _ => Vec::new(),
     };
+    if !has_sensor_3d && !hidden.contains(&Action::PresenterAirMouse) {
+        hidden.push(Action::PresenterAirMouse);
+    }
     let mut combined_extra =
         keyboard_held_actions(is_device_target, normal_layer, in_long_press).to_vec();
     for peer_action in flow_peer_actions {
@@ -4703,7 +5040,7 @@ fn panel_action_rows(
         query,
         ActionOffer {
             extra: &combined_extra,
-            hidden,
+            hidden: &hidden,
         },
         on_pick,
         *pal,
@@ -4752,9 +5089,7 @@ fn panel_action_rows(
                                 )
                                 .when(selected, |s| {
                                     s.child(
-                                        Icon::new(IconName::Check)
-                                            .size_3()
-                                            .text_color(rgb(ACCENT_BLUE)),
+                                        Icon::new(IconName::Check).size_3().text_color(pal.accent),
                                     )
                                 })
                                 .on_click(move |_ev, _window, cx| {
@@ -4783,6 +5118,7 @@ fn power_user_selected(current: Option<&Action>, kind: PowerUserKind) -> bool {
             ),
             PowerUserKind::CustomShortcut
         ) | (Some(Action::HoldModifier(_)), PowerUserKind::HoldModifier)
+            | (Some(Action::ModifiedClick(_)), PowerUserKind::ModifiedClick)
             | (
                 Some(Action::OpenApplication(_)),
                 PowerUserKind::OpenApplication

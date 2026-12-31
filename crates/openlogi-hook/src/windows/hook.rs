@@ -22,8 +22,8 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F1, VK_LSHIFT, VK_LWIN,
-    VK_MENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, GetKeyState, VIRTUAL_KEY, VK_CAPITAL, VK_CONTROL, VK_ESCAPE, VK_F1,
+    VK_LSHIFT, VK_LWIN, VK_MENU, VK_NUMLOCK, VK_RSHIFT, VK_RWIN, VK_SCROLL, VK_SHIFT,
 };
 use windows_sys::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
@@ -33,12 +33,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     EnumChildWindows, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
     HC_ACTION, HWND_MESSAGE, IsWindowVisible, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED,
-    LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, RegisterClassW,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, UnregisterClassW, WH_KEYBOARD_LL,
-    WH_MOUSE_LL, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
-    XBUTTON1, XBUTTON2,
+    LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
+    RegisterClassW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, UnregisterClassW,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER, WM_XBUTTONDOWN,
+    WM_XBUTTONUP, WNDCLASSW, XBUTTON1, XBUTTON2,
 };
 
 use openlogi_core::config::FunctionKey;
@@ -521,12 +521,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         if data.flags & LLMHF_INJECTED != 0 {
             return call_next(code, wparam, lparam);
         }
-        let locked = crate::gesture_cursor_locked();
-        let previous = if locked {
-            LAST_POINT.get()
-        } else {
-            LAST_POINT.replace(Some(data.pt))
-        };
+        let previous = LAST_POINT.get();
         let delta = if RAW_INPUT_ACTIVE.load(Ordering::Acquire)
             && RAW_SAW_RELATIVE.load(Ordering::Acquire)
         {
@@ -536,13 +531,21 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         } else {
             previous.and_then(|prev| motion_delta(prev, data.pt))
         };
-        if let Some((delta_x, delta_y)) = delta {
-            let callback = CALLBACK.lock().ok().and_then(|slot| slot.clone());
-            if let Some(cb) = callback.as_ref() {
-                let _ = cb(HookEvent::Mouse(MouseEvent::Moved { delta_x, delta_y }));
-            }
-        }
-        if locked {
+        let (delta_x, delta_y) = delta.unwrap_or((0, 0));
+        let callback = CALLBACK.lock().ok().and_then(|slot| slot.clone());
+        let cb_disposition = callback
+            .as_ref()
+            .map_or(EventDisposition::PassThrough, |cb| {
+                cb(HookEvent::Mouse(MouseEvent::Moved { delta_x, delta_y }))
+            });
+        let (suppress_move, next_point) = resolve_move_baseline(
+            previous,
+            data.pt,
+            cb_disposition,
+            crate::gesture_cursor_locked(),
+        );
+        LAST_POINT.set(next_point);
+        if suppress_move {
             return 1;
         }
         return call_next(code, wparam, lparam);
@@ -554,6 +557,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
     let Some(data) = (unsafe { hook_data(lparam) }) else {
         return call_next(code, wparam, lparam);
     };
+    let previous_point = LAST_POINT.get();
     let Some(event) = translate_event(wparam, data) else {
         return call_next(code, wparam, lparam);
     };
@@ -572,10 +576,42 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         .map_or(EventDisposition::PassThrough, |cb| {
             cb(HookEvent::Mouse(event))
         });
+    if wparam == WM_MOUSEMOVE as WPARAM {
+        let (suppress_move, next_point) = resolve_move_baseline(
+            previous_point,
+            data.pt,
+            disposition,
+            crate::gesture_cursor_locked(),
+        );
+        LAST_POINT.set(next_point);
+        if suppress_move {
+            return 1;
+        }
+        return call_next(code, wparam, lparam);
+    }
     match disposition {
         EventDisposition::PassThrough => call_next(code, wparam, lparam),
         EventDisposition::Suppress => 1,
     }
+}
+
+/// Compute `(suppress_move, next_last_point)` strictly *after* the hook
+/// callback has run so:
+/// 1. A suppressed first flick (`>= 18 px` before `gesture_hold_active` was set)
+///    restores `LAST_POINT` to `previous` instead of advancing to the suppressed
+///    target coordinates (`Bug 1B`).
+/// 2. Releasing/disarming `Fn` or a gesture hold inside the callback unlocks the
+///    cursor immediately on that frame instead of latching a stale pre-callback
+///    `gesture_cursor_locked` flag (`Bugs 1C & 1D`).
+fn resolve_move_baseline(
+    previous: Option<POINT>,
+    candidate: POINT,
+    cb_disposition: EventDisposition,
+    cursor_locked_after_cb: bool,
+) -> (bool, Option<POINT>) {
+    let suppress = cb_disposition == EventDisposition::Suppress || cursor_locked_after_cb;
+    let next = if suppress { previous } else { Some(candidate) };
+    (suppress, next)
 }
 
 /// Copy the `MSLLHOOKSTRUCT` the OS passed in `lparam`, or `None` if `lparam`
@@ -726,6 +762,20 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         ) == EventDisposition::Suppress
         {
             return 1;
+        }
+        if !pressed {
+            let lock_key = match vk_code {
+                VK_CAPITAL => Some(openlogi_core::device::LockKey::CapsLock),
+                VK_NUMLOCK => Some(openlogi_core::device::LockKey::NumLock),
+                VK_SCROLL => Some(openlogi_core::device::LockKey::ScrollLock),
+                _ => None,
+            };
+            if let Some(key) = lock_key {
+                // SAFETY: `GetKeyState` reads the calling thread's virtual-key toggle bit;
+                // on `WM_KEYUP` Windows has already toggled bit 0 for this keystroke.
+                let engaged = (unsafe { GetKeyState(i32::from(vk_code)) } & 1) != 0;
+                crate::notify_lock_key_observer(key, engaged);
+            }
         }
     }
     let Some(event) = translate_key(wparam, data, current_modifiers) else {
@@ -1234,5 +1284,24 @@ mod tests {
             "wheel-forward should scroll up, got {}",
             delta.y()
         );
+    }
+
+    #[test]
+    fn regression_1b_1d_resolve_move_baseline_preserves_point_on_suppress_and_advances_on_unlock() {
+        let origin = POINT { x: 100, y: 200 };
+        let flick = POINT { x: 132, y: 200 };
+
+        // Bug 1B: brisk first move (>= 18 px) suppressed by callback keeps LAST_POINT at origin.
+        let (suppress, kept) =
+            resolve_move_baseline(Some(origin), flick, EventDisposition::Suppress, true);
+        assert!(suppress);
+        assert_eq!(kept.map(|p| (p.x, p.y)), Some((100, 200)));
+
+        // Bug 1D: when Fn/hold releases or disarms inside the callback (`cursor_locked_after_cb = false`
+        // and `PassThrough`), move is NOT swallowed by stale pre-callback lock and baseline advances!
+        let (suppress_after_unlock, advanced) =
+            resolve_move_baseline(Some(origin), flick, EventDisposition::PassThrough, false);
+        assert!(!suppress_after_unlock);
+        assert_eq!(advanced.map(|p| (p.x, p.y)), Some((132, 200)));
     }
 }

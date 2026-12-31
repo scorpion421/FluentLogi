@@ -39,6 +39,7 @@ struct ScrollPreferenceSnapshot {
 /// consistent settings snapshot instead of two independently changing values.
 pub struct ScrollPreferences {
     encoded: AtomicU8,
+    ring_showing: AtomicBool,
     waker: Mutex<Option<mpsc::SyncSender<ScrollCommand>>>,
 }
 
@@ -48,8 +49,24 @@ impl ScrollPreferences {
     pub fn new(smooth_scroll: bool, vertical_sensitivity: VerticalScrollSensitivity) -> Self {
         Self {
             encoded: AtomicU8::new(Self::encode(smooth_scroll, vertical_sensitivity)),
+            ring_showing: AtomicBool::new(false),
             waker: Mutex::new(None),
         }
+    }
+
+    /// Suppress smooth scrolling and flush active VSync glide while an Actions
+    /// Ring overlay session is open on screen so radial wheel scrubbers receive
+    /// discrete 120-delta steps without momentum coasting.
+    pub fn set_ring_showing(&self, showing: bool) {
+        if self.ring_showing.swap(showing, Ordering::AcqRel) != showing {
+            self.notify_preferences_changed();
+        }
+    }
+
+    /// Whether an Actions Ring session currently suppresses smooth scrolling.
+    #[must_use]
+    pub fn is_ring_showing(&self) -> bool {
+        self.ring_showing.load(Ordering::Acquire)
     }
 
     /// Publish both settings as one snapshot.
@@ -104,7 +121,7 @@ impl ScrollPreferences {
             unreachable!("ScrollPreferences is initialized and published from validated values");
         };
         ScrollPreferenceSnapshot {
-            smooth_scroll: encoded & SMOOTH_SCROLL_FLAG != 0,
+            smooth_scroll: (encoded & SMOOTH_SCROLL_FLAG != 0) && !self.is_ring_showing(),
             vertical_sensitivity,
         }
     }
@@ -354,6 +371,12 @@ pub struct ScrollInputHandle {
 }
 
 impl ScrollInputHandle {
+    /// Whether an active Actions Ring overlay session currently forces discrete
+    /// 120-delta wheel steps.
+    #[must_use]
+    pub(crate) fn is_ring_showing(&self) -> bool {
+        self.preferences.is_ring_showing()
+    }
     /// Queue one ordinary wheel impulse from the current OS-hook thread.
     ///
     /// Pixel input, zero/non-finite distance, a full queue, or an unavailable

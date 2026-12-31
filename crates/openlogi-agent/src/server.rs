@@ -13,15 +13,23 @@ use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
-use openlogi_agent_core::action_ring::{ActionRingActivation, ActionRingManager};
+use openlogi_agent_core::action_ring::{
+    ActionRingActivation, ActionRingAdjustOutcome, ActionRingManager,
+};
 use openlogi_agent_core::backlight_overlay::BacklightOverlayManager;
 use openlogi_agent_core::event_monitor::SharedEventMonitor;
+use openlogi_agent_core::macro_runner::{MacroHostCallbacks, MacroRunner};
 use openlogi_agent_core::observable::ObservableState;
 use openlogi_agent_core::orchestrator::{self, Orchestrator, SharedHandles};
-use openlogi_agent_core::runtime::ActionDispatcher;
-use openlogi_core::binding::ActionRingSlot;
-use openlogi_core::config::{ConfigFile, ConfigRevision, FlowPeerName, Lighting};
-use openlogi_core::device::DeviceInventory;
+use openlogi_agent_core::runtime::{ActionDispatcher, ActionRequest};
+use openlogi_core::binding::{Action, ActionRingSlot, RingAdjustSpec, WorkflowStep};
+use openlogi_core::config::{
+    ConfigFile, ConfigRevision, DeviceWorkflowOp, FlowPeerName, Lighting, SmartAction,
+};
+use openlogi_core::device::{
+    BatteryInfo, BatteryLevel, BatteryStatus, DeviceInventory, DeviceKind,
+};
+use openlogi_core::hid::{CrownState, CrownTactileMode, TouchpadConfig, TouchpadState};
 use openlogi_hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
     ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform, HardwareResetReport,
@@ -32,10 +40,11 @@ use openlogi_hid::{
 use openlogi_ipc::transport;
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, Agent, AgentSnapshot, AgentStatus,
-    BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
-    FlowPairingCommandError, Generation, Identity, LockKeyObservation, MonitorEvent,
-    NoticeObservation, Observation, PROTOCOL_VERSION, PairingCommandError, PairingFailure,
-    PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict, SmoothScrollObservation,
+    BacklightObservation, ClientKind, ConfigReloadError, FirmwareInventoryReport, FlowIdentity,
+    FlowPairTarget, FlowPairingCommandError, Generation, Identity, LockKeyObservation,
+    LvfsUpdateCandidate, MonitorEvent, NoticeKind, NoticeObservation, Observation,
+    PROTOCOL_VERSION, PairingCommandError, PairingFailure, PairingUpdate, RingObservation,
+    SavedConfig, SavedConfigVerdict, SmartActionRuntimeStatus, SmoothScrollObservation,
 };
 use succession::Compat;
 
@@ -62,8 +71,18 @@ pub struct AgentServer {
     pub event_monitor: SharedEventMonitor,
     pub action_ring: Arc<ActionRingManager>,
     pub dispatcher: ActionDispatcher,
+    pub trigger_tx: tokio::sync::mpsc::UnboundedSender<ActionRequest>,
+    pub macro_runner: MacroRunner,
     pub ring_haptics: RingHapticPlayer,
     pub backlight_overlay: BacklightOverlayManager,
+    /// Opt-in `127.0.0.1:10134` Logi Craft SDK WebSocket bridge for native Crown plugins.
+    pub(crate) crown_ws: Arc<crate::crown_ws::CrownPluginBridge>,
+    /// Opt-in background update-feed poller for headless tray & snapshot awareness.
+    pub(crate) update_monitor: Arc<crate::update_monitor::UpdateFeedMonitor>,
+    /// Strictly read-only firmware inspector and manual LVFS metadata lookup.
+    pub(crate) firmware: Arc<crate::firmware::FirmwareManager>,
+    /// Rate-limits rapid 2-way analog scrubbing haptics to at most ~28 Hz (`35 ms`).
+    pub last_adjust_haptic: Arc<std::sync::Mutex<Option<Instant>>>,
     /// Forwards each connection's [`ClientKind`] declaration to the
     /// dormancy gate.
     pub demand: tokio::sync::mpsc::UnboundedSender<ClientKind>,
@@ -84,9 +103,18 @@ impl AgentServer {
         event_monitor: SharedEventMonitor,
         action_ring: Arc<ActionRingManager>,
         dispatcher: ActionDispatcher,
+        trigger_tx: tokio::sync::mpsc::UnboundedSender<ActionRequest>,
         backlight_overlay: BacklightOverlayManager,
     ) -> (Self, tokio::sync::mpsc::UnboundedReceiver<ClientKind>) {
+        action_ring.attach_scroll_preferences(Arc::clone(&shared.scroll_preferences));
         let ring_haptics = RingHapticPlayer::spawn(shared.clone());
+        let crown_ws = crate::crown_ws::CrownPluginBridge::new(Arc::clone(&observable));
+        let update_monitor =
+            crate::update_monitor::UpdateFeedMonitor::new(Arc::clone(&observable));
+        let firmware = crate::firmware::FirmwareManager::new(
+            Arc::clone(&orchestrator),
+            shared.clone(),
+        );
         let (demand, declarations) = tokio::sync::mpsc::unbounded_channel();
         (
             Self {
@@ -97,8 +125,14 @@ impl AgentServer {
                 event_monitor,
                 action_ring,
                 dispatcher,
+                trigger_tx,
+                macro_runner: MacroRunner::default(),
                 ring_haptics,
                 backlight_overlay,
+                crown_ws,
+                update_monitor,
+                firmware,
+                last_adjust_haptic: Arc::new(std::sync::Mutex::new(None)),
                 demand,
             },
             declarations,
@@ -122,14 +156,23 @@ impl AgentServer {
                 #[cfg(any(target_os = "macos", target_os = "windows"))]
                 let show_in_menu_bar = config.app_settings.show_in_menu_bar;
                 let language = config.app_settings.language.clone();
+                crate::logging::apply_level(config.app_settings.log_level);
                 // The menu reads the config on the main thread, from its own
                 // copy.
                 #[cfg(target_os = "macos")]
                 crate::tray::set_config(Arc::new(config.clone()));
                 #[cfg(target_os = "windows")]
                 crate::tray_windows::set_config(Arc::new(config.clone()));
+                self.update_monitor.reconcile(&config.app_settings);
                 #[cfg(target_os = "windows")]
-                crate::hotkey_windows::set_hotkey(config.app_settings.smooth_scroll_hotkey.clone());
+                {
+                    crate::hotkey_windows::set_hotkey(
+                        config.app_settings.smooth_scroll_hotkey.clone(),
+                    );
+                    crate::hotkey_windows::set_actions_ring_hotkey(
+                        config.action_ring.shortcut.clone(),
+                    );
+                }
                 match saved {
                     None => self.orchestrator.lock().await.reload_config(config),
                     Some(saved) => self
@@ -137,6 +180,18 @@ impl AgentServer {
                         .lock()
                         .await
                         .reload_saved_config(config, revision, saved),
+                }
+                let crown_ws_enabled = self
+                    .orchestrator
+                    .lock()
+                    .await
+                    .any_crown_plugin_websocket_enabled();
+                self.crown_ws.reconcile(crown_ws_enabled).await;
+                #[cfg(target_os = "windows")]
+                {
+                    let smart_hotkeys =
+                        self.orchestrator.lock().await.active_smart_action_hotkeys();
+                    crate::hotkey_windows::set_smart_action_hotkeys(smart_hotkeys);
                 }
                 self.observable.set_config_revision(revision);
                 self.dispatcher.cancel_all_buttons();
@@ -180,6 +235,7 @@ impl AgentServer {
     pub(crate) async fn trigger_panic_reset_all(&self) -> Vec<DeviceRoute> {
         self.dispatcher.cancel_all_buttons();
         self.action_ring.cancel_any();
+        self.crown_ws.reconcile(false).await;
         let routes = {
             let mut orch = self.orchestrator.lock().await;
             orch.set_panic_safe_mode(true);
@@ -212,12 +268,225 @@ impl AgentServer {
     /// Exit emergency panic safe mode and re-publish active remaps and capture
     /// plans.
     pub(crate) async fn exit_panic_safe_mode(&self) {
-        let mut orch = self.orchestrator.lock().await;
-        if orch.is_panic_safe_mode() {
-            orch.set_panic_safe_mode(false);
-            orch.announce_panic_safe_mode(false);
-            info!("exited emergency panic safe mode");
+        let crown_ws_enabled = {
+            let mut orch = self.orchestrator.lock().await;
+            if orch.is_panic_safe_mode() {
+                orch.set_panic_safe_mode(false);
+                orch.announce_panic_safe_mode(false);
+                info!("exited emergency panic safe mode");
+            }
+            orch.any_crown_plugin_websocket_enabled()
+        };
+        self.crown_ws.reconcile(crown_ws_enabled).await;
+    }
+
+    /// Open the Actions Ring directly without a held physical trigger (used by
+    /// Desktop `"Test ring now"`, System Tray, and `fluentlogi ring open`).
+    pub(crate) async fn open_action_ring_direct(&self, device_key: Option<String>) -> bool {
+        let (speaker_volume, mic_muted) = sample_audio_status().await;
+        let Some(session) = self
+            .orchestrator
+            .lock()
+            .await
+            .action_ring_session_with_audio(
+                device_key.as_deref(),
+                false,
+                speaker_volume,
+                mic_muted,
+            )
+        else {
+            return false;
+        };
+        let haptic_route = session.haptic_route.clone();
+        let invocation = self.action_ring.begin(session);
+        self.ring_haptics
+            .begin_session(invocation.session_id, haptic_route);
+        true
+    }
+
+    /// Refresh live system and hardware readouts on an open Actions Ring session.
+    pub(crate) async fn refresh_open_ring_status(&self, session_id: u64) {
+        let Some(device_key) = self.action_ring.session_device_key(session_id) else {
+            return;
+        };
+        let (speaker_volume, mic_muted) = sample_audio_status().await;
+        let live = self.orchestrator.lock().await.live_ring_status(
+            device_key.as_deref(),
+            speaker_volume,
+            mic_muted,
+        );
+        self.action_ring.refresh_live_status(session_id, live);
+    }
+
+    async fn step_ring_mouse_dpi(&self, device_key: Option<&str>, steps: i32) {
+        let Some((_key, route)) = self
+            .orchestrator
+            .lock()
+            .await
+            .resolve_mouse_dpi_target(device_key)
+        else {
+            return;
+        };
+        let Ok(info) = self.shared.read_dpi(&route).await else {
+            return;
+        };
+        let delta = steps.saturating_mul(50);
+        let raw_target = i32::from(info.current.into_inner())
+            .saturating_add(delta)
+            .clamp(100, i32::from(u16::MAX));
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped to 100..=u16::MAX"
+        )]
+        let desired = Dpi::new(raw_target as u16);
+        let next_dpi = info.capabilities.nearest(desired);
+        if next_dpi != info.current && self.shared.set_dpi(&route, next_dpi).await.is_ok() {
+            self.orchestrator
+                .lock()
+                .await
+                .announce_dpi_changed(&route, next_dpi.into_inner());
         }
+    }
+
+    pub(crate) fn macro_host_callbacks(&self) -> Arc<dyn MacroHostCallbacks> {
+        struct AgentMacroHost {
+            trigger_tx: tokio::sync::mpsc::UnboundedSender<ActionRequest>,
+            dispatcher: ActionDispatcher,
+        }
+        impl MacroHostCallbacks for AgentMacroHost {
+            fn execute_device_op(&self, device_key: Option<&str>, op: &DeviceWorkflowOp) {
+                let _ = self.trigger_tx.send(ActionRequest::DeviceWorkflowControl {
+                    device_key: device_key.map(str::to_owned),
+                    operation: op.clone(),
+                });
+            }
+
+            fn execute_system_action(&self, device_key: Option<&str>, action: &Action) {
+                self.dispatcher.dispatch(action, device_key);
+            }
+        }
+        Arc::new(AgentMacroHost {
+            trigger_tx: self.trigger_tx.clone(),
+            dispatcher: self.dispatcher.clone(),
+        })
+    }
+
+    pub(crate) fn spawn_smart_action(
+        &self,
+        action: SmartAction,
+        device_key: Option<String>,
+    ) -> bool {
+        self.macro_runner
+            .trigger_press(action, device_key, self.macro_host_callbacks())
+    }
+
+    pub(crate) async fn trigger_smart_action(&self, id: &str, device_key: Option<String>) {
+        let maybe_action = {
+            let orch = self.orchestrator.lock().await;
+            if orch.is_panic_safe_mode() {
+                None
+            } else {
+                orch.smart_action(id)
+            }
+        };
+        if let Some(action) = maybe_action {
+            let _ = self.spawn_smart_action(action, device_key);
+        } else {
+            debug!(id, "requested Smart Action not found or safe mode active");
+        }
+    }
+
+    pub(crate) fn run_inline_workflow(&self, steps: Vec<WorkflowStep>, device_key: Option<String>) {
+        self.macro_runner
+            .run_inline_workflow(steps, device_key, self.macro_host_callbacks());
+    }
+
+    pub(crate) async fn apply_standalone_two_way_spec(
+        &self,
+        spec: &RingAdjustSpec,
+        device_key: Option<&str>,
+        steps: i32,
+    ) {
+        if steps == 0 {
+            return;
+        }
+        match spec {
+            RingAdjustSpec::MouseDpi => {
+                self.step_ring_mouse_dpi(device_key, steps).await;
+            }
+            other => {
+                if let Some(step_action) = other.step_action(steps > 0) {
+                    let count = steps.unsigned_abs().min(12);
+                    for _ in 0..count {
+                        self.dispatcher.dispatch(&step_action, device_key);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) async fn apply_ring_adjust_outcome(
+        &self,
+        session_id: u64,
+        outcome: ActionRingAdjustOutcome,
+    ) {
+        let allow_haptic = {
+            let mut guard = self
+                .last_adjust_haptic
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let now = Instant::now();
+            if guard
+                .is_none_or(|prev| now.saturating_duration_since(prev) >= Duration::from_millis(35))
+            {
+                *guard = Some(now);
+                true
+            } else {
+                false
+            }
+        };
+        if allow_haptic {
+            self.ring_haptics.play(
+                outcome.haptic_route,
+                HapticWaveform::SubtleCollision,
+                "adjust",
+            );
+        }
+        self.apply_standalone_two_way_spec(
+            &outcome.spec,
+            outcome.device_key.as_deref(),
+            outcome.steps,
+        )
+        .await;
+        let server = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            server.refresh_open_ring_status(session_id).await;
+        });
+    }
+}
+
+/// Sample master speaker volume and global microphone mute state off the async executor.
+pub(crate) async fn sample_audio_status() -> (Option<(u8, bool)>, Option<bool>) {
+    #[cfg(target_os = "windows")]
+    {
+        tokio::task::spawn_blocking(|| {
+            let speaker = crate::mic_windows::read_master_speaker_volume()
+                .ok()
+                .flatten();
+            let mic = crate::mic_windows::read_mic_mute().ok().flatten();
+            if let Some(muted) = mic {
+                crate::tray_windows::set_cached_mic_mute(Some(muted));
+            }
+            (speaker, mic)
+        })
+        .await
+        .unwrap_or((None, None))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        (None, None)
     }
 }
 
@@ -633,7 +902,13 @@ impl Agent for AgentServer {
         slot: ActionRingSlot,
     ) -> Result<(), ActionRingCommandError> {
         if let Some(activation) = self.action_ring.activate(session_id, slot)? {
-            run_ring_activation(&self.dispatcher, &self.ring_haptics, session_id, activation);
+            run_ring_activation(
+                &self,
+                &self.dispatcher,
+                &self.ring_haptics,
+                session_id,
+                activation,
+            );
         }
         Ok(())
     }
@@ -922,25 +1197,334 @@ impl Agent for AgentServer {
         self.orchestrator.lock().await.rearm_route(&route);
         Ok(summary)
     }
+
+    async fn action_ring_activate_with_options(
+        self,
+        _: Context,
+        session_id: u64,
+        slot: ActionRingSlot,
+        force_keep_open: bool,
+    ) -> Result<(), ActionRingCommandError> {
+        if let Some(activation) =
+            self.action_ring
+                .activate_with_options(session_id, slot, force_keep_open)?
+        {
+            run_ring_activation(
+                &self,
+                &self.dispatcher,
+                &self.ring_haptics,
+                session_id,
+                activation,
+            );
+        }
+        Ok(())
+    }
+
+    async fn action_ring_adjust(
+        self,
+        _: Context,
+        session_id: u64,
+        slot: ActionRingSlot,
+        steps: i32,
+    ) -> Result<(), ActionRingCommandError> {
+        let Some(outcome) = self.action_ring.adjust(session_id, slot, steps)? else {
+            return Ok(());
+        };
+        self.apply_ring_adjust_outcome(session_id, outcome).await;
+        Ok(())
+    }
+
+    async fn action_ring_dwell_sub_ring(
+        self,
+        _: Context,
+        session_id: u64,
+        slot: ActionRingSlot,
+    ) -> Result<bool, ActionRingCommandError> {
+        if let Some(hover) = self.action_ring.dwell_sub_ring(session_id, slot)? {
+            self.ring_haptics.play(
+                hover.haptic_route,
+                HapticWaveform::SubtleCollision,
+                "dwell_sub_ring",
+            );
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    async fn action_ring_open(
+        self,
+        _: Context,
+        device_key: Option<String>,
+    ) -> Result<bool, String> {
+        Ok(self.open_action_ring_direct(device_key).await)
+    }
+
+    async fn action_ring_dismiss(self, _: Context) -> bool {
+        if let Some(dismissed) = self.action_ring.dismiss_active() {
+            self.ring_haptics.end_session(dismissed);
+            true
+        } else {
+            false
+        }
+    }
+
+    async fn action_ring_hotkey_conflict(self, _: Context) -> Option<String> {
+        #[cfg(target_os = "windows")]
+        {
+            crate::hotkey_windows::actions_ring_hotkey_conflict()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            None
+        }
+    }
+
+    async fn read_crown(self, _: Context, route: DeviceRoute) -> Result<CrownState, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::ReadCrown, |channel| async move {
+                openlogi_hid::get_crown_state_on(&channel).await
+            })
+            .await
+    }
+
+    async fn set_crown_mode(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        mode: CrownTactileMode,
+    ) -> Result<CrownState, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::WriteCrown, move |channel| async move {
+                openlogi_hid::set_crown_tactile_mode_on(&channel, mode).await
+            })
+            .await
+    }
+
+    async fn read_touchpad(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<TouchpadState, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::ReadTouchpad, |channel| async move {
+                openlogi_hid::get_touchpad_state_on(&channel).await
+            })
+            .await
+    }
+
+    async fn set_touchpad(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        config: TouchpadConfig,
+    ) -> Result<TouchpadState, WriteError> {
+        self.shared
+            .device(&route)
+            .run(HidppOperation::WriteTouchpad, move |channel| async move {
+                openlogi_hid::set_touchpad_config_on(&channel, &config).await
+            })
+            .await
+    }
+
+    async fn run_smart_action(self, _: Context, id: String) -> Result<(), String> {
+        let maybe = {
+            let orch = self.orchestrator.lock().await;
+            if orch.is_panic_safe_mode() {
+                return Err("Emergency safe mode is active".into());
+            }
+            orch.smart_action(&id)
+        };
+        let mut action = maybe.ok_or_else(|| format!("Smart Action '{id}' not found"))?;
+        // Manual test runs from the Studio or CLI execute even if the user toggled
+        // automatic triggers off.
+        action.enabled = true;
+        let _ = self.spawn_smart_action(action, None);
+        Ok(())
+    }
+
+    async fn stop_smart_actions(self, _: Context) -> u32 {
+        self.macro_runner.stop_all()
+    }
+
+    async fn smart_action_status(self, _: Context) -> SmartActionRuntimeStatus {
+        #[cfg(target_os = "windows")]
+        let hotkey_conflicts = crate::hotkey_windows::smart_action_hotkey_conflicts();
+        #[cfg(not(target_os = "windows"))]
+        let hotkey_conflicts = std::collections::BTreeMap::new();
+
+        SmartActionRuntimeStatus {
+            running_ids: self.macro_runner.running_ids(),
+            hotkey_conflicts,
+        }
+    }
+
+    async fn preview_battery_notice(self, _: Context, critical: bool, charged: bool) {
+        let (language, alerts) = {
+            let orch = self.orchestrator.lock().await;
+            orch.battery_preview_context()
+        };
+        let kind = if charged {
+            NoticeKind::BatteryCharged {
+                name: Some("MX Master 3S".into()),
+                kind: DeviceKind::Mouse,
+                battery: BatteryInfo {
+                    percentage: Some(100),
+                    level: BatteryLevel::Full,
+                    status: BatteryStatus::Full,
+                },
+            }
+        } else if critical {
+            NoticeKind::LowBattery {
+                name: Some("MX Master 3S".into()),
+                kind: DeviceKind::Mouse,
+                battery: BatteryInfo {
+                    percentage: Some(alerts.critical_threshold_percent),
+                    level: BatteryLevel::Critical,
+                    status: BatteryStatus::Discharging,
+                },
+            }
+        } else {
+            NoticeKind::LowBattery {
+                name: Some("MX Master 3S".into()),
+                kind: DeviceKind::Mouse,
+                battery: BatteryInfo {
+                    percentage: Some(alerts.low_threshold_percent),
+                    level: BatteryLevel::Low,
+                    status: BatteryStatus::Discharging,
+                },
+            }
+        };
+        self.observable.notices().post(kind, language);
+    }
+
+    async fn read_solar_status(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::SolarDashboardStatus, WriteError> {
+        self.shared.read_solar_status(&route).await
+    }
+
+    async fn trigger_solar_light_check(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::SolarDashboardStatus, WriteError> {
+        self.shared.trigger_solar_light_check(&route).await
+    }
+
+    async fn read_button_swap(self, _: Context, route: DeviceRoute) -> Result<bool, WriteError> {
+        self.shared.read_button_swap(&route).await
+    }
+
+    async fn set_button_swap(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        swapped: bool,
+    ) -> Result<bool, WriteError> {
+        self.shared.set_button_swap(&route, swapped).await
+    }
+
+    async fn observe_dpi_scrub(
+        self,
+        _: Context,
+        since: Generation,
+    ) -> openlogi_ipc::DpiScrubObservation {
+        self.observable.dpi_scrub().observe(since).await
+    }
+
+    async fn observe_crown_hud(
+        self,
+        _: Context,
+        since: Generation,
+    ) -> openlogi_ipc::CrownHudObservation {
+        self.observable.crown_hud().observe(since).await
+    }
+
+    async fn read_os_layout(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::OsLayoutState, WriteError> {
+        self.shared.read_os_layout(&route).await
+    }
+
+    async fn sync_os_layout_to_host(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::OsLayoutState, WriteError> {
+        self.shared.sync_os_layout_to_host(&route).await
+    }
+
+    async fn observe_flow_edge_flash(
+        self,
+        _: Context,
+        last_revision: Option<u64>,
+    ) -> openlogi_ipc::Observed<openlogi_ipc::FlowEdgeFlashObservation> {
+        self.observable
+            .flow_edge_flash()
+            .observe(last_revision)
+            .await
+    }
+
+    async fn crown_plugin_server_status(
+        self,
+        _: Context,
+    ) -> openlogi_ipc::CrownPluginServerStatus {
+        let fg = self.orchestrator.lock().await.foreground_app_id();
+        self.crown_ws.status(fg.as_deref())
+    }
+
+    async fn inspect_firmware(
+        self,
+        _: Context,
+        device_key: Option<String>,
+    ) -> Result<Vec<FirmwareInventoryReport>, String> {
+        self.firmware.inspect_firmware(device_key).await
+    }
+
+    async fn check_lvfs_updates(
+        self,
+        _: Context,
+        device_key: String,
+    ) -> Result<Vec<LvfsUpdateCandidate>, String> {
+        self.firmware.check_lvfs_updates(device_key).await
+    }
 }
 
-/// Run the action a ring session closed on, whether a click on the overlay
-/// or the release of a held trigger chose it, and confirm it with a buzz.
+/// Run the action a ring slot selected (closing the haptic session unless the
+/// slot was pinned open via `keep_open` or `Shift+Click`, in which case live
+/// status readouts refresh in-place).
 pub(crate) fn run_ring_activation(
+    server: &AgentServer,
     dispatcher: &ActionDispatcher,
     haptics: &RingHapticPlayer,
     session_id: u64,
     activation: ActionRingActivation,
 ) {
-    dispatcher.dispatch(&activation.action, Some(&activation.device_key));
+    dispatcher.dispatch(&activation.action, activation.device_key.as_deref());
     haptics.play(
         activation.haptic_route,
         HapticWaveform::DampStateChange,
         "activation",
     );
-    // After the confirmation buzz, so it plays before the engine is handed
-    // back.
-    haptics.end_session(session_id);
+    if activation.kept_open {
+        let server = server.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            server.refresh_open_ring_status(session_id).await;
+        });
+    } else {
+        // After the confirmation buzz, so it plays before the engine is handed
+        // back.
+        haptics.end_session(session_id);
+    }
 }
 
 /// Coalescing Actions Ring haptic player: at most one waveform is in flight,
@@ -1269,7 +1853,7 @@ impl Budget {
     /// How long the next attempt may take, or `None` when nothing is left.
     ///
     /// A spent budget is deliberately `None` rather than `Some(ZERO)`:
-    /// `timeout(ZERO, …)` elapses before the call it wraps can run, which
+    /// `timeout(ZERO, ...)` elapses before the call it wraps can run, which
     /// would log a device failure that never happened.
     fn remaining(self, now: Instant) -> Option<Duration> {
         let left = self.deadline.saturating_duration_since(now);
@@ -1612,7 +2196,7 @@ mod tests {
         assert_eq!(left, Duration::from_millis(500));
     }
 
-    /// `timeout(ZERO, …)` elapses before the call it wraps can run, so a spent
+    /// `timeout(ZERO, ...)` elapses before the call it wraps can run, so a spent
     /// budget has to read as "stop", not as "you have no time".
     #[test]
     fn a_spent_budget_offers_nothing_rather_than_zero() {

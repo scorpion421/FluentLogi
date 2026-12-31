@@ -14,6 +14,20 @@ use serde::{Deserialize, Serialize};
 /// directory.
 pub const MANIFEST_FILE_NAME: &str = "latest.json";
 
+/// Default base URL of FluentLogi's signed static update feed.
+pub const DEFAULT_UPDATE_BASE_URL: &str =
+    "https://raw.githubusercontent.com/scorpion421/FluentLogi/update-feed";
+
+/// Effective update host base URL compiled into this binary (`OPENLOGI_UPDATE_BASE_URL`
+/// when overridden at build time, otherwise [`DEFAULT_UPDATE_BASE_URL`]).
+#[must_use]
+pub const fn effective_update_base_url() -> &'static str {
+    match option_env!("OPENLOGI_UPDATE_BASE_URL") {
+        Some(url) if !url.is_empty() => url,
+        _ => DEFAULT_UPDATE_BASE_URL,
+    }
+}
+
 /// A release channel: the set of releases an installation is offered.
 ///
 /// Settings persist the channel a user picks by its name, for example
@@ -88,6 +102,144 @@ impl UpdateChannel {
     }
 }
 
+#[derive(Deserialize)]
+struct ManifestVersionProbe {
+    version: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ParsedSemVer<'a> {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    pre: Option<&'a str>,
+}
+
+impl<'a> ParsedSemVer<'a> {
+    fn parse(raw: &'a str) -> Option<Self> {
+        let trimmed = raw.trim();
+        let trimmed = trimmed
+            .strip_prefix('v')
+            .or_else(|| trimmed.strip_prefix('V'))
+            .unwrap_or(trimmed);
+        let without_build = trimmed.split_once('+').map_or(trimmed, |(head, _)| head);
+        let (core, pre) = match without_build.split_once('-') {
+            Some((core, pre)) => {
+                if pre.is_empty() {
+                    return None;
+                }
+                (core, Some(pre))
+            }
+            None => (without_build, None),
+        };
+        let mut parts = core.split('.');
+        let major = parse_numeric_part(parts.next()?)?;
+        let minor = parse_numeric_part(parts.next()?)?;
+        let patch = parse_numeric_part(parts.next()?)?;
+        if parts.next().is_some() {
+            return None;
+        }
+        if let Some(pre_str) = pre {
+            for ident in pre_str.split('.') {
+                if ident.is_empty()
+                    || !ident
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                {
+                    return None;
+                }
+            }
+        }
+        Some(Self {
+            major,
+            minor,
+            patch,
+            pre,
+        })
+    }
+}
+
+fn parse_numeric_part(part: &str) -> Option<u64> {
+    if part.is_empty() || (part.len() > 1 && part.starts_with('0')) {
+        return None;
+    }
+    part.parse::<u64>().ok()
+}
+
+fn cmp_prerelease(lhs: Option<&str>, rhs: Option<&str>) -> core::cmp::Ordering {
+    use core::cmp::Ordering;
+    match (lhs, rhs) {
+        (None, None) => Ordering::Equal,
+        // Normal version has higher precedence than a pre-release version (SemVer 2.0.0 section 11).
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(a), Some(b)) => {
+            let mut a_iter = a.split('.');
+            let mut b_iter = b.split('.');
+            loop {
+                match (a_iter.next(), b_iter.next()) {
+                    (None, None) => return Ordering::Equal,
+                    (None, Some(_)) => return Ordering::Less,
+                    (Some(_), None) => return Ordering::Greater,
+                    (Some(ai), Some(bi)) => {
+                        let ord = match (parse_numeric_part(ai), parse_numeric_part(bi)) {
+                            (Some(an), Some(bn)) => an.cmp(&bn),
+                            (Some(_), None) => Ordering::Less,
+                            (None, Some(_)) => Ordering::Greater,
+                            (None, None) => ai.cmp(bi),
+                        };
+                        if ord != Ordering::Equal {
+                            return ord;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Normalize a SemVer string by trimming whitespace and stripping an optional
+/// leading `v` or `V` prefix, returning `None` if `raw` is not valid SemVer 2.0.0.
+#[must_use]
+pub fn normalize_semver(raw: &str) -> Option<String> {
+    let _ = ParsedSemVer::parse(raw)?;
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    Some(stripped.to_owned())
+}
+
+/// Return `true` when `candidate` is strictly newer than `running` according to
+/// SemVer 2.0.0 precedence rules.
+#[must_use]
+pub fn is_newer_semver(candidate: &str, running: &str) -> bool {
+    let (Some(cand), Some(curr)) = (ParsedSemVer::parse(candidate), ParsedSemVer::parse(running))
+    else {
+        return false;
+    };
+    match (cand.major, cand.minor, cand.patch).cmp(&(curr.major, curr.minor, curr.patch)) {
+        core::cmp::Ordering::Greater => true,
+        core::cmp::Ordering::Less => false,
+        core::cmp::Ordering::Equal => {
+            cmp_prerelease(cand.pre, curr.pre) == core::cmp::Ordering::Greater
+        }
+    }
+}
+
+/// Parse a `latest.json` update manifest and return its normalized version string
+/// (without leading `v`) when it is strictly newer than `running_version`.
+#[must_use]
+pub fn parse_manifest_newer_version(manifest_json: &str, running_version: &str) -> Option<String> {
+    let parsed: ManifestVersionProbe = serde_json::from_str(manifest_json).ok()?;
+    if is_newer_semver(&parsed.version, running_version) {
+        normalize_semver(&parsed.version)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::UpdateChannel;
@@ -135,6 +287,34 @@ mod tests {
         assert_eq!(
             UpdateChannel::Stable.manifest_url("https://cdn.example.org/openlogi//"),
             "https://cdn.example.org/openlogi/channels/stable/latest.json"
+        );
+    }
+
+    #[test]
+    fn semver_comparison_and_manifest_probe_follow_semver_2_precedence() {
+        use super::{is_newer_semver, parse_manifest_newer_version};
+
+        assert!(is_newer_semver("v0.16.0-beta.2", "0.16.0-beta.1"));
+        assert!(is_newer_semver("0.16.0-beta.10", "0.16.0-beta.2"));
+        assert!(is_newer_semver("0.16.0", "0.16.0-beta.99"));
+        assert!(is_newer_semver("v0.16.1", "0.16.0"));
+        assert!(!is_newer_semver("v0.16.0-beta.2", "0.16.0-beta.2"));
+        assert!(!is_newer_semver("0.16.0-beta.1", "0.16.0-beta.2"));
+        assert!(!is_newer_semver("0.11.0", "0.16.0-beta.1"));
+        assert!(!is_newer_semver("not-semver", "0.16.0"));
+
+        let newer_manifest = r#"{"schema_version":1,"version":"v0.16.0-beta.2","assets":[]}"#;
+        assert_eq!(
+            parse_manifest_newer_version(newer_manifest, "0.16.0-beta.1").as_deref(),
+            Some("0.16.0-beta.2")
+        );
+        assert_eq!(
+            parse_manifest_newer_version(newer_manifest, "0.16.0-beta.2"),
+            None
+        );
+        assert_eq!(
+            parse_manifest_newer_version(newer_manifest, "0.16.0"),
+            None
         );
     }
 }

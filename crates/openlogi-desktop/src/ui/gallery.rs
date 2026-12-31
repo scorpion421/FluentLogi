@@ -567,12 +567,13 @@ impl ComponentGallery {
                 .role(Role::CheckBox)
                 .selected(auto)
                 .accessibility_label("Auto")
+                .cursor_pointer()
                 .px_1p5()
                 .py_0p5()
-                .rounded_full()
+                .rounded(pal.control_radius)
                 .bg(pal.control)
                 .selected_border(auto, pal)
-                .selected_fill(auto)
+                .selected_palette_fill(auto, pal)
                 .text_caption()
                 .text_color(if auto {
                     pal.text_primary
@@ -659,12 +660,13 @@ impl ComponentGallery {
                             format!("Card {}", index + 1),
                         )
                         .selected(selected)
+                        .cursor_pointer()
                         .size_full()
                         .p_3()
                         .rounded(pal.card_radius)
                         .border_1()
                         .border_color(if selected {
-                            theme::accent()
+                            pal.accent
                         } else {
                             pal.border
                         })

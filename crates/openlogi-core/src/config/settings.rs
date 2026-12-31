@@ -12,8 +12,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::binding::ButtonId;
 use crate::color::Rgb;
-use crate::device::ChangedOnLight;
-use crate::hid::{LightCommand, SmartShiftAutoDisengage, SmartShiftThreshold, TunableTorque};
+use crate::device::{BatteryAlertSettings, ChangedOnLight};
+use crate::hid::{
+    LightCommand, SmartShiftAutoDisengage, SmartShiftStatus, SmartShiftThreshold, TunableTorque,
+};
 use crate::update_feed::UpdateChannel;
 
 use super::popup_rules::{CustomPopupRule, PopupEventSettings};
@@ -411,6 +413,165 @@ pub enum MouseProfileTarget {
     Focused,
 }
 
+/// Diagnostic log verbosity configured in Settings -> Developer.
+///
+/// Controls runtime tracing filters and daily rolling log file output across
+/// `FluentLogi`, `fluentlogi-agent`, and `fluentlogi-overlay`. Log files live
+/// in [`crate::paths::logs_dir`], separated between portable (`<portable_root>\logs`)
+/// and installed (`%APPDATA%\FluentLogi\logs` on Windows) layouts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogLevel {
+    /// Disable diagnostic logging completely (`off`) and create no log files.
+    Off,
+    /// Record unrecoverable or unexpected failures only (`error`).
+    Error,
+    /// Record warnings and errors (`warn`).
+    #[default]
+    Warn,
+    /// Record standard operational lifecycle events (`info`).
+    Info,
+    /// Record verbose debugging diagnostics (`debug`).
+    Debug,
+    /// Record full low-level protocol and event traces (`trace`).
+    Trace,
+}
+
+impl LogLevel {
+    /// Every selectable log level in ascending verbosity order.
+    pub const ALL: [Self; 6] = [
+        Self::Off,
+        Self::Error,
+        Self::Warn,
+        Self::Info,
+        Self::Debug,
+        Self::Trace,
+    ];
+
+    /// Whether `self` equals [`Self::default`] (`Warn`), used to omit default
+    /// values from `config.toml`.
+    #[must_use]
+    pub const fn is_default(self) -> bool {
+        matches!(self, Self::Warn)
+    }
+
+    /// Whether file and diagnostic logging are turned off completely.
+    #[must_use]
+    pub const fn is_off(self) -> bool {
+        matches!(self, Self::Off)
+    }
+
+    /// `tracing_subscriber::EnvFilter` directive corresponding to this level.
+    ///
+    /// Silences high-frequency third-party RPC/HTTP/TLS transport internals
+    /// (`tarpc`'s per-poll OpenTelemetry / `poll_flush` diagnostics, `hyper`,
+    /// `h2`, `rustls`, `mio`, `tokio_util`, and GPU shader compilers) so
+    /// `Debug` and `Trace` logs record `FluentLogi` and `HID++` activity rather
+    /// than tens of megabytes of idle long-poll transport chatter. Set
+    /// `OPENLOGI_LOG=trace` explicitly when raw third-party transport traces
+    /// are needed.
+    #[must_use]
+    pub const fn directive(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Error => "error",
+            Self::Warn => "warn,tarpc=error",
+            Self::Info => "info,tarpc=error",
+            Self::Debug => {
+                "debug,tarpc=error,hyper=warn,h2=warn,rustls=warn,ureq=warn,reqwest=warn,mio=warn,tokio_util=warn,want=warn"
+            }
+            Self::Trace => {
+                "trace,tarpc=error,hyper=warn,h2=warn,rustls=warn,ureq=warn,reqwest=warn,mio=warn,tokio_util=warn,want=warn,blade_graphics=info,naga=warn,wgpu=warn"
+            }
+        }
+    }
+
+    /// Encoding index (`0..=5`) for lock-free atomic state tracking.
+    #[must_use]
+    pub const fn to_u8(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::Error => 1,
+            Self::Warn => 2,
+            Self::Info => 3,
+            Self::Debug => 4,
+            Self::Trace => 5,
+        }
+    }
+
+    /// Decode an atomic index produced by [`Self::to_u8`].
+    #[must_use]
+    pub const fn from_u8(raw: u8) -> Self {
+        match raw {
+            0 => Self::Off,
+            1 => Self::Error,
+            3 => Self::Info,
+            4 => Self::Debug,
+            5 => Self::Trace,
+            _ => Self::Warn,
+        }
+    }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if predicates receive the field by reference"
+)]
+const fn is_default_log_level(level: &LogLevel) -> bool {
+    level.is_default()
+}
+
+/// Background cadence for automatic update checks when
+/// [`AppSettings::check_for_updates`] is enabled.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateCheckInterval {
+    /// Check once at process launch only (no periodic background timer).
+    StartupOnly,
+    /// Check at launch and every 6 hours while running.
+    #[default]
+    Every6Hours,
+    /// Check at launch and every 12 hours while running.
+    Every12Hours,
+    /// Check at launch and every 24 hours while running.
+    Daily,
+}
+
+impl UpdateCheckInterval {
+    /// Every interval option in ascending order, as offered in Settings -> About.
+    pub const ALL: [Self; 4] = [
+        Self::StartupOnly,
+        Self::Every6Hours,
+        Self::Every12Hours,
+        Self::Daily,
+    ];
+
+    /// Whether `self` equals [`Self::default`] (`Every6Hours`).
+    #[must_use]
+    pub const fn is_default(self) -> bool {
+        matches!(self, Self::Every6Hours)
+    }
+
+    /// Periodic repeat interval in seconds, or `None` for [`Self::StartupOnly`].
+    #[must_use]
+    pub const fn period_secs(self) -> Option<u64> {
+        match self {
+            Self::StartupOnly => None,
+            Self::Every6Hours => Some(6 * 3600),
+            Self::Every12Hours => Some(12 * 3600),
+            Self::Daily => Some(24 * 3600),
+        }
+    }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if predicates receive the field by reference"
+)]
+const fn is_default_update_check_interval(interval: &UpdateCheckInterval) -> bool {
+    interval.is_default()
+}
+
 /// App-wide preferences not tied to any particular device.
 ///
 /// All fields are `#[serde(default)]` so adding a new one is backward
@@ -455,9 +616,10 @@ pub struct AppSettings {
     /// user opt in on first launch.
     #[serde(default)]
     pub update_prompt_seen: bool,
-    /// The update channel picked in Settings → Updates, or `None` to follow
-    /// the running version's channel (see [`UpdateChannel::followed`]). The
-    /// updater reads it once per launch, so a change applies after a restart.
+    /// The update channel picked in Settings -> About, or `None` to follow
+    /// the running version's channel (see [`UpdateChannel::followed`]). On
+    /// Windows and Linux, switching channels applies immediately at runtime;
+    /// on macOS Sparkle bundles, a change applies on the next launch.
     /// Omitted from the file until a user picks a channel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_channel: Option<UpdateChannel>,
@@ -617,6 +779,38 @@ pub struct AppSettings {
     /// allowing developers to disable the on-device editor independently.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub allow_device_layout_studio: bool,
+    /// Diagnostic log verbosity configured in Settings -> Developer.
+    #[serde(default, skip_serializing_if = "is_default_log_level")]
+    pub log_level: LogLevel,
+    /// Configurable low/critical battery alert thresholds, reminder frequency,
+    /// and optional full-charge notification.
+    #[serde(default, skip_serializing_if = "BatteryAlertSettings::is_default")]
+    pub battery_alerts: BatteryAlertSettings,
+    /// When `true` (default), holding a physical `NextTrack` or `PrevTrack`
+    /// button/key past the hold threshold repeats media seek (`FastForward` /
+    /// `Rewind`), while a quick tap skips tracks normally.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub media_hold_to_seek: bool,
+    /// Periodic background update-check cadence when [`Self::check_for_updates`]
+    /// is enabled. Defaults to [`UpdateCheckInterval::Every6Hours`].
+    #[serde(
+        default,
+        skip_serializing_if = "is_default_update_check_interval"
+    )]
+    pub update_check_interval: UpdateCheckInterval,
+    /// When `true` (default), surface a subtle update indicator button in the
+    /// `Devices` top header bar (and a subtle dot on `Settings` in the left rail)
+    /// whenever an update is available or staged.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub show_header_update_button: bool,
+    /// When `true` (default), draw a subtle green top-right dot badge on the
+    /// system tray icon whenever a newer update is available.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub show_tray_update_badge: bool,
+    /// When `true` (default), surface a contextual one-click `Install update`
+    /// entry in the system tray context menu whenever an update is available.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub show_tray_update_menu_item: bool,
 }
 
 const SENSITIVITY_MIN: u8 = 1;
@@ -887,6 +1081,13 @@ impl Default for AppSettings {
             tray_menu: TrayMenuConfig::default(),
             developer_mode: false,
             allow_device_layout_studio: true,
+            log_level: LogLevel::default(),
+            battery_alerts: BatteryAlertSettings::default(),
+            media_hold_to_seek: true,
+            update_check_interval: UpdateCheckInterval::default(),
+            show_header_update_button: true,
+            show_tray_update_badge: true,
+            show_tray_update_menu_item: true,
         }
     }
 }
@@ -1331,10 +1532,10 @@ pub enum ScrollResolution {
 }
 
 /// Scroll-wheel mode for [`SmartShift`]: free-spin or ratchet (clicky).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WheelMode {
-    /// Free-spin - the wheel rotates without détentes.
+    /// Free-spin - the wheel rotates without detents.
     Free,
     /// Ratchet (clicky) scrolling. With SmartShift enabled the firmware
     /// auto-releases into free-spin past the configured
@@ -1342,7 +1543,7 @@ pub enum WheelMode {
     Ratchet,
 }
 
-/// SmartShift auto-disengage out-of-box default (`16` ≈ 4 turn/s, per the
+/// SmartShift auto-disengage out-of-box default (`16`, approx. 4 turn/s, per the
 /// x2110 / x2111 spec). The sensitivity slider's default.
 pub const SMARTSHIFT_AUTO_DISENGAGE_DEFAULT: SmartShiftThreshold =
     match SmartShiftThreshold::try_new(16) {
@@ -1408,6 +1609,24 @@ impl SmartShift {
     #[must_use]
     pub fn accepts_auto_disengage(value: SmartShiftAutoDisengage) -> bool {
         !matches!(value, SmartShiftAutoDisengage::Threshold(threshold) if threshold < SMARTSHIFT_MIN_AUTO_DISENGAGE)
+    }
+
+    /// Convert a live firmware [`SmartShiftStatus`] into a persistable
+    /// [`SmartShift`] entry, raising any sub-floor firmware threshold (such as
+    /// `4` on MX Master 3) to [`SMARTSHIFT_AUTO_DISENGAGE_DEFAULT`] so
+    /// `config.toml` never rejects the saved value on reload.
+    #[must_use]
+    pub fn from_persistable_status(status: SmartShiftStatus) -> Self {
+        let auto_disengage = if Self::accepts_auto_disengage(status.auto_disengage) {
+            status.auto_disengage
+        } else {
+            SmartShiftAutoDisengage::Threshold(SMARTSHIFT_AUTO_DISENGAGE_DEFAULT)
+        };
+        Self {
+            mode: status.mode.into(),
+            auto_disengage,
+            tunable_torque: status.tunable_torque,
+        }
     }
 }
 

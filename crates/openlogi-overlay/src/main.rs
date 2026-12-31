@@ -11,12 +11,18 @@
     windows_subsystem = "windows"
 )]
 
-// `t!` resolves against a backend the invoking crate must generate itself, so
-// both binaries expand `i18n!` over the one catalog in `openlogi-ui` - the same
-// crate this one already depends on for locale negotiation.
-rust_i18n::i18n!("../openlogi-ui/locales", fallback = "en");
+// Connects the shared lazy TOML locale catalog from `openlogi-ui` without
+// duplicating 39,600 macro-generated HashMap inserts into the overlay binary.
+rust_i18n::i18n!(
+    "../openlogi-ui/locales_empty",
+    fallback = "en",
+    backend = openlogi_ui::embedded_locales::EmbeddedLocalesBackend
+);
 
 mod backlight;
+mod crown_hud;
+mod dpi_scrub;
+mod flow_edge_flash;
 mod fluent;
 mod hud_config;
 mod ipc;
@@ -24,12 +30,11 @@ mod lock_key;
 mod notice;
 mod platform;
 mod ring;
+mod ring_keys;
 mod session;
 mod smooth_scroll;
 mod status_toast;
 mod tray_flyout;
-#[cfg(target_os = "macos")]
-mod warm_up;
 mod windowing;
 
 use std::cell::RefCell;
@@ -38,8 +43,6 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use tracing::{debug, warn};
-
-use openlogi_core::action_ring::DISPLAY_LIFETIME;
 
 use crate::ipc::OverlayCommand;
 use crate::notice::NoticeShelf;
@@ -55,9 +58,14 @@ use crate::session::{
     reason = "the overlay bootstraps its independent IPC observation tasks"
 )]
 fn main() -> Result<()> {
-    openlogi_core::logging::init_stderr();
+    let (initial_log_level, initial_language) =
+        openlogi_core::config::Config::load_or_default().map_or_else(
+            |_| (openlogi_core::config::LogLevel::default(), None),
+            |cfg| (cfg.app_settings.log_level, cfg.app_settings.language),
+        );
+    openlogi_core::logging::init_process("overlay", initial_log_level);
 
-    openlogi_core::locale::activate(None);
+    openlogi_core::locale::activate(initial_language.as_deref());
     // Held for the whole run: dropping it hands the role to the replacement.
     let _tenancy = claim_the_role()?;
     let ipc::Handle {
@@ -67,6 +75,9 @@ fn main() -> Result<()> {
         mut lock_keys,
         mut smooth_scrolls,
         mut status_toasts,
+        mut dpi_scrubs,
+        mut crown_huds,
+        mut flow_edge_flashes,
         mut tray_flyouts,
         commands,
     } = ipc::spawn();
@@ -156,6 +167,50 @@ fn main() -> Result<()> {
             }
         })
         .detach();
+        cx.spawn(async move |cx| {
+            while let Some(observed) = dpi_scrubs.recv().await {
+                openlogi_core::locale::activate(observed.language.as_deref());
+                if observed.shown.is_some()
+                    && let Err(error) = cx.update(windowing::connect).await
+                {
+                    warn!(%error, "could not connect to the display for the DPI scrub HUD");
+                    continue;
+                }
+                let unit = observed.unit;
+                cx.update(|cx| dpi_scrub::present(cx, observed.shown, unit));
+            }
+        })
+        .detach();
+        cx.spawn(async move |cx| {
+            let mut last_sequence: Option<u64> = None;
+            while let Some(observed) = flow_edge_flashes.recv().await {
+                if let Some(flash) = &observed.flash {
+                    if last_sequence == Some(flash.sequence) {
+                        continue;
+                    }
+                    if let Err(error) = cx.update(windowing::connect).await {
+                        warn!(%error, "could not connect to the display for a Flow edge highlight");
+                        continue;
+                    }
+                    last_sequence = Some(flash.sequence);
+                }
+                cx.update(|cx| flow_edge_flash::present(cx, observed.flash));
+            }
+        })
+        .detach();
+        cx.spawn(async move |cx| {
+            while let Some(observed) = crown_huds.recv().await {
+                openlogi_core::locale::activate(observed.language.as_deref());
+                if observed.shown.is_some()
+                    && let Err(error) = cx.update(windowing::connect).await
+                {
+                    warn!(%error, "could not connect to the display for the Crown HUD");
+                    continue;
+                }
+                cx.update(|cx| crown_hud::present(cx, observed.shown));
+            }
+        })
+        .detach();
         let tray_commands = commands.clone();
         cx.spawn(async move |cx| {
             while let Some(observed) = tray_flyouts.recv().await {
@@ -192,6 +247,13 @@ fn main() -> Result<()> {
                     continue;
                 }
                 cx.update(|cx| {
+                    // Sub-ring transitions, back-navigation, keep-open clicks,
+                    // and 2-way adjustment status readouts keep the same
+                    // `session_id` and update the open HWND in-place without
+                    // shifting the ring's screen anchor.
+                    if ring::update_existing_session(cx, &invocation) {
+                        return;
+                    }
                     close_all_ring_windows(cx);
                     let edge = gpui::px(Geometry::of(invocation.size).window);
                     #[cfg_attr(
@@ -238,19 +300,14 @@ fn main() -> Result<()> {
                         let _ = timeout_commands.send(OverlayCommand::Cancel { session_id });
                         return;
                     }
-                    cx.spawn(async move |cx| {
-                        cx.background_executor().timer(DISPLAY_LIFETIME).await;
-                        if cx.update(|cx| close_ring_windows(cx, session_id)) {
-                            let _ = timeout_commands.send(OverlayCommand::Cancel { session_id });
-                        }
-                    })
-                    .detach();
+                    ring::spawn_session_monitors(cx, primary, session_id, timeout_commands);
                 });
             }
         })
         .detach();
         cx.spawn(async move |cx| {
             while let Some(observation) = backlights.recv().await {
+                openlogi_core::locale::activate(observation.language.as_deref());
                 debug!(
                     level = observation.current_level,
                     visible = observation.visible,

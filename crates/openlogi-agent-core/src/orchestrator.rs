@@ -11,12 +11,13 @@
 //! (still valid) values - exactly the GUI's "window never opened" behaviour.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use openlogi_core::app::{ForegroundApp, SmoothVerdict};
 use openlogi_core::binding::{
-    ActionRingIcon, Binding, ButtonId, GamingButtons, GamingLayout, GridKey, KeypadPage, ModeKey,
+    Action, ActionRingIcon, Binding, ButtonId, GamingButtons, GamingLayout, GridKey, KeypadPage,
+    ModeKey,
 };
 use openlogi_core::bindings::{bindings_on_page, button_bindings_for, oshook_gestures_for};
 use openlogi_core::config::{
@@ -25,17 +26,18 @@ use openlogi_core::config::{
     canonical_device_key,
 };
 use openlogi_core::device::{
-    BatteryInfo, Capabilities, ChangedOnLight, DeviceInventory, DeviceKind, LightCapabilities,
-    LightState, StandaloneDevice, prettify_codename,
+    BatteryInfo, BatteryStatus, Capabilities, ChangedOnLight, DeviceInventory, DeviceKind,
+    LightCapabilities, LightState, ModelTransport, StandaloneDevice, prettify_codename,
 };
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
+use openlogi_core::firmware::FirmwareTransportKind;
 use openlogi_core::hid::{BacklightEffect, BacklightEffects};
 use openlogi_hid::{
     BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
-    DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, GamingWanted, HidppOperation, HostOs, PointerSpeed, ReportRate,
-    ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError, commands_for_light_settings,
-    is_reserved_keyboard_control, key_display_for,
+    DIRECT_DEVICE_INDEX, DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo,
+    EasySwitchHosts, FnLockState, ForceSensingInfo, GamingWanted, HidppOperation, HostOs,
+    PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
+    commands_for_light_settings, is_reserved_keyboard_control, key_display_for,
 };
 #[cfg(test)]
 use openlogi_ipc::ChosenLight;
@@ -43,7 +45,7 @@ use openlogi_ipc::{InventoryHealth, LockKeyChange, NoticeKind, SavedConfig, Stat
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
-use crate::action_ring::ActionRingSessionSpec;
+use crate::action_ring::{ActionRingSessionSpec, LiveRingStatusSnapshot};
 use crate::capture_plan::{
     CapturePublication, PlanDevice, SharedCapturePlans, buttons_unlike_focus, hardware_remaps_for,
     hidpp_side_gesture_maps_for, plan_for_device, shift_bindings_for,
@@ -51,7 +53,7 @@ use crate::capture_plan::{
 use crate::flow::{FlowController, InventoryDevice};
 use crate::hardware::{
     DeviceAccess, DeviceOp, HardwareContext, KeptOsLayouts, VolatileMouseSettings, WriteOrder,
-    show_precision_led, write_pointer_speed_in_background,
+    show_precision_led, write_pointer_speed_with_wpid_in_background,
 };
 use crate::notices::LowBatteryWatch;
 use crate::observable::ObservableState;
@@ -85,11 +87,54 @@ use devices::{
     carry_lifecycle_budgets, changed_follower_cookies, changed_force_sensing,
     config_keeps_os_layout, configured_dpi, configured_dpi_for_app, configured_force_sensing,
     configured_report_rate, configured_smartshift_for_app, configured_wheel_mode,
-    host_switch_links, is_hidpp_device, keeps_os_layout, main_wheel_divert, newly_kept_os_layouts,
-    os_layout_appeared, pick_current, plan_disabled_keys_recovery, plan_reapply,
-    published_inventories, reconnect_follower_cookies, same_device_lifecycle, settings_moved,
-    stable_id, wheel_inverted,
+    host_switch_links, is_hidpp_device, is_input_target_device, keeps_os_layout, main_wheel_divert,
+    newly_kept_os_layouts, os_layout_appeared, pick_current, plan_disabled_keys_recovery,
+    plan_reapply, published_inventories, reconnect_follower_cookies, same_device_lifecycle,
+    settings_moved, stable_id, wheel_inverted,
 };
+
+/// Divertable `0x1b04` keyboard `Fn` control IDs eligible to trigger
+/// cross-device `DuoLink` / `MX-Shift` (`0x0154` and `0x00c1`).
+///
+/// `0x00d1` is intentionally excluded because it is Easy-Switch Host 1
+/// (`is_reserved_keyboard_control`).
+pub const DUOLINK_FN_CIDS: [u16; 2] = [0x0154, 0x00c1];
+
+/// Persisted SmartShift update staged when a button, shortcut, tray item, or
+/// Actions Ring action toggles the wheel between free-spin and ratchet.
+#[derive(Debug, Clone)]
+pub struct PersistedSmartShiftTarget {
+    /// Stable runtime identifier of the toggled mouse.
+    pub stable: DeviceStableId,
+    /// Probed hardware identity when online, used to resolve and adopt its key.
+    pub identity: Option<DeviceIdentity>,
+    /// Foreground application active when the toggle occurred, so an active
+    /// `per_app_smartshift` override updates consistently.
+    pub active_app: Option<String>,
+    /// Normalized SmartShift entry ready for `config.toml`.
+    pub smartshift: openlogi_core::config::SmartShift,
+}
+
+impl PersistedSmartShiftTarget {
+    /// Apply this toggled SmartShift state into `config`, adopting the online
+    /// route so subsequent sleeping/offline lookups resolve the same device.
+    pub fn apply_to(&self, config: &mut Config) -> bool {
+        let Some(key) = config.resolve_device_key(&self.stable, self.identity.as_ref()) else {
+            return false;
+        };
+        let route_key = self.stable.route_key();
+        if self.identity.is_some() && key.as_str() != route_key {
+            config.adopt_route(&key, &route_key, None);
+        }
+        config.persist_toggled_smartshift(
+            key.as_str(),
+            &route_key,
+            self.active_app.as_deref(),
+            self.smartshift,
+        );
+        true
+    }
+}
 
 /// The minimal per-device facts the agent needs: the config key (binding /
 /// preset lookup), the HID++ route (DPI/SmartShift writes + capture target), and
@@ -120,6 +165,14 @@ struct AgentDevice {
     codename: Option<String>,
     /// The device's latest battery reading, `None` when it has none.
     battery: Option<BatteryInfo>,
+    /// Whether this paired slot speaks legacy register-based HID++ 1.0.
+    hidpp10: bool,
+    /// Wireless product ID (`WPID`), used for HID++ 1.0 register `0x63` DPI lookup tables.
+    wpid: Option<u16>,
+    /// Non-reserved divertable `0x1b04` CIDs discovered during the capability walk.
+    divertable_cids: Vec<u16>,
+    /// Whether this standalone entry is a pure USB-HID input classic (`RomMice` / `legacy-usb-hid`).
+    is_legacy_usb_hid: bool,
 }
 
 impl AgentDevice {
@@ -203,8 +256,13 @@ pub struct SharedHandles {
     pointer_speeds: Arc<PointerSpeeds>,
     /// Orders every path's press-force writes per force-sensing device.
     force_sensing_order: WriteOrder,
+    /// Orders every path's hardware primary button swap writes per mouse.
+    button_swap_order: WriteOrder,
     /// Orders every path's SmartShift writes per mouse.
     smartshift_order: WriteOrder,
+    /// Known wireless product IDs (`WPID`) for active HID++ 1.0 routes so
+    /// register `0x63` DPI reads/writes resolve their model table.
+    hidpp10_wpids: Arc<RwLock<HashMap<DeviceRoute, u16>>>,
     /// Last known non-overridden hardware DPI per route, used to revert
     /// temporary `per_app_dpi` overrides when no global DPI is saved in config.
     baseline_dpi: Arc<RwLock<HashMap<DeviceRoute, Dpi>>>,
@@ -233,6 +291,12 @@ pub struct SharedHandles {
     reaching: Option<[u8; 4]>,
     /// Local hardware odometer and microswitch telemetry store.
     pub telemetry: crate::telemetry::HardwareTelemetryStore,
+    /// Active Crown (`0x4600`) and Touchpad (`0x6501` / `0x6100`) runtime specs.
+    pub crown_touchpad_specs: crate::watchers::crown_touchpad::SharedCrownTouchpadSpecs,
+    /// Active legacy HID++ 1.0 notification capture specs (`0x00` / `0x01`).
+    pub hidpp10_specs: crate::watchers::hidpp10::SharedHidpp10Specs,
+    /// Live `app_settings.media_hold_to_seek` flag shared with the button runtime.
+    pub media_hold_to_seek: Arc<AtomicBool>,
 }
 
 impl SharedHandles {
@@ -335,16 +399,115 @@ impl SharedHandles {
 
     /// Read the DPI and the DPI values of the mouse at `route`.
     pub async fn read_dpi(&self, route: &DeviceRoute) -> Result<DpiInfo, WriteError> {
+        let hidpp10_wpid = self.hidpp10_wpid(route);
         let info = self
             .device(route)
-            .run(HidppOperation::ReadDpiCapabilities, |c| async move {
-                openlogi_hid::get_dpi_info_on(&c).await
+            .run(HidppOperation::ReadDpiCapabilities, move |c| async move {
+                if let Some(wpid) = hidpp10_wpid {
+                    openlogi_hid::get_hidpp10_dpi_info_on(&c, wpid).await
+                } else {
+                    openlogi_hid::get_dpi_info_on(&c).await
+                }
             })
             .await?;
         if let Ok(mut guard) = self.baseline_dpi.write() {
             guard.entry(route.clone()).or_insert(info.current);
         }
         Ok(info)
+    }
+
+    /// Read the solar charge buffer and ambient illumination (`0x4301`) on `route`.
+    pub async fn read_solar_status(
+        &self,
+        route: &DeviceRoute,
+    ) -> Result<openlogi_hid::SolarDashboardStatus, WriteError> {
+        self.keyboard_device(route)
+            .run(HidppOperation::ReadSolarDashboard, |c| async move {
+                openlogi_hid::get_solar_status_on(&c).await
+            })
+            .await
+    }
+
+    /// Trigger an on-demand ambient illumination measurement (`0x4301`) on `route`.
+    pub async fn trigger_solar_light_check(
+        &self,
+        route: &DeviceRoute,
+    ) -> Result<openlogi_hid::SolarDashboardStatus, WriteError> {
+        self.keyboard_device(route)
+            .run(HidppOperation::TriggerSolarLightCheck, |c| async move {
+                openlogi_hid::trigger_solar_light_check_on(&c).await
+            })
+            .await
+    }
+
+    /// Read hardware left/right primary button swap (`0x2005`, `0x2001`, or HID++ 1.0 `0x01`) on `route`.
+    pub async fn read_button_swap(&self, route: &DeviceRoute) -> Result<bool, WriteError> {
+        self.device(route)
+            .run(HidppOperation::ReadButtonSwap, |c| async move {
+                openlogi_hid::get_button_swap_on(&c).await
+            })
+            .await
+    }
+
+    /// Read the live `0x4531 MultiPlatform` OS-layout state of the keyboard at `route`.
+    pub async fn read_os_layout(
+        &self,
+        route: &DeviceRoute,
+    ) -> Result<openlogi_core::hid::OsLayoutState, WriteError> {
+        let host = openlogi_hid::HostOs::current()
+            .ok_or(WriteError::FeatureUnsupported { feature_hex: 0x4531 })?;
+        self.keyboard_device(route)
+            .run(HidppOperation::ReadOsLayout, move |c| async move {
+                openlogi_hid::read_os_layout_on(&c, host).await
+            })
+            .await
+    }
+
+    /// Switch the keyboard at `route` (`0x4531 MultiPlatform`) to match the host OS
+    /// and return the read-back [`openlogi_core::hid::OsLayoutState`].
+    pub async fn sync_os_layout_to_host(
+        &self,
+        route: &DeviceRoute,
+    ) -> Result<openlogi_core::hid::OsLayoutState, WriteError> {
+        let host = openlogi_hid::HostOs::current()
+            .ok_or(WriteError::FeatureUnsupported { feature_hex: 0x4531 })?;
+        self.keyboard_device(route)
+            .run(HidppOperation::WriteOsLayout, move |c| async move {
+                openlogi_hid::sync_os_layout_on(&c, host).await
+            })
+            .await
+    }
+
+    /// Write hardware left/right primary button swap (`0x2005`, `0x2001`, or HID++ 1.0 `0x01`) on `route`.
+    pub async fn set_button_swap(
+        &self,
+        route: &DeviceRoute,
+        swapped: bool,
+    ) -> Result<bool, WriteError> {
+        let ticket = self.button_swap_order.request(route);
+        self.device(route)
+            .run_in_turn(
+                HidppOperation::WriteButtonSwap,
+                &ticket,
+                |c| async move { openlogi_hid::set_button_swap_on(&c, swapped).await },
+                |_| async {
+                    Err(WriteError::WriteSuperseded {
+                        operation: HidppOperation::WriteButtonSwap,
+                    })
+                },
+            )
+            .await
+    }
+
+    fn hidpp10_wpid(&self, route: &DeviceRoute) -> Option<u16> {
+        self.hidpp10_wpids
+            .read()
+            .ok()
+            .and_then(|map| map.get(route).copied())
+    }
+
+    fn set_hidpp10_wpids(&self, wpids: HashMap<DeviceRoute, u16>) {
+        write_value(&self.hidpp10_wpids, wpids, "hidpp10_wpids");
     }
 
     /// Read the SmartShift wheel of the mouse at `route`.
@@ -417,6 +580,15 @@ impl SharedHandles {
     #[must_use]
     pub fn pointer_speeds(&self) -> Arc<PointerSpeeds> {
         Arc::clone(&self.pointer_speeds)
+    }
+
+    /// Read the current `0x2205` pointer speed of the scaled mouse at `route`.
+    pub async fn read_pointer_speed(&self, route: &DeviceRoute) -> Result<PointerSpeed, WriteError> {
+        self.device(route)
+            .run(HidppOperation::ReadPointerScaling, |c| async move {
+                openlogi_hid::get_pointer_speed_on(&c).await
+            })
+            .await
     }
 
     /// Write `speed` to the mouse at `route` and return what it reads back.
@@ -512,16 +684,23 @@ impl SharedHandles {
             cycles.reapplied_at(route, dpi);
         }
         let speeds = Arc::clone(&self.pointer_speeds);
+        let hidpp10_wpid = self.hidpp10_wpid(route);
         let result = self
             .device(route)
             .run_in_turn(
                 HidppOperation::WriteDpi,
                 &ticket,
-                |c| async move {
+                move |c| async move {
                     let started = tokio::time::Instant::now();
-                    openlogi_hid::set_dpi_on(&c, dpi).await?;
+                    if let Some(wpid) = hidpp10_wpid {
+                        openlogi_hid::set_hidpp10_dpi_on(&c, wpid, dpi).await?;
+                    } else {
+                        openlogi_hid::set_dpi_on(&c, dpi).await?;
+                    }
                     if let Some(restore) = restore {
-                        show_precision_led(&c, false, started).await;
+                        if hidpp10_wpid.is_none() {
+                            show_precision_led(&c, false, started).await;
+                        }
                         speeds.restored(&restore);
                     }
                     Ok(())
@@ -575,6 +754,44 @@ impl SharedHandles {
             guard.insert(route.clone(), status);
         }
         result
+    }
+
+    /// Toggle SmartShift on the mouse at `route` in strict request order,
+    /// reserving the request sequence number synchronously and resolving to
+    /// `(seq, Result<SmartShiftStatus, WriteError>)`.
+    pub fn toggle_smartshift(
+        &self,
+        route: &DeviceRoute,
+    ) -> impl std::future::Future<Output = (u64, Result<SmartShiftStatus, WriteError>)>
+    + Send
+    + 'static
+    + use<> {
+        let ticket = self.smartshift_order.request(route);
+        let seq = self.smartshift_order.requested(route);
+        let device = self.device(route);
+        let baseline = Arc::clone(&self.baseline_smartshift);
+        let route_key = route.clone();
+        async move {
+            let result = device
+                .run_in_order(
+                    HidppOperation::WriteSmartShift,
+                    ticket,
+                    move |c| async move { openlogi_hid::toggle_smartshift_status_on(&c).await },
+                )
+                .await;
+            if let Ok(status) = result
+                && let Ok(mut guard) = baseline.write()
+            {
+                guard.insert(route_key, status);
+            }
+            (seq, result)
+        }
+    }
+
+    /// Whether `seq` is still the latest SmartShift intent requested on `route`.
+    #[must_use]
+    pub fn is_latest_smartshift_request(&self, route: &DeviceRoute, seq: u64) -> bool {
+        self.smartshift_order.requested(route) == seq
     }
 
     /// Apply `change` to the backlight of the keyboard at `route` and return
@@ -734,6 +951,16 @@ impl SharedHandles {
         );
     }
 
+    /// [`Self::set_button_swap`] without waiting, for the config-reload and
+    /// reconnect paths; the outcome is logged.
+    fn write_button_swap_in_background(&self, route: &DeviceRoute, swapped: bool) {
+        crate::hardware::write_button_swap_in_background(
+            self.device(route),
+            self.button_swap_order.request(route),
+            swapped,
+        );
+    }
+
     fn baseline_dpi_for(&self, route: &DeviceRoute) -> Option<Dpi> {
         self.baseline_dpi
             .read()
@@ -803,6 +1030,46 @@ impl SharedHandles {
             });
         });
     }
+}
+
+/// Hardware speed domain targeted by [`InteractiveDpiContext`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InteractiveSpeedKind {
+    /// Optical sensor DPI (`0x2201` / `0x2202` / HID++ 1.0 `0x63`).
+    Dpi {
+        /// Configured DPI presets (`[0]` = Speed 1, `[1]` = Speed 2 when present).
+        presets: Vec<Dpi>,
+    },
+    /// `0x2205` pointer-motion scaling (`0..=100%` slider percentage).
+    PointerSpeed {
+        /// Optional two-slot pointer speed presets (`Speed 1`, `Speed 2`).
+        presets: Option<[PointerSpeed; 2]>,
+        /// Effective configured `PointerSpeed` for the active app or device, if any.
+        configured: Option<PointerSpeed>,
+    },
+}
+
+/// Resolved target mouse snapshot for [`Action::InteractiveDpiControl`].
+#[derive(Clone, Debug)]
+pub struct InteractiveDpiContext {
+    /// Target device config key.
+    pub device_key: String,
+    /// Active HID++ route for the mouse.
+    pub route: DeviceRoute,
+    /// Stable route key used by per-link overrides in `config.toml`.
+    pub route_key: String,
+    /// Effective mouse application profile ID (`self.mouse_context().0`), when any.
+    pub active_app: Option<String>,
+    /// Human-readable device display name for the scrub HUD.
+    pub device_name: String,
+    /// Configured DPI presets (`[0]` = Speed 1, `[1]` = Speed 2 when present).
+    pub presets: Vec<Dpi>,
+    /// Hardware speed domain (`Dpi` vs `0x2205` `PointerSpeed`).
+    pub kind: InteractiveSpeedKind,
+    /// Last active slot (`0` or `1`) selected during this session, when any.
+    pub remembered_slot: Option<u8>,
+    /// Configured UI language override.
+    pub language: Option<String>,
 }
 
 /// Owns the config + device selection and keeps [`SharedHandles`] in sync.
@@ -914,6 +1181,9 @@ pub struct Orchestrator {
     key_display_specs_tx: watch::Sender<Arc<Vec<KeyDisplaySpec>>>,
     host_switch_links_tx: watch::Sender<Arc<Vec<HostSwitchLink>>>,
     watched_lights_tx: watch::Sender<Arc<Vec<WatchedLight>>>,
+    crown_touchpad_specs_tx:
+        watch::Sender<Arc<Vec<crate::watchers::crown_touchpad::CrownTouchpadSpec>>>,
+    hidpp10_specs_tx: watch::Sender<Arc<Vec<crate::watchers::hidpp10::Hidpp10Spec>>>,
     shared: SharedHandles,
     /// The state the GUI observes. Every mutator below that changes one of its
     /// facts republishes here, so the cell cannot go stale behind a new code
@@ -921,6 +1191,23 @@ pub struct Orchestrator {
     observable: Arc<ObservableState>,
     /// Which devices' low batteries have been announced.
     low_battery: LowBatteryWatch,
+    /// Buttonless foreground-application lifecycle trigger tracker.
+    app_triggers: crate::app_triggers::AppTriggerTracker,
+    /// Last foreground app ID evaluated by `app_triggers`.
+    last_trigger_app: Option<String>,
+    /// Per-device, per-app active `0x4600 Crown` rotary tool index (`(device_key, matched_app_profile)`).
+    crown_tool_indices: HashMap<(String, Option<String>), usize>,
+    /// Per-device `0x4600 Crown` capacitive touch contact state.
+    crown_touching: HashMap<String, bool>,
+    /// Double-press confirmation guard for destructive session/power actions (`SignOut`, `ShutDown`).
+    armed_power_action: Option<(Action, std::time::Instant)>,
+    /// Legacy (`HID++ 1.0` / standalone `UsbHidOnly`) keyboard lock-key fallback state.
+    legacy_lock_keys: crate::lock_keys::LegacyLockKeyFallback,
+    /// Remembered active `InteractiveDpiControl` slot (`0` = Speed 1, `1` = Speed 2) per device key.
+    interactive_dpi_slots: HashMap<String, u8>,
+    /// Last observed `(BacklightStatus, current_level)` per `0x1982` device slot to
+    /// suppress repeated unsolicited proximity-wake inhibit OSDs.
+    last_backlight_broadcast: HashMap<u8, (openlogi_core::hid::BacklightStatus, u8)>,
 }
 
 /// See [`Orchestrator::inventory`] (the field) - the agent-side superset of
@@ -1051,6 +1338,8 @@ impl Orchestrator {
         let (key_display_specs_tx, key_display_specs) = watch::channel(Arc::new(Vec::new()));
         let (host_switch_links_tx, host_switch_links) = watch::channel(Arc::new(Vec::new()));
         let (watched_lights_tx, watched_lights) = watch::channel(Arc::new(Vec::new()));
+        let (crown_touchpad_specs_tx, crown_touchpad_specs) = watch::channel(Arc::new(Vec::new()));
+        let (hidpp10_specs_tx, hidpp10_specs) = watch::channel(Arc::new(Vec::new()));
         openlogi_inject::set_desktop_switch(desktop_switch(&config.app_settings));
         let receiver_access = ReceiverAccess::default();
         let flow = FlowController::new(
@@ -1085,7 +1374,9 @@ impl Orchestrator {
             report_rate_order: WriteOrder::default(),
             pointer_speeds: Arc::default(),
             force_sensing_order: WriteOrder::default(),
+            button_swap_order: WriteOrder::default(),
             smartshift_order: WriteOrder::default(),
+            hidpp10_wpids: Arc::new(RwLock::new(HashMap::new())),
             baseline_dpi: Arc::new(RwLock::new(HashMap::new())),
             baseline_smartshift: Arc::new(RwLock::new(HashMap::new())),
             sidetone_order: WriteOrder::default(),
@@ -1097,6 +1388,9 @@ impl Orchestrator {
             inventory_refresh: Arc::new(RwLock::new(None)),
             reaching: None,
             telemetry: crate::telemetry::HardwareTelemetryStore::in_memory(),
+            crown_touchpad_specs,
+            hidpp10_specs,
+            media_hold_to_seek: Arc::new(AtomicBool::new(config.app_settings.media_hold_to_seek)),
         };
         let orch = Self {
             config,
@@ -1140,9 +1434,19 @@ impl Orchestrator {
             key_display_specs_tx,
             host_switch_links_tx,
             watched_lights_tx,
+            crown_touchpad_specs_tx,
+            hidpp10_specs_tx,
             shared,
             observable,
             low_battery: LowBatteryWatch::default(),
+            app_triggers: crate::app_triggers::AppTriggerTracker::default(),
+            last_trigger_app: None,
+            crown_tool_indices: HashMap::new(),
+            crown_touching: HashMap::new(),
+            armed_power_action: None,
+            legacy_lock_keys: crate::lock_keys::LegacyLockKeyFallback::default(),
+            interactive_dpi_slots: HashMap::new(),
+            last_backlight_broadcast: HashMap::new(),
         };
         orch.rebuild();
         orch.observable
@@ -1155,6 +1459,95 @@ impl Orchestrator {
     #[must_use]
     pub fn shared(&self) -> SharedHandles {
         self.shared.clone()
+    }
+
+    /// Snapshot connected HID++ receivers and peripherals with their resolved
+    /// config keys, routes, transport types, and battery readings for strictly
+    /// read-only firmware inspection.
+    #[must_use]
+    pub fn firmware_device_targets(&self) -> Vec<FirmwareDeviceTarget> {
+        let mut targets = Vec::new();
+        let inventories = self.inventory();
+
+        for inv in &inventories {
+            let Some(uid) = inv.receiver.unique_id.as_deref() else {
+                continue;
+            };
+            let is_unifying = openlogi_hid::speaks_unifying_protocol(inv.receiver.product_id);
+            let route = if is_unifying {
+                DeviceRoute::Unifying {
+                    receiver_uid: uid.to_owned(),
+                    slot: DIRECT_DEVICE_INDEX,
+                }
+            } else {
+                DeviceRoute::Bolt {
+                    receiver_uid: uid.to_owned(),
+                    slot: DIRECT_DEVICE_INDEX,
+                }
+            };
+            let transport = if is_unifying {
+                FirmwareTransportKind::UnifyingReceiver
+            } else {
+                FirmwareTransportKind::BoltReceiver
+            };
+            let device_name = if inv.receiver.name.trim().is_empty() {
+                openlogi_hid::receiver_display_name(inv.receiver.product_id).to_owned()
+            } else {
+                inv.receiver.name.clone()
+            };
+            targets.push(FirmwareDeviceTarget {
+                device_key: format!("receiver:{:04x}:{uid}", inv.receiver.product_id),
+                device_name,
+                route,
+                device_index: DIRECT_DEVICE_INDEX,
+                transport,
+                is_receiver: true,
+                online: true,
+                hidpp10: is_unifying,
+                is_unifying_receiver: is_unifying,
+                battery_percent: None,
+                charging: false,
+                vendor_id: inv.receiver.vendor_id,
+                product_id: inv.receiver.product_id,
+                wpid: None,
+            });
+        }
+
+        for dev in &self.devices {
+            if !is_hidpp_device(dev) {
+                continue;
+            }
+            let Some(route) = dev.route.clone() else {
+                continue;
+            };
+            let (transport, vendor_id, product_id) =
+                resolve_device_firmware_transport(&route, &inventories, dev.wpid);
+            let battery_percent = dev.battery.as_ref().and_then(|b| b.percentage);
+            let charging = dev.battery.as_ref().is_some_and(|b| {
+                matches!(
+                    b.status,
+                    BatteryStatus::Charging | BatteryStatus::ChargingSlow | BatteryStatus::Full
+                )
+            });
+            targets.push(FirmwareDeviceTarget {
+                device_key: dev.config_key.clone(),
+                device_name: self.display_name_for_agent_device(dev),
+                device_index: route.device_index(),
+                route,
+                transport,
+                is_receiver: false,
+                online: dev.online,
+                hidpp10: dev.hidpp10,
+                is_unifying_receiver: false,
+                battery_percent,
+                charging,
+                vendor_id,
+                product_id,
+                wpid: dev.wpid,
+            });
+        }
+
+        targets
     }
 
     /// Config keys of currently online HID++ devices that report `0x2121
@@ -1179,6 +1572,7 @@ impl Orchestrator {
         let mut routes = Vec::new();
         for device in &self.devices {
             if device.online
+                && is_hidpp_device(device)
                 && let Some(route) = &device.route
                 && !routes.iter().any(|existing| existing == route)
             {
@@ -1186,6 +1580,12 @@ impl Orchestrator {
             }
         }
         routes
+    }
+
+    /// Read-only view of the loaded application-wide settings.
+    #[must_use]
+    pub const fn app_settings(&self) -> &AppSettings {
+        &self.config.app_settings
     }
 
     /// Whether emergency panic safe mode is currently active.
@@ -1280,7 +1680,7 @@ impl Orchestrator {
     fn current_device(&self) -> Option<&AgentDevice> {
         self.devices
             .get(self.current)
-            .filter(|device| is_hidpp_device(device))
+            .filter(|device| is_input_target_device(device))
     }
 
     fn current_key(&self) -> Option<&str> {
@@ -1375,6 +1775,26 @@ impl Orchestrator {
         let shift_bindings = key.map_or_else(Default::default, |key| {
             shift_bindings_for(&self.config, key)
         });
+        let shift_gestures = key.map_or_else(Default::default, |key| {
+            self.config.gshift_gesture_bindings(key).clone()
+        });
+        let fn_freehand_gestures = key.map_or_else(Default::default, |key| {
+            self.config
+                .devices
+                .get(key)
+                .map(|device| {
+                    device
+                        .effective_fn_freehand_gestures_for_app(&self.config.apps, app)
+                        .iter()
+                        .filter(|(_, action)| **action != Action::None)
+                        .map(|(&dir, act)| (dir, act.clone()))
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+        let swap_left_right = self.config.app_settings.capture_mouse_events
+            && key.is_some_and(|k| self.config.swap_left_right(k))
+            && !selected.is_some_and(device_supports_hardware_button_swap);
         HookMaps {
             bindings,
             gestures,
@@ -1384,6 +1804,9 @@ impl Orchestrator {
             // names a link its capture session is not on.
             selected_route: selected.and_then(|device| device.route.clone()),
             shift_bindings,
+            shift_gestures,
+            fn_freehand_gestures,
+            swap_left_right,
             ..HookMaps::default()
         }
     }
@@ -1462,7 +1885,7 @@ impl Orchestrator {
         let candidates = self
             .devices
             .iter()
-            .filter(|d| d.kind.is_keyboard_family())
+            .filter(|d| is_hidpp_device(d) && !d.hidpp10 && d.kind.is_keyboard_family())
             .filter(|d| self.config.device_enabled(&d.config_key))
             .filter(|d| {
                 !d.route
@@ -1474,12 +1897,22 @@ impl Orchestrator {
                 let host_defaults = keyboard_uses_host_defaults(dev);
                 if !gaming.take_g_row
                     && !host_defaults
-                    && !binds_keys_in_some_profile(&self.config, &dev.config_key)
+                    && !binds_keys_in_some_profile(
+                        &self.config,
+                        &dev.config_key,
+                        &dev.divertable_cids,
+                    )
                 {
                     return None;
                 }
                 let route = dev.route.clone()?;
                 let mut stored = self.foreground_key_bindings(&dev.config_key);
+                seed_duolink_fn_controls(
+                    &self.config,
+                    &dev.config_key,
+                    &dev.divertable_cids,
+                    &mut stored,
+                );
                 if host_defaults {
                     seed_host_default_controls(&mut stored);
                 }
@@ -1731,6 +2164,7 @@ impl Orchestrator {
     /// that is disabled, unselected or not asking for inversion turns the flag
     /// off, so the hook stops transforming as soon as the setting is withdrawn.
     fn publish_scroll_inversion(&self, key: Option<&str>) {
+        let (app, _) = self.mouse_context();
         let wanted = self.os_mouse_hook_available
             && openlogi_hook::SOFTWARE_SCROLL_INVERSION
             && key.is_some_and(|key| {
@@ -1742,7 +2176,11 @@ impl Orchestrator {
                     .find(|device| device.config_key == key)
                     .is_some_and(|dev| {
                         self.config.devices.get(key).is_some_and(|device| {
-                            device.effective_invert_scroll(&stable_id(dev).route_key())
+                            device.effective_invert_scroll_for_app(
+                                &self.config.apps,
+                                &stable_id(dev).route_key(),
+                                app,
+                            )
                         })
                     })
             });
@@ -1781,7 +2219,484 @@ impl Orchestrator {
         publish_arc_if_changed(&self.watched_lights_tx, self.watched_lights());
         self.publish_lights();
         publish_arc_if_changed(&self.key_display_specs_tx, self.key_display_specs_for());
+        publish_arc_if_changed(
+            &self.crown_touchpad_specs_tx,
+            self.crown_touchpad_specs_for(),
+        );
+        publish_arc_if_changed(&self.hidpp10_specs_tx, self.hidpp10_specs_for());
         self.publish_flow();
+    }
+
+    fn hidpp10_specs_for(&self) -> Vec<crate::watchers::hidpp10::Hidpp10Spec> {
+        if self.panic_safe_mode {
+            return Vec::new();
+        }
+        self.devices
+            .iter()
+            .filter(|dev| {
+                dev.online
+                    && dev.hidpp10
+                    && is_hidpp_device(dev)
+                    && self.config.device_enabled(&dev.config_key)
+            })
+            .filter_map(|dev| {
+                let route = dev.route.clone()?;
+                if self.sanitizing_routes.contains(&route) {
+                    return None;
+                }
+                let app = if dev.kind.is_keyboard_family() {
+                    self.current_app.as_deref()
+                } else {
+                    self.mouse_context().0
+                };
+                let bindings =
+                    button_bindings_for(&self.config, Some(&dev.config_key), app, None);
+                let shift_bindings = shift_bindings_for(&self.config, &dev.config_key);
+                let extra_mouse_buttons = !dev.kind.is_keyboard_family()
+                    && crate::watchers::hidpp10::wants_hidpp10_extra_mouse_buttons(
+                        &bindings,
+                        &shift_bindings,
+                        self.config.app_settings.capture_mouse_events,
+                    );
+                let f_keys =
+                    crate::watchers::hidpp10::wants_hidpp10_f_keys(&bindings, &shift_bindings);
+                let wanted = openlogi_hid::Hidpp10CaptureWanted {
+                    extra_mouse_buttons,
+                    f_keys,
+                };
+                (!wanted.is_empty()).then_some(crate::watchers::hidpp10::Hidpp10Spec {
+                    config_key: dev.config_key.clone(),
+                    route,
+                    wanted,
+                    bindings,
+                    shift_bindings,
+                })
+            })
+            .collect()
+    }
+
+    fn crown_touchpad_specs_for(&self) -> Vec<crate::watchers::crown_touchpad::CrownTouchpadSpec> {
+        if self.panic_safe_mode {
+            return Vec::new();
+        }
+        self.devices
+            .iter()
+            .filter(|dev| {
+                dev.online
+                    && is_hidpp_device(dev)
+                    && !dev.hidpp10
+                    && self.config.device_enabled(&dev.config_key)
+            })
+            .filter_map(|dev| {
+                let route = dev.route.clone()?;
+                if self.sanitizing_routes.contains(&route) {
+                    return None;
+                }
+                let caps = dev.capabilities?;
+                if !caps.crown && !caps.touchpad {
+                    return None;
+                }
+                Some(crate::watchers::crown_touchpad::CrownTouchpadSpec {
+                    config_key: dev.config_key.clone(),
+                    route,
+                    crown: caps
+                        .crown
+                        .then(|| self.effective_crown_for(&dev.config_key)),
+                    touchpad: caps
+                        .touchpad
+                        .then(|| self.effective_touchpad_for(&dev.config_key)),
+                })
+            })
+            .collect()
+    }
+
+    /// Resolve the active [`openlogi_core::hid::CrownConfig`] for `device_key`,
+    /// overlaying any matching `per_app` rotary overrides and the active tool's
+    /// per-tool electromagnet tactile mode (`effective_tactile_mode_for_tool`).
+    #[must_use]
+    pub fn effective_crown_for(&self, device_key: &str) -> openlogi_core::hid::CrownConfig {
+        let raw = self
+            .config
+            .devices
+            .get(device_key)
+            .and_then(|d| d.crown.clone())
+            .unwrap_or_default();
+        let active_app = self.current_app.as_deref();
+        let tools = raw.effective_tools_for_app(&self.config.apps, active_app);
+        let matched_profile = active_app
+            .and_then(|app| {
+                openlogi_core::app::profile_key_for(&raw.per_app, &self.config.apps, app)
+            })
+            .map(str::to_owned);
+        let scope_key = (device_key.to_owned(), matched_profile);
+        let tool_idx = if tools.is_empty() {
+            0
+        } else {
+            self.crown_tool_indices
+                .get(&scope_key)
+                .copied()
+                .unwrap_or(0)
+                % tools.len()
+        };
+        let mut base = raw.clone();
+        if let Some(app_id) = active_app
+            && let Some(ovr) =
+                openlogi_core::app::overlay_for(&base.per_app, &self.config.apps, app_id).cloned()
+        {
+            if let Some(mode) = ovr.tactile_mode {
+                base.tactile_mode = mode;
+            }
+            if !ovr.tool_tactile_modes.is_empty() {
+                base.tool_tactile_modes = ovr.tool_tactile_modes;
+            }
+            if !ovr.tool_cycle.is_empty() {
+                base.tool_cycle = ovr.tool_cycle;
+            } else if ovr.turn_adjust.is_some() {
+                base.tool_cycle.clear();
+                base.turn_adjust = ovr.turn_adjust;
+            }
+            if ovr.press_turn_adjust.is_some() {
+                base.press_turn_adjust = ovr.press_turn_adjust;
+            }
+            if let Some(short) = ovr.short_press {
+                base.short_press = short;
+            }
+        }
+        base.tactile_mode =
+            raw.effective_tactile_mode_for_tool(&self.config.apps, active_app, tool_idx);
+        base
+    }
+
+    fn resolve_crown_scope(
+        &self,
+        device_key: &str,
+    ) -> (
+        openlogi_core::hid::CrownConfig,
+        Vec<openlogi_core::binding::RingAdjustSpec>,
+        (String, Option<String>),
+        Option<String>,
+    ) {
+        let raw = self
+            .config
+            .devices
+            .get(device_key)
+            .and_then(|d| d.crown.clone())
+            .unwrap_or_default();
+        let active_app = self.current_app.as_deref();
+        let tools = raw.effective_tools_for_app(&self.config.apps, active_app);
+        let matched_profile = active_app
+            .and_then(|app| {
+                openlogi_core::app::profile_key_for(&raw.per_app, &self.config.apps, app)
+            })
+            .map(str::to_owned);
+        let app_name = matched_profile.as_ref().and_then(|_| {
+            self.observable.read(|snap| {
+                snap.foreground
+                    .current
+                    .as_ref()
+                    .map(|app| app.display_name.clone())
+            })
+        });
+        let effective = self.effective_crown_for(device_key);
+        (
+            effective,
+            tools,
+            (device_key.to_owned(), matched_profile),
+            app_name,
+        )
+    }
+
+    fn resolve_default_crown_device_key(&self, device_key: Option<&str>) -> Option<String> {
+        if let Some(key) = device_key
+            && self
+                .devices
+                .iter()
+                .any(|d| d.config_key == key && d.capabilities.is_some_and(|c| c.crown))
+        {
+            return Some(key.to_owned());
+        }
+        self.devices
+            .iter()
+            .find(|d| {
+                d.online
+                    && self.config.device_enabled(&d.config_key)
+                    && d.capabilities.is_some_and(|c| c.crown)
+            })
+            .or_else(|| {
+                self.devices
+                    .iter()
+                    .find(|d| d.capabilities.is_some_and(|c| c.crown))
+            })
+            .map(|d| d.config_key.clone())
+    }
+
+    /// Resolve the active `0x4600 Crown` rotary tool for `device_key` at the
+    /// current `crown_tool_index` (honoring `effective_tools_for_app`).
+    #[must_use]
+    pub fn active_crown_tool_for(
+        &self,
+        device_key: &str,
+        pressed: bool,
+    ) -> Option<openlogi_core::binding::RingAdjustSpec> {
+        let (crown, tools, scope_key, _) = self.resolve_crown_scope(device_key);
+        if pressed && let Some(press_turn) = crown.press_turn_adjust {
+            return Some(press_turn);
+        }
+        if tools.is_empty() {
+            return None;
+        }
+        let idx = self
+            .crown_tool_indices
+            .get(&scope_key)
+            .copied()
+            .unwrap_or(0)
+            % tools.len();
+        Some(tools[idx].clone())
+    }
+
+    /// Handle `0x4600 Crown` capacitive touch contact start (`touching = true`)
+    /// or lift (`touching = false`), updating [`crate::crown_hud_overlay::CrownHudIndicator`].
+    pub fn handle_crown_touch(&mut self, device_key: &str, touching: bool) {
+        self.crown_touching.insert(device_key.to_owned(), touching);
+        if !touching {
+            self.observable.crown_hud().schedule_hide(
+                crate::crown_hud_overlay::CROWN_TOUCH_RELEASE_HIDE_DELAY,
+            );
+            return;
+        }
+        let (crown, tools, scope_key, app_name) = self.resolve_crown_scope(device_key);
+        if !crown.show_touch_hud || tools.is_empty() {
+            return;
+        }
+        let idx = self
+            .crown_tool_indices
+            .get(&scope_key)
+            .copied()
+            .unwrap_or(0)
+            % tools.len();
+        if let Some(payload) = crate::crown_hud_overlay::build_crown_hud_payload(
+            &tools,
+            idx,
+            crown.tactile_mode,
+            app_name,
+        ) {
+            self.observable
+                .crown_hud()
+                .show_live(payload, self.config.app_settings.language.clone());
+        }
+    }
+
+    /// Cycle `crown_tool_index` for `device_key` (stepping `-1` when `Shift` is
+    /// held, `+1` otherwise), republishing any per-tool electromagnet tactile
+    /// mode change and refreshing [`crate::crown_hud_overlay::CrownHudIndicator`].
+    pub fn cycle_crown_tool(&mut self, device_key: Option<&str>) -> Option<usize> {
+        self.cycle_crown_tool_step(device_key, openlogi_inject::is_shift_pressed())
+    }
+
+    /// Cycle `crown_tool_index` forward (`reverse = false`) or backward
+    /// (`reverse = true`, `Shift + Tap` / `Shift + CycleCrownTool`), immediately
+    /// updating the `0x4600` electromagnet spec when the newly selected tool
+    /// uses a different [`openlogi_core::hid::CrownTactileMode`].
+    pub fn cycle_crown_tool_step(
+        &mut self,
+        device_key: Option<&str>,
+        reverse: bool,
+    ) -> Option<usize> {
+        let target_key = self
+            .resolve_default_crown_device_key(device_key)
+            .or_else(|| device_key.map(str::to_owned))?;
+        let (_, tools, scope_key, app_name) = self.resolve_crown_scope(&target_key);
+        if tools.is_empty() {
+            return None;
+        }
+        let current = self
+            .crown_tool_indices
+            .get(&scope_key)
+            .copied()
+            .unwrap_or(0)
+            % tools.len();
+        let next = if reverse {
+            (current + tools.len() - 1) % tools.len()
+        } else {
+            (current + 1) % tools.len()
+        };
+        self.crown_tool_indices.insert(scope_key, next);
+        let updated_crown = self.effective_crown_for(&target_key);
+        publish_arc_if_changed(
+            &self.crown_touchpad_specs_tx,
+            self.crown_touchpad_specs_for(),
+        );
+        if updated_crown.show_touch_hud
+            && let Some(payload) = crate::crown_hud_overlay::build_crown_hud_payload(
+                &tools,
+                next,
+                updated_crown.tactile_mode,
+                app_name,
+            )
+        {
+            let is_touching = self.crown_touching.get(&target_key).copied().unwrap_or(false);
+            if is_touching {
+                self.observable
+                    .crown_hud()
+                    .show_live(payload, self.config.app_settings.language.clone());
+            } else {
+                self.observable.crown_hud().show_for(
+                    payload,
+                    self.config.app_settings.language.clone(),
+                    crate::crown_hud_overlay::CROWN_CYCLE_TOAST_DURATION,
+                );
+            }
+        }
+        Some(next)
+    }
+
+    /// Whether at least one enabled device in `config.toml` opts into the
+    /// localhost `127.0.0.1:10134` Logi Craft SDK WebSocket bridge.
+    #[must_use]
+    pub fn any_crown_plugin_websocket_enabled(&self) -> bool {
+        !self.panic_safe_mode
+            && self.config.devices.iter().any(|(key, dev)| {
+                self.config.device_enabled(key)
+                    && dev
+                        .crown
+                        .as_ref()
+                        .is_some_and(|crown| crown.enable_plugin_websocket)
+            })
+    }
+
+    /// Current foreground application identifier, if any.
+    #[must_use]
+    pub fn foreground_app_id(&self) -> Option<String> {
+        self.current_app.clone()
+    }
+
+    /// Resolve an online `0x1a01 Sensor3D`-capable presenter device `(config_key, route)`.
+    #[must_use]
+    pub fn resolve_sensor_3d_target(
+        &self,
+        device_key: Option<&str>,
+    ) -> Option<(String, DeviceRoute)> {
+        let dev = device_key
+            .and_then(|key| {
+                self.devices.iter().find(|d| {
+                    d.config_key == key
+                        && d.online
+                        && d.route.is_some()
+                        && d.capabilities.is_some_and(|c| c.sensor_3d)
+                })
+            })
+            .or_else(|| {
+                self.current_device().filter(|d| {
+                    d.online && d.route.is_some() && d.capabilities.is_some_and(|c| c.sensor_3d)
+                })
+            })
+            .or_else(|| {
+                self.devices.iter().find(|d| {
+                    d.online
+                        && self.config.device_enabled(&d.config_key)
+                        && d.route.is_some()
+                        && d.capabilities.is_some_and(|c| c.sensor_3d)
+                })
+            })?;
+        Some((dev.config_key.clone(), dev.route.clone()?))
+    }
+
+    /// Whether a capacitive single `Tap` on `device_key`'s Crown should cycle
+    /// tools directly (`tap == Action::CycleCrownTool`, or `tap == Action::None`
+    /// when `tools.len() >= 2`).
+    pub fn try_cycle_crown_tool_on_tap(&mut self, device_key: &str) -> bool {
+        let (crown, tools, _, _) = self.resolve_crown_scope(device_key);
+        if crown.tap == Action::CycleCrownTool
+            || (crown.tap == Action::None && tools.len() >= 2)
+        {
+            let _ = self.cycle_crown_tool(Some(device_key));
+            return true;
+        }
+        false
+    }
+
+    /// Resolve the clamped [`openlogi_core::hid::TouchpadConfig`] for `device_key`.
+    #[must_use]
+    pub fn effective_touchpad_for(&self, device_key: &str) -> openlogi_core::hid::TouchpadConfig {
+        self.config
+            .devices
+            .get(device_key)
+            .and_then(|d| d.touchpad.clone())
+            .unwrap_or_default()
+            .clamped()
+    }
+
+    /// Look up a configured library Smart Action by `id`.
+    #[must_use]
+    pub fn smart_action(&self, id: &str) -> Option<openlogi_core::config::SmartAction> {
+        self.config.smart_actions.get(id).cloned()
+    }
+
+    /// Whether global smooth scrolling is currently active (`Selective`).
+    #[must_use]
+    pub fn is_smooth_scroll_enabled(&self) -> bool {
+        self.config
+            .app_settings
+            .effective_smooth_scroll_policy()
+            .mode
+            == openlogi_core::config::SmoothWheelMode::Selective
+    }
+
+    /// Current UI language override and clamped [`openlogi_core::config::BatteryAlertSettings`]
+    /// for live battery-alert previews.
+    #[must_use]
+    pub fn battery_preview_context(
+        &self,
+    ) -> (Option<String>, openlogi_core::config::BatteryAlertSettings) {
+        (
+            self.config.app_settings.language.clone(),
+            self.config.app_settings.battery_alerts.resolved(),
+        )
+    }
+
+    /// Collect all enabled buttonless Smart Action global hotkeys `(id, combo)`.
+    #[must_use]
+    pub fn active_smart_action_hotkeys(&self) -> Vec<(String, openlogi_core::binding::KeyCombo)> {
+        let mut out = Vec::new();
+        for (id, action) in &self.config.smart_actions {
+            if !action.enabled || action.steps.is_empty() {
+                continue;
+            }
+            for trig in &action.triggers {
+                if let openlogi_core::config::SmartActionTrigger::GlobalHotkey { shortcut } = trig {
+                    out.push((id.clone(), shortcut.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    /// Evaluate foreground-app Smart Action triggers (`Launched`, `Focused`,
+    /// `Closed`) after [`Self::set_current_app`].
+    pub fn take_due_app_smart_actions<F>(
+        &mut self,
+        is_app_running: F,
+    ) -> Vec<openlogi_core::config::SmartAction>
+    where
+        F: Fn(&str) -> bool,
+    {
+        if self.panic_safe_mode {
+            self.last_trigger_app.clone_from(&self.current_app);
+            return Vec::new();
+        }
+        let prev = self.last_trigger_app.clone();
+        let curr = self.current_app.clone();
+        self.last_trigger_app.clone_from(&curr);
+        let ids = self.app_triggers.on_foreground_transition(
+            prev.as_deref(),
+            curr.as_deref(),
+            &self.config,
+            is_app_running,
+            std::time::Instant::now(),
+        );
+        ids.into_iter()
+            .filter_map(|id| self.config.smart_actions.get(&id).cloned())
+            .collect()
     }
 
     /// What each online, enabled keypad's LCD keys should show: the glyph of
@@ -1820,7 +2735,9 @@ impl Orchestrator {
     /// Hand Flow its configuration and the devices it may move. Both
     /// updates are no-ops when nothing changed.
     fn publish_flow(&self) {
-        self.shared.flow.update_app_settings(&self.config.app_settings);
+        self.shared
+            .flow
+            .update_app_settings(&self.config.app_settings);
         self.shared.flow.update_config(&self.config.flow);
         self.shared.flow.update_devices(
             self.devices
@@ -1882,7 +2799,7 @@ impl Orchestrator {
                     .map(Dpi::new)
                     .collect();
             }
-            let committed = configured_dpi_for_app(&self.config, dev, self.current_app.as_deref());
+            let committed = configured_dpi_for_app(&self.config, dev, self.mouse_context().0);
             let previous = guard
                 .by_key
                 .get(&dev.config_key)
@@ -1922,7 +2839,7 @@ impl Orchestrator {
     /// Every online, enabled mouse whose speed OpenLogi sets, with how it
     /// sets it and the value saved for it.
     fn speed_mice(&self) -> impl Iterator<Item = SpeedMouse> + '_ {
-        let app = self.current_app.as_deref();
+        let (app, _) = self.mouse_context();
         self.devices
             .iter()
             .filter(|dev| dev.online && self.config.device_enabled(&dev.config_key))
@@ -1939,7 +2856,7 @@ impl Orchestrator {
     ///
     /// A `0x1b04` control has one owner per device. The keyboard session owns
     /// every control the keyboard spec names, so those are released from the
-    /// keyboard's own plan here: a hand-edited `Back = …` on a K380 would
+    /// keyboard's own plan here: a hand-edited `Back = ...` on a K380 would
     /// otherwise have both sessions divert the multiplatform Back key
     /// (`0x00bd`, a [`BACK_CIDS`](openlogi_hid::reprog_controls::BACK_CIDS)
     /// member), each reading the other's diverted state back as "original".
@@ -1997,11 +2914,11 @@ impl Orchestrator {
             );
             plan.dispatch.pointer =
                 self.pointer_selection(Some(&dev.config_key), app, pointer_target);
-            plan.dispatch.invert_wheel = wheel_inverted(&self.config, dev);
+            plan.dispatch.invert_wheel = wheel_inverted(&self.config, dev, app);
             plan.target.spec.divert_main_wheel = if self.pointer_context.elevated_above_self {
                 None
             } else {
-                main_wheel_divert(&self.config, dev, self.os_mouse_hook_available)
+                main_wheel_divert(&self.config, dev, self.os_mouse_hook_available, app)
             };
             plan.target.spec.enable_hardware_telemetry = dev
                 .capabilities
@@ -2079,9 +2996,9 @@ impl Orchestrator {
             .map_or_else(|| route.to_string(), |dev| dev.config_key.clone())
     }
 
-    /// Physical key and route of one online device inventory can still address.
+    /// Physical key and route of one online HID++ 2.0 device inventory can still address.
     fn capture_identity(dev: &AgentDevice) -> Option<(PhysicalDeviceKey, DeviceRoute)> {
-        if !dev.online {
+        if !dev.online || !is_hidpp_device(dev) || dev.hidpp10 {
             return None;
         }
         let route = dev.route.clone()?;
@@ -2165,6 +3082,12 @@ impl Orchestrator {
         };
         self.publish_inventory();
         let devices = build_devices(&self.config, inventories, standalone);
+        let hidpp10_wpids: HashMap<DeviceRoute, u16> = devices
+            .iter()
+            .filter(|dev| dev.hidpp10)
+            .filter_map(|dev| Some((dev.route.clone()?, dev.wpid?)))
+            .collect();
+        self.shared.set_hidpp10_wpids(hidpp10_wpids);
         // Retire departing routes before forgetting them. Offline routes that
         // remain in inventory still observe config changes without doing I/O.
         for old in &self.devices {
@@ -2251,6 +3174,8 @@ impl Orchestrator {
         if self.cold_start_sanitizer_enabled {
             for dev in &devices {
                 if dev.online
+                    && is_hidpp_device(dev)
+                    && !dev.hidpp10
                     && let Some(route) = &dev.route
                     && dev
                         .capabilities
@@ -2283,6 +3208,10 @@ impl Orchestrator {
                     || a.route != b.route
                     || a.capabilities != b.capabilities
                     || a.light_capabilities != b.light_capabilities
+                    || a.hidpp10 != b.hidpp10
+                    || a.wpid != b.wpid
+                    || a.divertable_cids != b.divertable_cids
+                    || a.is_legacy_usb_hid != b.is_legacy_usb_hid
             });
         if !changed {
             // Same set, routes, and runtime selection - but keep the fresh
@@ -2343,7 +3272,16 @@ impl Orchestrator {
 
     /// Show a lock key a keyboard turned on or off, unless the user turned the
     /// indicator off or this platform gives the key no meaning.
-    pub fn announce_lock_key(&self, change: LockKeyChange) {
+    pub fn announce_lock_key(&mut self, change: LockKeyChange) {
+        if self
+            .legacy_lock_keys
+            .record_hidpp_4220(change, std::time::Instant::now())
+        {
+            self.announce_lock_key_inner(change);
+        }
+    }
+
+    fn announce_lock_key_inner(&self, change: LockKeyChange) {
         let key_name = match change.key {
             openlogi_core::device::LockKey::CapsLock => "Caps Lock",
             openlogi_core::device::LockKey::NumLock => "Num Lock",
@@ -2376,6 +3314,42 @@ impl Orchestrator {
             .announce(change, &self.config.app_settings)
         {
             debug!(?change, "showing a lock key");
+        }
+    }
+
+    /// Whether at least one paired non-`0x4220` Logitech keyboard (`HID++ 1.0`
+    /// or standalone `UsbHidOnly` keyboard) is currently online and enabled.
+    #[must_use]
+    pub fn has_online_legacy_lock_key_keyboard(&self) -> bool {
+        self.devices.iter().any(|dev| {
+            dev.online
+                && dev.kind == DeviceKind::Keyboard
+                && (dev.hidpp10 || dev.is_legacy_usb_hid)
+                && self.config.device_enabled(&dev.config_key)
+        })
+    }
+
+    /// Handle an OS keyboard-hook lock-key observation (`VK_CAPITAL`,
+    /// `VK_NUMLOCK`, `VK_SCROLL`) for legacy keyboards when no `0x4220`
+    /// broadcast arrived within `250 ms`.
+    pub fn observe_os_lock_key_fallback(
+        &mut self,
+        key: openlogi_core::device::LockKey,
+        engaged: bool,
+        now: std::time::Instant,
+    ) -> bool {
+        let has_legacy = self.has_online_legacy_lock_key_keyboard();
+        if let Some(change) = self.legacy_lock_keys.observe_os_toggle(
+            key,
+            engaged,
+            now,
+            self.config.app_settings.lock_key_notifications,
+            has_legacy,
+        ) {
+            self.announce_lock_key_inner(change);
+            true
+        } else {
+            false
         }
     }
 
@@ -2508,8 +3482,116 @@ impl Orchestrator {
             });
     }
 
+    /// Set the firing or active keyboard's `0x1982` backlight brightness level
+    /// directly from a Smart Action [`openlogi_core::config::DeviceWorkflowOp`].
+    pub fn set_backlight_level_for_action(&self, device_key: Option<&str>, level: u8) {
+        let Some((key, route)) = self.resolve_keyboard_target(device_key, |caps| caps.backlight)
+        else {
+            return;
+        };
+        let dev_name = self.display_name_for_key(&key);
+        let observable = Arc::clone(&self.observable);
+        let app_settings = self.config.app_settings.clone();
+        self.shared
+            .device(&route)
+            .detach("set backlight level", move |channel| async move {
+                let state = openlogi_hid::get_backlight_on(&channel).await?;
+                let max_level = state.nb_levels.saturating_sub(1);
+                let clamped = level.min(max_level);
+                let updated =
+                    openlogi_hid::update_backlight_on(&channel, BacklightChange::Level(clamped))
+                        .await?;
+                let out_max = updated.nb_levels.saturating_sub(1);
+                let state_word = if updated.enabled && updated.current_level > 0 {
+                    "On"
+                } else {
+                    "Off"
+                };
+                let signal = PopupSignalContext {
+                    trigger: PopupTriggerKind::BacklightChanged,
+                    active: Some(updated.enabled && updated.current_level > 0),
+                    state_label: state_word.into(),
+                    device: Some(dev_name.clone()),
+                    app: None,
+                    value: Some(format!("{}/{}", updated.current_level, out_max)),
+                    default_title: format!("Backlight: {}/{}", updated.current_level, out_max),
+                    subtitle: Some(dev_name),
+                };
+                let _ = observable.status_toast().announce_signal(
+                    &app_settings,
+                    &signal,
+                    StatusToastIcon::Backlight,
+                    app_settings.popup_events.backlight,
+                );
+                Ok(())
+            });
+    }
+
+    /// Set the firing or active keyboard's `0x1982` backlight effect preset
+    /// directly from a Smart Action [`openlogi_core::config::DeviceWorkflowOp`].
+    pub fn set_backlight_effect_for_action(
+        &self,
+        device_key: Option<&str>,
+        preset: openlogi_core::config::BacklightEffectPreset,
+    ) {
+        let Some((_key, route)) = self.resolve_keyboard_target(device_key, |caps| caps.backlight)
+        else {
+            return;
+        };
+        let target = match preset {
+            openlogi_core::config::BacklightEffectPreset::Static => BacklightEffect::Static,
+            openlogi_core::config::BacklightEffectPreset::Breathing => BacklightEffect::Breathing,
+            openlogi_core::config::BacklightEffectPreset::Contrast => BacklightEffect::Contrast,
+            openlogi_core::config::BacklightEffectPreset::Reaction => BacklightEffect::Reaction,
+            openlogi_core::config::BacklightEffectPreset::Random => BacklightEffect::Random,
+            openlogi_core::config::BacklightEffectPreset::Waves => BacklightEffect::Waves,
+        };
+        self.shared
+            .device(&route)
+            .detach("set backlight effect", move |channel| async move {
+                let _ =
+                    openlogi_hid::update_backlight_on(&channel, BacklightChange::Effect(target))
+                        .await?;
+                Ok(())
+            });
+    }
+
+    /// Play a `0x19b0` haptic waveform on the firing or active haptic-capable
+    /// device from a Smart Action [`openlogi_core::config::DeviceWorkflowOp`].
+    pub fn play_haptic_for_action(&self, device_key: Option<&str>, waveform_id: u8) {
+        let target_route = device_key
+            .and_then(|k| {
+                self.devices.iter().find(|d| {
+                    d.online
+                        && d.config_key == k
+                        && d.capabilities.is_some_and(|c| c.haptic_feedback)
+                })
+            })
+            .or_else(|| {
+                self.devices.iter().find(|d| {
+                    d.online
+                        && self.config.device_enabled(&d.config_key)
+                        && d.capabilities.is_some_and(|c| c.haptic_feedback)
+                })
+            })
+            .and_then(|d| d.route.clone());
+        let Some(route) = target_route else {
+            return;
+        };
+        let waveform = openlogi_hid::HapticWaveform::try_from(waveform_id)
+            .unwrap_or(openlogi_hid::HapticWaveform::DampStateChange);
+        self.shared
+            .device(&route)
+            .detach("play smart action haptic", move |channel| async move {
+                openlogi_hid::play_haptic_on(&channel, waveform).await?;
+                Ok(())
+            });
+    }
+
     /// Step the firing or active keyboard's `0x1982` backlight brightness level
-    /// up or down in the background and flash a status toast when applied.
+    /// up or down in the background and flash a status toast (or inhibited
+    /// backlight indicator when ambient light saturation or low-battery power
+    /// save suppresses illumination).
     pub fn step_backlight_level_for_action(&self, device_key: Option<&str>, up: bool) {
         let Some((key, route)) = self.resolve_keyboard_target(device_key, |caps| caps.backlight)
         else {
@@ -2519,13 +3601,33 @@ impl Orchestrator {
             );
             return;
         };
+        let battery_pct = self
+            .devices
+            .iter()
+            .find(|d| d.config_key == key && d.online)
+            .and_then(|d| d.battery.as_ref())
+            .and_then(|b| b.percentage);
         let dev_name = self.display_name_for_key(&key);
         let observable = Arc::clone(&self.observable);
         let app_settings = self.config.app_settings.clone();
+        let indicator_duration = self.hud_indicator_duration();
         self.shared
             .device(&route)
             .detach("step backlight level", move |channel| async move {
                 let state = openlogi_hid::get_backlight_on(&channel).await?;
+                if let Some(reason) =
+                    backlight_inhibit_reason(state.status, state.power_save, battery_pct)
+                {
+                    if app_settings.popup_events.backlight {
+                        observable.backlight_overlay().show_inhibited_for(
+                            state.nb_levels,
+                            reason,
+                            app_settings.language.clone(),
+                            indicator_duration,
+                        );
+                    }
+                    return Ok(());
+                }
                 let max_level = state.nb_levels.saturating_sub(1);
                 let next_level = if up {
                     state.current_level.saturating_add(1).min(max_level)
@@ -2535,6 +3637,19 @@ impl Orchestrator {
                 let updated =
                     openlogi_hid::update_backlight_on(&channel, BacklightChange::Level(next_level))
                         .await?;
+                if let Some(reason) =
+                    backlight_inhibit_reason(updated.status, updated.power_save, battery_pct)
+                {
+                    if app_settings.popup_events.backlight {
+                        observable.backlight_overlay().show_inhibited_for(
+                            updated.nb_levels,
+                            reason,
+                            app_settings.language.clone(),
+                            indicator_duration,
+                        );
+                    }
+                    return Ok(());
+                }
                 let out_max = updated.nb_levels.saturating_sub(1);
                 let state_word = if updated.enabled && updated.current_level > 0 {
                     "On"
@@ -2672,6 +3787,198 @@ impl Orchestrator {
             .then(|| self.hud_indicator_duration())
     }
 
+    /// Resolve any hardware [`openlogi_ipc::BacklightInhibitReason`] for a
+    /// keyboard `backlightInfoEvent` broadcast on `device_index`.
+    #[must_use]
+    pub fn backlight_broadcast_inhibit_reason(
+        &self,
+        device_index: u8,
+        current_level: u8,
+        status: openlogi_core::hid::BacklightStatus,
+    ) -> Option<openlogi_ipc::BacklightInhibitReason> {
+        let battery_low = self.devices.iter().any(|dev| {
+            dev.online
+                && dev.kind == DeviceKind::Keyboard
+                && dev.slot == device_index
+                && dev
+                    .battery
+                    .as_ref()
+                    .and_then(|b| b.percentage)
+                    .is_some_and(|pct| pct < 10)
+        });
+        match status {
+            openlogi_core::hid::BacklightStatus::AlsSaturated => {
+                Some(openlogi_ipc::BacklightInhibitReason::AmbientLightSaturated)
+            }
+            openlogi_core::hid::BacklightStatus::DisabledByCriticalBattery => {
+                Some(openlogi_ipc::BacklightInhibitReason::LowBatteryPowerSave)
+            }
+            _ if current_level == 0 && battery_low => {
+                Some(openlogi_ipc::BacklightInhibitReason::LowBatteryPowerSave)
+            }
+            _ => None,
+        }
+    }
+
+    /// Evaluate an unsolicited `0x1982` `backlightInfoEvent` broadcast,
+    /// suppressing repeated identical proximity-wake (`Hands-In`) inhibit OSDs
+    /// when `(status, current_level)` has not changed on `device_index`.
+    pub fn evaluate_backlight_broadcast(
+        &mut self,
+        device_index: u8,
+        current_level: u8,
+        levels: u8,
+        visible: bool,
+        status: openlogi_core::hid::BacklightStatus,
+    ) -> Option<(
+        Option<openlogi_ipc::BacklightInhibitReason>,
+        std::time::Duration,
+        Option<String>,
+    )> {
+        let inhibit = self.backlight_broadcast_inhibit_reason(device_index, current_level, status);
+        let prev = self
+            .last_backlight_broadcast
+            .insert(device_index, (status, current_level));
+        let language = self.config.app_settings.language.clone();
+        if let Some(reason) = inhibit {
+            if prev == Some((status, current_level)) {
+                return None;
+            }
+            let duration = self.backlight_indicator_duration(current_level, levels, true)?;
+            return Some((Some(reason), duration, language));
+        }
+        let duration = self.backlight_indicator_duration(current_level, levels, visible)?;
+        Some((None, duration, language))
+    }
+
+    /// Enforce the `2.5 s` double-press confirmation guard on [`Action::SignOut`]
+    /// and [`Action::ShutDown`].
+    ///
+    /// First press (or an expired `> 2.5 s` / mismatched press) arms `(action, now)`,
+    /// announces a [`openlogi_ipc::StatusToastAccent::Caution`] toast, and returns
+    /// `false`. A second press of the same action within `180 ms..=2500 ms` clears
+    /// the guard and returns `true`; sub-`180 ms` repeats (key bounce or macro
+    /// bursts) are ignored without confirming.
+    pub fn check_power_confirmation(
+        &mut self,
+        action: &Action,
+        now: std::time::Instant,
+        localized_prompt: Option<String>,
+    ) -> bool {
+        const MIN_CONFIRM_DELAY: std::time::Duration = std::time::Duration::from_millis(180);
+        const CONFIRM_WINDOW: std::time::Duration = std::time::Duration::from_millis(2500);
+        if let Some((armed, armed_at)) = &self.armed_power_action
+            && armed == action
+        {
+            let elapsed = now.saturating_duration_since(*armed_at);
+            if elapsed < MIN_CONFIRM_DELAY {
+                return false;
+            }
+            if elapsed <= CONFIRM_WINDOW {
+                self.armed_power_action = None;
+                return true;
+            }
+        }
+        self.armed_power_action = Some((action.clone(), now));
+        let title = localized_prompt.unwrap_or_else(|| match action {
+            Action::SignOut => "Press again within 2.5 s to sign out".to_owned(),
+            Action::ShutDown => "Press again within 2.5 s to shut down".to_owned(),
+            other => format!("Press again within 2.5 s to {}", other.label()),
+        });
+        self.observable.status_toast().preview(
+            openlogi_ipc::StatusToastPayload {
+                icon: StatusToastIcon::Bell,
+                active: true,
+                title,
+                subtitle: None,
+                accent: openlogi_ipc::StatusToastAccent::Caution,
+            },
+            self.config.app_settings.language.clone(),
+            CONFIRM_WINDOW,
+        );
+        false
+    }
+
+    /// Snapshot device context for starting an [`Action::InteractiveDpiControl`] press
+    /// (supporting both optical-sensor DPI mice and `0x2205` pointer-scaling mice).
+    #[must_use]
+    pub fn resolve_interactive_dpi_context(
+        &self,
+        device_key: Option<&str>,
+    ) -> Option<InteractiveDpiContext> {
+        let supports_interactive_speed =
+            |d: &AgentDevice| d.capabilities.is_some_and(|c| c.pointer || c.pointer_scaling);
+        let dev = device_key
+            .and_then(|key| {
+                self.devices.iter().find(|d| {
+                    d.config_key == key
+                        && d.online
+                        && d.route.is_some()
+                        && supports_interactive_speed(d)
+                })
+            })
+            .or_else(|| {
+                self.current_device()
+                    .filter(|d| d.online && d.route.is_some() && supports_interactive_speed(d))
+            })
+            .or_else(|| {
+                self.devices.iter().find(|d| {
+                    d.online
+                        && self.config.device_enabled(&d.config_key)
+                        && d.route.is_some()
+                        && supports_interactive_speed(d)
+                })
+            })?;
+        let key = dev.config_key.clone();
+        let route = dev.route.clone()?;
+        let route_key = stable_id(dev).route_key();
+        let active_app = self.mouse_context().0.map(str::to_owned);
+        let name = self.display_name_for_key(&key);
+        let caps = dev.capabilities?;
+        let presets = self
+            .config
+            .devices
+            .get(&key)
+            .map(|d| d.dpi_presets.clone())
+            .unwrap_or_default();
+        let kind = if caps.pointer {
+            InteractiveSpeedKind::Dpi {
+                presets: presets.clone(),
+            }
+        } else {
+            InteractiveSpeedKind::PointerSpeed {
+                presets: self
+                    .config
+                    .devices
+                    .get(&key)
+                    .and_then(|d| d.pointer_speed_presets),
+                configured: self
+                    .config
+                    .effective_pointer_speed(&key, active_app.as_deref()),
+            }
+        };
+        let remembered_slot = self.interactive_dpi_slots.get(&key).copied();
+        let language = self.config.app_settings.language.clone();
+        Some(InteractiveDpiContext {
+            device_key: key,
+            route,
+            route_key,
+            active_app,
+            device_name: name,
+            presets,
+            kind,
+            remembered_slot,
+            language,
+        })
+    }
+
+    /// Remember the last selected [`Action::InteractiveDpiControl`] slot (`0` or `1`)
+    /// for `device_key`.
+    pub fn remember_interactive_dpi_slot(&mut self, device_key: &str, active_slot: u8) {
+        self.interactive_dpi_slots
+            .insert(device_key.to_owned(), active_slot.min(1));
+    }
+
     /// Announce a DPI preset change on `route`.
     pub fn announce_dpi_changed(&self, route: &DeviceRoute, dpi: u16) {
         let device = self.display_name_for_route(route);
@@ -2713,6 +4020,85 @@ impl Orchestrator {
             StatusToastIcon::Dpi,
             self.config.app_settings.popup_events.dpi,
         );
+    }
+
+    /// Resolve the target mouse route for [`openlogi_core::binding::Action::ToggleSmartShift`]:
+    /// prefers `device_key` when it names an online enabled mouse or trackball,
+    /// otherwise falls back to the DPI-cycle target or the first online enabled
+    /// mouse or trackball.
+    #[must_use]
+    pub fn resolve_smartshift_target(&self, device_key: Option<&str>) -> Option<DeviceRoute> {
+        if let Some(key) = device_key
+            && let Some(route) = self
+                .devices
+                .iter()
+                .find(|d| {
+                    d.config_key == key
+                        && d.online
+                        && self.config.device_enabled(&d.config_key)
+                        && matches!(d.kind, DeviceKind::Mouse | DeviceKind::Trackball)
+                })
+                .and_then(|d| d.route.clone())
+        {
+            return Some(route);
+        }
+        if let Some(route) = self
+            .shared
+            .dpi_cycle
+            .read()
+            .ok()
+            .and_then(|cycles| cycles.target_for(device_key))
+        {
+            return Some(route);
+        }
+        self.devices
+            .iter()
+            .find(|d| {
+                d.online
+                    && self.config.device_enabled(&d.config_key)
+                    && matches!(d.kind, DeviceKind::Mouse | DeviceKind::Trackball)
+            })
+            .and_then(|d| d.route.clone())
+    }
+
+    /// Record a hardware-applied SmartShift toggle on `route` into live
+    /// orchestrator state, cancel any remaining boot/wake confirmation retries
+    /// for that mouse, bump its published `settings_revision` so open GUI and
+    /// tray surfaces re-read immediately, and return the target descriptor to
+    /// persist to `config.toml`.
+    pub fn record_toggled_smartshift(
+        &mut self,
+        route: &DeviceRoute,
+        status: SmartShiftStatus,
+    ) -> Option<PersistedSmartShiftTarget> {
+        let smartshift = openlogi_core::config::SmartShift::from_persistable_status(status);
+        let normalized_status = SmartShiftStatus::from(smartshift);
+        if let Ok(mut guard) = self.shared.baseline_smartshift.write() {
+            guard.insert(route.clone(), normalized_status);
+        }
+        let dev = self
+            .devices
+            .iter()
+            .find(|d| d.online && d.route.as_ref() == Some(route))
+            .or_else(|| {
+                self.devices
+                    .iter()
+                    .find(|d| d.route.as_ref() == Some(route))
+            })?;
+        let stable = stable_id(dev);
+        self.reapply_followup.remove(&stable);
+        let identity = dev
+            .online
+            .then(|| DeviceIdentity::from_parts(dev.serial.as_deref(), dev.unit_id));
+        let target = PersistedSmartShiftTarget {
+            stable,
+            identity,
+            active_app: self.current_app.clone(),
+            smartshift,
+        };
+        target.apply_to(&mut self.config);
+        self.announce_settings_changed(route);
+        Some(target)
     }
 
     /// Announce a SmartShift wheel mode toggle (`ratchet = Some(true)` -> Ratchet,
@@ -2860,6 +4246,10 @@ impl Orchestrator {
     /// come to need attention, as [`LowBatteryWatch::take_reading`] decides
     /// under the user's settings. An offline device's reading is only its last
     /// known one, and says nothing new.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "evaluates low, critical, and full-charge battery transitions and custom popup rules per online device"
+    )]
     fn announce_low_batteries(&mut self, devices: &[AgentDevice]) {
         for device in devices.iter().filter(|device| device.online) {
             let Some(battery) = device.battery.as_ref() else {
@@ -2882,9 +4272,12 @@ impl Orchestrator {
             let device_name = name
                 .clone()
                 .unwrap_or_else(|| self.display_name_for_agent_device(device));
+            let alerts = self.config.app_settings.battery_alerts.resolved();
+            let is_critical = battery.attention_with_settings(&alerts)
+                == Some(openlogi_core::device::BatteryAttention::Critical);
             let battery_value = battery.percentage.map_or_else(
                 || {
-                    if battery.level == openlogi_core::device::BatteryLevel::Critical {
+                    if is_critical {
                         "Critical".to_string()
                     } else {
                         "Low".to_string()
@@ -2892,7 +4285,7 @@ impl Orchestrator {
                 },
                 |pct| format!("{pct}%"),
             );
-            let signal = PopupSignalContext {
+            let probe_signal = PopupSignalContext {
                 trigger: PopupTriggerKind::BatteryStateChanged,
                 active: Some(true),
                 state_label: battery_value.clone(),
@@ -2909,26 +4302,64 @@ impl Orchestrator {
                     .hud_custom_rules
                     .iter()
                     .any(|rule| {
-                        rule.evaluate(&signal, self.config.app_settings.hud_overlay.duration_ms)
-                            .is_some()
+                        rule.evaluate(
+                            &probe_signal,
+                            self.config.app_settings.hud_overlay.duration_ms,
+                        )
+                        .is_some()
                     });
-            let should_announce =
+            let event =
                 if !self.config.app_settings.low_battery_notifications && matches_custom_rule {
                     let mut rule_settings = self.config.app_settings.clone();
                     rule_settings.low_battery_notifications = true;
-                    self.low_battery
-                        .take_reading(&rule_settings, &device.config_key, battery)
+                    self.low_battery.evaluate_reading(
+                        &rule_settings,
+                        &device.config_key,
+                        battery,
+                        tokio::time::Instant::now(),
+                    )
                 } else {
-                    self.low_battery.take_reading(
+                    self.low_battery.evaluate_reading(
                         &self.config.app_settings,
                         &device.config_key,
                         battery,
+                        tokio::time::Instant::now(),
                     )
                 };
-            if !should_announce {
+            let Some(event) = event else {
                 continue;
-            }
-            info!(device = %device.config_key, ?battery, "announcing a low battery");
+            };
+            let (headline, notice_kind) = match event {
+                crate::notices::BatteryNoticeEvent::Low => (
+                    format!("{device_name}: Low battery ({battery_value})"),
+                    NoticeKind::LowBattery {
+                        name,
+                        kind: device.kind,
+                        battery: battery.clone(),
+                    },
+                ),
+                crate::notices::BatteryNoticeEvent::Critical => (
+                    format!("{device_name}: Critical battery ({battery_value})"),
+                    NoticeKind::LowBattery {
+                        name,
+                        kind: device.kind,
+                        battery: battery.clone(),
+                    },
+                ),
+                crate::notices::BatteryNoticeEvent::Charged => (
+                    format!("{device_name}: Battery fully charged ({battery_value})"),
+                    NoticeKind::BatteryCharged {
+                        name,
+                        kind: device.kind,
+                        battery: battery.clone(),
+                    },
+                ),
+            };
+            let signal = PopupSignalContext {
+                default_title: headline,
+                ..probe_signal
+            };
+            info!(device = %device.config_key, ?battery, ?event, "announcing battery alert");
             if self.observable.status_toast().announce_signal(
                 &self.config.app_settings,
                 &signal,
@@ -2937,14 +4368,9 @@ impl Orchestrator {
             ) {
                 continue;
             }
-            self.observable.notices().post(
-                NoticeKind::LowBattery {
-                    name,
-                    kind: device.kind,
-                    battery: battery.clone(),
-                },
-                self.config.app_settings.language.clone(),
-            );
+            self.observable
+                .notices()
+                .post(notice_kind, self.config.app_settings.language.clone());
         }
     }
 
@@ -3028,7 +4454,9 @@ impl Orchestrator {
         for dev in self
             .devices
             .iter()
-            .filter(|dev| dev.online && self.config.device_enabled(&dev.config_key))
+            .filter(|dev| {
+                dev.online && is_hidpp_device(dev) && self.config.device_enabled(&dev.config_key)
+            })
         {
             let Some(route) = dev.route.clone() else {
                 continue;
@@ -3039,9 +4467,15 @@ impl Orchestrator {
             let speed_write =
                 saved.and_then(|saved| self.shared.pointer_speeds.reapply(key, &route, saved));
             let dpi_overridden = matches!(saved, Some(SavedSpeed::Dpi(_))) && speed_write.is_some();
+            let dpi = configured_dpi_for_app(&self.config, dev, app).filter(|_| !dpi_overridden);
             let settings = VolatileMouseSettings {
                 wheel: self.wheel_mode_change(dev),
-                dpi: configured_dpi_for_app(&self.config, dev, app).filter(|_| !dpi_overridden),
+                dpi,
+                hidpp10_wpid: if dpi.is_some() && dev.hidpp10 {
+                    dev.wpid
+                } else {
+                    None
+                },
                 report_rate: None,
                 smartshift: configured_smartshift_for_app(&self.config, dev, app)
                     .map(openlogi_hid::SmartShiftStatus::from),
@@ -3051,6 +4485,7 @@ impl Orchestrator {
                     &self.shared.device(&route),
                     settings,
                     &self.shared.report_rate_order,
+                    &self.shared.smartshift_order,
                     &self.shared.capture_plans,
                 );
             }
@@ -3059,6 +4494,10 @@ impl Orchestrator {
             }
             if let Some(fn_lock) = self.config.fn_lock(key) {
                 self.shared.write_fn_lock_in_background(&route, fn_lock);
+            }
+            if device_supports_hardware_button_swap(dev) {
+                self.shared
+                    .write_button_swap_in_background(&route, self.config.swap_left_right(key));
             }
         }
     }
@@ -3097,6 +4536,16 @@ impl Orchestrator {
             return;
         };
         let key = &dev.config_key;
+        if !is_hidpp_device(dev) {
+            if let Some(capabilities) = dev.light_capabilities
+                && let Some(light) = self.effective_light_settings(key)
+            {
+                self.shared
+                    .hardware
+                    .set_light_in_background(Some(route), &light, capabilities);
+            }
+            return;
+        }
         let route_key = stable_id(dev).route_key();
         let device = self.config.devices.get(key.as_str());
         let app = self.current_app.as_deref();
@@ -3107,9 +4556,15 @@ impl Orchestrator {
         // precision presses and the settings-app writes, so a newer one
         // supersedes it. The volatile reapply leaves the DPI out then.
         let dpi_overridden = matches!(saved, Some(SavedSpeed::Dpi(_))) && speed_write.is_some();
+        let dpi = configured_dpi_for_app(&self.config, dev, app).filter(|_| !dpi_overridden);
         let settings = VolatileMouseSettings {
             wheel: self.wheel_mode_change(dev),
-            dpi: configured_dpi_for_app(&self.config, dev, app).filter(|_| !dpi_overridden),
+            dpi,
+            hidpp10_wpid: if dpi.is_some() && dev.hidpp10 {
+                dev.wpid
+            } else {
+                None
+            },
             report_rate: configured_report_rate(&self.config, dev),
             smartshift: configured_smartshift_for_app(&self.config, dev, app)
                 .map(openlogi_hid::SmartShiftStatus::from),
@@ -3129,6 +4584,7 @@ impl Orchestrator {
                 &self.shared.device(&route),
                 settings,
                 &self.shared.report_rate_order,
+                &self.shared.smartshift_order,
                 &self.shared.capture_plans,
             );
         }
@@ -3143,6 +4599,10 @@ impl Orchestrator {
         }
         if let Some(force) = configured_force_sensing(&self.config, dev) {
             self.shared.write_force_sensing_in_background(&route, force);
+        }
+        if device_supports_hardware_button_swap(dev) {
+            self.shared
+                .write_button_swap_in_background(&route, self.config.swap_left_right(key));
         }
         if let Some(write) = speed_write {
             self.write_pointer_speed(write);
@@ -3284,7 +4744,11 @@ impl Orchestrator {
     /// it on every reload costs at most one wheel-mode read per device - and
     /// still recovers a device whose earlier write timed out while it was waking.
     fn apply_native_wheel_modes(&self) {
-        for dev in self.devices.iter().filter(|dev| dev.online) {
+        for dev in self
+            .devices
+            .iter()
+            .filter(|dev| dev.online && is_hidpp_device(dev) && !dev.hidpp10)
+        {
             let Some(route) = dev.route.clone() else {
                 continue;
             };
@@ -3309,11 +4773,13 @@ impl Orchestrator {
     /// fields with its divert, and a write here would select native
     /// reporting under it.
     fn wheel_mode_change(&self, dev: &AgentDevice) -> Option<crate::hardware::WheelModeChange> {
+        let (app, _) = self.mouse_context();
         configured_wheel_mode(
             &self.config,
             dev,
             self.os_mouse_hook_available,
             self.current_key(),
+            app,
         )
     }
 
@@ -3337,21 +4803,137 @@ impl Orchestrator {
         }
     }
 
-    /// Snapshot the active device and effective ring layout for a new
-    /// invocation. `None` means the ring is disabled, empty, or has no active
-    /// persistent device. The returned layout is owned so later config and
-    /// foreground-app changes cannot alter an already-open ring session.
+    /// Snapshot live system and hardware readouts for status-aware Actions Ring bubbles.
+    #[must_use]
+    pub fn live_ring_status(
+        &self,
+        device_key: Option<&str>,
+        speaker_volume: Option<(u8, bool)>,
+        mic_muted: Option<bool>,
+    ) -> LiveRingStatusSnapshot {
+        let mouse_dev = device_key
+            .and_then(|key| {
+                self.devices.iter().find(|dev| {
+                    dev.config_key == key
+                        && dev.online
+                        && dev.capabilities.is_some_and(|c| c.pointer)
+                })
+            })
+            .or_else(|| {
+                self.current_device()
+                    .filter(|dev| dev.online && dev.capabilities.is_some_and(|c| c.pointer))
+            })
+            .or_else(|| {
+                self.devices
+                    .iter()
+                    .find(|dev| dev.online && dev.capabilities.is_some_and(|c| c.pointer))
+            });
+
+        let active_dpi = mouse_dev.and_then(|dev| {
+            self.shared
+                .dpi_cycle
+                .read()
+                .ok()
+                .and_then(|cycles| cycles.current(&dev.config_key))
+                .or_else(|| configured_dpi_for_app(&self.config, dev, self.current_app.as_deref()))
+                .map(Dpi::into_inner)
+        });
+
+        let smartshift_free_spin = mouse_dev.and_then(|dev| {
+            let route_cached = dev.route.as_ref().and_then(|route| {
+                self.shared
+                    .baseline_smartshift
+                    .read()
+                    .ok()
+                    .and_then(|map| map.get(route).copied())
+                    .map(|status| status.mode == openlogi_hid::SmartShiftMode::Free)
+            });
+            route_cached.or_else(|| {
+                configured_smartshift_for_app(&self.config, dev, self.current_app.as_deref())
+                    .map(|smartshift| smartshift.mode == openlogi_core::config::WheelMode::Free)
+            })
+        });
+
+        let flow_connected_peers = self.observable.read(|snap| {
+            snap.flow
+                .peers
+                .iter()
+                .filter(|peer| peer.state == openlogi_ipc::FlowLinkState::Connected)
+                .count()
+        });
+
+        LiveRingStatusSnapshot {
+            speaker_volume,
+            mic_muted,
+            smooth_scroll_on: self
+                .config
+                .app_settings
+                .effective_smooth_scroll_policy()
+                .mode
+                != openlogi_core::config::SmoothWheelMode::Off,
+            active_dpi,
+            smartshift_free_spin,
+            backlight_level: None,
+            flow_enabled: self.config.flow.enabled,
+            flow_connected_peers,
+        }
+    }
+
+    /// Resolve the online DPI-capable mouse `(config_key, route)` for 2-way
+    /// [`openlogi_core::binding::RingAdjustSpec::MouseDpi`] scrubbing.
+    #[must_use]
+    pub fn resolve_mouse_dpi_target(
+        &self,
+        device_key: Option<&str>,
+    ) -> Option<(String, DeviceRoute)> {
+        let dev = device_key
+            .and_then(|key| {
+                self.devices.iter().find(|d| {
+                    d.config_key == key
+                        && d.online
+                        && d.route.is_some()
+                        && d.capabilities.is_some_and(|c| c.pointer)
+                })
+            })
+            .or_else(|| {
+                self.current_device().filter(|d| {
+                    d.online && d.route.is_some() && d.capabilities.is_some_and(|c| c.pointer)
+                })
+            })
+            .or_else(|| {
+                self.devices.iter().find(|d| {
+                    d.online
+                        && self.config.device_enabled(&d.config_key)
+                        && d.route.is_some()
+                        && d.capabilities.is_some_and(|c| c.pointer)
+                })
+            })?;
+        Some((dev.config_key.clone(), dev.route.clone()?))
+    }
+
+    /// Snapshot the effective ring layout for a new invocation using cached
+    /// device state and default audio readouts.
     #[must_use]
     pub fn action_ring_session(
         &self,
         triggering_device: Option<&str>,
     ) -> Option<ActionRingSessionSpec> {
-        let key = triggering_device.or_else(|| self.current_key())?;
-        let device = self
-            .devices
-            .iter()
-            .find(|device| device.config_key == key)?;
-        let ring = self.config.action_ring(key);
+        self.action_ring_session_with_audio(triggering_device, true, None, None)
+    }
+
+    /// Snapshot the effective ring layout and live status readouts for a new
+    /// invocation. Works both when triggered by a specific device and when
+    /// opened device-lessly via global keyboard shortcut, System Tray, Desktop
+    /// preview, or CLI (even with zero paired hardware devices).
+    #[must_use]
+    pub fn action_ring_session_with_audio(
+        &self,
+        triggering_device: Option<&str>,
+        trigger_held: bool,
+        speaker_volume: Option<(u8, bool)>,
+        mic_muted: Option<bool>,
+    ) -> Option<ActionRingSessionSpec> {
+        let ring = self.config.effective_action_ring(triggering_device);
         if !ring.enabled {
             return None;
         }
@@ -3359,20 +4941,51 @@ impl Orchestrator {
         if layout.slots.is_empty() {
             return None;
         }
-        let haptic_route = (device.online
-            && ring.haptics
-            && device
-                .capabilities
-                .is_some_and(|capabilities| capabilities.haptic_feedback))
-        .then(|| device.route.clone())
-        .flatten();
+        let effective_device_key = triggering_device
+            .map(str::to_owned)
+            .or_else(|| self.current_key().map(str::to_owned));
+        let haptic_route = if ring.haptics {
+            let preferred = triggering_device
+                .and_then(|key| self.devices.iter().find(|d| d.config_key == key))
+                .or_else(|| self.current_device());
+            preferred
+                .filter(|d| {
+                    d.online
+                        && d.capabilities
+                            .is_some_and(|capabilities| capabilities.haptic_feedback)
+                })
+                .and_then(|d| d.route.clone())
+                .or_else(|| {
+                    self.devices
+                        .iter()
+                        .find(|d| {
+                            d.online
+                                && self.config.device_enabled(&d.config_key)
+                                && d.capabilities
+                                    .is_some_and(|capabilities| capabilities.haptic_feedback)
+                        })
+                        .and_then(|d| d.route.clone())
+                })
+        } else {
+            None
+        };
+        let live_status =
+            self.live_ring_status(effective_device_key.as_deref(), speaker_volume, mic_muted);
         Some(ActionRingSessionSpec {
-            device_key: key.to_owned(),
+            device_key: effective_device_key,
             haptic_route,
             layout,
             sub_rings: ring.sub_rings.clone(),
             language: self.config.app_settings.language.clone(),
             size: ring.size,
+            activation_mode: ring.activation_mode,
+            hold_threshold: std::time::Duration::from_millis(u64::from(ring.hold_threshold_ms)),
+            folder_dwell_ms: ring.folder_dwell_ms,
+            opacity_percent: ring.opacity_percent,
+            timeout_seconds: ring.timeout_seconds,
+            show_number_badges: ring.show_number_badges,
+            trigger_held,
+            live_status,
         })
     }
 
@@ -3466,13 +5079,17 @@ impl Orchestrator {
         if id == self.current_app {
             return false;
         }
+        let prev_mouse_app = self.mouse_context().0.map(str::to_owned);
         let previous = std::mem::replace(&mut self.current_app, id);
         self.publish_hook_maps(self.hook_maps_for(self.current_device()));
         self.publish_scroll_policy();
+        self.publish_scroll_inversion(self.current_key());
         // Capture plans, DPI cycles, and pointer speeds are app-scoped;
         // republish them with the foreground app's effective settings.
         self.publish_device_runtime();
-        self.apply_app_mouse_settings(previous.as_deref());
+        if prev_mouse_app.as_deref() != self.mouse_context().0 {
+            self.apply_app_mouse_settings(prev_mouse_app.as_deref());
+        }
         // Only a per-app override on either side changes what a held button
         // resolves to. Without one, keep the hold: a gesture that switches
         // desktops changes the front app and must not end its own hold (#1634).
@@ -3520,7 +5137,8 @@ impl Orchestrator {
         if self.pointer_context == context {
             return false;
         }
-        let previous = self.mouse_context().1;
+        let (prev_app, previous) = self.mouse_context();
+        let prev_mouse_app = prev_app.map(str::to_owned);
         let elevated_changed =
             self.pointer_context.elevated_above_self != context.elevated_above_self;
         self.pointer_context = context;
@@ -3533,8 +5151,16 @@ impl Orchestrator {
         }
         self.publish_hook_maps(self.hook_maps_for(self.current_device()));
         self.publish_scroll_policy();
+        self.publish_scroll_inversion(self.current_key());
         self.publish_capture_plans();
-        previous != self.mouse_context().1
+        let (next_app, next_target) = self.mouse_context();
+        if prev_mouse_app.as_deref() != next_app {
+            self.rebuild_dpi_cycles(self.current_key());
+            self.publish_pointer_speeds(self.current_key());
+            publish_arc_if_changed(&self.hidpp10_specs_tx, self.hidpp10_specs_for());
+            self.apply_app_mouse_settings(prev_mouse_app.as_deref());
+        }
+        previous != next_target
     }
 
     /// Replace the config (after `config.toml` changed) and rebuild everything.
@@ -3589,6 +5215,9 @@ impl Orchestrator {
     fn replace_config_from(&mut self, config: Config, source: ConfigSource<'_>) -> Vec<LightWrite> {
         let previous_lights = self.effective_online_lights();
         let previous = std::mem::replace(&mut self.config, config);
+        self.shared
+            .media_hold_to_seek
+            .store(self.config.app_settings.media_hold_to_seek, Ordering::Release);
         self.forget_saved_light_changes(&previous, source);
         // Parameter-only edits must not erase a transient manual choice while
         // the light remains camera-linked. Changing the policy invalidates it.
@@ -3613,6 +5242,7 @@ impl Orchestrator {
         self.apply_native_wheel_modes();
         self.apply_changed_fn_locks(&previous);
         self.apply_changed_force_sensing(&previous);
+        self.apply_changed_button_swaps(&previous);
         for dev in &self.devices {
             let was_enabled = dev
                 .resolve_config_key(&previous)
@@ -3706,14 +5336,37 @@ impl Orchestrator {
         }
     }
 
+    /// Push a changed `swap_left_right` setting to each online, enabled mouse
+    /// that performs left/right primary button swap in hardware.
+    fn apply_changed_button_swaps(&self, previous: &Config) {
+        for dev in self
+            .devices
+            .iter()
+            .filter(|dev| {
+                dev.online
+                    && self.config.device_enabled(&dev.config_key)
+                    && device_supports_hardware_button_swap(dev)
+            })
+        {
+            let Some(route) = dev.route.clone() else {
+                continue;
+            };
+            let swapped = self.config.swap_left_right(&dev.config_key);
+            let was_enabled = previous.device_enabled(&dev.config_key);
+            if !was_enabled || swapped != previous.swap_left_right(&dev.config_key) {
+                self.shared.write_button_swap_in_background(&route, swapped);
+            }
+        }
+    }
+
     /// End precision mode on every mouse whose speed, DPI or button
     /// assignments the reload changed, online or not, and push the resulting
     /// speed to the online ones (see [`crate::pointer_speed`]). An unrelated
     /// save writes nothing, as for [`Self::apply_changed_fn_locks`].
     fn apply_changed_pointer_speeds(&self, previous: &Config) {
         // A DPI is saved per link (with optional per-app override), so compare
-        // for the link and active app each known mouse is on.
-        let app = self.current_app.as_deref();
+        // for the link and active mouse app each known mouse is on.
+        let (app, _) = self.mouse_context();
         let dpi_changed: HashSet<&str> = self
             .devices
             .iter()
@@ -3723,8 +5376,18 @@ impl Orchestrator {
             })
             .map(|dev| dev.config_key.as_str())
             .collect();
+        let scaled_changed: HashSet<&str> = self
+            .devices
+            .iter()
+            .filter(|dev| {
+                devices::configured_pointer_speed_for_app(previous, dev, app)
+                    != devices::configured_pointer_speed_for_app(&self.config, dev, app)
+            })
+            .map(|dev| dev.config_key.as_str())
+            .collect();
         let change = |key: &str| ReloadChange {
             speed: self.config.pointer_speed(key) != previous.pointer_speed(key)
+                || scaled_changed.contains(key)
                 || dpi_changed.contains(key),
             assignments: assignments_changed(previous, &self.config, key),
         };
@@ -3736,6 +5399,22 @@ impl Orchestrator {
             .iter()
             .filter(|dev| dev.online && self.config.device_enabled(&dev.config_key))
         {
+            if devices::configured_pointer_speed_for_app(previous, dev, app).is_some()
+                && devices::configured_pointer_speed_for_app(&self.config, dev, app).is_none()
+                && let Some(route) = dev.route.clone()
+            {
+                let app_write = self
+                    .shared
+                    .pointer_speeds
+                    .app_write(&route, SavedSpeed::Scaled(None));
+                self.write_pointer_speed(SpeedWrite {
+                    route,
+                    target: crate::pointer_speed::SpeedTarget::Scaled(PointerSpeed::default()),
+                    ticket: app_write.ticket,
+                    restore: app_write.restore,
+                    led: None,
+                });
+            }
             if configured_dpi_for_app(previous, dev, app).is_some()
                 && configured_dpi_for_app(&self.config, dev, app).is_none()
                 && let Some(route) = dev.route.clone()
@@ -3753,7 +5432,7 @@ impl Orchestrator {
     /// Dispatch non-blocking per-app DPI and SmartShift updates when a
     /// foreground-app change alters the resolved target on any online mouse.
     fn apply_app_mouse_settings(&self, previous_app: Option<&str>) {
-        let next_app = self.current_app.as_deref();
+        let (next_app, _) = self.mouse_context();
         for dev in self
             .devices
             .iter()
@@ -3785,6 +5464,24 @@ impl Orchestrator {
                     self.write_pointer_speed(write);
                 }
             }
+            let prev_scaled =
+                devices::configured_pointer_speed_for_app(&self.config, dev, previous_app);
+            let next_scaled =
+                devices::configured_pointer_speed_for_app(&self.config, dev, next_app);
+            if prev_scaled != next_scaled {
+                let target_speed = next_scaled.unwrap_or_default();
+                let app_write = self
+                    .shared
+                    .pointer_speeds
+                    .app_write(&route, SavedSpeed::Scaled(next_scaled));
+                self.write_pointer_speed(SpeedWrite {
+                    route: route.clone(),
+                    target: crate::pointer_speed::SpeedTarget::Scaled(target_speed),
+                    ticket: app_write.ticket,
+                    restore: app_write.restore,
+                    led: None,
+                });
+            }
             let prev_ss = configured_smartshift_for_app(&self.config, dev, previous_app);
             let next_ss = configured_smartshift_for_app(&self.config, dev, next_app);
             if prev_ss != next_ss {
@@ -3801,13 +5498,37 @@ impl Orchestrator {
                     capture_baseline,
                 );
             }
+            let prev_wheel = configured_wheel_mode(
+                &self.config,
+                dev,
+                self.os_mouse_hook_available,
+                self.current_key(),
+                previous_app,
+            );
+            let next_wheel = configured_wheel_mode(
+                &self.config,
+                dev,
+                self.os_mouse_hook_available,
+                self.current_key(),
+                next_app,
+            );
+            if prev_wheel != next_wheel
+                && !self.sanitizing_routes.contains(&route)
+                && let Some(change) = next_wheel
+            {
+                crate::hardware::write_scroll_wheel_mode_in_background(
+                    self.shared.device(&route),
+                    change,
+                    self.shared.capture_plans.clone(),
+                );
+            }
         }
     }
 
     /// Push a changed effective SmartShift setting (global or active per-app
     /// override) to each online mouse after a config reload.
     fn apply_changed_smartshift(&self, previous: &Config) {
-        let app = self.current_app.as_deref();
+        let (app, _) = self.mouse_context();
         for dev in self
             .devices
             .iter()
@@ -3830,6 +5551,30 @@ impl Orchestrator {
                     &route,
                     next_ss.map(openlogi_hid::SmartShiftStatus::from),
                     capture_baseline,
+                );
+            }
+            let prev_wheel = configured_wheel_mode(
+                previous,
+                dev,
+                self.os_mouse_hook_available,
+                self.current_key(),
+                app,
+            );
+            let next_wheel = configured_wheel_mode(
+                &self.config,
+                dev,
+                self.os_mouse_hook_available,
+                self.current_key(),
+                app,
+            );
+            if prev_wheel != next_wheel
+                && !self.sanitizing_routes.contains(&route)
+                && let Some(change) = next_wheel
+            {
+                crate::hardware::write_scroll_wheel_mode_in_background(
+                    self.shared.device(&route),
+                    change,
+                    self.shared.capture_plans.clone(),
                 );
             }
         }
@@ -3856,10 +5601,12 @@ impl Orchestrator {
         let before_read = before.clone();
         let baseline = Arc::clone(&self.shared.baseline_dpi);
         let route_key = route.clone();
-        write_pointer_speed_in_background(
+        let hidpp10_wpid = self.shared.hidpp10_wpid(&route);
+        write_pointer_speed_with_wpid_in_background(
             self.shared.device(&route),
             ticket,
             target,
+            hidpp10_wpid,
             led,
             before,
             move || {
@@ -3922,6 +5669,114 @@ impl Orchestrator {
     }
 }
 
+/// Snapshot of one connected HID++ receiver or peripheral for read-only
+/// firmware inspection.
+#[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "read-only firmware target metadata flags"
+)]
+pub struct FirmwareDeviceTarget {
+    /// Stable config or receiver key used across IPC and UI.
+    pub device_key: String,
+    /// Human-readable device display name.
+    pub device_name: String,
+    /// HID++ channel route reaching this target.
+    pub route: DeviceRoute,
+    /// HID++ device index (`0xFF` for receivers/direct, `1..=6` for paired slots).
+    pub device_index: u8,
+    /// Physical transport kind.
+    pub transport: FirmwareTransportKind,
+    /// Whether this target is a wireless receiver.
+    pub is_receiver: bool,
+    /// Whether the device is currently online.
+    pub online: bool,
+    /// Whether the device uses legacy HID++ 1.0 registers.
+    pub hidpp10: bool,
+    /// Whether this receiver uses the Unifying protocol.
+    pub is_unifying_receiver: bool,
+    /// Current battery percentage (`0..=100`), if known.
+    pub battery_percent: Option<u8>,
+    /// Whether the device is currently charging.
+    pub charging: bool,
+    /// USB/BLE vendor ID.
+    pub vendor_id: u16,
+    /// USB/BLE product ID.
+    pub product_id: u16,
+    /// Wireless product ID (`wpid`) for paired peripherals.
+    pub wpid: Option<u16>,
+}
+
+/// Resolve the physical transport class and `(vendor_id, product_id)` for one
+/// HID++ device route using the latest inventory snapshot.
+fn resolve_device_firmware_transport(
+    route: &DeviceRoute,
+    inventories: &[DeviceInventory],
+    wpid: Option<u16>,
+) -> (FirmwareTransportKind, u16, u16) {
+    match route {
+        DeviceRoute::Bolt { receiver_uid, .. } => {
+            let receiver_pid = inventories
+                .iter()
+                .find(|inv| {
+                    inv.receiver
+                        .unique_id
+                        .as_deref()
+                        .is_some_and(|uid| uid.eq_ignore_ascii_case(receiver_uid))
+                })
+                .map_or(0, |inv| inv.receiver.product_id);
+            (
+                FirmwareTransportKind::BoltReceiver,
+                openlogi_hid::LOGITECH_VENDOR_ID,
+                wpid.unwrap_or(receiver_pid),
+            )
+        }
+        DeviceRoute::Unifying { receiver_uid, .. } => {
+            let receiver_pid = inventories
+                .iter()
+                .find(|inv| {
+                    inv.receiver
+                        .unique_id
+                        .as_deref()
+                        .is_some_and(|uid| uid.eq_ignore_ascii_case(receiver_uid))
+                })
+                .map_or(0, |inv| inv.receiver.product_id);
+            (
+                FirmwareTransportKind::UnifyingReceiver,
+                openlogi_hid::LOGITECH_VENDOR_ID,
+                wpid.unwrap_or(receiver_pid),
+            )
+        }
+        DeviceRoute::Direct {
+            vendor_id,
+            product_id,
+        } => {
+            let model_info = inventories.iter().find_map(|inv| {
+                inv.paired.iter().find_map(|paired| {
+                    (DeviceRoute::for_slot(inv, paired.slot).as_ref() == Some(route))
+                        .then_some(paired.model_info.as_ref())
+                        .flatten()
+                })
+            });
+            let transport = match model_info
+                .and_then(|info| info.transport_for_product_id(*product_id))
+            {
+                Some(ModelTransport::Bluetooth | ModelTransport::Btle) => {
+                    FirmwareTransportKind::BluetoothDirect
+                }
+                Some(ModelTransport::Equad) => FirmwareTransportKind::BoltReceiver,
+                Some(ModelTransport::Usb) | None => FirmwareTransportKind::Usb,
+            };
+            (transport, *vendor_id, *product_id)
+        }
+        DeviceRoute::RawHid {
+            vendor_id,
+            product_id,
+            ..
+        } => (FirmwareTransportKind::Usb, *vendor_id, *product_id),
+    }
+}
+
 /// One standalone-light write a config reload queues.
 #[derive(Debug, PartialEq)]
 struct LightWrite {
@@ -3931,6 +5786,25 @@ struct LightWrite {
 }
 
 /// Return the next supported `0x1982` backlight effect after `current`.
+fn backlight_inhibit_reason(
+    status: openlogi_core::hid::BacklightStatus,
+    power_save: bool,
+    battery_pct: Option<u8>,
+) -> Option<openlogi_ipc::BacklightInhibitReason> {
+    match status {
+        openlogi_core::hid::BacklightStatus::AlsSaturated => {
+            Some(openlogi_ipc::BacklightInhibitReason::AmbientLightSaturated)
+        }
+        openlogi_core::hid::BacklightStatus::DisabledByCriticalBattery => {
+            Some(openlogi_ipc::BacklightInhibitReason::LowBatteryPowerSave)
+        }
+        _ if power_save && battery_pct.is_some_and(|pct| pct < 10) => {
+            Some(openlogi_ipc::BacklightInhibitReason::LowBatteryPowerSave)
+        }
+        _ => None,
+    }
+}
+
 fn next_backlight_effect(current: BacklightEffect, supported: BacklightEffects) -> BacklightEffect {
     const ORDER: [(BacklightEffect, BacklightEffects); 7] = [
         (BacklightEffect::Static, BacklightEffects::STATIC),
@@ -4062,6 +5936,40 @@ fn keyboard_uses_host_defaults(dev: &AgentDevice) -> bool {
     dev.kind == DeviceKind::Keyboard && dev.capabilities.is_some_and(|caps| caps.buttons)
 }
 
+fn device_supports_hardware_button_swap(dev: &AgentDevice) -> bool {
+    is_hidpp_device(dev) && dev.capabilities.is_some_and(|caps| caps.button_swap)
+}
+
+/// When `config.fn_triggers_mx_shift(config_key)` is `true`, bind each matching
+/// `Fn` control ID in [`DUOLINK_FN_CIDS`] (`0x0154`, `0x00c1`) to
+/// [`openlogi_core::binding::Action::GShift`] unless the user explicitly bound
+/// that CID to another action.
+fn seed_duolink_fn_controls(
+    config: &Config,
+    config_key: &str,
+    divertable_cids: &[u16],
+    bindings: &mut BTreeMap<ButtonId, Binding>,
+) {
+    if !config.fn_triggers_mx_shift(config_key) {
+        return;
+    }
+    if divertable_cids.is_empty() {
+        for cid in DUOLINK_FN_CIDS {
+            bindings
+                .entry(ButtonId::Control(openlogi_core::binding::Cid::new(cid)))
+                .or_insert(Binding::Single(openlogi_core::binding::Action::GShift));
+        }
+        return;
+    }
+    for cid in DUOLINK_FN_CIDS {
+        if divertable_cids.contains(&cid) {
+            bindings
+                .entry(ButtonId::Control(openlogi_core::binding::Cid::new(cid)))
+                .or_insert(Binding::Single(openlogi_core::binding::Action::GShift));
+        }
+    }
+}
+
 /// Seed `bindings` with Logi Options+-equivalent default actions for host-driven
 /// `0x1b04` special keys without overwriting any user global or per-app binding
 /// (including an explicit `Action::None` key suppression).
@@ -4162,20 +6070,19 @@ fn gaming_wanted(config: &Config, dev: &AgentDevice) -> GamingWanted {
 /// nothing else bound. A per-app override replaces the whole button with a
 /// single action, so its presence captures the key exactly as the same
 /// device-wide binding does.
-fn binds_keys_in_some_profile(config: &Config, config_key: &str) -> bool {
-    let device_wide = button_bindings_for(config, Some(config_key), None, None);
+fn binds_keys_in_some_profile(
+    config: &Config,
+    config_key: &str,
+    divertable_cids: &[u16],
+) -> bool {
+    let mut device_wide = button_bindings_for(config, Some(config_key), None, None);
+    seed_duolink_fn_controls(config, config_key, divertable_cids, &mut device_wide);
     let shift = shift_bindings_for(config, config_key);
     !keyboard_divert_set_with_shift(&device_wide, &shift).captures_nothing()
         || config
             .app_profiles(config_key)
             .filter_map(|app| config.per_app_overrides(config_key, app))
-            .any(|overrides| {
-                let overrides = overrides
-                    .iter()
-                    .map(|(button, action)| (*button, Binding::Single(action.clone())))
-                    .collect();
-                !keyboard_divert_set(&overrides).captures_nothing()
-            })
+            .any(|overrides| !keyboard_divert_set(overrides).captures_nothing())
 }
 
 fn publish_arc_if_changed<T: PartialEq>(publication: &watch::Sender<Arc<T>>, value: T) {
@@ -4357,5 +6264,265 @@ mod popup_trigger_tests {
         assert!(!free_spin.active);
         assert_eq!(free_spin.title, "Wheel mode: Free spin");
         assert_eq!(free_spin.subtitle.as_deref(), Some("MX Master 3S"));
+    }
+
+    #[test]
+    fn record_toggled_smartshift_persists_free_spin_cancels_confirm_retries_and_bumps_revision() {
+        use openlogi_core::config::{SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift, WheelMode};
+        use openlogi_core::hid::{
+            SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus, SmartShiftThreshold,
+        };
+
+        let mut config = Config::default();
+        config.set_smartshift(
+            "serial:ser222",
+            SmartShift {
+                mode: WheelMode::Ratchet,
+                auto_disengage: SmartShiftAutoDisengage::Threshold(
+                    SMARTSHIFT_AUTO_DISENGAGE_DEFAULT,
+                ),
+                tunable_torque: None,
+            },
+        );
+        let observable = Arc::new(ObservableState::new("test".to_string()));
+        let mut orch = Orchestrator::new(config, Arc::clone(&observable));
+
+        let inv = test_mouse_inventory("SER222", "MX Master 3S", None);
+        let route = DeviceRoute::for_slot(&inv, DIRECT_DEVICE_INDEX).expect("direct route");
+        orch.refresh_inventory(std::slice::from_ref(&inv), &[], false);
+
+        // First sighting queues the 4 volatile confirmation retries (`1 + 4 = 5`).
+        assert!(
+            !orch.reapply_followup.is_empty(),
+            "cold-start sighting should arm volatile confirmation retries"
+        );
+        let rev_before = observable.snapshot().inventory[0].paired[0].settings_revision;
+
+        // Toggling to Free spin (even with a sub-floor firmware threshold `4`)
+        // must normalize the threshold, persist `WheelMode::Free` into live
+        // config, clear `reapply_followup` so confirmation passes 2..5 never
+        // revert the wheel to Ratchet, and bump `settings_revision` for the GUI.
+        let sub_floor = SmartShiftThreshold::try_new(4).expect("valid firmware threshold");
+        let toggled = SmartShiftStatus {
+            mode: SmartShiftMode::Free,
+            auto_disengage: SmartShiftAutoDisengage::Threshold(sub_floor),
+            tunable_torque: None,
+        };
+        let target = orch
+            .record_toggled_smartshift(&route, toggled)
+            .expect("online mouse produces persistence target");
+
+        assert_eq!(target.smartshift.mode, WheelMode::Free);
+        assert_eq!(
+            target.smartshift.auto_disengage,
+            SmartShiftAutoDisengage::Threshold(SMARTSHIFT_AUTO_DISENGAGE_DEFAULT)
+        );
+        assert!(
+            orch.reapply_followup.is_empty(),
+            "user SmartShift toggle must cancel remaining boot confirmation replays"
+        );
+        assert_eq!(
+            orch.config.devices["serial:ser222"].smartshift,
+            Some(target.smartshift)
+        );
+        let rev_after = observable.snapshot().inventory[0].paired[0].settings_revision;
+        assert_eq!(rev_after, rev_before + 1);
+
+        // Simulated disk round-trip + subsequent confirmation refreshes keep Free spin.
+        let mut disk_cfg = Config::default();
+        assert!(target.apply_to(&mut disk_cfg));
+        assert_eq!(
+            disk_cfg.devices["serial:ser222"]
+                .smartshift
+                .map(|ss| ss.mode),
+            Some(WheelMode::Free)
+        );
+        for _ in 0..5 {
+            orch.refresh_inventory_for_settings_confirmation(
+                std::slice::from_ref(&inv),
+                &[],
+                false,
+            );
+            assert_eq!(
+                orch.config.devices["serial:ser222"]
+                    .smartshift
+                    .map(|ss| ss.mode),
+                Some(WheelMode::Free)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn crown_shift_tap_reverses_tool_cycle_and_updates_per_tool_tactile_mode() {
+        use openlogi_core::binding::RingAdjustSpec;
+        use openlogi_core::hid::{CrownConfig, CrownTactileMode};
+
+        let mut crown_caps = Capabilities::presumed_from_kind(DeviceKind::Keyboard);
+        crown_caps.crown = true;
+        let inv = DeviceInventory {
+            receiver: ReceiverInfo {
+                name: "CRAFT".into(),
+                vendor_id: 0x046d,
+                product_id: 0xb350,
+                unique_id: None,
+            },
+            paired: vec![PairedDevice {
+                slot: DIRECT_DEVICE_INDEX,
+                codename: Some("CRAFT".into()),
+                wpid: None,
+                kind: DeviceKind::Keyboard,
+                online: true,
+                battery: None,
+                model_info: Some(DeviceModelInfo {
+                    entity_count: 1,
+                    serial_number: Some("CRAFT01".into()),
+                    unit_id: [0xaa, 0xbb, 0xcc, 0xdd],
+                    transports: DeviceTransports::default(),
+                    model_ids: [0xb350, 0, 0],
+                    extended_model_id: 0,
+                }),
+                capabilities: Some(crown_caps),
+                divertable_cids: Vec::new(),
+                settings_revision: 0,
+                hidpp10: false,
+                physical_layout: None,
+            }],
+        };
+
+        let mut crown_cfg = CrownConfig {
+            tactile_mode: CrownTactileMode::Ratchet,
+            tool_cycle: vec![
+                RingAdjustSpec::SystemVolume,
+                RingAdjustSpec::Zoom,
+                RingAdjustSpec::DisplayBrightness,
+            ],
+            ..CrownConfig::default()
+        };
+        crown_cfg
+            .tool_tactile_modes
+            .insert(1, CrownTactileMode::FreeSpin);
+
+        let mut config = Config::default();
+        config
+            .devices
+            .entry("serial:craft01".into())
+            .or_default()
+            .crown = Some(crown_cfg);
+
+        let observable = Arc::new(ObservableState::new("test".into()));
+        let mut orch = Orchestrator::new(config, observable);
+        orch.refresh_inventory(&[inv], &[], false);
+
+        // Tool 0 inherits base Ratchet mode.
+        assert_eq!(
+            orch.effective_crown_for("serial:craft01").tactile_mode,
+            CrownTactileMode::Ratchet
+        );
+
+        // Forward step (0 -> 1) switches electromagnet spec to FreeSpin.
+        assert_eq!(
+            orch.cycle_crown_tool_step(Some("serial:craft01"), false),
+            Some(1)
+        );
+        assert_eq!(
+            orch.effective_crown_for("serial:craft01").tactile_mode,
+            CrownTactileMode::FreeSpin
+        );
+        let published = orch.shared().crown_touchpad_specs.borrow().clone();
+        assert_eq!(
+            published[0].crown.as_ref().expect("crown spec").tactile_mode,
+            CrownTactileMode::FreeSpin
+        );
+
+        // Shift + Tap reverse step (1 -> 0 -> 2) wraps backward cleanly.
+        assert_eq!(
+            orch.cycle_crown_tool_step(Some("serial:craft01"), true),
+            Some(0)
+        );
+        assert_eq!(
+            orch.effective_crown_for("serial:craft01").tactile_mode,
+            CrownTactileMode::Ratchet
+        );
+        assert_eq!(
+            orch.cycle_crown_tool_step(Some("serial:craft01"), true),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn pointer_scaling_0x2205_mouse_resolves_pointer_speed_interactive_context_and_per_app_speed() {
+        use openlogi_core::app::ForegroundApp;
+        use openlogi_core::hid::PointerSpeed;
+
+        use super::InteractiveSpeedKind;
+
+        let mut ergo_caps = Capabilities::presumed_from_kind(DeviceKind::Trackball);
+        ergo_caps.pointer = false;
+        ergo_caps.pointer_scaling = true;
+        let inv = DeviceInventory {
+            receiver: ReceiverInfo {
+                name: "MX ERGO".into(),
+                vendor_id: 0x046d,
+                product_id: 0xb01d,
+                unique_id: None,
+            },
+            paired: vec![PairedDevice {
+                slot: DIRECT_DEVICE_INDEX,
+                codename: Some("MX ERGO".into()),
+                wpid: None,
+                kind: DeviceKind::Trackball,
+                online: true,
+                battery: None,
+                model_info: Some(DeviceModelInfo {
+                    entity_count: 1,
+                    serial_number: Some("ERGO01".into()),
+                    unit_id: [0x22, 0x05, 0x00, 0x01],
+                    transports: DeviceTransports::default(),
+                    model_ids: [0xb01d, 0, 0],
+                    extended_model_id: 0,
+                }),
+                capabilities: Some(ergo_caps),
+                divertable_cids: Vec::new(),
+                settings_revision: 0,
+                hidpp10: false,
+                physical_layout: None,
+            }],
+        };
+
+        let base_speed = PointerSpeed::from_slider(0.40);
+        let cad_speed = PointerSpeed::from_slider(0.20);
+        let mut config = Config::default();
+        config.set_pointer_speed("serial:ergo01", base_speed);
+        config.set_per_app_pointer_speed("serial:ergo01", "exe:blender.exe", Some(cad_speed));
+
+        let observable = Arc::new(ObservableState::new("test".into()));
+        let mut orch = Orchestrator::new(config, observable);
+        orch.refresh_inventory(&[inv], &[], false);
+
+        let ctx_default = orch
+            .resolve_interactive_dpi_context(Some("serial:ergo01"))
+            .expect("0x2205 interactive context");
+        assert!(matches!(
+            ctx_default.kind,
+            InteractiveSpeedKind::PointerSpeed {
+                presets: None,
+                configured: Some(s),
+            } if s == base_speed
+        ));
+
+        let _ = orch.set_current_app(Some(ForegroundApp {
+            id: "exe:blender.exe".into(),
+            display_name: "Blender".into(),
+        }));
+        let ctx_app = orch
+            .resolve_interactive_dpi_context(Some("serial:ergo01"))
+            .expect("0x2205 per-app interactive context");
+        assert!(matches!(
+            ctx_app.kind,
+            InteractiveSpeedKind::PointerSpeed {
+                configured: Some(s),
+                ..
+            } if s == cad_speed
+        ));
     }
 }

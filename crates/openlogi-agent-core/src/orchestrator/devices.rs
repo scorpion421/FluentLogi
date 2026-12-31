@@ -28,11 +28,12 @@ pub(super) fn configured_wheel_mode(
     dev: &AgentDevice,
     os_mouse_hook_available: bool,
     selected_key: Option<&str>,
+    app_id: Option<&str>,
 ) -> Option<WheelModeChange> {
-    if main_wheel_divert(config, dev, os_mouse_hook_available).is_some() {
+    if main_wheel_divert(config, dev, os_mouse_hook_available, app_id).is_some() {
         return None;
     }
-    let (resolution, wanted_inversion) = wheel_settings(config, dev)?;
+    let (resolution, wanted_inversion) = wheel_settings(config, dev, app_id)?;
     // On the selected device, when the hook can reverse the wheel in software,
     // leave the firmware invert bit clear: it would reverse the same signal
     // macOS turns into Accessibility Zoom. The hook reverses scrolling instead
@@ -69,22 +70,42 @@ pub(super) fn main_wheel_divert(
     config: &Config,
     dev: &AgentDevice,
     os_mouse_hook_available: bool,
+    app_id: Option<&str>,
 ) -> Option<MainWheelDivert> {
     let needs_windows_software_inversion = !openlogi_hook::SOFTWARE_SCROLL_INVERSION
         && dev.capabilities.is_some_and(|caps| !caps.scroll_inversion)
         && config
             .devices
             .get(dev.config_key.as_str())
-            .is_some_and(|d| d.effective_invert_scroll(&stable_id(dev).route_key()));
+            .is_some_and(|d| {
+                d.effective_invert_scroll_for_app(&config.apps, &stable_id(dev).route_key(), app_id)
+            });
+    let has_shift_main_wheel_binding = config
+        .devices
+        .get(dev.config_key.as_str())
+        .is_some_and(|d| {
+            [
+                openlogi_core::binding::ButtonId::MainWheelUp,
+                openlogi_core::binding::ButtonId::MainWheelDown,
+            ]
+            .into_iter()
+            .any(|btn| {
+                d.gshift_bindings
+                    .get(&btn)
+                    .is_some_and(|a| *a != openlogi_core::binding::Action::None)
+            })
+        });
     let wanted = os_mouse_hook_available
         && config.app_settings.capture_mouse_events
         && config.device_enabled(&dev.config_key)
-        && (config.smooth_wheel(&dev.config_key) || needs_windows_software_inversion)
+        && (config.smooth_wheel(&dev.config_key)
+            || needs_windows_software_inversion
+            || has_shift_main_wheel_binding)
         && dev.capabilities.is_some_and(|caps| caps.hires_wheel);
     if !wanted {
         return None;
     }
-    let (resolution, inverted) = wheel_settings(config, dev)?;
+    let (resolution, inverted) = wheel_settings(config, dev, app_id)?;
     Some(MainWheelDivert {
         resolution,
         inverted,
@@ -102,6 +123,7 @@ pub(super) fn main_wheel_divert(
 fn wheel_settings(
     config: &Config,
     dev: &AgentDevice,
+    app_id: Option<&str>,
 ) -> Option<(Option<ScrollResolution>, Option<bool>)> {
     let capabilities = dev.capabilities?;
     let route_key = stable_id(dev).route_key();
@@ -110,9 +132,9 @@ fn wheel_settings(
         .hires_wheel
         .then(|| device.and_then(|d| d.effective_scroll_resolution(&route_key)))
         .flatten();
-    let inverted = capabilities
-        .scroll_inversion
-        .then(|| device.is_some_and(|d| d.effective_invert_scroll(&route_key)));
+    let inverted = capabilities.scroll_inversion.then(|| {
+        device.is_some_and(|d| d.effective_invert_scroll_for_app(&config.apps, &route_key, app_id))
+    });
     Some((resolution, inverted))
 }
 
@@ -123,13 +145,18 @@ fn wheel_settings(
 /// by ([`configured_wheel_mode`]); one without it is reversed by the hook
 /// from the device-level setting (`Orchestrator::publish_scroll_inversion`).
 /// Unknown capabilities write and reverse nothing, so nothing is inverted.
-pub(super) fn wheel_inverted(config: &Config, dev: &AgentDevice) -> bool {
+pub(super) fn wheel_inverted(config: &Config, dev: &AgentDevice, app_id: Option<&str>) -> bool {
     match dev.capabilities {
         Some(caps) if caps.scroll_inversion => config
             .devices
             .get(dev.config_key.as_str())
-            .is_some_and(|d| d.effective_invert_scroll(&stable_id(dev).route_key())),
-        Some(_) => config.invert_scroll(&dev.config_key),
+            .is_some_and(|d| {
+                d.effective_invert_scroll_for_app(&config.apps, &stable_id(dev).route_key(), app_id)
+            }),
+        Some(_) => config
+            .devices
+            .get(dev.config_key.as_str())
+            .is_some_and(|d| d.effective_invert_scroll_for_app(&config.apps, "", app_id)),
         None => false,
     }
 }
@@ -181,8 +208,7 @@ pub(super) fn saved_speed(config: &Config, dev: &AgentDevice) -> Option<SavedSpe
 }
 
 /// Resolve the saved pointer-speed mode for `dev`, honoring any active
-/// per-application DPI override for `app_id` so reconnect reapply and
-/// precision-mode restore return to the foreground app's effective DPI.
+/// per-application DPI or `0x2205` `per_app_pointer_speed` override for `app_id`.
 pub(super) fn saved_speed_for_app(
     config: &Config,
     dev: &AgentDevice,
@@ -192,10 +218,30 @@ pub(super) fn saved_speed_for_app(
     if caps.pointer {
         Some(SavedSpeed::Dpi(configured_dpi_for_app(config, dev, app_id)))
     } else if caps.pointer_scaling {
-        Some(SavedSpeed::Scaled(config.pointer_speed(&dev.config_key)))
+        Some(SavedSpeed::Scaled(configured_pointer_speed_for_app(
+            config, dev, app_id,
+        )))
     } else {
         None
     }
+}
+
+/// The effective `0x2205` `PointerSpeed` for `dev` given active application
+/// `app_id` (honoring `per_app_pointer_speed` overrides).
+pub(super) fn configured_pointer_speed_for_app(
+    config: &Config,
+    dev: &AgentDevice,
+    app_id: Option<&str>,
+) -> Option<openlogi_core::hid::PointerSpeed> {
+    if !is_hidpp_device(dev)
+        || dev.kind.is_keyboard_family()
+        || dev
+            .capabilities
+            .is_some_and(|caps| caps.pointer || !caps.pointer_scaling)
+    {
+        return None;
+    }
+    config.effective_pointer_speed(&dev.config_key, app_id)
 }
 
 /// The DPI saved for `dev` on its current link: what the volatile reapply
@@ -278,42 +324,49 @@ pub(super) fn build_devices(
     let mut devices = Vec::new();
     for inv in inventories {
         for paired in &inv.paired {
-            let Some(model) = paired.model_info.as_ref() else {
-                continue;
-            };
             let route = DeviceRoute::for_slot(inv, paired.slot);
-            let stable_id = DeviceStableId::from_parts(
-                route.as_ref(),
-                paired.slot,
-                model.serial_number.as_deref(),
-                model.unit_id,
-            );
-            // An offline probe reports an all-zero unit id, which is not a
-            // physical identity - offer it only while the device is online,
-            // exactly as the GUI does, or every sleeping device would resolve
-            // to the same non-key.
-            let identity =
-                DeviceIdentity::from_parts(model.serial_number.as_deref(), model.unit_id);
-            let Some(config_key) =
-                config.resolve_device_key(&stable_id, paired.online.then_some(&identity))
-            else {
-                continue;
-            };
-            devices.push(AgentDevice {
-                config_key: config_key.into_string(),
-                model_key: model.model_key(),
-                route,
-                slot: paired.slot,
-                serial: model.serial_number.clone(),
-                unit_id: model.unit_id,
-                capabilities: paired.capabilities,
-                kind: paired.kind,
-                light_capabilities: None,
-                online: paired.online,
-                settings_revision: paired.settings_revision,
-                codename: paired.codename.clone(),
-                battery: paired.battery.clone(),
-            });
+            if let Some(model) = paired.model_info.as_ref() {
+                let stable_id = DeviceStableId::from_parts(
+                    route.as_ref(),
+                    paired.slot,
+                    model.serial_number.as_deref(),
+                    model.unit_id,
+                );
+                // An offline probe reports an all-zero unit id, which is not a
+                // physical identity - offer it only while the device is online,
+                // exactly as the GUI does, or every sleeping device would resolve
+                // to the same non-key.
+                let identity =
+                    DeviceIdentity::from_parts(model.serial_number.as_deref(), model.unit_id);
+                let Some(config_key) =
+                    config.resolve_device_key(&stable_id, paired.online.then_some(&identity))
+                else {
+                    continue;
+                };
+                devices.push(AgentDevice {
+                    config_key: config_key.into_string(),
+                    model_key: model.model_key(),
+                    route,
+                    slot: paired.slot,
+                    serial: model.serial_number.clone(),
+                    unit_id: model.unit_id,
+                    capabilities: paired.capabilities,
+                    kind: paired.kind,
+                    light_capabilities: None,
+                    online: paired.online,
+                    settings_revision: paired.settings_revision,
+                    codename: paired.codename.clone(),
+                    battery: paired.battery.clone(),
+                    hidpp10: paired.hidpp10,
+                    wpid: paired.wpid,
+                    divertable_cids: paired.divertable_cids.clone(),
+                    is_legacy_usb_hid: false,
+                });
+            } else if paired.hidpp10
+                && let Some(hidpp10_dev) = build_hidpp10_paired_device(config, route, paired)
+            {
+                devices.push(hidpp10_dev);
+            }
         }
     }
     for device in standalone {
@@ -346,6 +399,10 @@ pub(super) fn build_devices(
             // Its name is its display name, and it reports no battery.
             codename: None,
             battery: None,
+            hidpp10: false,
+            wpid: None,
+            divertable_cids: Vec::new(),
+            is_legacy_usb_hid: device.driver_id == openlogi_hid::LEGACY_USB_HID_DRIVER_ID,
         });
     }
     // Order by the same canonical key the GUI carousel uses, so the
@@ -358,6 +415,40 @@ pub(super) fn build_devices(
             .then_with(|| a.model_key.cmp(&b.model_key))
     });
     devices
+}
+
+fn build_hidpp10_paired_device(
+    config: &Config,
+    route: Option<DeviceRoute>,
+    paired: &openlogi_core::device::PairedDevice,
+) -> Option<AgentDevice> {
+    let stable_id = DeviceStableId::from_parts(route.as_ref(), paired.slot, None, [0; 4]);
+    let identity = DeviceIdentity::from_parts(None, [0; 4]);
+    let config_key = config.resolve_device_key(&stable_id, paired.online.then_some(&identity))?;
+    let model_key = paired
+        .wpid
+        .map(|wpid| format!("{wpid:04x}"))
+        .or_else(|| paired.codename.clone())
+        .unwrap_or_else(|| format!("slot-{}", paired.slot));
+    Some(AgentDevice {
+        config_key: config_key.into_string(),
+        model_key,
+        route,
+        slot: paired.slot,
+        serial: None,
+        unit_id: [0; 4],
+        capabilities: paired.capabilities,
+        kind: paired.kind,
+        light_capabilities: None,
+        online: paired.online,
+        settings_revision: paired.settings_revision,
+        codename: paired.codename.clone(),
+        battery: paired.battery.clone(),
+        hidpp10: true,
+        wpid: paired.wpid,
+        divertable_cids: paired.divertable_cids.clone(),
+        is_legacy_usb_hid: false,
+    })
 }
 
 /// Count one more settings change the agent made on `route` itself.
@@ -595,7 +686,7 @@ impl CookiePlan {
     }
 }
 
-/// Each keyboard → linked device pair that `config` names, by config key.
+/// Each keyboard -> linked device pair that `config` names, by config key.
 fn host_switch_pairs(config: &Config) -> BTreeSet<(&str, &str)> {
     config
         .devices
@@ -772,7 +863,7 @@ pub(super) fn carry_lifecycle_budgets(
 /// Indices into `next` of devices whose volatile settings need re-applying:
 /// a device whose stable identity is newly present (a first sighting, or a
 /// replug that re-enumerated under a new identity - e.g. a Bolt device that
-/// moved slots), or an offline→online transition (a reconnect after device
+/// moved slots), or an offline->online transition (a reconnect after device
 /// sleep); plus - after a system wake - every online device. Devices are
 /// matched across ticks by [`same_device_lifecycle`]. Offline devices are never targeted
 /// (the write would just time out); they re-apply on their own transition.
@@ -872,7 +963,7 @@ pub(super) fn newly_kept_os_layouts<'a>(
 pub(super) const VOLATILE_REAPPLY_CONFIRM_RETRIES: u8 = 4;
 
 /// The shorter confirmation budget for a link re-establishment (a device nap
-/// ending in an offline→online transition or a `0x1d4b` reconnect broadcast).
+/// ending in an offline->online transition or a `0x1d4b` reconnect broadcast).
 /// The device was already booted, so it needs no boot-race ladder - but its
 /// single re-apply races the link still stabilizing, and drowsy firmware can
 /// ACK a write yet drop it, leaving the wrong sensor DPI live until the *next*
@@ -885,7 +976,7 @@ pub(super) const RECONNECT_REAPPLY_CONFIRM_RETRIES: u8 = 1;
 /// to every online device carrying the caller's confirm budget (system wake
 /// keeps the boot ladder, a device reconnect the single link-race confirm);
 /// first sightings always queue the full boot ladder, and plain
-/// offline→online reconnects queue the link-race confirm.
+/// offline->online reconnects queue the link-race confirm.
 pub(super) fn plan_reapply(
     prev: &[AgentDevice],
     next: &[AgentDevice],
@@ -894,6 +985,7 @@ pub(super) fn plan_reapply(
     confirm_followup: bool,
 ) -> (Vec<usize>, BTreeMap<DeviceStableId, u8>) {
     let followup = carry_lifecycle_budgets(prev, next, followup);
+    let moved = settings_moved(prev, next);
     let mut targets = reapply_targets(prev, next, forced.is_some());
     let mut next_followup: BTreeMap<DeviceStableId, u8> = targets
         .iter()
@@ -925,6 +1017,7 @@ pub(super) fn plan_reapply(
         if dev.online
             && dev.route.is_some()
             && !targets.contains(&idx)
+            && !moved.contains(&idx)
             && let id = stable_id(dev)
             && let Some(&remaining) = followup.get(&id)
         {
@@ -971,30 +1064,35 @@ pub(super) fn plan_disabled_keys_recovery(
     (targets, next_recovery)
 }
 
-/// Index of the selected HID++ input device. Prefer the saved selection while
-/// it is an online input route, otherwise the first online input route. If
-/// every input device is offline, preserve the saved selection (or the first
-/// input route) so its configuration remains stable. Standalone raw-HID
-/// devices participate in inventory and settings re-apply but must never
-/// replace the mouse/keyboard capture target when selected in the GUI.
+/// Index of the selected input device (HID++ or legacy USB-HID `RomMice`).
+/// Prefer the saved selection while it is an online input route, otherwise the
+/// first online input route. If every input device is offline, preserve the
+/// saved selection (or the first input route) so its configuration remains
+/// stable. Non-input standalone raw-HID devices (such as Litra lights)
+/// participate in inventory and settings re-apply but never replace the
+/// mouse/keyboard capture target when selected in the GUI.
 pub(super) fn pick_current(devices: &[AgentDevice], saved: Option<&str>) -> usize {
     let saved = saved.and_then(|key| {
         devices
             .iter()
-            .position(|device| device.config_key == key && is_hidpp_device(device))
+            .position(|device| device.config_key == key && is_input_target_device(device))
     });
     saved
         .filter(|&idx| devices[idx].online)
         .or_else(|| {
             devices
                 .iter()
-                .position(|device| device.online && is_hidpp_device(device))
+                .position(|device| device.online && is_input_target_device(device))
         })
         .or(saved)
-        .or_else(|| devices.iter().position(is_hidpp_device))
+        .or_else(|| devices.iter().position(is_input_target_device))
         .unwrap_or(0)
 }
 
 pub(super) fn is_hidpp_device(device: &AgentDevice) -> bool {
     !matches!(device.route, Some(DeviceRoute::RawHid { .. }))
+}
+
+pub(super) fn is_input_target_device(device: &AgentDevice) -> bool {
+    is_hidpp_device(device) || device.is_legacy_usb_hid
 }

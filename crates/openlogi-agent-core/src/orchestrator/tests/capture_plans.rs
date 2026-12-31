@@ -1353,3 +1353,555 @@ fn cold_start_sanitizer_holds_back_mouse_and_keyboard_captures_until_complete() 
     orch.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
     assert!(orch.take_pending_cold_start_sanitizes().is_empty());
 }
+
+#[test]
+fn fn_triggers_mx_shift_seeds_duolink_fn_cids_without_overwriting_user_or_0x00d1() {
+    use openlogi_core::binding::Cid;
+
+    let fn_primary = Cid::new(0x0154);
+    let fn_alt = Cid::new(0x00c1);
+    let easy_switch_host1 = Cid::new(0x00d1);
+
+    let mut config = Config::default();
+    config.set_fn_triggers_mx_shift("serial:craft", true);
+
+    let mut kbd = dev("serial:craft", 1, true);
+    kbd.kind = DeviceKind::Keyboard;
+    kbd.capabilities = Some(Capabilities {
+        buttons: true,
+        ..Capabilities::default()
+    });
+    kbd.divertable_cids = vec![0x00c1, 0x0154];
+
+    let mut orch = orchestrator(config.clone());
+    orch.devices = vec![kbd];
+    orch.rebuild();
+
+    let spec = sole_keyboard_spec(&orch).expect("fn_triggers_mx_shift publishes keyboard spec");
+    assert_eq!(
+        spec.bindings.get(&ButtonId::Control(fn_primary)),
+        Some(&Binding::Single(Action::GShift))
+    );
+    assert_eq!(
+        spec.bindings.get(&ButtonId::Control(fn_alt)),
+        Some(&Binding::Single(Action::GShift)),
+        "DuoLink Fn on 0x00c1 must win over host-default BrightnessUp"
+    );
+    assert!(!spec.wanted.contains_key(&easy_switch_host1.raw()));
+    assert!(!spec.bindings.contains_key(&ButtonId::Control(easy_switch_host1)));
+
+    // Explicit user binding on 0x0154 is preserved over synthesized GShift.
+    config.set_binding(
+        "serial:craft",
+        ButtonId::Control(fn_primary),
+        Binding::Single(Action::PlayPause),
+    );
+    orch.reload_config(config);
+    let updated = sole_keyboard_spec(&orch).expect("keyboard spec");
+    assert_eq!(
+        updated.bindings.get(&ButtonId::Control(fn_primary)),
+        Some(&Binding::Single(Action::PlayPause))
+    );
+    assert_eq!(
+        updated.bindings.get(&ButtonId::Control(fn_alt)),
+        Some(&Binding::Single(Action::GShift))
+    );
+}
+
+#[test]
+fn rom_mice_and_hidpp10_enroll_cleanly_and_route_swap_left_right_and_panic_mode() {
+    use openlogi_core::binding::GestureDirection;
+    use std::collections::BTreeMap;
+
+    let m500_key = "raw:046d:c069:0001:0002:stable:c069";
+    let mut config = Config::default();
+    config.set_swap_left_right(m500_key, true);
+    config.set_binding(m500_key, ButtonId::Back, Binding::Single(Action::Copy));
+    config.set_gshift_gesture_binding(
+        m500_key,
+        ButtonId::MiddleClick,
+        BTreeMap::from([(
+            GestureDirection::Up,
+            Action::MissionControl,
+        )]),
+    );
+
+    let m500 = StandaloneDevice {
+        address: RawDeviceAddress {
+            vendor_id: 0x046d,
+            product_id: 0xc069,
+            usage_page: 0x0001,
+            usage_id: 0x0002,
+            identity: "stable:c069".to_string(),
+        },
+        display_name: "Corded Mouse M500".to_string(),
+        manufacturer: Some("Logitech".to_string()),
+        serial_number: None,
+        unit_id: [0; 4],
+        kind: DeviceKind::Mouse,
+        online: true,
+        capabilities: Some(Capabilities::for_legacy_usb_hid(DeviceKind::Mouse)),
+        light_capabilities: None,
+        driver_id: openlogi_hid::LEGACY_USB_HID_DRIVER_ID.to_string(),
+        registry_model_id: Some("8c069".to_string()),
+    };
+
+    let mut orch = orchestrator(config.clone());
+    orch.refresh_inventory(&[], &[m500], false);
+
+    // Pure USB-HID RomMice becomes selected input target for HookMaps (with host swap_left_right),
+    // while publishing zero HID++ 2.0 capture sessions.
+    assert_eq!(orch.current_key(), Some(m500_key));
+    assert!(orch.shared.capture_plans.borrow().plans().is_empty());
+    {
+        let maps = orch.shared.hook_maps.read().expect("hook maps");
+        assert!(
+            maps.swap_left_right,
+            "legacy-usb-hid mouse has no hardware swap register so HookMaps must swap L/R"
+        );
+        assert_eq!(
+            maps.bindings.get(&ButtonId::Back),
+            Some(&Binding::Single(Action::Copy))
+        );
+        assert_eq!(
+            maps.shift_gestures
+                .get(&ButtonId::MiddleClick)
+                .and_then(|g| g.get(&GestureDirection::Up)),
+            Some(&Action::MissionControl)
+        );
+    }
+
+    // Panic safe mode immediately clears swap_left_right and shift_gestures.
+    orch.set_panic_safe_mode(true);
+    {
+        let maps = orch.shared.hook_maps.read().expect("hook maps");
+        assert!(!maps.swap_left_right);
+        assert!(maps.shift_gestures.is_empty());
+    }
+    orch.set_panic_safe_mode(false);
+
+    // A HID++ 1.0 Performance MX (hidpp10: true, model_info: None, capabilities.button_swap: true)
+    // enrolls without model_info, records its WPID, publishes Hidpp10Spec when extra buttons are
+    // rebound, and leaves HookMaps.swap_left_right false because swap runs in hardware register 0x01.
+    let unifying_key = "receiver:da2699e1:slot:1";
+    config.set_swap_left_right(unifying_key, true);
+    config.set_binding(unifying_key, ButtonId::Back, Binding::Single(Action::Paste));
+    config.set_selected_device(Some(unifying_key.to_string()));
+    orch.reload_config(config);
+
+    let perf_mx_inv = DeviceInventory {
+        receiver: ReceiverInfo {
+            name: "Unifying Receiver".to_string(),
+            vendor_id: 0x046d,
+            product_id: 0xc52b,
+            unique_id: Some("da2699e1".to_string()),
+        },
+        paired: vec![PairedDevice {
+            slot: 1,
+            codename: Some("Performance MX".to_string()),
+            wpid: Some(0x101a),
+            kind: DeviceKind::Mouse,
+            online: true,
+            battery: None,
+            model_info: None,
+            capabilities: Some(Capabilities {
+                buttons: true,
+                pointer: true,
+                hires_wheel: true,
+                button_swap: true,
+                ..Capabilities::default()
+            }),
+            divertable_cids: Vec::new(),
+            settings_revision: 0,
+            hidpp10: true,
+            physical_layout: None,
+        }],
+    };
+    orch.refresh_inventory(&[perf_mx_inv], &[], false);
+
+    assert_eq!(orch.current_key(), Some(unifying_key));
+    {
+        let maps = orch.shared.hook_maps.read().expect("hook maps");
+        assert!(
+            !maps.swap_left_right,
+            "hardware button_swap mouse must not double-swap in HookMaps"
+        );
+    }
+    let hidpp10_specs = orch.shared.hidpp10_specs.borrow();
+    assert_eq!(hidpp10_specs.len(), 1);
+    assert_eq!(hidpp10_specs[0].config_key, unifying_key);
+    assert!(hidpp10_specs[0].wanted.extra_mouse_buttons);
+    assert!(!hidpp10_specs[0].wanted.f_keys);
+}
+
+#[test]
+fn per_app_full_bindings_and_point_and_scroll_overrides_republish_on_app_switch() {
+    use std::collections::BTreeMap;
+
+    use openlogi_core::binding::{GestureDirection, LongPressBinding, WheelHoldBinding};
+    use openlogi_core::config::ThumbwheelSensitivity;
+
+    let mut config = Config::default();
+    config.app_settings.mouse_profile_target = openlogi_core::config::MouseProfileTarget::Focused;
+    config.set_gesture_mode("mx", ButtonId::GestureButton, false);
+    config.set_binding(
+        "mx",
+        ButtonId::GestureButton,
+        Binding::Single(Action::MissionControl),
+    );
+
+    let dev_cfg = config.devices.entry("mx".into()).or_default();
+    dev_cfg.per_app_bindings.insert(
+        "figma".into(),
+        BTreeMap::from([
+            (
+                ButtonId::GestureButton,
+                Binding::Gesture(BTreeMap::from([
+                    (GestureDirection::Click, Action::Copy),
+                    (GestureDirection::Left, Action::Undo),
+                    (GestureDirection::Right, Action::Redo),
+                ])),
+            ),
+            (
+                ButtonId::Forward,
+                Binding::LongPress(LongPressBinding::new(
+                    Action::BrowserForward,
+                    Action::ShowActionsRing,
+                )),
+            ),
+            (
+                ButtonId::Back,
+                Binding::WheelHold(WheelHoldBinding::horizontal_scroll(Action::BrowserBack)),
+            ),
+        ]),
+    );
+    dev_cfg.per_app_invert_scroll.insert("figma".into(), true);
+    dev_cfg.per_app_thumbwheel_sensitivity.insert(
+        "figma".into(),
+        ThumbwheelSensitivity::try_new(9).expect("valid sensitivity"),
+    );
+    dev_cfg
+        .per_app_invert_thumbwheel
+        .insert("figma".into(), true);
+    dev_cfg.per_app_fn_freehand_gestures.insert(
+        "figma".into(),
+        BTreeMap::from([(GestureDirection::Left, Action::PreviousDesktop)]),
+    );
+
+    let mut mouse = dev("mx", 1, true);
+    mouse.capabilities = Some(Capabilities {
+        hires_wheel: true,
+        scroll_inversion: true,
+        thumbwheel: true,
+        ..Capabilities::default()
+    });
+    let mut orch = orchestrator(config);
+    orch.devices = vec![mouse];
+    orch.set_os_mouse_hook_available(true);
+    orch.rebuild();
+
+    // Global scope: GestureButton is Single(MissionControl), wheel/thumbwheel not inverted.
+    {
+        let plans = orch.shared.capture_plans.borrow();
+        let plan = &plans.plans()[0];
+        assert!(plan.target.spec.divert_gesture_sources.is_empty());
+        assert!(!plan.dispatch.invert_wheel);
+        assert!(!plan.dispatch.invert_thumbwheel);
+        assert_eq!(
+            plan.dispatch.thumbwheel_sensitivity,
+            ThumbwheelSensitivity::DEFAULT
+        );
+        let maps = orch.shared.hook_maps.read().expect("hook maps");
+        assert!(maps.fn_freehand_gestures.is_empty());
+    }
+
+    // Focus Figma: GestureButton promotes to raw-XY 4-way gesture diversion, Forward/Back
+    // carry LongPress/WheelHold, and per-app Point & Scroll + Fn freehand gestures activate!
+    orch.set_current_app(Some(ForegroundApp::unnamed("figma".into())));
+    {
+        let plans = orch.shared.capture_plans.borrow();
+        let plan = &plans.plans()[0];
+        assert!(
+            !plan.target.spec.divert_gesture_sources.is_empty(),
+            "per-app Binding::Gesture on GestureButton must arm raw-XY diversion"
+        );
+        assert!(
+            plan.target
+                .spec
+                .divert_wheel_buttons
+                .iter()
+                .any(|&(_, b)| b == ButtonId::Back),
+            "per-app Binding::WheelHold on Back must arm wheel-hold diversion"
+        );
+        assert_eq!(
+            plan.dispatch
+                .gesture_bindings
+                .get(&ButtonId::GestureButton)
+                .and_then(|g| g.get(&GestureDirection::Left)),
+            Some(&Action::Undo)
+        );
+        assert!(matches!(
+            plan.dispatch.bindings.get(&ButtonId::Forward),
+            Some(Binding::LongPress(_))
+        ));
+        assert!(matches!(
+            plan.dispatch.bindings.get(&ButtonId::Back),
+            Some(Binding::WheelHold(_))
+        ));
+        assert!(plan.dispatch.invert_wheel);
+        assert!(plan.dispatch.invert_thumbwheel);
+        assert_eq!(
+            plan.dispatch.thumbwheel_sensitivity,
+            ThumbwheelSensitivity::try_new(9).expect("valid")
+        );
+        let maps = orch.shared.hook_maps.read().expect("hook maps");
+        assert_eq!(
+            maps.fn_freehand_gestures.get(&GestureDirection::Left),
+            Some(&Action::PreviousDesktop)
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn crown_touch_hud_and_tool_cycle_advance_tools_and_hide_after_release() {
+    use openlogi_core::binding::RingAdjustSpec;
+
+    let mut config = Config::default();
+    {
+        let crown = config
+            .devices
+            .entry("craft".into())
+            .or_default()
+            .crown
+            .get_or_insert_with(Default::default);
+        crown.show_touch_hud = true;
+        crown.tap = Action::None;
+        crown.tool_cycle = vec![RingAdjustSpec::SystemVolume, RingAdjustSpec::Zoom];
+    }
+    let observable = Arc::new(ObservableState::new("test".into()));
+    let mut orch = Orchestrator::new(config, Arc::clone(&observable));
+    let mut craft = dev("craft", 1, true);
+    craft.kind = DeviceKind::Keyboard;
+    craft.codename = Some("Craft".into());
+    orch.devices = vec![craft];
+
+    // Touch start publishes tool 0 (Volume) immediately.
+    orch.handle_crown_touch("craft", true);
+    let shown = observable.crown_hud().observe(0).await;
+    let payload = shown.shown.expect("Crown HUD visible on touch");
+    assert_eq!(payload.tool_index, 0);
+    assert_eq!(payload.tool_count, 2);
+    assert_eq!(
+        orch.active_crown_tool_for("craft", false),
+        Some(RingAdjustSpec::SystemVolume)
+    );
+
+    // Tap with `tap == Action::None` and `tools.len() >= 2` cycles to tool 1 (Zoom).
+    assert!(orch.try_cycle_crown_tool_on_tap("craft"));
+    assert_eq!(
+        orch.active_crown_tool_for("craft", false),
+        Some(RingAdjustSpec::Zoom)
+    );
+    let cycled = observable.crown_hud().observe(shown.generation).await;
+    assert_eq!(cycled.shown.expect("refreshed HUD").tool_index, 1);
+
+    // Explicit `cycle_crown_tool` wraps back to tool 0.
+    orch.cycle_crown_tool(Some("craft"));
+    assert_eq!(
+        orch.active_crown_tool_for("craft", false),
+        Some(RingAdjustSpec::SystemVolume)
+    );
+
+    // Touch release schedules hide after 900 ms.
+    let before_release = observable.crown_hud().observe(0).await.generation;
+    orch.handle_crown_touch("craft", false);
+    tokio::task::yield_now().await;
+    tokio::time::advance(crate::crown_hud_overlay::CROWN_TOUCH_RELEASE_HIDE_DELAY).await;
+    let hidden = observable.crown_hud().observe(before_release).await;
+    assert!(hidden.shown.is_none());
+}
+
+#[tokio::test]
+async fn power_confirmation_requires_second_press_within_2500ms_and_backlight_inhibit_maps_status()
+{
+    use std::time::{Duration, Instant};
+
+    use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
+    use openlogi_core::hid::BacklightStatus;
+    use openlogi_ipc::{BacklightInhibitReason, StatusToastAccent};
+
+    let observable = Arc::new(ObservableState::new("test".into()));
+    let mut orch = Orchestrator::new(Config::default(), Arc::clone(&observable));
+    let t0 = Instant::now();
+
+    // First press of ShutDown arms the guard and flashes a Caution toast instead of executing.
+    assert!(!orch.check_power_confirmation(&Action::ShutDown, t0, None));
+    let toast = observable.status_toast().observe(0).await;
+    let toast_payload = toast.shown.expect("Caution toast published");
+    assert_eq!(toast_payload.accent, StatusToastAccent::Caution);
+    assert!(toast_payload.title.contains("shut down"));
+
+    // Different power action (SignOut) does NOT confirm ShutDown; it re-arms SignOut.
+    assert!(!orch.check_power_confirmation(&Action::SignOut, t0 + Duration::from_millis(800), None));
+
+    // Pressing SignOut after > 2.5 s expires and re-arms instead of executing.
+    let t_late = t0 + Duration::from_millis(3500);
+    assert!(!orch.check_power_confirmation(&Action::SignOut, t_late, None));
+
+    // Bug 10A: sub-180 ms repeat (key bounce / macro burst) is ignored without confirming!
+    assert!(!orch.check_power_confirmation(
+        &Action::SignOut,
+        t_late + Duration::from_millis(50),
+        None,
+    ));
+
+    // Second human press of SignOut within 180 ms..=2500 ms confirms and clears the guard!
+    assert!(orch.check_power_confirmation(
+        &Action::SignOut,
+        t_late + Duration::from_millis(900),
+        None,
+    ));
+    assert!(!orch.check_power_confirmation(
+        &Action::SignOut,
+        t_late + Duration::from_millis(1200),
+        None,
+    ));
+
+    // Backlight inhibit reason mapping + Bug 7A proximity-wake deduplication:
+    let mut cfg_de = Config::default();
+    cfg_de.app_settings.language = Some("de".into());
+    orch.reload_config(cfg_de);
+    let mut kbd = dev("mx-keys", 2, true);
+    kbd.kind = DeviceKind::Keyboard;
+    kbd.battery = Some(BatteryInfo {
+        percentage: Some(5),
+        level: BatteryLevel::Critical,
+        status: BatteryStatus::Discharging,
+    });
+    orch.devices = vec![kbd];
+
+    assert_eq!(
+        orch.backlight_broadcast_inhibit_reason(2, 0, BacklightStatus::AlsSaturated),
+        Some(BacklightInhibitReason::AmbientLightSaturated)
+    );
+    assert_eq!(
+        orch.backlight_broadcast_inhibit_reason(2, 0, BacklightStatus::DisabledByCriticalBattery),
+        Some(BacklightInhibitReason::LowBatteryPowerSave)
+    );
+    assert_eq!(
+        orch.backlight_broadcast_inhibit_reason(2, 0, BacklightStatus::TemporaryManual),
+        Some(BacklightInhibitReason::LowBatteryPowerSave)
+    );
+    assert_eq!(
+        orch.backlight_broadcast_inhibit_reason(2, 3, BacklightStatus::TemporaryManual),
+        None
+    );
+
+    // First transition into AlsSaturated announces once with configured language ("de");
+    // repeated Hands-In proximity-wake broadcasts with identical (AlsSaturated, 0) are suppressed!
+    let first_eval =
+        orch.evaluate_backlight_broadcast(2, 0, 8, false, BacklightStatus::AlsSaturated);
+    assert_eq!(
+        first_eval.as_ref().map(|(r, _, lang)| (*r, lang.as_deref())),
+        Some((
+            Some(BacklightInhibitReason::AmbientLightSaturated),
+            Some("de")
+        ))
+    );
+    assert!(
+        orch.evaluate_backlight_broadcast(2, 0, 8, false, BacklightStatus::AlsSaturated)
+            .is_none(),
+        "repeated proximity-wake AlsSaturated broadcast must not re-flash OSD"
+    );
+    // Transitioning to manual level 3 and then back to AlsSaturated announces again.
+    assert!(
+        orch.evaluate_backlight_broadcast(2, 3, 8, true, BacklightStatus::TemporaryManual)
+            .is_some()
+    );
+    assert!(
+        orch.evaluate_backlight_broadcast(2, 0, 8, false, BacklightStatus::AlsSaturated)
+            .is_some()
+    );
+}
+
+#[test]
+fn regression_1e_duolink_fn_seeds_both_0154_and_00c1_when_divertable_cids_empty() {
+    let mut config = Config::default();
+    config
+        .devices
+        .entry("kbd".into())
+        .or_default()
+        .fn_triggers_mx_shift = true;
+    let mut orch = orchestrator(config);
+    let mut keyboard = dev("kbd", 2, true);
+    keyboard.kind = DeviceKind::Keyboard;
+    keyboard.divertable_cids = Vec::new();
+    orch.devices = vec![keyboard];
+    orch.rebuild();
+
+    let spec = sole_keyboard_spec(&orch).expect("keyboard spec published");
+    assert!(spec.wanted.contains_key(&0x0154));
+    assert!(spec.wanted.contains_key(&0x00c1));
+}
+
+#[test]
+fn regression_2a_4a_pointer_hover_updates_mouse_dpi_scope_and_interactive_dpi_context() {
+    use openlogi_hook::{PointerContext, PointerTarget};
+
+    let mut config = Config::default();
+    // Default MouseProfileTarget::Pointer!
+    config.set_dpi("mx", Dpi::new(1000));
+    config.set_per_app_dpi("mx", "photoshop", Some(Dpi::new(2400)));
+
+    let mut mouse = dev("mx", 1, true);
+    mouse.capabilities = Some(Capabilities {
+        pointer: true,
+        ..Capabilities::default()
+    });
+    let mut orch = orchestrator(config);
+    orch.devices = vec![mouse];
+    orch.rebuild();
+
+    // Keyboard focus stays in "terminal" (no DPI override), while pointer hovers "photoshop".
+    orch.set_current_app(Some(ForegroundApp::unnamed("terminal".into())));
+    orch.set_pointer_context(PointerContext {
+        app: Some(ForegroundApp::unnamed("photoshop".into())),
+        target: PointerTarget::Window {
+            process_id: 77,
+            window_id: 88,
+        },
+        elevated_above_self: false,
+    });
+
+    // Bug 4A: dpi_cycle reflects hovered app ("photoshop" -> 2400), NOT keyboard focus ("terminal" -> 1000)!
+    {
+        let cycles = orch.shared.dpi_cycle.read().expect("dpi_cycle");
+        assert_eq!(cycles.by_key["mx"].committed, Some(Dpi::new(2400)));
+    }
+
+    // Bug 2A: InteractiveDpiContext carries hovered app ("photoshop") and Bolt route_key
+    // so Config::persist_interactive_dpi updates per_app_dpi["photoshop"] without clobbering global 1000 DPI!
+    let ctx = orch
+        .resolve_interactive_dpi_context(Some("mx"))
+        .expect("interactive DPI context");
+    assert_eq!(ctx.active_app.as_deref(), Some("photoshop"));
+    assert!(!ctx.route_key.is_empty());
+
+    let mut persisted = orch.config.clone();
+    persisted.persist_interactive_dpi(
+        &ctx.device_key,
+        &ctx.route_key,
+        ctx.active_app.as_deref(),
+        Dpi::new(2800),
+        None,
+    );
+    assert_eq!(
+        persisted.devices["mx"].dpi,
+        Some(Dpi::new(1000)),
+        "global DPI must remain untouched when per_app_dpi is active"
+    );
+    assert_eq!(
+        persisted.devices["mx"].per_app_dpi.get("photoshop"),
+        Some(&Dpi::new(2800))
+    );
+}

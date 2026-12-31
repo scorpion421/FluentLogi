@@ -6,12 +6,12 @@ use super::super::thumbwheel::{ThumbwheelPreset, custom_pair_label};
 use crate::features::binding_editor::{GESTURE_BUTTON_ICON, action_icon_path};
 use crate::ui::action::localized_action_label;
 use crate::ui::theme::FocusRingStyle as _;
-use crate::ui::theme::{self, ACCENT_BLUE, PressableStyle as _, Typography as _};
+use crate::ui::theme::{self, Palette, PressableStyle as _, Typography as _};
 use gpui::{
     App, ElementId, Entity, Hsla, IndentAdjustment, InteractiveElement, IntoElement, LineFragment,
     MouseButton, ParentElement, Pixels, Refineable as _, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, rems,
-    rgb, svg,
+    svg,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{Icon, IconName, h_flex};
@@ -153,6 +153,7 @@ pub(super) fn label_control(
     model: ModelRect,
     selected: bool,
     studio_mode: bool,
+    pal: Palette,
     view: &Entity<MouseModelView>,
 ) -> gpui::Div {
     let card = model.card;
@@ -199,10 +200,14 @@ pub(super) fn label_control(
                     .h(px(12.0))
                     .rounded_full()
                     .border_1()
-                    .border_color(rgb(ACCENT_BLUE))
-                    .bg(rgb(0x000f_172a))
+                    .border_color(pal.accent)
+                    .bg(pal.panel)
+                    .hover(move |style| style.bg(theme::accent_tint_hover_for(pal.accent)))
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                        if port_view.read(cx).is_studio_place_armed() {
+                            return;
+                        }
                         cx.stop_propagation();
                         port_view.update(cx, |this, cx| {
                             this.start_studio_draw_line(control, side, label_y, event.position, cx);
@@ -295,7 +300,7 @@ impl RenderOnce for LabelTrigger {
         let reset_view = view.clone();
         let pal = theme::palette(cx);
         let binding_color = if highlighted {
-            rgb(ACCENT_BLUE).into()
+            pal.text_accent
         } else {
             pal.text_primary
         };
@@ -318,23 +323,22 @@ impl RenderOnce for LabelTrigger {
             .gap_0p5()
             .rounded(pal.control_radius)
             .border_1()
-            .border_color(if highlighted {
-                rgb(ACCENT_BLUE).into()
-            } else {
-                pal.border
-            })
+            .border_color(if highlighted { pal.accent } else { pal.border })
             .bg(if highlighted {
-                theme::accent_tint()
+                theme::accent_tint_for(pal.accent)
             } else {
                 pal.control
             })
             .cursor_pointer()
-            .pressable_fill(highlighted, pal)
+            .when(!studio_mode, |el| el.pressable_fill(highlighted, pal))
             .focus_visible(move |style| style.focus_ring(pal))
             // Button name - the caption (xs / muted), the same size as the
             // inspector title and category headers it shares the binding flow with.
             .child(
                 div()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .truncate()
                     .text_caption()
                     .text_color(pal.text_muted)
                     .child(button_name),
@@ -348,12 +352,18 @@ impl RenderOnce for LabelTrigger {
             )
             .when(studio_mode, |el| {
                 el.on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    if drag_view.read(cx).is_studio_place_armed() {
+                        return;
+                    }
                     cx.stop_propagation();
                     drag_view.update(cx, |this, cx| {
                         this.start_studio_card_drag(btn, side, cx);
                     });
                 })
                 .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                    if reset_view.read(cx).is_studio_place_armed() {
+                        return;
+                    }
                     cx.stop_propagation();
                     reset_view.update(cx, |this, cx| {
                         this.reset_studio_control(btn, cx);

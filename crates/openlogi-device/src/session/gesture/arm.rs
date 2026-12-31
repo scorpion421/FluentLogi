@@ -198,8 +198,13 @@ impl ArmedControls {
             onboard,
             ..
         } = self;
-        let reprog =
-            reprog.and_then(|controls| ReprogRestore::new(controls.feature_index(), reporting));
+        let reprog = reprog.and_then(|controls| {
+            ReprogRestore::with_feature_id(
+                controls.feature_id(),
+                controls.feature_index(),
+                reporting,
+            )
+        });
         PendingCaptureRestore::new(
             retired,
             reprog,
@@ -326,12 +331,15 @@ pub(super) async fn arm_controls_into(
     spec: &CaptureSpec,
     armed: &mut ArmedControls,
 ) -> Result<(), CaptureError> {
-    if let Some(info) = device
-        .root()
-        .get_feature(reprog_controls::FEATURE_ID)
-        .await?
+    if let Some((feature_id, feature_index)) =
+        reprog_controls::resolve_reprog_feature(device).await?
     {
-        let rc = ReprogControlsV4::new(Arc::clone(chan), slot, info.index);
+        let rc = ReprogControlsV4::with_feature_id(
+            Arc::clone(chan),
+            slot,
+            feature_index,
+            feature_id,
+        );
         let controls = enumerate_controls(&rc).await?;
         // Register an accessor before the first divert, so a failure on any
         // divert (including the first) can become a restore capability.
@@ -425,10 +433,19 @@ pub(super) async fn arm_controls_into(
             }
             if let Some(control) = controls.iter().find(|c| c.cid == cid)
                 && control.is_divertable()
-                && control.supports_raw_xy()
             {
-                arm_reprog_control(&rc, cid, PointerDivert::RawXy, &mut armed.reporting).await?;
-                armed.gesture_button_cids.push((cid, button));
+                if control.supports_raw_xy() {
+                    arm_reprog_control(&rc, cid, PointerDivert::RawXy, &mut armed.reporting)
+                        .await?;
+                    armed.gesture_button_cids.push((cid, button));
+                } else if button.is_tilt_button() {
+                    // Tilt-wheel controls (`0x005b` / `0x005d`) without hardware
+                    // `raw_xy` divert plainly so `ButtonDown` / `ButtonUp` edges
+                    // correlate OS-hook relative motion while held.
+                    arm_reprog_control(&rc, cid, PointerDivert::Plain, &mut armed.reporting)
+                        .await?;
+                    armed.button_cids.push((cid, button));
+                }
             }
         }
         for &cid in &reprog_controls::DPI_MODE_SHIFT_CIDS {

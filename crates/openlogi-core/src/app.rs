@@ -360,6 +360,11 @@ fn pattern_matches_app((basename, full): (&str, &str), raw_pattern: &str) -> boo
         || (basename.len() != full.len() && pattern_matches_candidate(full, parts))
 }
 
+fn is_overlay_helper_app(basename: &str) -> bool {
+    basename.eq_ignore_ascii_case("fluentlogi-overlay.exe")
+        || basename.eq_ignore_ascii_case("fluentlogi-overlay")
+}
+
 impl SmoothWheelPolicy {
     /// Evaluate whether `app_id` receives high-resolution smooth scrolling or
     /// discrete 120-delta notches, without allocating on the input hot path.
@@ -371,6 +376,9 @@ impl SmoothWheelPolicy {
                 let Some(candidates) = extract_app_candidates(app_id) else {
                     return SmoothVerdict::Standard120;
                 };
+                if is_overlay_helper_app(candidates.0) {
+                    return SmoothVerdict::Standard120;
+                }
                 if self
                     .disabled_apps
                     .iter()
@@ -413,6 +421,12 @@ impl SmoothWheelPolicy {
                         reason: SmoothReason::NoTargetApp,
                     };
                 };
+                if is_overlay_helper_app(candidates.0) {
+                    return SmoothEvaluation {
+                        verdict: SmoothVerdict::Standard120,
+                        reason: SmoothReason::MatchedDisabled("fluentlogi-overlay.exe".to_string()),
+                    };
+                }
                 if let Some(matched) = self
                     .disabled_apps
                     .iter()

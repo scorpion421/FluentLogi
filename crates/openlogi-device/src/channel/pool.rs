@@ -38,13 +38,19 @@ impl ChannelPool {
         route: &DeviceRoute,
     ) -> Result<Option<Arc<HidppChannel>>, BackendError> {
         let mut entries = self.entries.lock().await;
-        entries.retain(|entry| entry.channel.strong_count() > 0);
+        entries.retain(|entry| {
+            entry
+                .channel
+                .upgrade()
+                .is_some_and(|channel| channel.is_connected())
+        });
         if let Some(channel) = entries.iter().find_map(|entry| {
             entry
                 .route
                 .shares_transport(route)
                 .then(|| entry.channel.upgrade())
                 .flatten()
+                .filter(|channel| channel.is_connected())
         }) {
             return Ok(Some(channel));
         }

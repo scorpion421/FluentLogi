@@ -138,9 +138,8 @@ impl<T: Clone + Default + Eq> WriteOrder<T> {
         self.queue(route).reserve()
     }
 
-    /// How many intents were published for `route`, so a test can tell a
-    /// request was made before it requests a newer one.
-    #[cfg(test)]
+    /// How many intents were published for `route`, so callers and tests can
+    /// check whether a newer request has been queued on `route`.
     pub(crate) fn requested(&self, route: &DeviceRoute) -> u64 {
         self.queue(route).state().next
     }
@@ -864,8 +863,8 @@ mod sequence_tests {
         assert_eq!(*writes.lock().unwrap(), [1000, 2000]);
     }
 
-    /// Three quick backlight changes, spawned newest first, still all run —
-    /// none is skipped as superseded — oldest first and one at a time.
+    /// Three quick backlight changes, spawned newest first, still all run -
+    /// none is skipped as superseded - oldest first and one at a time.
     #[tokio::test]
     async fn in_order_runs_every_write_one_at_a_time_in_request_order() {
         let backlight = WriteOrder::default();
@@ -889,7 +888,7 @@ mod sequence_tests {
         );
     }
 
-    /// A request that gave up — cancelled, or refused before its turn —
+    /// A request that gave up - cancelled, or refused before its turn -
     /// drops its ticket. The writes behind it still run, even when it gave up
     /// before an earlier write had finished.
     #[tokio::test]

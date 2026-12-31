@@ -434,5 +434,9 @@ fn corner_deadzone_blocks_corners_and_velocity_projects_entry_inset() {
     })
     .into();
     let landed = entry_position(&edges, &fast_entry).expect("valid velocity entry");
-    assert!(landed.x > 10.0 && landed.x <= 48.0, "landed.x = {}", landed.x);
+    assert!(
+        landed.x > 10.0 && landed.x <= 48.0,
+        "landed.x = {}",
+        landed.x
+    );
 }

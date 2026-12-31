@@ -4,11 +4,11 @@ use crate::state::AppState;
 use crate::ui::components::{ProfileTab, control_button, segment, segment_track};
 use crate::ui::section::{section_label, settings_group};
 use crate::ui::theme::FocusRingStyle as _;
-use crate::ui::theme::{self, ACCENT_BLUE, Palette, PressableStyle as _, Typography as _};
+use crate::ui::theme::{self, Palette, PressableStyle as _, Typography as _};
 use gpui::{
     ClickEvent, Context, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, Rems, Role, SharedString, StatefulInteractiveElement as _, Styled, Toggled,
-    Window, div, prelude::FluentBuilder as _, rems, rgb,
+    Window, div, prelude::FluentBuilder as _, rems,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
@@ -280,7 +280,7 @@ fn control_row(
                 // The thumb overhangs the track ends by its radius; the inset
                 // keeps it clear of the lanes on either side.
                 .px_2()
-                // Dimmed while auto owns the value, but still draggable —
+                // Dimmed while auto owns the value, but still draggable -
                 // grabbing the slider takes the control over to manual.
                 .when(dimmed, |s| s.opacity(0.55))
                 .child(Slider::new(slider.slider.slider()).horizontal()),
@@ -292,7 +292,6 @@ fn control_row(
         .justify_end()
         .rounded_md()
         .text_body()
-        .when(dimmed, |s| s.opacity(0.55))
         .text_color(pal.text_muted)
         .pressable_fill(false, pal)
         .focus_visible(move |s| s.focus_ring(pal))
@@ -386,7 +385,7 @@ fn binary_control_row(
             Switch::new(("camera-control-switch", ix))
                 .checked(slider.value(cx) != 0)
                 .small()
-                .color(rgb(ACCENT_BLUE))
+                .color(pal.accent)
                 .accessibility_label(slider.label.clone())
                 .on_click(move |on, window, cx| {
                     this.update(cx, |panel, cx| {

@@ -86,7 +86,7 @@ pub(crate) const fn click_away_targets(observed: u64, open: u64) -> bool {
 }
 
 /// Dismiss a showing ring when the user clicks anywhere off it, the way a
-/// transient popup closes on click-away — without swallowing that click.
+/// transient popup closes on click-away - without swallowing that click.
 ///
 /// The ring window only covers its own 360×360 bounds, so an outside click
 /// never reaches the window's handlers. A global monitor closes the gap:
@@ -137,7 +137,7 @@ pub(crate) fn dismiss_from_window(cx: &mut gpui::App, current: &mut gpui::Window
 /// closing "the" ring means closing all of them: the windows the cursor was
 /// not on are transparent, but they still cover their display and would go on
 /// swallowing input after the ring the user interacted with had gone. The
-/// session id is what keeps a late teardown — a timeout, a queued click — from
+/// session id is what keeps a late teardown - a timeout, a queued click - from
 /// closing a ring that opened after it.
 pub(crate) fn close_ring_windows(cx: &mut gpui::App, session_id: u64) -> bool {
     let mut closed = false;

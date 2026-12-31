@@ -42,10 +42,20 @@ pub const CONFIG_FILE: &str = "config.toml";
 pub const PORTABLE_MARKER_FILE: &str = "fluentlogi-installation.json";
 /// Subdirectory holding user-editable `*.toml` translation catalogs.
 pub const LOCALES_DIR_NAME: &str = "locales";
+/// Subdirectory holding daily rolling diagnostic log files (`agent`, `desktop`,
+/// and `overlay`), separated between portable and installed distributions.
+pub const LOGS_DIR_NAME: &str = "logs";
+/// Subdirectory holding offline `.fluentlogi-backup.zip` system archives and
+/// automatic rollback snapshots, separated between portable and installed distributions.
+pub const BACKUPS_DIR_NAME: &str = "backups";
 /// Subdirectory under [`data_dir`] holding user-supplied hardware images and
 /// visual layout overrides. Deliberately separated from `data_dir()/assets`
 /// so clearing the downloaded Logitech asset cache never deletes user files.
 pub const CUSTOM_HARDWARE_DIR_NAME: &str = "custom_hardware";
+/// Subdirectory under [`data_dir`] holding user-imported custom Actions Ring
+/// slot icons (`SVG`, `PNG`, `WebP`). Stored outside `data_dir()/assets` so
+/// clearing downloaded hardware assets never deletes user icons.
+pub const CUSTOM_ICONS_DIR_NAME: &str = "custom_icons";
 /// Subdirectory under [`data_dir`] (in portable mode or when `Downloads` is
 /// absent) holding files received via Flow Cross-Border Drag and Drop.
 pub const FLOW_RECEIVED_DIR_NAME: &str = "flow_received";
@@ -100,15 +110,6 @@ impl Profile {
                 return Self::Production;
             }
             _ => {}
-        }
-
-        #[cfg(target_os = "macos")]
-        {
-            if let Some(identifier) = current_bundle_identifier()
-                && crate::brand::is_dev_id(&identifier)
-            {
-                return Self::Dev;
-            }
         }
 
         Self::Production
@@ -222,34 +223,6 @@ fn executable_install_root() -> Option<PathBuf> {
         return Some(parent.to_path_buf());
     }
     Some(dir.to_path_buf())
-}
-
-#[cfg(target_os = "macos")]
-fn current_bundle_identifier() -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
-    for ancestor in exe.ancestors() {
-        if !ancestor
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
-        {
-            continue;
-        }
-
-        let info = ancestor.join("Contents/Info.plist");
-        let Ok(plist) = plist::Value::from_file(info) else {
-            continue;
-        };
-        let Some(identifier) = plist
-            .as_dictionary()
-            .and_then(|dictionary| dictionary.get("CFBundleIdentifier"))
-            .and_then(plist::Value::as_string)
-        else {
-            continue;
-        };
-        return Some(identifier.to_owned());
-    }
-
-    None
 }
 
 /// The current user's home directory.
@@ -399,6 +372,43 @@ pub fn custom_hardware_dir() -> Result<PathBuf, PathsError> {
     Ok(data_dir()?.join(CUSTOM_HARDWARE_DIR_NAME))
 }
 
+/// Directory for user-imported Actions Ring icons (`SVG`, `PNG`, `WebP`).
+///
+/// Kept outside `data_dir()/assets` and separated between portable and
+/// installed distributions:
+///
+/// - Portable mode: `<portable_root>\data\custom_icons`.
+/// - Windows (installed): `%APPDATA%\FluentLogi\data\custom_icons`.
+/// - Unix: `$XDG_DATA_HOME/fluentlogi/custom_icons`.
+pub fn custom_icons_dir() -> Result<PathBuf, PathsError> {
+    Ok(data_dir()?.join(CUSTOM_ICONS_DIR_NAME))
+}
+
+/// Resolve a stored Actions Ring custom icon path.
+///
+/// Relative filenames (such as `"macro-a1b2c3d4.svg"`) resolve inside
+/// [`custom_icons_dir`] so portable copies survive folder or drive-letter
+/// changes; existing absolute paths are returned unchanged. Relative paths
+/// containing `..` parent traversal segments are rejected.
+#[must_use]
+pub fn resolve_custom_icon_path(stored: &str) -> Option<PathBuf> {
+    let trimmed = stored.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = Path::new(trimmed);
+    if candidate.is_absolute() {
+        return Some(candidate.to_path_buf());
+    }
+    if candidate
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    Some(custom_icons_dir().ok()?.join(candidate))
+}
+
 /// Default directory where files received via Flow Cross-Border Drag and Drop
 /// are saved when `[flow].receive_directory` is unset (`None`).
 ///
@@ -430,8 +440,8 @@ pub fn resolve_flow_receive_dir(custom: Option<&str>) -> Result<PathBuf, PathsEr
     default_flow_receive_dir()
 }
 
-/// Directory for logs and other rebuildable process state - the agent's
-/// rotated log files live here.
+/// Directory for rebuildable process state such as single-instance locks,
+/// IPC sockets, and pending deeplinks.
 ///
 /// - Portable mode: `<portable_root>\state`.
 /// - Windows (installed): `%APPDATA%\FluentLogi\state`.
@@ -452,6 +462,56 @@ pub fn state_dir() -> Result<PathBuf, PathsError> {
         Ok(xdg
             .state_dir()
             .map_or_else(|| xdg.data_dir().join(app_dir()), |dir| dir.join(app_dir())))
+    }
+}
+
+/// Directory for daily rolling diagnostic log files (`desktop.<date>.log`,
+/// `agent.<date>.log`, and `overlay.<date>.log`), strictly separated between
+/// portable and installed distributions:
+///
+/// - Portable mode: `<portable_root>\logs` (completely self-contained inside
+///   the portable directory and preserved across `-portable.zip` updates).
+/// - Windows (installed): `%APPDATA%\FluentLogi\logs` (isolated in the user's
+///   profile folder outside `%LocalAppData%\Programs\FluentLogi`).
+/// - Unix: `<state_dir>/logs` (`$XDG_STATE_HOME/fluentlogi/logs`, defaulting
+///   to `~/.local/state/fluentlogi/logs`).
+pub fn logs_dir() -> Result<PathBuf, PathsError> {
+    if Profile::current() == Profile::Production
+        && let Some(root) = portable_root()
+    {
+        return Ok(root.join(LOGS_DIR_NAME));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Ok(windows_appdata_root(Profile::current())?.join(LOGS_DIR_NAME))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(state_dir()?.join(LOGS_DIR_NAME))
+    }
+}
+
+/// Directory for full offline system backup archives and automatic rollback
+/// snapshots (`auto-<reason>-<utc>.fluentlogi-backup.zip`), strictly separated
+/// between portable and installed distributions:
+///
+/// - Portable mode: `<portable_root>\backups` (100% self-contained inside the
+///   portable directory).
+/// - Windows (installed): `%APPDATA%\FluentLogi\backups`.
+/// - Unix: `<data_dir>/backups`.
+pub fn backups_dir() -> Result<PathBuf, PathsError> {
+    if Profile::current() == Profile::Production
+        && let Some(root) = portable_root()
+    {
+        return Ok(root.join(BACKUPS_DIR_NAME));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Ok(windows_appdata_root(Profile::current())?.join(BACKUPS_DIR_NAME))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(data_dir()?.join(BACKUPS_DIR_NAME))
     }
 }
 
@@ -673,5 +733,22 @@ mod portable_tests {
             fallback,
             default_flow_receive_dir().expect("default flow dir")
         );
+    }
+
+    #[test]
+    fn custom_icons_dir_resolves_relative_names_and_rejects_parent_traversal() {
+        let icons_dir = custom_icons_dir().expect("custom icons dir");
+        assert_eq!(
+            icons_dir,
+            data_dir().expect("data dir").join(CUSTOM_ICONS_DIR_NAME)
+        );
+        assert_eq!(
+            resolve_custom_icon_path("  brush-1234.svg  "),
+            Some(icons_dir.join("brush-1234.svg"))
+        );
+        assert_eq!(resolve_custom_icon_path("   "), None);
+        assert_eq!(resolve_custom_icon_path("../secret.svg"), None);
+        let abs = std::env::temp_dir().join("ring-icon.png");
+        assert_eq!(resolve_custom_icon_path(&abs.to_string_lossy()), Some(abs));
     }
 }

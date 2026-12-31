@@ -7,10 +7,13 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::os::windows::process::CommandExt;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, OnceLock};
 
-use windows_sys::Win32::Foundation::{CloseHandle, FreeLibrary, HANDLE, HWND, LUID, POINT};
-use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
+use windows_sys::Win32::Foundation::{CloseHandle, FreeLibrary, HANDLE, HWND, LUID, POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+    MonitorFromPoint,
+};
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
     TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
@@ -20,28 +23,39 @@ use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-use windows_sys::Win32::System::Shutdown::LockWorkStation;
+use windows_sys::Win32::System::Shutdown::{
+    EWX_LOGOFF, EWX_POWEROFF, EWX_SHUTDOWN, ExitWindowsEx, LockWorkStation,
+};
 use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDesktop};
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, GetCurrentProcess, OpenProcessToken,
+    CREATE_NO_WINDOW, GetCurrentProcess, OpenProcess, OpenProcessToken,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE,
-    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
-    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
-    MOUSEEVENTF_XUP, MOUSEINPUT, SendInput,
+    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
+    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+    MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput,
+};
+use windows_sys::Win32::UI::Input::Pointer::{
+    InitializeTouchInjection, InjectTouchInput, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT,
+    POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE, POINTER_TOUCH_INFO,
+    TOUCH_FEEDBACK_NONE,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GA_ROOT, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, PostMessageW,
-    SC_MAXIMIZE, SC_MINIMIZE, SW_SHOWNORMAL, WM_SYSCOMMAND, XBUTTON1, XBUTTON2,
+    EnumWindows, GA_ROOT, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
+    GetShellWindow, GetWindowThreadProcessId, HWND_BROADCAST, IsIconic, IsWindowVisible, PT_TOUCH,
+    PostMessageW, SC_MAXIMIZE, SC_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow,
+    ShowWindow, WM_APPCOMMAND, WM_CLOSE, WM_SYSCOMMAND, XBUTTON1, XBUTTON2,
 };
 
 use openlogi_core::binding::{
     Action, BareModifiers, Effect, KeyCombo, KeyboardUsage, MediaKey, ModifiedClick, Modifiers,
     MouseButton, NativeAction, Shortcut,
 };
+use openlogi_core::config::{SequenceModifier, WindowManagementOp};
 use openlogi_core::scroll::ScrollDelta;
 
 use super::{HeldKey, HeldOutput, KeyPhase, ScrollQuantizer};
@@ -61,6 +75,7 @@ const VK_E: u16 = 0x45;
 const VK_H: u16 = 0x48;
 const VK_I: u16 = 0x49;
 const VK_L: u16 = 0x4C;
+const VK_M: u16 = 0x4D;
 const VK_N: u16 = 0x4E;
 const VK_S: u16 = 0x53;
 const VK_TAB: u16 = 0x09;
@@ -85,7 +100,10 @@ const VK_VOLUME_DOWN: u16 = 0xAE;
 const VK_VOLUME_UP: u16 = 0xAF;
 const VK_MEDIA_NEXT_TRACK: u16 = 0xB0;
 const VK_MEDIA_PREV_TRACK: u16 = 0xB1;
+const VK_MEDIA_STOP: u16 = 0xB2;
 const VK_MEDIA_PLAY_PAUSE: u16 = 0xB3;
+const VK_LAUNCH_MAIL: u16 = 0xB4;
+const VK_LAUNCH_MEDIA_SELECT: u16 = 0xB5;
 const VK_LAUNCH_APP2: u16 = 0xB7;
 const VK_OEM_PERIOD: u16 = 0xBE;
 const VK_OEM_NEC_EQUAL: u16 = 0x92;
@@ -304,7 +322,7 @@ fn combo(shortcut: Shortcut) -> Result<KeyCombo, u16> {
         Shortcut::Cut => "Ctrl+X",
         Shortcut::Undo => "Ctrl+Z",
         // Ctrl+Y, not Ctrl+Shift+Z: matches the dominant Windows convention
-        // (Office, most Win32/UWP apps) rather than the macOS ⌘⇧Z one.
+        // (Office, most Win32/UWP apps) rather than the macOS Cmd+Shift+Z one.
         Shortcut::Redo => "Ctrl+Y",
         Shortcut::SelectAll => "Ctrl+A",
         Shortcut::Find => "Ctrl+F",
@@ -406,6 +424,12 @@ fn dispatch_native(native: NativeAction) {
         NativeAction::OpenCalculator => post_vk(VK_LAUNCH_APP2, &[]),
         NativeAction::OpenFileExplorer => post_vk(VK_E, &[VK_LWIN]),
         NativeAction::OpenWindowsSettings => post_vk(VK_I, &[VK_LWIN]),
+        NativeAction::OpenDefaultMail => post_vk(VK_LAUNCH_MAIL, &[]),
+        NativeAction::OpenMediaPlayer => post_vk(VK_LAUNCH_MEDIA_SELECT, &[]),
+        NativeAction::MinimizeAllWindows => post_vk(VK_M, &[VK_LWIN]),
+        NativeAction::SignOut => sign_out_system(),
+        NativeAction::Hibernate => hibernate_system(),
+        NativeAction::ShutDown => shut_down_system(),
     }
 }
 
@@ -718,10 +742,11 @@ fn enable_shutdown_privilege() {
     let _ = unsafe { CloseHandle(token) };
 }
 
-/// Suspend the system via `powrprof.dll`'s `SetSuspendState(0, 0, 0)` resolved
-/// dynamically from `System32`.
-fn sleep_system() {
-    std::thread::spawn(|| {
+/// Suspend (`hibernate = false`) or hibernate (`hibernate = true`) the system
+/// via `powrprof.dll`'s `SetSuspendState(hibernate, 0, 0)` resolved dynamically
+/// from `System32`.
+fn suspend_system(hibernate: bool) {
+    std::thread::spawn(move || {
         const POWRPROF: &[u16] = &[
             b'p' as u16,
             b'o' as u16,
@@ -747,7 +772,7 @@ fn sleep_system() {
             )
         };
         if module.is_null() {
-            tracing::warn!("could not load powrprof.dll for Sleep");
+            tracing::warn!(hibernate, "could not load powrprof.dll for SetSuspendState");
             return;
         }
         // SAFETY: module is a live HMODULE and c"SetSuspendState" is null-terminated ASCII.
@@ -756,14 +781,41 @@ fn sleep_system() {
             // SAFETY: SetSuspendState has signature BOOLEAN (BOOLEAN, BOOLEAN, BOOLEAN) under stdcall/"system".
             let set_suspend_state: unsafe extern "system" fn(u8, u8, u8) -> u8 =
                 unsafe { std::mem::transmute(proc) };
-            // SAFETY: (0, 0, 0) requests standard standby sleep without forcing or disabling wake events.
-            let _ = unsafe { set_suspend_state(0, 0, 0) };
+            // SAFETY: (hibernate, 0, 0) requests standard standby sleep or hibernation without forcing or disabling wake events.
+            let _ = unsafe { set_suspend_state(u8::from(hibernate), 0, 0) };
         } else {
             tracing::warn!("SetSuspendState not found in powrprof.dll");
         }
         // SAFETY: module was returned by LoadLibraryExW above and is freed once here.
         unsafe {
             FreeLibrary(module);
+        }
+    });
+}
+
+fn sleep_system() {
+    suspend_system(false);
+}
+
+fn hibernate_system() {
+    suspend_system(true);
+}
+
+fn sign_out_system() {
+    std::thread::spawn(|| {
+        // SAFETY: ExitWindowsEx(EWX_LOGOFF, 0) requests a normal interactive session sign-out.
+        if unsafe { ExitWindowsEx(EWX_LOGOFF, 0) } == 0 {
+            tracing::warn!("ExitWindowsEx(EWX_LOGOFF) failed");
+        }
+    });
+}
+
+fn shut_down_system() {
+    std::thread::spawn(|| {
+        enable_shutdown_privilege();
+        // SAFETY: ExitWindowsEx(EWX_SHUTDOWN | EWX_POWEROFF, 0) initiates a clean OS shutdown after enabling SE_SHUTDOWN_NAME.
+        if unsafe { ExitWindowsEx(EWX_SHUTDOWN | EWX_POWEROFF, 0) } == 0 {
+            tracing::warn!("ExitWindowsEx(EWX_SHUTDOWN | EWX_POWEROFF) failed");
         }
     });
 }
@@ -775,22 +827,29 @@ struct PhysicalMonitor {
     description: [u16; 128],
 }
 
-/// Adjust display brightness by `delta_percent` (for example `+10` or `-10`)
-/// asynchronously so monitor DDC/CI or WMI latency never stalls input hooks.
-fn adjust_display_brightness(delta_percent: i32) {
-    std::thread::spawn(move || {
-        if try_adjust_dxva2_brightness(delta_percent) {
-            return;
-        }
-        adjust_wmi_brightness_fallback(delta_percent);
-    });
+type Dxva2GetCountFn = unsafe extern "system" fn(*mut c_void, *mut u32) -> i32;
+type Dxva2GetMonitorsFn = unsafe extern "system" fn(*mut c_void, u32, *mut PhysicalMonitor) -> i32;
+type Dxva2GetBrightFn = unsafe extern "system" fn(*mut c_void, *mut u32, *mut u32, *mut u32) -> i32;
+type Dxva2SetBrightFn = unsafe extern "system" fn(*mut c_void, u32) -> i32;
+type Dxva2DestroyFn = unsafe extern "system" fn(u32, *const PhysicalMonitor) -> i32;
+
+#[derive(Clone, Copy)]
+struct Dxva2Procs {
+    get_count: Dxva2GetCountFn,
+    get_monitors: Dxva2GetMonitorsFn,
+    get_bright: Dxva2GetBrightFn,
+    set_bright: Dxva2SetBrightFn,
+    destroy: Dxva2DestroyFn,
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "self-contained dynamic dxva2.dll physical monitor brightness adjustment"
-)]
-fn try_adjust_dxva2_brightness(delta_percent: i32) -> bool {
+static PENDING_BRIGHTNESS_DELTA: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(0);
+static BRIGHTNESS_WORKER: std::sync::OnceLock<std::sync::mpsc::SyncSender<()>> =
+    std::sync::OnceLock::new();
+static DXVA2_PROCS: std::sync::OnceLock<Option<Dxva2Procs>> = std::sync::OnceLock::new();
+
+fn load_dxva2_procs() -> Option<Dxva2Procs> {
+    type RawProc = unsafe extern "system" fn() -> isize;
     const DXVA2: &[u16] = &[
         b'd' as u16,
         b'x' as u16,
@@ -803,16 +862,9 @@ fn try_adjust_dxva2_brightness(delta_percent: i32) -> bool {
         b'l' as u16,
         0,
     ];
-    let mut cursor = POINT { x: 0, y: 0 };
-    // SAFETY: cursor points to valid writable stack memory.
-    let _ = unsafe { GetCursorPos(&raw mut cursor) };
-    // SAFETY: MonitorFromPoint accepts any screen POINT and falls back to primary monitor.
-    let hmonitor = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY) };
-    if hmonitor.is_null() {
-        return false;
-    }
-
-    // SAFETY: DXVA2 is a valid null-terminated UTF-16 DLL name loaded from System32.
+    // SAFETY: DXVA2 is a valid null-terminated UTF-16 DLL name loaded strictly from System32
+    // and intentionally kept resident for the process lifetime so concurrent FreeLibrary calls
+    // can never race in-flight DDC/CI monitor operations.
     let module = unsafe {
         LoadLibraryExW(
             DXVA2.as_ptr(),
@@ -821,7 +873,7 @@ fn try_adjust_dxva2_brightness(delta_percent: i32) -> bool {
         )
     };
     if module.is_null() {
-        return false;
+        return None;
     }
 
     // SAFETY: module is a live HMODULE and each symbol name is a null-terminated C string.
@@ -837,81 +889,125 @@ fn try_adjust_dxva2_brightness(delta_percent: i32) -> bool {
             GetProcAddress(module, c"DestroyPhysicalMonitors".as_ptr().cast()),
         )
     };
+    let (Some(get_count), Some(get_monitors), Some(get_bright), Some(set_bright), Some(destroy)) =
+        procs
+    else {
+        return None;
+    };
+    // SAFETY: function signatures match Win32 PhysicalMonitorEnumerationAPI.h and HighLevelMonitorConfigurationAPI.h.
+    Some(unsafe {
+        Dxva2Procs {
+            get_count: std::mem::transmute::<RawProc, Dxva2GetCountFn>(get_count),
+            get_monitors: std::mem::transmute::<RawProc, Dxva2GetMonitorsFn>(get_monitors),
+            get_bright: std::mem::transmute::<RawProc, Dxva2GetBrightFn>(get_bright),
+            set_bright: std::mem::transmute::<RawProc, Dxva2SetBrightFn>(set_bright),
+            destroy: std::mem::transmute::<RawProc, Dxva2DestroyFn>(destroy),
+        }
+    })
+}
 
-    let mut adjusted = false;
-    if let (
-        Some(get_count),
-        Some(get_monitors),
-        Some(get_bright),
-        Some(set_bright),
-        Some(destroy),
-    ) = procs
-    {
-        type GetCountFn = unsafe extern "system" fn(*mut c_void, *mut u32) -> i32;
-        type GetMonitorsFn =
-            unsafe extern "system" fn(*mut c_void, u32, *mut PhysicalMonitor) -> i32;
-        type GetBrightFn =
-            unsafe extern "system" fn(*mut c_void, *mut u32, *mut u32, *mut u32) -> i32;
-        type SetBrightFn = unsafe extern "system" fn(*mut c_void, u32) -> i32;
-        type DestroyFn = unsafe extern "system" fn(u32, *const PhysicalMonitor) -> i32;
+/// Coalesce `delta` into `pending`, clamping the accumulated percentage step to `-100..=100`.
+const fn coalesce_brightness_delta(pending: i32, delta: i32) -> i32 {
+    let sum = pending.saturating_add(delta);
+    if sum < -100 {
+        -100
+    } else if sum > 100 {
+        100
+    } else {
+        sum
+    }
+}
 
-        type RawProc = unsafe extern "system" fn() -> isize;
-        // SAFETY: function signatures match Win32 PhysicalMonitorEnumerationAPI.h and HighLevelMonitorConfigurationAPI.h.
-        let (get_count, get_monitors, get_bright, set_bright, destroy) = unsafe {
-            (
-                std::mem::transmute::<RawProc, GetCountFn>(get_count),
-                std::mem::transmute::<RawProc, GetMonitorsFn>(get_monitors),
-                std::mem::transmute::<RawProc, GetBrightFn>(get_bright),
-                std::mem::transmute::<RawProc, SetBrightFn>(set_bright),
-                std::mem::transmute::<RawProc, DestroyFn>(destroy),
-            )
-        };
+/// Adjust display brightness by `delta_percent` (for example `+10` or `-10`)
+/// via a single coalescing background worker so high-frequency wheel scrubbing
+/// never spawns concurrent `dxva2.dll` DDC/CI or WMI child-process storms.
+fn adjust_display_brightness(delta_percent: i32) {
+    use std::sync::atomic::Ordering;
 
-        let mut count: u32 = 0;
-        // SAFETY: hmonitor is valid and count is writable.
-        if unsafe { get_count(hmonitor, &raw mut count) } != 0 && count > 0 && count <= 16 {
-            let mut monitors = vec![
-                PhysicalMonitor {
-                    handle: std::ptr::null_mut(),
-                    description: [0; 128],
-                };
-                count as usize
-            ];
-            // SAFETY: monitors has capacity `count` matching get_count.
-            if unsafe { get_monitors(hmonitor, count, monitors.as_mut_ptr()) } != 0 {
-                for monitor in &monitors {
-                    let (mut min, mut cur, mut max) = (0_u32, 0_u32, 0_u32);
-                    // SAFETY: monitor.handle was populated by GetPhysicalMonitorsFromHMONITOR.
-                    if unsafe {
-                        get_bright(monitor.handle, &raw mut min, &raw mut cur, &raw mut max)
-                    } != 0
-                        && max > min
-                    {
-                        let span = i64::from(max - min);
-                        let delta = (span * i64::from(delta_percent)) / 100;
-                        let step = if delta == 0 {
-                            i64::from(delta_percent.signum())
-                        } else {
-                            delta
-                        };
-                        let target = (i64::from(cur) + step).clamp(i64::from(min), i64::from(max));
-                        if let Ok(target_u32) = u32::try_from(target) {
-                            // SAFETY: target_u32 is clamped to [min, max] reported by GetMonitorBrightness.
-                            if unsafe { set_bright(monitor.handle, target_u32) } != 0 {
-                                adjusted = true;
-                            }
+    if delta_percent == 0 {
+        return;
+    }
+    let _ = PENDING_BRIGHTNESS_DELTA.try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+        Some(coalesce_brightness_delta(cur, delta_percent))
+    });
+    let wake = BRIGHTNESS_WORKER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let _ = std::thread::Builder::new()
+            .name("openlogi-brightness".into())
+            .spawn(move || {
+                while rx.recv().is_ok() {
+                    loop {
+                        let delta = PENDING_BRIGHTNESS_DELTA.swap(0, Ordering::AcqRel);
+                        if delta == 0 {
+                            break;
+                        }
+                        if !try_adjust_dxva2_brightness(delta) {
+                            adjust_wmi_brightness_fallback(delta);
                         }
                     }
                 }
-                // SAFETY: releases all physical monitor handles returned by get_monitors.
-                let _ = unsafe { destroy(count, monitors.as_ptr()) };
-            }
-        }
+            });
+        tx
+    });
+    let _ = wake.try_send(());
+}
+
+fn try_adjust_dxva2_brightness(delta_percent: i32) -> bool {
+    let Some(api) = DXVA2_PROCS.get_or_init(load_dxva2_procs).as_ref() else {
+        return false;
+    };
+    let mut cursor = POINT { x: 0, y: 0 };
+    // SAFETY: cursor points to valid writable stack memory.
+    let _ = unsafe { GetCursorPos(&raw mut cursor) };
+    // SAFETY: MonitorFromPoint accepts any screen POINT and falls back to primary monitor.
+    let hmonitor = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY) };
+    if hmonitor.is_null() {
+        return false;
     }
 
-    // SAFETY: module was loaded via LoadLibraryExW above.
-    unsafe {
-        FreeLibrary(module);
+    let mut adjusted = false;
+    let mut count: u32 = 0;
+    // SAFETY: hmonitor is valid and count is writable.
+    if unsafe { (api.get_count)(hmonitor, &raw mut count) } != 0 && count > 0 && count <= 16 {
+        let mut monitors = vec![
+            PhysicalMonitor {
+                handle: std::ptr::null_mut(),
+                description: [0; 128],
+            };
+            count as usize
+        ];
+        // SAFETY: monitors has capacity `count` matching get_count.
+        if unsafe { (api.get_monitors)(hmonitor, count, monitors.as_mut_ptr()) } != 0 {
+            for monitor in &monitors {
+                if monitor.handle.is_null() {
+                    continue;
+                }
+                let (mut min, mut cur, mut max) = (0_u32, 0_u32, 0_u32);
+                // SAFETY: monitor.handle was populated by GetPhysicalMonitorsFromHMONITOR.
+                if unsafe {
+                    (api.get_bright)(monitor.handle, &raw mut min, &raw mut cur, &raw mut max)
+                } != 0
+                    && max > min
+                {
+                    let span = i64::from(max - min);
+                    let delta = (span * i64::from(delta_percent)) / 100;
+                    let step = if delta == 0 {
+                        i64::from(delta_percent.signum())
+                    } else {
+                        delta
+                    };
+                    let target = (i64::from(cur) + step).clamp(i64::from(min), i64::from(max));
+                    if let Ok(target_u32) = u32::try_from(target) {
+                        // SAFETY: target_u32 is clamped to [min, max] reported by GetMonitorBrightness.
+                        if unsafe { (api.set_bright)(monitor.handle, target_u32) } != 0 {
+                            adjusted = true;
+                        }
+                    }
+                }
+            }
+            // SAFETY: releases all physical monitor handles returned by get_monitors on this serialized worker.
+            let _ = unsafe { (api.destroy)(count, monitors.as_ptr()) };
+        }
     }
     adjusted
 }
@@ -944,11 +1040,51 @@ fn adjust_wmi_brightness_fallback(delta_percent: i32) {
     let _ = super::finish(&mut command);
 }
 
+const APPCOMMAND_MEDIA_FAST_FORWARD: u16 = 49;
+const APPCOMMAND_MEDIA_REWIND: u16 = 50;
+const PAN_2D_WHEEL_SCALE: i32 = 4;
+
+fn appcommand_lparam(cmd: u16) -> isize {
+    isize::try_from(u32::from(cmd) << 16).unwrap_or(0)
+}
+
+fn post_media_appcommand(cmd: u16) {
+    let lparam = appcommand_lparam(cmd);
+    // SAFETY: `GetForegroundWindow` and `GetShellWindow` take no parameters and return HWNDs or null.
+    let target = unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_null() {
+            let shell = GetShellWindow();
+            if shell.is_null() {
+                HWND_BROADCAST
+            } else {
+                shell
+            }
+        } else {
+            fg
+        }
+    };
+    let wparam = if target == HWND_BROADCAST {
+        0
+    } else {
+        target.addr()
+    };
+    // SAFETY: `PostMessageW` queues `WM_APPCOMMAND` asynchronously to `target` or `HWND_BROADCAST`.
+    let posted = unsafe { PostMessageW(target, WM_APPCOMMAND, wparam, lparam) };
+    if posted == 0 && target != HWND_BROADCAST {
+        // SAFETY: fallback broadcast when a transient or elevated foreground HWND rejects `PostMessageW`.
+        let _ = unsafe { PostMessageW(HWND_BROADCAST, WM_APPCOMMAND, 0, lparam) };
+    }
+}
+
 fn dispatch_media(key: MediaKey) {
     match key {
         MediaKey::PlayPause => post_vk(VK_MEDIA_PLAY_PAUSE, &[]),
+        MediaKey::Stop => post_vk(VK_MEDIA_STOP, &[]),
         MediaKey::NextTrack => post_vk(VK_MEDIA_NEXT_TRACK, &[]),
         MediaKey::PrevTrack => post_vk(VK_MEDIA_PREV_TRACK, &[]),
+        MediaKey::FastForward => post_media_appcommand(APPCOMMAND_MEDIA_FAST_FORWARD),
+        MediaKey::Rewind => post_media_appcommand(APPCOMMAND_MEDIA_REWIND),
         MediaKey::VolumeUp => post_vk(VK_VOLUME_UP, &[]),
         MediaKey::VolumeDown => post_vk(VK_VOLUME_DOWN, &[]),
         MediaKey::Mute => post_vk(VK_VOLUME_MUTE, &[]),
@@ -1118,6 +1254,8 @@ fn bare_modifiers_vks(modifiers: BareModifiers) -> Vec<u16> {
     out
 }
 
+const MODIFIED_MULTI_CLICK_GAP: std::time::Duration = std::time::Duration::from_millis(12);
+
 fn modified_click_inputs(
     spec: ModifiedClick,
     layout: ForegroundLayout,
@@ -1128,26 +1266,59 @@ fn modified_click_inputs(
         .filter(|&vk| !down.contains(vk))
         .map(|vk| Key::for_vk(vk, layout))
         .collect();
+    let taps = usize::from(spec.count.taps().max(1));
     let (btn_down, btn_up, data) = mouse_button_flags(spec.button);
-    let mut inputs = Vec::with_capacity(mod_keys.len() * 2 + 2);
+    let mut inputs = Vec::with_capacity(mod_keys.len() * 2 + taps * 2);
     inputs.extend(mod_keys.iter().map(|&m| key_input(m, false)));
-    inputs.push(mouse_input(btn_down, data));
-    inputs.push(mouse_input(btn_up, data));
+    for _ in 0..taps {
+        inputs.push(mouse_input(btn_down, data));
+        inputs.push(mouse_input(btn_up, data));
+    }
     inputs.extend(mod_keys.iter().rev().map(|&m| key_input(m, true)));
     inputs
 }
 
 fn post_modified_click(spec: ModifiedClick) {
     let layout = ForegroundLayout::current();
+    let taps = spec.count.taps().max(1);
     super::with_held_output(|held| {
         let down = ModifiersDown::current(held);
-        let inputs = modified_click_inputs(spec, layout, &down);
-        let _ = super::with_mouse_owners(|owners| {
-            if owners.click(spec.button).is_some() {
-                send_inputs(&inputs);
+        if taps == 1 {
+            let inputs = modified_click_inputs(spec, layout, &down);
+            let _ = super::with_mouse_owners(|owners| {
+                if owners.click(spec.button).is_some() {
+                    send_inputs(&inputs);
+                }
+                ((), Vec::new())
+            });
+            return;
+        }
+        let mod_keys: Vec<Key> = bare_modifiers_vks(spec.modifiers)
+            .into_iter()
+            .filter(|&vk| !down.contains(vk))
+            .map(|vk| Key::for_vk(vk, layout))
+            .collect();
+        let (btn_down, btn_up, data) = mouse_button_flags(spec.button);
+        let allowed =
+            super::with_mouse_owners(|owners| (owners.click(spec.button).is_some(), Vec::new()));
+        if allowed != Some(true) {
+            return;
+        }
+        let mod_downs: Vec<INPUT> = mod_keys.iter().map(|&m| key_input(m, false)).collect();
+        if !mod_downs.is_empty() {
+            send_inputs(&mod_downs);
+        }
+        let click_pair = [mouse_input(btn_down, data), mouse_input(btn_up, data)];
+        for idx in 0..taps {
+            if idx > 0 {
+                std::thread::sleep(MODIFIED_MULTI_CLICK_GAP);
             }
-            ((), Vec::new())
-        });
+            send_inputs(&click_pair);
+        }
+        let mod_ups: Vec<INPUT> = mod_keys.iter().rev().map(|&m| key_input(m, true)).collect();
+        if !mod_ups.is_empty() {
+            send_inputs(&mod_ups);
+        }
     });
 }
 
@@ -1574,6 +1745,479 @@ pub(super) fn is_input_desktop_accessible() -> bool {
     // SAFETY: `desktop` was just returned by OpenInputDesktop and is non-null.
     let _ = unsafe { CloseDesktop(desktop) };
     true
+}
+
+pub(super) fn is_shift_pressed() -> bool {
+    async_key_down(VK_SHIFT)
+}
+
+fn relative_move_input(dx: i32, dy: i32) -> Option<INPUT> {
+    if dx == 0 && dy == 0 {
+        return None;
+    }
+    Some(INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: 0,
+                dwFlags: MOUSEEVENTF_MOVE,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    })
+}
+
+pub(super) fn move_cursor_relative(dx: i32, dy: i32) {
+    if let Some(input) = relative_move_input(dx, dy) {
+        send_inputs(&[input]);
+    }
+}
+
+fn pan_2d_inputs(dx: i32, dy: i32) -> Vec<INPUT> {
+    let mut inputs = Vec::with_capacity(2);
+    if dy != 0 {
+        inputs.push(mouse_input(
+            MOUSEEVENTF_WHEEL,
+            dy.saturating_neg().saturating_mul(PAN_2D_WHEEL_SCALE),
+        ));
+    }
+    if dx != 0 {
+        inputs.push(mouse_input(
+            MOUSEEVENTF_HWHEEL,
+            dx.saturating_mul(PAN_2D_WHEEL_SCALE),
+        ));
+    }
+    inputs
+}
+
+pub(super) fn post_pan_2d(dx: i32, dy: i32) {
+    let inputs = pan_2d_inputs(dx, dy);
+    if !inputs.is_empty() {
+        send_inputs(&inputs);
+    }
+}
+
+fn rotate_step_inputs(
+    clockwise: bool,
+    layout: ForegroundLayout,
+    down: &ModifiersDown,
+) -> Vec<INPUT> {
+    let wheel_delta = if clockwise { -WHEEL_DELTA } else { WHEEL_DELTA };
+    let mut mods = Vec::with_capacity(2);
+    if !down.contains(VK_CONTROL) {
+        mods.push(Key::for_vk(VK_CONTROL, layout));
+    }
+    if !down.contains(VK_SHIFT) {
+        mods.push(Key::for_vk(VK_SHIFT, layout));
+    }
+    let mut inputs = Vec::with_capacity(mods.len() * 2 + 1);
+    inputs.extend(mods.iter().map(|&k| key_input(k, false)));
+    inputs.push(mouse_input(MOUSEEVENTF_WHEEL, wheel_delta));
+    inputs.extend(mods.iter().rev().map(|&k| key_input(k, true)));
+    inputs
+}
+
+pub(super) fn post_rotate_step(clockwise: bool) {
+    let layout = ForegroundLayout::current();
+    super::with_held_output(|held| {
+        let down = ModifiersDown::current(held);
+        send_inputs(&rotate_step_inputs(clockwise, layout, &down));
+    });
+}
+
+pub(super) fn emit_space_drag_event(event: super::pan::SpaceDragEvent) {
+    let layout = ForegroundLayout::current();
+    let space = Key::for_vk(VK_SPACE, layout);
+    match event {
+        super::pan::SpaceDragEvent::SpaceDown => send_inputs(&[key_input(space, false)]),
+        super::pan::SpaceDragEvent::SettleBeforeLeftDown => {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        super::pan::SpaceDragEvent::LeftDown => send_inputs(&[mouse_input(MOUSEEVENTF_LEFTDOWN, 0)]),
+        super::pan::SpaceDragEvent::LeftUp => send_inputs(&[mouse_input(MOUSEEVENTF_LEFTUP, 0)]),
+        super::pan::SpaceDragEvent::SpaceUp => send_inputs(&[key_input(space, true)]),
+    }
+}
+
+static TOUCH_INJECTION_READY: OnceLock<bool> = OnceLock::new();
+
+fn ensure_touch_injection_initialized() -> bool {
+    *TOUCH_INJECTION_READY.get_or_init(|| {
+        // SAFETY: `InitializeTouchInjection` initializes per-process Win32 touch synthesis
+        // with 1 contact slot and suppressed visual touch-feedback rings.
+        (unsafe { InitializeTouchInjection(1, TOUCH_FEEDBACK_NONE) }) != 0
+    })
+}
+
+fn query_cursor_and_monitor_bounds() -> ((i32, i32), (i32, i32, i32, i32)) {
+    let mut cursor = POINT { x: 400, y: 300 };
+    // SAFETY: `cursor` points to valid stack storage.
+    let _ = unsafe { GetCursorPos(&raw mut cursor) };
+    // SAFETY: `MonitorFromPoint` accepts any screen coordinate and returns the nearest monitor handle.
+    let hmon = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) };
+    if !hmon.is_null() {
+        let mut info = MONITORINFO {
+            cbSize: u32::try_from(size_of::<MONITORINFO>()).unwrap_or(40),
+            rcMonitor: RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+            rcWork: RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+            dwFlags: 0,
+        };
+        // SAFETY: `info.cbSize` is initialized to `sizeof(MONITORINFO)` and `hmon` is non-null.
+        if unsafe { GetMonitorInfoW(hmon, &raw mut info) } != 0 {
+            let r = info.rcMonitor;
+            if r.right > r.left && r.bottom > r.top {
+                return ((cursor.x, cursor.y), (r.left, r.top, r.right, r.bottom));
+            }
+        }
+    }
+    (
+        (cursor.x, cursor.y),
+        (
+            cursor.x.saturating_sub(500),
+            cursor.y.saturating_sub(400),
+            cursor.x.saturating_add(500),
+            cursor.y.saturating_add(400),
+        ),
+    )
+}
+
+fn inject_touch_frame(x: i32, y: i32, pointer_flags: u32) -> bool {
+    const TOUCH_MASK_CONTACTAREA_FLAG: u32 = 0x0000_0001;
+    const TOUCH_MASK_PRESSURE_FLAG: u32 = 0x0000_0004;
+    // SAFETY: `POINTER_TOUCH_INFO` is a plain C POD struct whose unused fields must be zeroed.
+    let mut contact: POINTER_TOUCH_INFO = unsafe { std::mem::zeroed() };
+    contact.pointerInfo.pointerType = PT_TOUCH;
+    contact.pointerInfo.pointerId = 0;
+    contact.pointerInfo.ptPixelLocation = POINT { x, y };
+    contact.pointerInfo.pointerFlags = pointer_flags;
+    contact.touchMask = TOUCH_MASK_CONTACTAREA_FLAG | TOUCH_MASK_PRESSURE_FLAG;
+    contact.rcContact = RECT {
+        left: x.saturating_sub(2),
+        top: y.saturating_sub(2),
+        right: x.saturating_add(2),
+        bottom: y.saturating_add(2),
+    };
+    contact.pressure = 512;
+    // SAFETY: `contact` points to 1 valid initialized `POINTER_TOUCH_INFO` element.
+    (unsafe { InjectTouchInput(1, &raw const contact) }) != 0
+}
+
+#[derive(Debug, Default)]
+pub(super) struct WindowsTouchPanState {
+    x: i32,
+    y: i32,
+    bounds: (i32, i32, i32, i32),
+    contact_down: bool,
+    fallback_to_wheel: bool,
+    finished: bool,
+}
+
+impl WindowsTouchPanState {
+    pub(super) fn update(&mut self, dx: i32, dy: i32) {
+        if self.finished {
+            return;
+        }
+        if self.fallback_to_wheel || !ensure_touch_injection_initialized() {
+            self.fallback_to_wheel = true;
+            post_pan_2d(dx, dy);
+            return;
+        }
+        if !self.contact_down {
+            let ((cx, cy), bounds) = query_cursor_and_monitor_bounds();
+            let (left, top, right, bottom) = bounds;
+            let mx = ((right.saturating_sub(left)) / 8).clamp(24, 96);
+            let my = ((bottom.saturating_sub(top)) / 8).clamp(24, 96);
+            self.x = cx.clamp(left.saturating_add(mx), right.saturating_sub(mx).max(left.saturating_add(mx)));
+            self.y = cy.clamp(top.saturating_add(my), bottom.saturating_sub(my).max(top.saturating_add(my)));
+            self.bounds = bounds;
+            if !inject_touch_frame(
+                self.x,
+                self.y,
+                POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
+            ) {
+                self.fallback_to_wheel = true;
+                post_pan_2d(dx, dy);
+                return;
+            }
+            self.contact_down = true;
+        }
+        let (recenter, anchor_x, anchor_y) =
+            super::pan::recenter_if_near_edge(self.x, self.y, dx, dy, self.bounds);
+        if recenter {
+            let _ = inject_touch_frame(self.x, self.y, POINTER_FLAG_UP);
+            self.x = anchor_x;
+            self.y = anchor_y;
+            if !inject_touch_frame(
+                self.x,
+                self.y,
+                POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
+            ) {
+                self.contact_down = false;
+                self.fallback_to_wheel = true;
+                post_pan_2d(dx, dy);
+                return;
+            }
+        }
+        self.x = self.x.saturating_add(dx);
+        self.y = self.y.saturating_add(dy);
+        if !inject_touch_frame(
+            self.x,
+            self.y,
+            POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
+        ) {
+            self.contact_down = false;
+            self.fallback_to_wheel = true;
+            post_pan_2d(dx, dy);
+        }
+    }
+
+    pub(super) fn finish(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        if self.contact_down {
+            self.contact_down = false;
+            let _ = inject_touch_frame(self.x, self.y, POINTER_FLAG_UP);
+        }
+    }
+}
+
+pub(super) fn post_sequence_key_edge(usage: KeyboardUsage, down: bool) {
+    let layout = ForegroundLayout::current();
+    if let Some(key) = Key::for_usage(usage, layout) {
+        send_inputs(&[key_input(key, !down)]);
+    }
+}
+
+pub(super) fn post_sequence_modifier_edge(modifier: SequenceModifier, down: bool) {
+    const VK_LSHIFT_CODE: u16 = 0xA0;
+    const VK_RSHIFT_CODE: u16 = 0xA1;
+    const VK_LCONTROL_CODE: u16 = 0xA2;
+    const VK_RCONTROL_CODE: u16 = 0xA3;
+    const VK_LMENU_CODE: u16 = 0xA4;
+    const VK_RMENU_CODE: u16 = 0xA5;
+
+    let vk = match modifier {
+        SequenceModifier::LeftCtrl => VK_LCONTROL_CODE,
+        SequenceModifier::LeftShift => VK_LSHIFT_CODE,
+        SequenceModifier::LeftAlt => VK_LMENU_CODE,
+        SequenceModifier::LeftSuper => VK_LWIN,
+        SequenceModifier::RightCtrl => VK_RCONTROL_CODE,
+        SequenceModifier::RightShift => VK_RSHIFT_CODE,
+        SequenceModifier::RightAlt => VK_RMENU_CODE,
+        SequenceModifier::RightSuper => VK_RWIN,
+    };
+    let layout = ForegroundLayout::current();
+    let key = Key::for_vk(vk, layout);
+    send_inputs(&[key_input(key, !down)]);
+}
+
+pub(super) fn post_sequence_mouse_edge(button: MouseButton, down: bool) {
+    post_mouse_edge(button, if down { KeyPhase::Down } else { KeyPhase::Up });
+}
+
+struct WindowSearchCtx {
+    needle_lower: String,
+    found: HWND,
+}
+
+fn hwnd_is_shell_root(hwnd: HWND) -> bool {
+    if hwnd.is_null() {
+        return true;
+    }
+    let mut class_buf = [0u16; 64];
+    // SAFETY: `class_buf` is stack-allocated with capacity 64.
+    let len = unsafe {
+        GetClassNameW(
+            hwnd,
+            class_buf.as_mut_ptr(),
+            i32::try_from(class_buf.len()).unwrap_or(64),
+        )
+    };
+    if len <= 0 {
+        return false;
+    }
+    let end = usize::try_from(len).unwrap_or(0).min(class_buf.len());
+    let name = String::from_utf16_lossy(&class_buf[..end]);
+    is_shell_desktop_or_tray_class(&name)
+}
+
+fn process_image_matches(pid: u32, needle_lower: &str) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: `PROCESS_QUERY_LIMITED_INFORMATION` is read-only and closed immediately.
+    let handle: HANDLE = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return false;
+    }
+    let mut buf = [0u16; 512];
+    let mut size = u32::try_from(buf.len()).unwrap_or(512);
+    // SAFETY: `buf` has capacity `size` UTF-16 code units.
+    let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &raw mut size) };
+    // SAFETY: `handle` is non-null from `OpenProcess`.
+    let _ = unsafe { CloseHandle(handle) };
+    if ok == 0 || size == 0 {
+        return false;
+    }
+    let len = usize::try_from(size).unwrap_or(0).min(buf.len());
+    let full_lower = String::from_utf16_lossy(&buf[..len])
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    if full_lower == needle_lower || full_lower.ends_with(&format!("\\{needle_lower}")) {
+        return true;
+    }
+    let file_name = full_lower.rsplit('\\').next().unwrap_or(&full_lower);
+    let stem = file_name.strip_suffix(".exe").unwrap_or(file_name);
+    file_name == needle_lower || stem == needle_lower
+}
+
+unsafe extern "system" fn find_window_by_process_proc(
+    hwnd: HWND,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+) -> i32 {
+    // SAFETY: `lparam` points to `WindowSearchCtx` on the stack of `find_app_window`.
+    let ctx = unsafe { &mut *(lparam as *mut WindowSearchCtx) };
+    // SAFETY: `IsWindowVisible` is a read-only HWND query.
+    if unsafe { IsWindowVisible(hwnd) } == 0 || hwnd_is_shell_root(hwnd) {
+        return 1;
+    }
+    let mut pid = 0u32;
+    // SAFETY: `GetWindowThreadProcessId` writes the owning PID of `hwnd`.
+    let _ = unsafe { GetWindowThreadProcessId(hwnd, &raw mut pid) };
+    if process_image_matches(pid, &ctx.needle_lower) {
+        ctx.found = hwnd;
+        return 0;
+    }
+    1
+}
+
+fn find_app_window(raw_target: &str) -> Option<HWND> {
+    let stripped = raw_target.trim();
+    let stripped = stripped
+        .strip_prefix("exe:")
+        .or_else(|| stripped.strip_prefix("EXE:"))
+        .unwrap_or(stripped)
+        .trim();
+    if stripped.is_empty() {
+        return None;
+    }
+    let mut ctx = WindowSearchCtx {
+        needle_lower: stripped.replace('/', "\\").to_ascii_lowercase(),
+        found: std::ptr::null_mut(),
+    };
+    // SAFETY: `EnumWindows` invokes `find_window_by_process_proc` synchronously on this thread.
+    unsafe {
+        let _ = EnumWindows(
+            Some(find_window_by_process_proc),
+            (&raw mut ctx) as windows_sys::Win32::Foundation::LPARAM,
+        );
+    }
+    (!ctx.found.is_null()).then_some(ctx.found)
+}
+
+fn active_non_shell_root_window() -> Option<HWND> {
+    // SAFETY: Standard Win32 foreground root window lookup.
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_null() {
+        return None;
+    }
+    // SAFETY: `GA_ROOT` returns the root top-level window for `fg`.
+    let root = unsafe { GetAncestor(fg, GA_ROOT) };
+    let target = if root.is_null() { fg } else { root };
+    (!hwnd_is_shell_root(target)).then_some(target)
+}
+
+pub(super) fn manage_window(target_app: Option<&str>, operation: WindowManagementOp) {
+    let explicit = target_app.map(str::trim).filter(|s| !s.is_empty());
+    let resolved_hwnd = match explicit {
+        Some(app) => find_app_window(app),
+        None => active_non_shell_root_window(),
+    };
+
+    let Some(hwnd) = resolved_hwnd else {
+        if operation == WindowManagementOp::BringToForegroundOrLaunch
+            && let Some(app) = explicit
+        {
+            let launch_arg = app
+                .strip_prefix("exe:")
+                .or_else(|| app.strip_prefix("EXE:"))
+                .unwrap_or(app);
+            if let Err(error) = opener::open(launch_arg) {
+                tracing::warn!(%error, app = launch_arg, "could not launch target application");
+            }
+        }
+        return;
+    };
+
+    let focus_hwnd = |win: HWND| {
+        // SAFETY: Restores minimized window and brings it to the foreground.
+        unsafe {
+            if IsIconic(win) != 0 {
+                let _ = ShowWindow(win, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(win);
+        }
+    };
+
+    match operation {
+        WindowManagementOp::BringToForegroundOrLaunch => {
+            focus_hwnd(hwnd);
+        }
+        WindowManagementOp::Minimize => {
+            // SAFETY: Asynchronous `WM_SYSCOMMAND` `SC_MINIMIZE` post.
+            unsafe {
+                let _ = PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE as usize, 0);
+            }
+        }
+        WindowManagementOp::Maximize => {
+            // SAFETY: Asynchronous `WM_SYSCOMMAND` `SC_MAXIMIZE` post.
+            unsafe {
+                let _ = PostMessageW(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE as usize, 0);
+            }
+        }
+        WindowManagementOp::Close => {
+            // SAFETY: Polite `WM_CLOSE` post allowing unsaved-document prompts.
+            unsafe {
+                let _ = PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
+        }
+        WindowManagementOp::SnapLeft => {
+            if explicit.is_some() {
+                focus_hwnd(hwnd);
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            post_vk(VK_LEFT, &[VK_LWIN]);
+        }
+        WindowManagementOp::SnapRight => {
+            if explicit.is_some() {
+                focus_hwnd(hwnd);
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            post_vk(VK_RIGHT, &[VK_LWIN]);
+        }
+        WindowManagementOp::MoveNextMonitor => {
+            if explicit.is_some() {
+                focus_hwnd(hwnd);
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            post_vk(VK_RIGHT, &[VK_LWIN, VK_SHIFT]);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2585,5 +3229,86 @@ mod tests {
             assert_eq!(mod_inputs[3].Anonymous.ki.wVk, VK_SHIFT);
             assert_ne!(mod_inputs[3].Anonymous.ki.dwFlags & KEYEVENTF_KEYUP, 0);
         }
+    }
+
+    #[test]
+    fn modified_click_inputs_holds_modifiers_once_across_single_double_and_triple_clicks() {
+        use super::{
+            KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_CONTROL, VK_SHIFT,
+            modified_click_inputs,
+        };
+        use openlogi_core::binding::{ClickCount, ModifiedClick, MouseButton};
+
+        let layout = ForegroundLayout::current();
+        let mods = "Ctrl+Shift".parse().expect("valid modifiers");
+        let no_down = ModifiersDown(Vec::new());
+
+        for (count, expected_taps) in [
+            (ClickCount::Single, 1_usize),
+            (ClickCount::Double, 2_usize),
+            (ClickCount::Triple, 3_usize),
+        ] {
+            let spec = ModifiedClick::with_count(mods, MouseButton::Left, count);
+            let inputs = modified_click_inputs(spec, layout, &no_down);
+            // 2 modifier downs + (2 * taps) mouse events + 2 reversed modifier ups
+            assert_eq!(inputs.len(), 4 + expected_taps * 2);
+            // SAFETY: layout of modified_click_inputs is [Ctrl down, Shift down, clicks..., Shift up, Ctrl up].
+            unsafe {
+                assert_eq!(inputs[0].Anonymous.ki.wVk, VK_CONTROL);
+                assert_eq!(inputs[0].Anonymous.ki.dwFlags & KEYEVENTF_KEYUP, 0);
+                assert_eq!(inputs[1].Anonymous.ki.wVk, VK_SHIFT);
+                assert_eq!(inputs[1].Anonymous.ki.dwFlags & KEYEVENTF_KEYUP, 0);
+                for tap in 0..expected_taps {
+                    assert_eq!(inputs[2 + tap * 2].Anonymous.mi.dwFlags, MOUSEEVENTF_LEFTDOWN);
+                    assert_eq!(inputs[3 + tap * 2].Anonymous.mi.dwFlags, MOUSEEVENTF_LEFTUP);
+                }
+                let tail = 2 + expected_taps * 2;
+                assert_eq!(inputs[tail].Anonymous.ki.wVk, VK_SHIFT);
+                assert_ne!(inputs[tail].Anonymous.ki.dwFlags & KEYEVENTF_KEYUP, 0);
+                assert_eq!(inputs[tail + 1].Anonymous.ki.wVk, VK_CONTROL);
+                assert_ne!(inputs[tail + 1].Anonymous.ki.dwFlags & KEYEVENTF_KEYUP, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn brightness_delta_coalescing_clamps_high_frequency_wheel_bursts() {
+        assert_eq!(super::coalesce_brightness_delta(0, 10), 10);
+        assert_eq!(super::coalesce_brightness_delta(30, 20), 50);
+        assert_eq!(super::coalesce_brightness_delta(90, 40), 100);
+        assert_eq!(super::coalesce_brightness_delta(-85, -40), -100);
+        assert_eq!(super::coalesce_brightness_delta(20, -20), 0);
+    }
+
+    #[test]
+    fn pan_2d_relative_move_rotate_and_media_seek_appcommands_encode_cleanly() {
+        use super::{
+            APPCOMMAND_MEDIA_FAST_FORWARD, APPCOMMAND_MEDIA_REWIND, INPUT_MOUSE,
+            MOUSEEVENTF_HWHEEL, MOUSEEVENTF_MOVE, MOUSEEVENTF_WHEEL, PAN_2D_WHEEL_SCALE,
+            appcommand_lparam, pan_2d_inputs, relative_move_input, rotate_step_inputs,
+        };
+
+        assert_eq!(appcommand_lparam(APPCOMMAND_MEDIA_FAST_FORWARD), 49 << 16);
+        assert_eq!(appcommand_lparam(APPCOMMAND_MEDIA_REWIND), 50 << 16);
+
+        assert!(relative_move_input(0, 0).is_none());
+        let mv = relative_move_input(14, -9).expect("non-zero relative move");
+        assert_eq!(mv.r#type, INPUT_MOUSE);
+        // SAFETY: `relative_move_input` initializes the `mi` union arm.
+        let mi = unsafe { mv.Anonymous.mi };
+        assert_eq!((mi.dx, mi.dy, mi.dwFlags), (14, -9, MOUSEEVENTF_MOVE));
+
+        let pan = pan_2d_inputs(10, 5);
+        assert_eq!(pan.len(), 2);
+        // SAFETY: `pan_2d_inputs` builds two mouse wheel INPUTs.
+        let (vert, horiz) = unsafe { (pan[0].Anonymous.mi, pan[1].Anonymous.mi) };
+        assert_eq!(vert.dwFlags, MOUSEEVENTF_WHEEL);
+        assert_eq!(vert.mouseData.cast_signed(), -5 * PAN_2D_WHEEL_SCALE);
+        assert_eq!(horiz.dwFlags, MOUSEEVENTF_HWHEEL);
+        assert_eq!(horiz.mouseData.cast_signed(), 10 * PAN_2D_WHEEL_SCALE);
+
+        let layout = ForegroundLayout::current();
+        let rot = rotate_step_inputs(true, layout, &ModifiersDown::default());
+        assert_eq!(rot.len(), 5);
     }
 }

@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{App, Context, Entity, Global};
 use openlogi_core::app::{AppAliases, ForegroundApp, profile_applies_to};
-use openlogi_core::binding::GamingLayout;
+use openlogi_core::binding::{ActionRingEntry, GamingLayout};
 use openlogi_core::config::Config;
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
 use openlogi_core::hid::{Dpi, SmartShiftStatus};
@@ -42,8 +42,9 @@ pub(crate) use inventory::DeviceRemovalKind;
 pub use light::LightCommandStatus;
 pub(crate) use load::Load;
 pub use load::{
-    BacklightLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, FnLockLoad, ForceSensingLoad,
-    OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad, TelemetryLoad,
+    BacklightLoad, CrownLoad, DisableKeysLoad, DpiLoad, EasySwitchLoad, FnLockLoad,
+    ForceSensingLoad, OnboardLoad, PointerSpeedLoad, ReportRateLoad, SidetoneLoad, SmartShiftLoad,
+    TelemetryLoad, TouchpadLoad,
 };
 pub(crate) use receivers::{ReceiverSlot, ReceiverSlots, SlotOccupant};
 pub use scroll::SmoothWheelMomentumPrompt;
@@ -65,6 +66,7 @@ pub enum SmartShiftWriteStatus {
     Failed,
 }
 
+pub(crate) use action_ring::{SHARED_ACTION_RING_SCOPE, import_custom_icon_to_data_dir};
 use agent::AgentSession;
 use bindings::BindingState;
 use device_store::DeviceStore;
@@ -87,6 +89,7 @@ mod bindings;
 pub use bindings::BindingLayer;
 mod camera;
 mod config;
+mod crown_touchpad;
 mod device_key;
 mod device_session;
 mod device_store;
@@ -95,6 +98,7 @@ mod disable_keys;
 mod dpi;
 mod easy_switch;
 mod events;
+mod firmware;
 mod flow;
 mod fn_lock;
 mod force_sensing;
@@ -115,7 +119,9 @@ mod safety;
 mod scroll;
 mod settings;
 mod sidetone;
+mod smart_actions;
 mod smartshift;
+mod solar;
 mod telemetry;
 
 #[cfg(test)]
@@ -208,10 +214,24 @@ pub struct AppState {
     receivers: Vec<ReceiverSlots>,
     /// Binding-editor scope and projections derived from config.
     bindings: BindingState,
-    /// Per-device Actions Ring profile open in this window's editor.
+    /// Per-scope Actions Ring profile open in this window's editor.
     action_ring_editing_apps: BTreeMap<String, String>,
-    /// Per-device Actions Ring sub-ring open in this window's editor.
+    /// Per-scope Actions Ring sub-ring open in this window's editor.
     action_ring_editing_sub_rings: BTreeMap<String, String>,
+    /// True while viewing top-level `Route::ActionsRing` so the editor targets
+    /// the shared cross-device ring even if a selected device uses an override.
+    force_shared_action_ring_editor: bool,
+    /// Latest `RegisterHotKey` conflict reported by the background agent for
+    /// the global Actions Ring shortcut.
+    action_ring_hotkey_conflict: Option<String>,
+    /// Window-local slot clipboard for right-click `Copy slot` / `Paste slot`.
+    copied_action_ring_slot: Option<ActionRingEntry>,
+    /// Per-device active application profile key selected in `DetailTab::Crown`.
+    crown_editing_apps: BTreeMap<String, String>,
+    /// Latest runtime status of the opt-in localhost Logi Craft SDK WebSocket server.
+    crown_plugin_server_status: openlogi_ipc::CrownPluginServerStatus,
+    /// Latest running Smart Actions and `RegisterHotKey` conflict map from the agent.
+    smart_action_status: openlogi_ipc::SmartActionRuntimeStatus,
     /// DPI/SmartShift reads and the active pointer editor value.
     pointer: PointerState,
     /// Dedicated generation-fenced Disable Keys read owner.
@@ -226,6 +246,13 @@ pub struct AppState {
     duration_steps: DurationSteps,
     /// Per-device local hardware odometer and switch telemetry reads.
     telemetry: telemetry::TelemetryUiState,
+    /// Per-device `0x4301` solar keyboard ambient-light and charge reads.
+    solar: solar::SolarUiState,
+    /// Per-keyboard `0x4531` MultiPlatform OS-layout mismatch reads.
+    os_layout: os_layout::OsLayoutUiState,
+    /// Last `(device_key, button, app_count)` applied across all app profiles
+    /// for inline confirmation feedback.
+    last_applied_to_all_apps: Option<(String, openlogi_core::binding::ButtonId, usize)>,
     /// Pending inline `InfoBar` confirmation for coupled smooth-wheel and
     /// momentum-glide toggles on a specific device config key.
     smooth_wheel_momentum_prompt: Option<(String, SmoothWheelMomentumPrompt)>,
@@ -234,6 +261,9 @@ pub struct AppState {
     /// Stage 0 / Stage 5 safety state (15s revert countdown, Last-Left-Click
     /// guard notice, factory hardware reset reports, 0x1c00 EEPROM remaps).
     safety: safety::SafetyUiState,
+    /// Firmware inventory reports, on-demand LVFS candidates, bundle preflight
+    /// verification, and live DFU session progress.
+    firmware: firmware::FirmwareUiState,
     /// Sender to the IPC client thread. The agent owns the hook and device I/O.
     ipc_commands: mpsc::UnboundedSender<crate::services::ipc::Command>,
     /// Camera-consent poll started by an in-app macOS prompt. The app-state
@@ -286,8 +316,12 @@ impl AppState {
             state.load_current_easy_switch(cx);
             state.load_current_disable_keys(cx);
             state.load_current_onboard(cx);
+            state.load_current_crown(cx);
+            state.load_current_touchpad(cx);
             state.request_current_hardware_telemetry();
             state.request_current_persistent_remaps();
+            state.request_current_solar_status();
+            state.request_current_os_layout();
         });
     }
 
@@ -345,13 +379,23 @@ impl AppState {
             bindings,
             action_ring_editing_apps: BTreeMap::new(),
             action_ring_editing_sub_rings: BTreeMap::new(),
+            force_shared_action_ring_editor: false,
+            action_ring_hotkey_conflict: None,
+            copied_action_ring_slot: None,
+            crown_editing_apps: BTreeMap::new(),
+            crown_plugin_server_status: openlogi_ipc::CrownPluginServerStatus::default(),
+            smart_action_status: openlogi_ipc::SmartActionRuntimeStatus::default(),
             pointer: PointerState::default(),
             lights: LightSession::default(),
             duration_steps: DurationSteps::Short,
             telemetry: telemetry::TelemetryUiState::default(),
+            solar: solar::SolarUiState::default(),
+            os_layout: os_layout::OsLayoutUiState::default(),
+            last_applied_to_all_apps: None,
             smooth_wheel_momentum_prompt: None,
             hardware_remap_reset_notices: BTreeSet::new(),
             safety: safety::SafetyUiState::default(),
+            firmware: firmware::FirmwareUiState::default(),
             disable_keys_reads: DisableKeysReads::default(),
             next_disable_keys_request_id: 0,
             ipc_commands,
@@ -464,17 +508,31 @@ impl AppState {
         }
         let events = events.and(self.disable_keys_config_events());
         let previous_language = self.config.app_settings.language.clone();
+        let previous_smart_actions = self.config.smart_actions.clone();
+        let previous_crown = self.current_crown_config();
+        let previous_touchpad = self.current_touchpad_config();
         if let Err(error) = self.config.refresh_feature() {
             warn!(%error, "could not reconcile externally edited configuration");
             return Err(events.and(StateEvent::SettingsChanged));
         }
         self.disable_keys_reads.external_config_refreshed();
         let language_changed = self.config.app_settings.language != previous_language;
+        let smart_actions_changed = self.config.smart_actions != previous_smart_actions;
         self.restore_config_projections();
-        let events = events
-            .and(StateEvent::SettingsChanged)
-            .and(self.for_current_device(StateEvent::BindingsChanged))
-            .and(self.for_current_device(StateEvent::DpiChanged));
+        let crown_changed = self.current_crown_config() != previous_crown;
+        let touchpad_changed = self.current_touchpad_config() != previous_touchpad;
+        let mut events = events.and(StateEvent::SettingsChanged);
+        if smart_actions_changed {
+            events = events.and(StateEvent::SmartActionsChanged);
+        }
+        events = events.and(self.for_current_device(StateEvent::BindingsChanged));
+        if crown_changed {
+            events = events.and(self.for_current_device(StateEvent::CrownChanged));
+        }
+        if touchpad_changed {
+            events = events.and(self.for_current_device(StateEvent::TouchpadChanged));
+        }
+        let events = events.and(self.for_current_device(StateEvent::DpiChanged));
         Ok(if language_changed {
             openlogi_core::locale::activate(self.config.app_settings.language.as_deref());
             StateEvents::from(StateEvent::LanguageChanged).and(events)

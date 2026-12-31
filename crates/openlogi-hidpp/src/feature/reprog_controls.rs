@@ -1,6 +1,6 @@
-//! Implements `SpecialKeysMseButtons` / `ReprogControlsV4` (feature `0x1b04`).
+//! Implements `SpecialKeysMseButtons` / `ReprogControls` features (`0x1b02`, `0x1b03`, `0x1b04`).
 //!
-//! Logitech's v6 document names this feature `SpecialKeysMseButtons`: it
+//! Logitech's v6 document names this feature family `SpecialKeysMseButtons`: it
 //! enumerates physical and virtual controls, lets host software divert or remap
 //! them, and emits notifications for diverted buttons, raw XY, analytics key
 //! events, and raw wheel movement. The event stream also reports a reporting
@@ -19,6 +19,109 @@ mod event;
 pub mod task_ids;
 
 pub use event::{AnalyticsKeyEvent, RawWheelResolution, ReprogControlsEvent, decode_event};
+
+/// Implements the legacy `ReprogControlsV2` / `0x1b02` feature.
+#[derive(Feature)]
+#[creatable(id = 0x1b02, version = 0)]
+pub struct ReprogControlsV2Feature {
+    /// The endpoint this feature talks to.
+    endpoint: FeatureEndpoint,
+    /// Publishes decoded events to listeners.
+    events: EventSource<ReprogControlsEvent>,
+}
+
+impl ReprogControlsV2Feature {
+    /// Returns the number of rows in the control ID table.
+    pub async fn get_count(&self) -> Result<u8, Hidpp20Error> {
+        Ok(self.endpoint.call(0, [0; 3]).await?.extend_payload()[0])
+    }
+
+    /// Returns one row from the control ID table, zero-extending short or 5-byte replies.
+    pub async fn get_cid_info(&self, index: u8) -> Result<CidInfo, Hidpp20Error> {
+        let payload = self.endpoint.call(1, [index, 0, 0]).await?.extend_payload();
+        Ok(CidInfo::from_payload(payload))
+    }
+
+    /// Returns the current reporting state for `cid`.
+    pub async fn get_cid_reporting(&self, cid: ControlId) -> Result<CidReporting, Hidpp20Error> {
+        let [cid_hi, cid_lo] = cid.0.to_be_bytes();
+        let payload = self
+            .endpoint
+            .call(2, [cid_hi, cid_lo, 0])
+            .await?
+            .extend_payload();
+        Ok(CidReporting::from_payload(payload))
+    }
+
+    /// Applies diversion or reporting changes for `cid`.
+    ///
+    /// Sends a 3-byte short report when only v2 diversion bits are touched, or
+    /// a 16-byte long report when extended bytes are non-zero.
+    pub async fn set_cid_reporting(
+        &self,
+        cid: ControlId,
+        change: CidReportingChange,
+    ) -> Result<CidReportingChangeEcho, Hidpp20Error> {
+        let req = change.to_payload(cid);
+        let payload = if req[3..] == [0u8; 13] {
+            self.endpoint
+                .call(3, [req[0], req[1], req[2]])
+                .await?
+                .extend_payload()
+        } else {
+            self.endpoint.call_long(3, req).await?.extend_payload()
+        };
+        Ok(CidReportingChangeEcho::from_payload(payload))
+    }
+}
+
+/// Implements the legacy `ReprogControlsV3` / `0x1b03` feature.
+#[derive(Feature)]
+#[creatable(id = 0x1b03, version = 0)]
+pub struct ReprogControlsV3Feature {
+    /// The endpoint this feature talks to.
+    endpoint: FeatureEndpoint,
+    /// Publishes decoded events to listeners.
+    events: EventSource<ReprogControlsEvent>,
+}
+
+impl ReprogControlsV3Feature {
+    /// Returns the number of rows in the control ID table.
+    pub async fn get_count(&self) -> Result<u8, Hidpp20Error> {
+        Ok(self.endpoint.call(0, [0; 3]).await?.extend_payload()[0])
+    }
+
+    /// Returns one row from the control ID table, zero-extending short or 8/9-byte replies.
+    pub async fn get_cid_info(&self, index: u8) -> Result<CidInfo, Hidpp20Error> {
+        let payload = self.endpoint.call(1, [index, 0, 0]).await?.extend_payload();
+        Ok(CidInfo::from_payload(payload))
+    }
+
+    /// Returns the current reporting/remapping state for `cid`.
+    pub async fn get_cid_reporting(&self, cid: ControlId) -> Result<CidReporting, Hidpp20Error> {
+        let [cid_hi, cid_lo] = cid.0.to_be_bytes();
+        let payload = self
+            .endpoint
+            .call(2, [cid_hi, cid_lo, 0])
+            .await?
+            .extend_payload();
+        Ok(CidReporting::from_payload(payload))
+    }
+
+    /// Applies reporting/remapping changes for `cid`.
+    pub async fn set_cid_reporting(
+        &self,
+        cid: ControlId,
+        change: CidReportingChange,
+    ) -> Result<CidReportingChangeEcho, Hidpp20Error> {
+        let payload = self
+            .endpoint
+            .call_long(3, change.to_payload(cid))
+            .await?
+            .extend_payload();
+        Ok(CidReportingChangeEcho::from_payload(payload))
+    }
+}
 
 /// Implements the `SpecialKeysMseButtons` / `0x1b04` feature.
 #[derive(Feature)]

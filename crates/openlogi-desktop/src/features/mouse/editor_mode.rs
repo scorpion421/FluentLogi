@@ -205,6 +205,15 @@ impl EditorMode {
         }
     }
 
+    /// Select which capacitive tap (`Single` or `Double`) the thumb wheel
+    /// inspector's action picker edits.
+    pub(super) fn set_thumbwheel_tap_target(mut self, target: ThumbwheelTapTarget) -> Self {
+        if let Some(selection) = self.selection_mut() {
+            selection.set_tap_target(target);
+        }
+        self
+    }
+
     /// Open or close the thumb wheel's rotation-preset list. Idle and any
     /// other control ignore the request: only the wheel keeps that list, so
     /// an open list beside a button or an empty inspector cannot exist.
@@ -303,6 +312,15 @@ pub(super) enum PresetList {
     Open,
 }
 
+/// Which capacitive thumb-wheel tap (`Thumbwheel` vs `ThumbwheelDoubleTap`)
+/// owns the open action picker inside [`Selection::Thumbwheel`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum ThumbwheelTapTarget {
+    #[default]
+    Single,
+    Double,
+}
+
 /// The control the inspector edits, with what only that control keeps.
 /// [`EditorMode::select`] builds it from the control, so the haptic panel is
 /// always [`Self::HapticPanel`].
@@ -312,6 +330,8 @@ pub(super) enum Selection {
         presets: PresetList,
         /// The direction the rotation picker's custom section binds.
         custom_direction: ThumbwheelDirection,
+        /// Which capacitive tap card (`Single` or `Double`) is disclosed.
+        tap_target: ThumbwheelTapTarget,
     },
     /// A button, with the direction its gesture inspector shows while the
     /// button is in gesture mode. Whether it is lives in `AppState`.
@@ -335,6 +355,7 @@ impl Selection {
             MouseControlId::ThumbwheelRotation => Self::Thumbwheel {
                 presets: PresetList::Closed,
                 custom_direction: ThumbwheelDirection::default(),
+                tap_target: ThumbwheelTapTarget::default(),
             },
             MouseControlId::Button(ButtonId::HapticPanel) => Self::HapticPanel {
                 direction: GestureDirection::Click,
@@ -438,6 +459,19 @@ impl Selection {
         } = self
         {
             *custom_direction = direction;
+        }
+    }
+
+    pub(super) fn thumbwheel_tap_target(&self) -> ThumbwheelTapTarget {
+        match self {
+            Self::Thumbwheel { tap_target, .. } => *tap_target,
+            _ => ThumbwheelTapTarget::Single,
+        }
+    }
+
+    fn set_tap_target(&mut self, target: ThumbwheelTapTarget) {
+        if let Self::Thumbwheel { tap_target, .. } = self {
+            *tap_target = target;
         }
     }
 }

@@ -79,10 +79,18 @@ pub(crate) enum StateEvent {
     EasySwitchChanged(DeviceKey),
     /// Hardware sensor, wheel, or switch telemetry read landed or changed.
     HardwareTelemetryChanged(DeviceKey),
+    /// Solar keyboard `0x4301` ambient-light or charge reading landed or changed.
+    SolarStatusChanged(DeviceKey),
     /// Disable Keys data, write, or persistence recovery changed.
     DisableKeysChanged(DeviceKey),
     /// The onboard-memory read changed.
     OnboardChanged(DeviceKey),
+    /// The device's `0x4600 Crown` read or configuration changed.
+    CrownChanged(DeviceKey),
+    /// The device's `0x6501` / `0x6100 Touchpad` read or configuration changed.
+    TouchpadChanged(DeviceKey),
+    /// The Smart Actions 2.0 library, running status, or hotkey conflict map changed.
+    SmartActionsChanged,
     /// Device or standalone-light settings changed.
     LightingChanged(DeviceKey),
     /// Camera settings or activity changed.
@@ -102,6 +110,9 @@ pub(crate) enum StateEvent {
     SettingsChanged,
     /// The `[flow]` configuration or a peer's link state changed.
     FlowChanged,
+    /// Firmware inventory, LVFS results, preflight verification, or DFU session
+    /// progress changed.
+    FirmwareChanged,
     /// The interface language switched live. Views re-render localized strings
     /// on the accompanying refresh; this event is for localized text *cached
     /// in state*, which must be recomputed in the new locale.
@@ -124,8 +135,11 @@ impl StateEvent {
             | Self::BacklightChanged(key)
             | Self::EasySwitchChanged(key)
             | Self::HardwareTelemetryChanged(key)
+            | Self::SolarStatusChanged(key)
             | Self::DisableKeysChanged(key)
             | Self::OnboardChanged(key)
+            | Self::CrownChanged(key)
+            | Self::TouchpadChanged(key)
             | Self::LightingChanged(key)
             | Self::DeviceConfigChanged(key) => Some(key),
             Self::AgentChanged
@@ -134,10 +148,12 @@ impl StateEvent {
             | Self::InventoryChanged
             | Self::DeviceRemovalFailed { .. }
             | Self::StalePairingRemovalFailed { .. }
+            | Self::SmartActionsChanged
             | Self::CameraChanged
             | Self::CameraPermissionChanged
             | Self::SettingsChanged
             | Self::FlowChanged
+            | Self::FirmwareChanged
             | Self::LanguageChanged => None,
         }
     }
@@ -304,14 +320,19 @@ impl AppState {
             | StateEvent::BacklightChanged(_)
             | StateEvent::EasySwitchChanged(_)
             | StateEvent::HardwareTelemetryChanged(_)
+            | StateEvent::SolarStatusChanged(_)
             | StateEvent::DisableKeysChanged(_)
             | StateEvent::OnboardChanged(_)
+            | StateEvent::CrownChanged(_)
+            | StateEvent::TouchpadChanged(_)
+            | StateEvent::SmartActionsChanged
             | StateEvent::LightingChanged(_)
             | StateEvent::CameraChanged
             | StateEvent::CameraPermissionChanged
             | StateEvent::DeviceConfigChanged(_)
             | StateEvent::SettingsChanged
             | StateEvent::FlowChanged
+            | StateEvent::FirmwareChanged
             | StateEvent::LanguageChanged => {
                 topic(event) && event.device().is_none_or(|key| self.is_current_device(key))
             }

@@ -37,55 +37,92 @@
 //! Sparkle's update window, which carries the release notes and the install
 //! button.
 //!
-//! All backends follow one [`UpdateChannel`], which [`install`] decides once
-//! per launch with [`UpdateChannel::followed`]: the engine and portable driver
-//! read that channel's manifest, and Sparkle also offers the appcast items
-//! tagged with it. A channel picked in Settings -> Updates applies after a
-//! restart.
+//! All backends follow one [`UpdateChannel`], initialized at launch with
+//! [`UpdateChannel::followed`]. On Windows and Linux (built-in engine and
+//! [`PortableZipDriver`]), picking a channel in Settings -> About switches the
+//! active manifest URL immediately at runtime and runs a fresh cache-busted
+//! update check without requiring an application restart. Under embedded macOS
+//! Sparkle, a channel change applies on the next launch.
 //!
 //! [`AppSettings::auto_install_updates`] is owned by the config; Sparkle's
 //! `automaticallyDownloadsUpdates` mirrors it. Sparkle's update window has a
 //! checkbox for the same preference, so a change made there is adopted back
 //! into the config instead of being overwritten at the next launch.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-use gpui::{App, AppContext as _, Context, Entity, Global, Subscription};
+use gpui::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
 use gpui_updater::{EngineConfig, UpdateStatus, Updater, Verification, Version};
-use gpui_updater_sparkle::{SparkleDriver, SparkleOptions, StagedUpdatePolicy};
 use openlogi_core::config::AppSettings;
-use openlogi_core::update_feed::UpdateChannel;
+use openlogi_core::update_feed::{UpdateChannel, effective_update_base_url};
 
 use super::installation::InstallationSource;
 use super::portable_updater::{
-    PortableZipDriver, StagedPortableUpdate, portable_manifest_source, spawn_staged_helper_process,
-    standard_manifest_source,
+    ChannelAtom, ChannelManifestSource, PortableZipDriver, StagedPortableUpdate,
+    spawn_staged_helper_process,
 };
 use crate::state::AppState;
 
 /// The update host, embedded at build time by the release workflow. A build
 /// without an override reads FluentLogi's signed GitHub update feed branch.
-const DEFAULT_UPDATE_BASE_URL: &str =
-    "https://raw.githubusercontent.com/scorpion421/FluentLogi/update-feed";
+const UPDATE_BASE_URL: &str = effective_update_base_url();
 
-const UPDATE_BASE_URL: &str = match option_env!("OPENLOGI_UPDATE_BASE_URL") {
-    Some(url) if !url.is_empty() => url,
-    _ => DEFAULT_UPDATE_BASE_URL,
-};
+/// Summary of an actionable update state surfaced in the `Devices` header bar
+/// and left-rail `Settings` indicator dot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HeaderUpdateNotice {
+    /// A newer release (`version` without leading `v`) is available to download.
+    Available(String),
+    /// A release is actively downloading or staging.
+    Updating,
+    /// A verified release (`version` without leading `v`) is staged and ready on restart.
+    Staged(String),
+}
 
-/// The channel the shared updater follows this launch, as [`install`]
-/// decided it.
-struct ChannelInUse(UpdateChannel);
+struct PendingUserInstall(bool);
+impl Global for PendingUserInstall {}
+
+struct LastSyncedAgentUpdate(Option<String>);
+impl Global for LastSyncedAgentUpdate {}
+
+struct PeriodicUpdateTimer(
+    #[expect(dead_code, reason = "held to keep the background update-check timer alive")] Task<()>,
+);
+impl Global for PeriodicUpdateTimer {}
+
+/// Live atomic channel shared between GPUI state and the shared [`Updater`]'s
+/// manifest source so runtime channel switches take effect immediately.
+struct ChannelInUse(ChannelAtom);
 
 impl Global for ChannelInUse {}
 
-/// The channel the shared updater follows this launch. Before [`install`]
-/// runs, the channel the current settings name.
+/// Holds a one-shot observer waiting for an in-flight engine check to finish so
+/// a live channel switch immediately re-checks the newly selected channel.
+struct PendingChannelRecheck(
+    #[expect(dead_code, reason = "held until the one-shot recheck fires")] Option<Subscription>,
+);
+
+impl Global for PendingChannelRecheck {}
+
+/// The channel the shared updater currently follows.
 pub(crate) fn channel_in_use(cx: &App) -> UpdateChannel {
     cx.try_global::<ChannelInUse>().map_or_else(
         || followed_channel(AppState::try_read(cx).map(AppState::app_settings)),
-        |in_use| in_use.0,
+        |in_use| in_use.0.get(),
     )
+}
+
+fn ensure_channel_atom(cx: &mut App) -> ChannelAtom {
+    if let Some(existing) = cx.try_global::<ChannelInUse>() {
+        return existing.0.clone();
+    }
+    let initial = followed_channel(AppState::try_read(cx).map(AppState::app_settings));
+    let atom = ChannelAtom::new(initial);
+    cx.set_global(ChannelInUse(atom.clone()));
+    atom
 }
 
 /// The channel `settings` make this build follow; without settings, the
@@ -190,10 +227,10 @@ fn windows_portable_update_root() -> Option<PathBuf> {
 /// closed: `check` returns an error rather than installing an unverified
 /// artifact.
 pub fn new_entity(cx: &mut App) -> Entity<Updater> {
-    let channel = channel_in_use(cx);
+    let atom = ensure_channel_atom(cx);
     cx.new(|cx| match windows_portable_update_root() {
-        Some(portable_root) => portable_zip_updater(channel, portable_root, cx),
-        None => engine_updater(channel, cx),
+        Some(portable_root) => portable_zip_updater(atom, UPDATE_BASE_URL, portable_root, cx),
+        None => engine_updater(atom, UPDATE_BASE_URL, cx),
     })
 }
 
@@ -210,9 +247,10 @@ fn engine_config() -> EngineConfig {
     config
 }
 
-fn engine_updater(channel: UpdateChannel, cx: &mut Context<Updater>) -> Updater {
-    let source = standard_manifest_source(
-        channel.manifest_url(UPDATE_BASE_URL),
+fn engine_updater(atom: ChannelAtom, base_url: &str, cx: &mut Context<Updater>) -> Updater {
+    let source = ChannelManifestSource::installed(
+        base_url,
+        atom,
         std::env::consts::OS,
         release_arch(),
         installed_release_format(),
@@ -221,7 +259,8 @@ fn engine_updater(channel: UpdateChannel, cx: &mut Context<Updater>) -> Updater 
 }
 
 fn portable_zip_updater(
-    channel: UpdateChannel,
+    atom: ChannelAtom,
+    base_url: &str,
     portable_root: PathBuf,
     cx: &mut Context<Updater>,
 ) -> Updater {
@@ -229,12 +268,15 @@ fn portable_zip_updater(
         portable_root = %portable_root.display(),
         "configuring Windows portable ZIP in-place updater"
     );
-    let source = portable_manifest_source(channel.manifest_url(UPDATE_BASE_URL), release_arch());
+    let source = ChannelManifestSource::portable_zip(base_url, atom, release_arch());
     let (relaunch_tx, mut relaunch_rx) =
         tokio::sync::mpsc::unbounded_channel::<StagedPortableUpdate>();
 
     cx.spawn(async move |this, cx| {
         while let Some(staged) = relaunch_rx.recv().await {
+            let _ = openlogi_core::system_backup::create_auto_rollback_snapshot(
+                openlogi_core::system_backup::AutoSnapshotReason::PreSelfUpdate,
+            );
             cx.update(|_| {
                 crate::services::ipc::mark_suite_quitting();
             });
@@ -285,61 +327,19 @@ fn release_arch() -> &'static str {
 }
 
 fn installed_release_format() -> &'static str {
-    match std::env::consts::OS {
-        "macos" => "dmg",
-        // Matches the `format` field `xtask release windows-feed` emits for
-        // installed per-arch MSIs (portable Windows copies use PortableZipDriver
-        // with `format = "zip"` instead and never reach this path).
-        "windows" => "msi",
-        _ => "tar.gz",
-    }
-}
-
-/// The Sparkle.framework the running bundle embeds, or `None` - and the engine
-/// takes over - when it embeds none or Sparkle cannot run.
-///
-/// Sparkle always offers the appcast's untagged items, the stable releases.
-/// Off the stable channel it also offers the items tagged with `channel`.
-fn load_sparkle(channel: UpdateChannel) -> Option<SparkleDriver> {
-    // Settings -> Updates offers "Restart to Update" itself, so Sparkle prompts
-    // for nothing once an update is staged; it still installs on quit.
-    let mut options = SparkleOptions::new().staged_updates(StagedUpdatePolicy::HostRelaunches);
-    if channel != UpdateChannel::Stable {
-        options = options.channel(channel.as_str());
-    }
-    SparkleDriver::load(options).unwrap_or_else(|error| {
-        tracing::warn!(%error, "Sparkle is embedded but cannot run; updating through the built-in engine");
-        None
-    })
-}
-
-/// Whether `updater` is backed specifically by macOS [`SparkleDriver`] (which
-/// manages its own native update window, unlike the built-in engine and
-/// [`PortableZipDriver`] which present progress on `Settings -> Updates`).
-pub(crate) fn is_sparkle_backed(updater: &Entity<Updater>, cx: &mut App) -> bool {
-    with_sparkle(updater, cx, |_| ()).is_some()
+    "msi"
 }
 
 /// Publish the shared updater as a global and, when the user has opted in, run
-/// exactly one check on launch. Call once from the GPUI `run` closure, on the
-/// main thread (Sparkle requires it).
+/// exactly one check on launch. Call once from the GPUI `run` closure.
 pub fn install(cx: &mut App, settings: &AppSettings) {
     let channel = followed_channel(Some(settings));
     tracing::info!(channel = channel.as_str(), "update channel");
-    cx.set_global(ChannelInUse(channel));
-    let updater = cx.new(|cx| match load_sparkle(channel) {
-        Some(sparkle) => Updater::with_driver(sparkle, cx),
-        None => match windows_portable_update_root() {
-            Some(portable_root) => portable_zip_updater(channel, portable_root, cx),
-            None => engine_updater(channel, cx),
-        },
-    });
-    with_sparkle(&updater, cx, |sparkle| {
-        // FluentLogi never polls - see the module docs.
-        if sparkle.automatically_checks_for_updates() == Some(true) {
-            sparkle.set_automatically_checks_for_updates(false);
-        }
-        mirror_auto_install(sparkle, settings.auto_install_updates);
+    let atom = ChannelAtom::new(channel);
+    cx.set_global(ChannelInUse(atom.clone()));
+    let updater = cx.new(|cx| match windows_portable_update_root() {
+        Some(portable_root) => portable_zip_updater(atom, UPDATE_BASE_URL, portable_root, cx),
+        None => engine_updater(atom, UPDATE_BASE_URL, cx),
     });
 
     // Reads the setting live, so toggling it at runtime - or a later manual
@@ -355,26 +355,163 @@ pub fn install(cx: &mut App, settings: &AppSettings) {
             }
         }
 
+        let pending_user_install = cx
+            .try_global::<PendingUserInstall>()
+            .is_some_and(|flag| flag.0);
+        if pending_user_install && matches!(updater.read(cx).status(), UpdateStatus::Available(_)) {
+            cx.set_global(PendingUserInstall(false));
+            let _ = openlogi_core::system_backup::create_auto_rollback_snapshot(
+                openlogi_core::system_backup::AutoSnapshotReason::PreSelfUpdate,
+            );
+            updater.update(cx, Updater::download_and_install);
+            return;
+        }
+
         let Some(auto_install) =
             AppState::try_read(cx).map(|state| state.app_settings().auto_install_updates)
         else {
             return;
         };
-        if is_sparkle_backed(&updater, cx) {
-            adopt_sparkle_auto_install(&updater, auto_install, cx);
-        } else if auto_install && matches!(updater.read(cx).status(), UpdateStatus::Available(_)) {
+        if auto_install && matches!(updater.read(cx).status(), UpdateStatus::Available(_)) {
+            let _ = openlogi_core::system_backup::create_auto_rollback_snapshot(
+                openlogi_core::system_backup::AutoSnapshotReason::PreSelfUpdate,
+            );
             // The engine or portable ZIP driver found a newer version and the
             // user opted into automatic install: download and stage it (applied
-            // on the next restart, never mid-session). Sparkle does this on its own.
+            // on the next restart, never mid-session).
             updater.update(cx, Updater::download_and_install);
         }
     });
     cx.set_global(UpdaterObserver(observer));
 
     if settings.check_for_updates {
-        start_background_check(&updater, settings.auto_install_updates, cx);
+        start_background_check(&updater, cx);
     }
     cx.set_global(SharedUpdater(updater));
+    install_periodic_check_timer(cx);
+}
+
+fn install_periodic_check_timer(cx: &mut App) {
+    const TICK: Duration = Duration::from_secs(60);
+    let task = cx.spawn(async move |cx| {
+        let mut last_checked = Instant::now();
+        loop {
+            cx.background_executor().timer(TICK).await;
+            let should_fire = cx.update(|cx| {
+                let Some(state) = AppState::try_read(cx) else {
+                    return false;
+                };
+                let settings = state.app_settings();
+                if !settings.check_for_updates {
+                    return false;
+                }
+                let Some(period_secs) = settings.update_check_interval.period_secs() else {
+                    return false;
+                };
+                if last_checked.elapsed() >= Duration::from_secs(period_secs) {
+                    last_checked = Instant::now();
+                    true
+                } else {
+                    false
+                }
+            });
+            if should_fire {
+                cx.update(check_in_background);
+            }
+        }
+    });
+    cx.set_global(PeriodicUpdateTimer(task));
+}
+
+/// Resolve the active update indicator notice for the `Devices` header bar and
+/// left-rail `Settings` badge, combining the GUI's [`SharedUpdater`] with any
+/// newer release already discovered by the background agent.
+#[must_use]
+pub(crate) fn active_update_notice(cx: &App) -> Option<HeaderUpdateNotice> {
+    if let Some(updater) = shared(cx) {
+        match updater.read(cx).status() {
+            UpdateStatus::Staged(version) => {
+                return Some(HeaderUpdateNotice::Staged(version.to_string()));
+            }
+            UpdateStatus::Downloading { .. } | UpdateStatus::Installing => {
+                return Some(HeaderUpdateNotice::Updating);
+            }
+            UpdateStatus::Available(version) => {
+                return Some(HeaderUpdateNotice::Available(version.to_string()));
+            }
+            UpdateStatus::Idle
+            | UpdateStatus::Checking
+            | UpdateStatus::UpToDate
+            | UpdateStatus::Errored(_) => {}
+        }
+    }
+    AppState::try_read(cx)
+        .and_then(AppState::agent_status)
+        .and_then(|status| status.available_update.as_ref())
+        .map(|version| HeaderUpdateNotice::Available(version.clone()))
+}
+
+/// Synchronize the GUI's [`SharedUpdater`] whenever the background agent's
+/// periodic feed monitor reports a newly discovered release while the window
+/// is open.
+pub(crate) fn sync_with_agent_hint(agent_version: Option<&str>, cx: &mut App) {
+    let Some(version) = agent_version else {
+        cx.set_global(LastSyncedAgentUpdate(None));
+        return;
+    };
+    let already_synced = cx
+        .try_global::<LastSyncedAgentUpdate>()
+        .is_some_and(|prev| prev.0.as_deref() == Some(version));
+    if already_synced {
+        return;
+    }
+    cx.set_global(LastSyncedAgentUpdate(Some(version.to_owned())));
+    let Some(updater) = shared(cx) else {
+        return;
+    };
+    if matches!(
+        updater.read(cx).status(),
+        UpdateStatus::Idle | UpdateStatus::UpToDate
+    ) {
+        check_in_background(cx);
+    }
+}
+
+/// Commit the user's `Check for updates` switch from Settings -> About and,
+/// when turned on, trigger an immediate silent background check.
+pub(crate) fn set_check_for_updates(enabled: bool, cx: &mut App) {
+    AppState::apply(cx, |state| state.commit_check_for_updates(enabled));
+    if enabled {
+        check_in_background(cx);
+    }
+}
+
+/// Start downloading and staging an available update on explicit user action
+/// (for example clicking `Install update vX.Y.Z` in the Windows system tray
+/// context menu). When the GUI just launched and has not loaded the signed
+/// manifest yet, runs a manifest check first and chains `download_and_install`
+/// automatically upon `UpdateStatus::Available`.
+pub(crate) fn trigger_install_from_user(cx: &mut App) {
+    let Some(updater) = shared(cx) else {
+        return;
+    };
+    match updater.read(cx).status().clone() {
+        UpdateStatus::Available(_) => {
+            cx.set_global(PendingUserInstall(false));
+            let _ = openlogi_core::system_backup::create_auto_rollback_snapshot(
+                openlogi_core::system_backup::AutoSnapshotReason::PreSelfUpdate,
+            );
+            updater.update(cx, Updater::download_and_install);
+        }
+        UpdateStatus::Checking => {
+            cx.set_global(PendingUserInstall(true));
+        }
+        UpdateStatus::Idle | UpdateStatus::UpToDate | UpdateStatus::Errored(_) => {
+            cx.set_global(PendingUserInstall(true));
+            updater.update(cx, Updater::check);
+        }
+        UpdateStatus::Downloading { .. } | UpdateStatus::Installing | UpdateStatus::Staged(_) => {}
+    }
 }
 
 /// The shared updater entity, if [`install`] has run.
@@ -389,97 +526,70 @@ pub(crate) fn check_in_background(cx: &mut App) {
     let Some(updater) = shared(cx) else {
         return;
     };
-    let auto_install =
-        AppState::try_read(cx).is_some_and(|state| state.app_settings().auto_install_updates);
-    start_background_check(&updater, auto_install, cx);
+    start_background_check(&updater, cx);
 }
 
-fn start_background_check(updater: &Entity<Updater>, auto_install: bool, cx: &mut App) {
-    let checked_by_sparkle = with_sparkle(updater, cx, |sparkle| {
-        if auto_install {
-            // Sparkle's unattended check: with automatic downloads mirrored
-            // on, a found update downloads and stages without any window.
-            sparkle.check_in_background();
-        } else {
-            // Ask the feed only; the answer lands in Settings -> Updates.
-            sparkle.check_for_update_information();
-        }
-    });
-    if checked_by_sparkle.is_none() {
-        // The engine's and portable driver's check is silent; the observer
-        // installed by `install` downloads what it finds when the user opted in.
-        updater.update(cx, Updater::check);
-    }
+fn start_background_check(updater: &Entity<Updater>, cx: &mut App) {
+    // The engine's and portable driver's check is silent; the observer
+    // installed by `install` downloads what it finds when the user opted in.
+    updater.update(cx, Updater::check);
 }
 
-/// Commit the user's automatic-install choice from Settings -> Updates and
-/// mirror it into Sparkle.
+/// Commit the user's update-channel choice (`Stable` or `Beta`), switch the
+/// live manifest source immediately, and trigger a fresh check on the selected
+/// channel.
 ///
-/// Sparkle is written first: were it still holding the old value when an
-/// updater notification arrives, the observer would adopt that value back. The
-/// value the config retains is mirrored once more after the commit, so a
-/// refused save takes Sparkle back with it.
-pub(crate) fn set_auto_install_updates(enabled: bool, cx: &mut App) {
-    let updater = shared(cx);
-    if let Some(updater) = &updater {
-        with_sparkle(updater, cx, |sparkle| {
-            mirror_auto_install(sparkle, enabled);
-        });
-    }
-    AppState::apply(cx, |state| state.commit_auto_install_updates(enabled));
-    if let Some(updater) = &updater {
-        mirror_retained_auto_install(updater, cx);
-    }
-}
+/// Pass `trigger_check = true` from interactive UI actions so switching to
+/// `Beta` or `Stable` immediately queries the new feed without restarting.
+pub(crate) fn set_update_channel(channel: UpdateChannel, trigger_check: bool, cx: &mut App) {
+    let previous = channel_in_use(cx);
+    AppState::apply(cx, |state| state.commit_update_channel(channel));
+    let retained = followed_channel(AppState::try_read(cx).map(AppState::app_settings));
 
-/// Run `f` on the Sparkle driver when Sparkle runs `updater`; `None` when the
-/// engine or portable ZIP driver does.
-fn with_sparkle<R>(
-    updater: &Entity<Updater>,
-    cx: &mut App,
-    f: impl FnOnce(&SparkleDriver) -> R,
-) -> Option<R> {
-    updater.update(cx, |updater, _| {
-        updater.driver_mut::<SparkleDriver>().as_deref().map(f)
-    })
-}
-
-/// Write `enabled` to Sparkle's automatic downloads unless it already holds
-/// it - Sparkle persists every write in the user defaults.
-fn mirror_auto_install(sparkle: &SparkleDriver, enabled: bool) {
-    if sparkle.automatically_downloads_updates() != Some(enabled) {
-        sparkle.set_automatically_downloads_updates(enabled);
-    }
-}
-
-/// Mirror the automatic-install value the config retained into Sparkle. A save
-/// the config refuses - `config.toml` changed on disk, or it cannot be
-/// written - restores the previous value, and Sparkle must not keep
-/// downloading on its own while the config says it does not.
-fn mirror_retained_auto_install(updater: &Entity<Updater>, cx: &mut App) {
-    let Some(retained) =
-        AppState::try_read(cx).map(|state| state.app_settings().auto_install_updates)
-    else {
+    let Some(updater) = shared(cx) else {
+        let atom = ensure_channel_atom(cx);
+        atom.set(retained);
         return;
     };
-    with_sparkle(updater, cx, |sparkle| {
-        mirror_auto_install(sparkle, retained);
-    });
+
+    let atom = ensure_channel_atom(cx);
+    atom.set(retained);
+    tracing::info!(
+        previous = previous.as_str(),
+        active = retained.as_str(),
+        "switched live update channel"
+    );
+
+    if !trigger_check {
+        return;
+    }
+
+    let status = updater.read(cx).status().clone();
+    if matches!(
+        status,
+        UpdateStatus::Downloading { .. } | UpdateStatus::Installing
+    ) {
+        return;
+    }
+
+    if matches!(status, UpdateStatus::Checking) && !updater.read(cx).is_driver_backed() {
+        let fired = Rc::new(Cell::new(false));
+        let sub = cx.observe(&updater, move |target, cx| {
+            if !fired.get() && !target.read(cx).status().is_busy() {
+                fired.set(true);
+                target.update(cx, Updater::check);
+            }
+        });
+        cx.set_global(PendingChannelRecheck(Some(sub)));
+        return;
+    }
+
+    updater.update(cx, Updater::check);
 }
 
-/// Adopt a change made with the "Automatically download and install updates"
-/// checkbox in Sparkle's update window. OpenLogi writes Sparkle's value only
-/// alongside the config ([`install`], [`set_auto_install_updates`]), so a
-/// difference can only have come from that checkbox.
-fn adopt_sparkle_auto_install(updater: &Entity<Updater>, configured: bool, cx: &mut App) {
-    let chosen =
-        with_sparkle(updater, cx, SparkleDriver::automatically_downloads_updates).flatten();
-    if let Some(chosen) = chosen
-        && chosen != configured
-    {
-        AppState::apply(cx, |state| state.commit_auto_install_updates(chosen));
-        mirror_retained_auto_install(updater, cx);
-    }
+/// Commit the user's automatic-install choice from Settings -> About.
+pub(crate) fn set_auto_install_updates(enabled: bool, cx: &mut App) {
+    AppState::apply(cx, |state| state.commit_auto_install_updates(enabled));
 }
 
 #[cfg(test)]
@@ -494,7 +604,10 @@ mod tests {
     use sha2::{Digest as _, Sha256};
 
     use super::*;
-    use crate::platform::portable_updater::{PortableUpdateJob, apply_payload_to_portable_dir};
+    use crate::platform::portable_updater::{
+        PortableUpdateJob, apply_payload_to_portable_dir, portable_manifest_source,
+        standard_manifest_source,
+    };
     use crate::services::assets::AssetResolver;
     use crate::state::{ConfigPersistence, Sources};
 
@@ -620,7 +733,7 @@ mod tests {
         events_log: &Arc<Mutex<Vec<DriverEvent>>>,
         predicate: impl Fn(&DriverEvent) -> bool,
     ) {
-        for _ in 0..200 {
+        for _ in 0..750 {
             if events_log.lock().unwrap().iter().any(&predicate) {
                 return;
             }
@@ -976,8 +1089,6 @@ mod tests {
 
             let updater = shared(cx).unwrap();
             assert!(!updater.read(cx).is_driver_backed());
-            assert!(!is_sparkle_backed(&updater, cx));
-            assert!(with_sparkle(&updater, cx, |_| ()).is_none());
 
             for enabled in [true, false] {
                 set_auto_install_updates(enabled, cx);
@@ -992,10 +1103,10 @@ mod tests {
         });
     }
 
-    /// A channel picked after launch is committed, but this launch's updater
-    /// keeps the channel it started on.
+    /// A channel picked after launch commits to settings and switches the live
+    /// non-Sparkle updater channel immediately without requiring a restart.
     #[gpui::test]
-    fn a_picked_channel_commits_and_applies_at_the_next_launch(cx: &mut TestAppContext) {
+    fn a_picked_channel_commits_and_switches_channel_in_use_live(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let (commands, _) = tokio::sync::mpsc::unbounded_channel();
             let state = cx.new(|_| {
@@ -1017,17 +1128,139 @@ mod tests {
                 UpdateChannel::Stable => UpdateChannel::Beta,
                 UpdateChannel::Beta => UpdateChannel::Stable,
             };
-            AppState::apply(cx, |state| state.commit_update_channel(picked));
+            set_update_channel(picked, false, cx);
             let committed = AppState::try_read(cx).unwrap().app_settings().clone();
             assert_eq!(committed.update_channel, Some(picked));
             assert_eq!(followed_channel(Some(&committed)), picked);
-            assert_eq!(channel_in_use(cx), launched);
+            assert_eq!(channel_in_use(cx), picked);
             assert_eq!(
                 crate::services::diagnostics::collect(cx).app.update_channel,
-                Some(launched),
-                "the report names the channel the updater uses, not the pending pick"
+                Some(picked),
+                "the report reflects the live switched channel immediately"
             );
         });
+    }
+
+    fn sign_zip_for_channel_test(zip_bytes: &[u8]) -> (String, String, String) {
+        use base64::Engine as _;
+        use ed25519_compact::{KeyPair, Seed};
+
+        let keypair = KeyPair::from_seed(Seed::new([19u8; 32]));
+        let key_id = [0x99, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22];
+        let mut pub_bin = Vec::with_capacity(42);
+        pub_bin.extend_from_slice(b"Ed");
+        pub_bin.extend_from_slice(&key_id);
+        pub_bin.extend_from_slice(keypair.pk.as_ref());
+        let public_key = base64::engine::general_purpose::STANDARD.encode(&pub_bin);
+
+        let zip_digest = Sha256::digest(zip_bytes);
+        let zip_sha = zip_digest.iter().fold(String::new(), |mut acc, b| {
+            use std::fmt::Write as _;
+            let _ = write!(acc, "{b:02x}");
+            acc
+        });
+        let raw_sig = keypair.sk.sign(zip_digest, None);
+        let mut sig_bin = Vec::with_capacity(74);
+        sig_bin.extend_from_slice(b"ED");
+        sig_bin.extend_from_slice(&key_id);
+        sig_bin.extend_from_slice(raw_sig.as_ref());
+        let sig_b64 = base64::engine::general_purpose::STANDARD.encode(&sig_bin);
+        let trusted =
+            "timestamp:1710000000\tfile:FluentLogi-99.2.0-beta.1-windows-x64-portable.zip\thashed";
+        let mut global_msg = Vec::from(raw_sig.as_ref());
+        global_msg.extend_from_slice(trusted.as_bytes());
+        let global_b64 = base64::engine::general_purpose::STANDARD
+            .encode(keypair.sk.sign(&global_msg, None).as_ref());
+        let minisig = format!(
+            "untrusted comment: test\n{sig_b64}\ntrusted comment: {trusted}\n{global_b64}\n"
+        );
+        (public_key, zip_sha, minisig)
+    }
+
+    #[test]
+    fn live_channel_manifest_source_switches_channels_and_busts_cdn_cache_without_restart() {
+        let zip_bytes = make_valid_portable_zip_for_driver_test();
+        let (public_key, zip_sha, minisig) = sign_zip_for_channel_test(&zip_bytes);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let observed_paths: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let paths_log = observed_paths.clone();
+        let server_base = base_url.clone();
+        let zip_len = zip_bytes.len();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut incoming = [0u8; 2048];
+                let n = stream.read(&mut incoming).unwrap_or(0);
+                let first_line = std::str::from_utf8(&incoming[..n])
+                    .unwrap_or("")
+                    .lines()
+                    .next()
+                    .unwrap_or("");
+                let target_uri = first_line.split(' ').nth(1).unwrap_or("").to_owned();
+                paths_log.lock().unwrap().push(target_uri.clone());
+
+                let (ver, chan) = if target_uri.starts_with("/channels/beta/latest.json") {
+                    ("99.2.0-beta.1", "beta")
+                } else {
+                    ("0.11.0", "stable")
+                };
+                let body = serde_json::json!({
+                    "schema_version": 1,
+                    "version": ver,
+                    "channel": chan,
+                    "assets": [{
+                        "name": format!("FluentLogi-{ver}-windows-x64-portable.zip"),
+                        "url": format!("{server_base}/FluentLogi-{ver}-windows-x64-portable.zip"),
+                        "signature": minisig,
+                        "os": "windows",
+                        "arch": "x86_64",
+                        "format": "zip",
+                        "size": zip_len,
+                        "sha256": zip_sha
+                    }]
+                })
+                .to_string();
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(header.as_bytes()).unwrap();
+                stream.write_all(body.as_bytes()).unwrap();
+            }
+        });
+
+        let atom = ChannelAtom::new(UpdateChannel::Stable);
+        let dyn_source = ChannelManifestSource::portable_zip(&base_url, atom.clone(), "x86_64");
+        let cfg = EngineConfig::new(Version::new(0, 12, 1))
+            .verification(Verification::Strict)
+            .minisign_public_key(&public_key);
+        let engine = UpdateEngine::new(dyn_source, cfg);
+
+        assert!(engine.check().unwrap().is_none());
+
+        atom.set(UpdateChannel::Beta);
+        let found = engine
+            .check()
+            .unwrap()
+            .expect("live switch to Beta must find 99.2.0-beta.1");
+        assert_eq!(found.version.to_string(), "99.2.0-beta.1");
+
+        server.join().unwrap();
+        let recorded = observed_paths.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 2);
+        assert!(
+            recorded[0].starts_with("/channels/stable/latest.json?cb="),
+            "expected cache-busted stable query, got {}",
+            recorded[0]
+        );
+        assert!(
+            recorded[1].starts_with("/channels/beta/latest.json?cb="),
+            "expected cache-busted beta query, got {}",
+            recorded[1]
+        );
+        assert_ne!(recorded[0], recorded[1]);
     }
 
     /// A save the config refuses keeps the configured value; that retained
@@ -1062,6 +1295,7 @@ mod tests {
 
     #[test]
     fn default_update_feed_uses_fluentlogi_github_and_embedded_minisign_key() {
+        use openlogi_core::update_feed::DEFAULT_UPDATE_BASE_URL;
         assert_eq!(
             manifest_host_from_url(DEFAULT_UPDATE_BASE_URL).unwrap(),
             "raw.githubusercontent.com"

@@ -735,6 +735,14 @@ impl AppState {
         })
     }
 
+    pub(crate) fn commit_flow_edge_highlight(&mut self, enabled: bool) -> StateEvents {
+        self.commit_flow("Flow edge highlight", |flow| {
+            let mut parts = flow.clone().into_parts();
+            parts.edge_highlight = enabled;
+            FlowConfig::try_from(parts)
+        })
+    }
+
     pub(crate) fn commit_flow_add_excluded_app(&mut self, raw: &str) -> StateEvents {
         let trimmed = raw
             .rsplit(['/', '\\'])

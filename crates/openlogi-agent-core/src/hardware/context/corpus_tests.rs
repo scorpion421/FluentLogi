@@ -136,7 +136,9 @@ fn expected_corpus_backlight(
     // out-of-box duration fields while their raw HID++ v3 cassettes carry those
     // bytes (`mx-keys-s-001`: hands_out=15s, hands_in=30s, powered=300s).
     if specimen == "mx-keys-s-001"
-        && !state.controls.contains(BacklightControls::HANDS_IN_DURATION)
+        && !state
+            .controls
+            .contains(BacklightControls::HANDS_IN_DURATION)
     {
         state.controls |= BacklightControls::HANDS_IN_DURATION;
         state.hands_in_duration = BacklightDuration::try_from(30).ok();

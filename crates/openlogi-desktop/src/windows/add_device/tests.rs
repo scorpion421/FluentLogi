@@ -35,6 +35,7 @@ fn snapshot(receivers: Vec<ReceiverInfo>) -> AgentSnapshot {
             secure_input: openlogi_ipc::SecureInput::Off,
             virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
             panic_safe_mode: false,
+            available_update: None,
         },
         inventory: receivers
             .into_iter()
@@ -588,7 +589,11 @@ fn mouse_pairing_click_icon_resolves_text_color() {
         card_radius: gpui::px(8.),
         control_radius: gpui::px(4.),
         ring: gpui::hsla(0., 0., 0., 1.),
+        text_accent: gpui::hsla(0., 0., 0., 1.),
         text_danger: gpui::hsla(0., 0., 0., 1.),
+        status_success: gpui::hsla(0., 0., 0., 1.),
+        status_warning: gpui::hsla(0., 0., 0., 1.),
+        is_high_contrast: false,
     };
     for click in [Click::Left, Click::Right] {
         let mut icon = click_icon_svg(click, pal);

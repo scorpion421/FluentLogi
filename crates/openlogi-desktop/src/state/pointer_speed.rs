@@ -44,14 +44,52 @@ impl AppState {
             .unwrap_or_default()
     }
 
-    /// The speed the slider shows for the active mouse: its saved speed, or
-    /// its reading when nothing is saved. `None` while it has neither.
+    /// Per-application `0x2205` pointer-speed override for the open app profile, if any.
+    #[must_use]
+    pub fn editing_app_pointer_speed_override(&self) -> Option<PointerSpeed> {
+        let key = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)?;
+        let app = self.editing_app()?;
+        self.config.per_app_pointer_speed_override(key, app)
+    }
+
+    /// Clear the active per-application `0x2205` pointer-speed override so the
+    /// open app profile inherits the device's default pointer speed again.
+    pub fn clear_app_pointer_speed(&mut self) -> StateEvents {
+        let events = self
+            .for_current_device(StateEvent::PointerSpeedChanged)
+            .and(self.for_current_device(StateEvent::BindingsChanged));
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            return events;
+        };
+        let Some(app) = self.editing_app().map(str::to_string) else {
+            return events;
+        };
+        self.config
+            .edit(|config| config.set_per_app_pointer_speed(&key, &app, None));
+        self.persist_and_reload("per-app pointer speed");
+        events
+    }
+
+    /// The speed the slider shows for the active mouse: its saved speed (or
+    /// active per-application override), or its reading when nothing is saved.
+    /// `None` while it has neither.
     #[must_use]
     pub fn current_pointer_speed(&self) -> Option<PointerSpeed> {
         let record = self.current_record()?;
+        let editing_app = self.editing_app();
         record
             .persistent_config_key()
-            .and_then(|key| self.config.pointer_speed(key))
+            .and_then(|key| {
+                editing_app
+                    .and_then(|app| self.config.per_app_pointer_speed_override(key, app))
+                    .or_else(|| self.config.effective_pointer_speed(key, editing_app))
+            })
             .or_else(|| match self.current_pointer_speed_load() {
                 PointerSpeedLoad::Ready(speed) => Some(*speed),
                 PointerSpeedLoad::Unknown
@@ -105,6 +143,16 @@ impl AppState {
         let Some(record) = self.current_record() else {
             return events;
         };
+        if let (Some(persistent_key), Some(app)) = (
+            record.persistent_config_key().map(str::to_string),
+            self.editing_app().map(str::to_string),
+        ) {
+            self.config.edit(|config| {
+                config.set_per_app_pointer_speed(&persistent_key, &app, Some(speed));
+            });
+            self.persist_and_reload("per-app pointer speed");
+            return events.and(self.for_current_device(StateEvent::BindingsChanged));
+        }
         let device_key = record.device_key();
         let persistent_key = record.persistent_config_key().map(str::to_string);
         let route = record.route.clone();
@@ -131,7 +179,7 @@ impl AppState {
     }
 
     /// The mouse's answer to a [`Self::commit_pointer_speed`] write: show the
-    /// read-back, or — when the mouse refused or could not be reached — ask
+    /// read-back, or - when the mouse refused or could not be reached - ask
     /// it again so the optimistic value does not stand in for its own, and
     /// mark the mouse refused for [`Self::current_pointer_speed_refused`].
     pub fn apply_pointer_speed_written(
@@ -145,7 +193,7 @@ impl AppState {
                 self.pointer.reads.set_pointer_speed_ready(key, speed);
             }
             Err(error) => {
-                warn!(%error, key = %key, "pointer-speed write did not land — re-reading the mouse");
+                warn!(%error, key = %key, "pointer-speed write did not land - re-reading the mouse");
                 self.pointer.refused_pointer_speeds.insert(key.clone());
                 self.pointer.reads.refresh_pointer_speed(key);
             }
@@ -153,7 +201,7 @@ impl AppState {
         StateEvent::PointerSpeedChanged(key.clone()).into()
     }
 
-    /// Re-run `key`'s exhausted pointer-speed read — the "click to retry"
+    /// Re-run `key`'s exhausted pointer-speed read - the "click to retry"
     /// affordance on a [`PointerSpeedLoad::Failed`] mouse.
     pub(crate) fn retry_pointer_speed_read(&mut self, key: &DeviceKey) -> StateEvents {
         self.pointer.reads.retry_pointer_speed(key);

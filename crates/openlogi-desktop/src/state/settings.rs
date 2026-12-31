@@ -3,15 +3,13 @@
 use super::device_key::DeviceKey;
 use super::events::StateEvents;
 use super::{AppState, StateEvent};
-use crate::platform::app_icon::AppIconExt as _;
 use gpui_kit::component::ThemeMode;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 use openlogi_core::config::TrayMenuConfig;
 use openlogi_core::config::{
-    AppIcon, AppSettings, Appearance, AssetSourcePreference, CustomPopupRule, DeviceViewMode,
+    AppSettings, Appearance, AssetSourcePreference, CustomPopupRule, DeviceViewMode, LogLevel,
     MomentumScrolling, MouseProfileTarget, PopupEventSettings, PopupSignalContext,
     PopupStateFilter, PopupTriggerKind, ProfileBundle, ThumbwheelSensitivity, UiScale,
-    VerticalScrollSensitivity,
+    UpdateCheckInterval, VerticalScrollSensitivity,
 };
 use openlogi_core::device::DeviceKind;
 use openlogi_core::update_feed::UpdateChannel;
@@ -37,11 +35,7 @@ impl AppState {
         }
         self.config
             .edit(|config| config.app_settings.launch_at_login = enabled);
-        if self.persist_and_reload("launch-at-login setting")
-            && let Err(error) = crate::platform::registration::ensure_registered()
-        {
-            tracing::warn!(error, enabled, "service registration failed");
-        }
+        self.persist_and_reload("launch-at-login setting");
         StateEvent::SettingsChanged.into()
     }
     /// Toggle the menu-bar (status item) icon preference and persist it. The
@@ -63,28 +57,72 @@ impl AppState {
         self.persist_and_reload("show-in-menu-bar setting");
         StateEvent::SettingsChanged.into()
     }
-    /// Toggle the opt-in update check and persist it. No immediate side effect
-    /// beyond the next launch reading the new value. An already-set value
-    /// writes nothing and is still reported.
+    /// Toggle the opt-in update check, persist it, and reload the background
+    /// agent so its periodic feed monitor starts or stops immediately.
     pub fn commit_check_for_updates(&mut self, enabled: bool) -> StateEvents {
         if self.config.app_settings.check_for_updates == enabled {
             return StateEvent::SettingsChanged.into();
         }
         self.config
             .edit(|config| config.app_settings.check_for_updates = enabled);
-        self.persist_config("update-check setting");
+        self.persist_and_reload("update-check setting");
         StateEvent::SettingsChanged.into()
     }
-    /// Pick the update channel and persist it. The updater reads it at the
-    /// next launch, so there is no immediate side effect here. An
-    /// already-picked channel writes nothing and is still reported.
+    /// Pick the update channel, persist it, and reload the background agent.
+    /// Callers driving the interactive Settings UI go through
+    /// [`crate::platform::updater::set_update_channel`] so the live manifest
+    /// source switches and re-checks immediately.
     pub fn commit_update_channel(&mut self, channel: UpdateChannel) -> StateEvents {
         if self.config.app_settings.update_channel == Some(channel) {
             return StateEvent::SettingsChanged.into();
         }
         self.config
             .edit(|config| config.app_settings.update_channel = Some(channel));
-        self.persist_config("update-channel setting");
+        self.persist_and_reload("update-channel setting");
+        StateEvent::SettingsChanged.into()
+    }
+    /// Persist the periodic background update-check cadence and reload the
+    /// background agent so its timer reschedules immediately.
+    pub fn commit_update_check_interval(&mut self, interval: UpdateCheckInterval) -> StateEvents {
+        if self.config.app_settings.update_check_interval == interval {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.update_check_interval = interval);
+        self.persist_and_reload("update-check-interval setting");
+        StateEvent::SettingsChanged.into()
+    }
+    /// Toggle whether an available update surfaces as a subtle button in the
+    /// `Devices` top bar (and as a dot on `Settings` in the left rail).
+    pub fn commit_show_header_update_button(&mut self, enabled: bool) -> StateEvents {
+        if self.config.app_settings.show_header_update_button == enabled {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.show_header_update_button = enabled);
+        self.persist_and_reload("show-header-update-button setting");
+        StateEvent::SettingsChanged.into()
+    }
+    /// Toggle whether an available update renders a subtle green dot badge on
+    /// the system tray icon (and hover tooltip line).
+    pub fn commit_show_tray_update_badge(&mut self, enabled: bool) -> StateEvents {
+        if self.config.app_settings.show_tray_update_badge == enabled {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.show_tray_update_badge = enabled);
+        self.persist_and_reload("show-tray-update-badge setting");
+        StateEvent::SettingsChanged.into()
+    }
+    /// Toggle whether an available update adds a contextual one-click install
+    /// action to the system tray context menu.
+    pub fn commit_show_tray_update_menu_item(&mut self, enabled: bool) -> StateEvents {
+        if self.config.app_settings.show_tray_update_menu_item == enabled {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.show_tray_update_menu_item = enabled);
+        self.persist_and_reload("show-tray-update-menu-item setting");
         StateEvent::SettingsChanged.into()
     }
     /// Toggle opt-in automatic install and persist it. The launch-time updater
@@ -145,25 +183,6 @@ impl AppState {
         self.persist_config("theme setting");
         StateEvent::SettingsChanged.into()
     }
-    /// Persist the chosen app icon and wear it now. Unlike the theme settings
-    /// this one leaves the process twice over: the icon is written onto the app
-    /// bundle so it survives a quit, and the agent is told so it can restyle
-    /// the menu-bar item - the one surface showing an icon that the GUI cannot
-    /// reach. An already-set value writes nothing and is still reported.
-    pub fn commit_app_icon(&mut self, icon: AppIcon) -> StateEvents {
-        if self.config.app_settings.app_icon == icon {
-            return StateEvent::SettingsChanged.into();
-        }
-        self.config
-            .edit(|config| config.app_settings.app_icon = icon);
-        // Only wear what the config kept: a failed write rolls the setting
-        // back, and an icon applied over that would outlive the choice it came
-        // from - Finder would show one thing and Settings another.
-        if self.persist_and_reload("app icon setting") {
-            icon.apply();
-        }
-        StateEvent::SettingsChanged.into()
-    }
     /// Persist the UI corner-radius override (`None` = each theme's own
     /// radius). An already-set value writes nothing and is still reported.
     pub fn commit_ui_radius(&mut self, radius: Option<u8>) -> StateEvents {
@@ -186,6 +205,17 @@ impl AppState {
         self.persist_config("device view mode");
         StateEvent::SettingsChanged.into()
     }
+    /// Persist whether holding a Next/Previous Track binding seeks smoothly
+    /// through active media instead of firing a single skip on press.
+    pub fn commit_media_hold_to_seek(&mut self, enabled: bool) -> StateEvents {
+        if self.config.app_settings.media_hold_to_seek == enabled {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.media_hold_to_seek = enabled);
+        self.persist_and_reload("media hold-to-seek setting");
+        StateEvent::SettingsChanged.into()
+    }
     /// Persist whether Developer settings (pack management, live HID++
     /// inspector, and optional device Design Editor permission) are enabled.
     pub fn commit_developer_mode(&mut self, enabled: bool) -> StateEvents {
@@ -206,6 +236,20 @@ impl AppState {
         self.config
             .edit(|config| config.app_settings.allow_device_layout_studio = allowed);
         self.persist_config("allow device layout studio setting");
+        StateEvent::SettingsChanged.into()
+    }
+    /// Persist the diagnostic log level (`Off`, `Error`, `Warn`, `Info`,
+    /// `Debug`, `Trace`), immediately reload the desktop process's tracing
+    /// filter and file writer, and trigger an agent config reload so the
+    /// background agent switches log levels live too.
+    pub fn commit_log_level(&mut self, level: LogLevel) -> StateEvents {
+        if self.config.app_settings.log_level == level {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.log_level = level);
+        self.persist_and_reload("diagnostic log level setting");
+        openlogi_core::logging::set_log_level(self.config.app_settings.log_level);
         StateEvent::SettingsChanged.into()
     }
     /// Whether OpenLogi manages `key` (capture + volatile re-apply).
@@ -270,10 +314,85 @@ impl AppState {
         self.config.thumbwheel_sensitivity(key)
     }
 
+    /// Per-application thumb-wheel sensitivity override for the open app profile.
+    #[must_use]
+    pub fn editing_app_thumbwheel_sensitivity_override(&self) -> Option<ThumbwheelSensitivity> {
+        let key = self
+            .current_record()
+            .and_then(super::devices::DeviceRecord::persistent_config_key)?;
+        let app = self.editing_app()?;
+        self.config.per_app_thumbwheel_sensitivity_override(key, app)
+    }
+
+    /// Effective thumb-wheel sensitivity in the active Pointer editing scope
+    /// (`Default` or open per-application profile).
+    #[must_use]
+    pub fn current_editing_thumbwheel_sensitivity(&self) -> ThumbwheelSensitivity {
+        if let Some(app_override) = self.editing_app_thumbwheel_sensitivity_override() {
+            return app_override;
+        }
+        self.current_record().map_or(
+            self.config.app_settings.thumbwheel_sensitivity,
+            |record| self.device_thumbwheel_sensitivity(&record.config_key),
+        )
+    }
+
+    /// Persist thumb-wheel sensitivity in the active Pointer editing scope
+    /// (`Default` per-device override or open per-application profile).
+    pub fn commit_current_thumbwheel_sensitivity(
+        &mut self,
+        sensitivity: ThumbwheelSensitivity,
+    ) -> StateEvents {
+        let Some(record) = self.current_record() else {
+            return StateEvents::none();
+        };
+        let device_key = record.device_key();
+        if let (Some(persistent_key), Some(app)) = (
+            record.persistent_config_key().map(str::to_string),
+            self.editing_app().map(str::to_string),
+        ) {
+            if self
+                .config
+                .per_app_thumbwheel_sensitivity_override(&persistent_key, &app)
+                == Some(sensitivity)
+            {
+                return StateEvent::DeviceConfigChanged(device_key).into();
+            }
+            self.config.edit(|config| {
+                config.set_per_app_thumbwheel_sensitivity(&persistent_key, &app, Some(sensitivity));
+            });
+            self.persist_and_reload("per-app thumbwheel sensitivity");
+            return StateEvents::from(StateEvent::DeviceConfigChanged(device_key))
+                .and(self.for_current_device(StateEvent::BindingsChanged));
+        }
+        self.commit_device_thumbwheel_sensitivity(&device_key, sensitivity)
+    }
+
+    /// Clear the active per-application thumb-wheel sensitivity override.
+    pub fn clear_app_thumbwheel_sensitivity(&mut self) -> StateEvents {
+        let events = self
+            .for_current_device(StateEvent::DeviceConfigChanged)
+            .and(self.for_current_device(StateEvent::BindingsChanged));
+        let Some(key) = self
+            .current_record()
+            .and_then(super::devices::DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            return events;
+        };
+        let Some(app) = self.editing_app().map(str::to_string) else {
+            return events;
+        };
+        self.config
+            .edit(|config| config.set_per_app_thumbwheel_sensitivity(&key, &app, None));
+        self.persist_and_reload("per-app thumbwheel sensitivity");
+        events
+    }
+
     /// Set `key`'s per-device thumb-wheel sensitivity override and persist it.
     /// Committing the app-wide default *clears* the override - the slider is
     /// the device's only sensitivity control, so landing on the default is the
-    /// "no override" gesture, and the device goes back to following Settings →
+    /// "no override" gesture, and the device goes back to following Settings ->
     /// General instead of pinning today's default forever. The agent picks the
     /// change up through the reloaded capture plans. A stored override that
     /// would not change writes nothing and is still reported.
@@ -407,7 +526,7 @@ impl AppState {
 
     /// Set `key`'s own momentum-scrolling settings and persist them.
     /// Settings equal to the app-wide ones *clear* the override, so the
-    /// device follows Settings → General again instead of pinning today's
+    /// device follows Settings -> General again instead of pinning today's
     /// values. The agent picks the change up through the reloaded capture
     /// plans. A stored override that would not change writes nothing and is
     /// still reported.
@@ -786,6 +905,37 @@ impl AppState {
         })
     }
 
+    fn target_profile_device_meta(
+        &self,
+        device_key: &str,
+    ) -> (
+        Option<DeviceKind>,
+        Option<openlogi_core::device::Capabilities>,
+    ) {
+        if let Some(record) = self
+            .devices()
+            .iter()
+            .find(|r| r.persistent_config_key() == Some(device_key))
+        {
+            let caps = record.capabilities.or_else(|| {
+                self.config
+                    .devices
+                    .get(device_key)
+                    .and_then(|d| d.identity.as_ref().map(|id| id.capabilities))
+            });
+            return (Some(record.kind), caps);
+        }
+        let identity = self
+            .config
+            .devices
+            .get(device_key)
+            .and_then(|d| d.identity.as_ref());
+        (
+            identity.map(|id| id.kind),
+            identity.map(|id| id.capabilities),
+        )
+    }
+
     /// Apply a built-in starter application profile template to the target
     /// persistent device, persist the configuration, and reload the agent.
     pub fn commit_apply_starter_template(
@@ -795,9 +945,16 @@ impl AppState {
         let Some((device_key, display_name)) = self.target_profile_device() else {
             return Err(rust_i18n::t!("presets.select_device_first").into_owned());
         };
-        let applied = self
-            .config
-            .edit(|config| config.apply_starter_template(&device_key, template_id));
+        let (kind, capabilities) = self.target_profile_device_meta(&device_key);
+        let applied = self.config.edit(|config| {
+            openlogi_core::config::apply_starter_template_for_device(
+                config,
+                &device_key,
+                template_id,
+                kind,
+                capabilities,
+            )
+        });
         if !applied {
             return Err(rust_i18n::t!("presets.unknown_template", id = template_id).into_owned());
         }
@@ -811,8 +968,257 @@ impl AppState {
         let events = StateEvents::from(StateEvent::SettingsChanged)
             .and(self.for_current_device(StateEvent::BindingsChanged))
             .and(self.for_current_device(StateEvent::DpiChanged))
-            .and(self.for_current_device(StateEvent::SmartShiftChanged));
+            .and(self.for_current_device(StateEvent::SmartShiftChanged))
+            .and(self.for_current_device(StateEvent::CrownChanged));
         Ok((display_name, events))
+    }
+
+    /// Whether `app_key` (e.g. `"exe:chrome.exe"`) already has a configured
+    /// profile on the target starter-profile device or shared Actions Ring.
+    #[must_use]
+    pub fn is_starter_app_configured(&self, app_key: &str) -> bool {
+        let matches_key = |candidate: &str| candidate.eq_ignore_ascii_case(app_key);
+        if let Some((device_key, _)) = self.target_profile_device() {
+            if self.config.app_profiles(&device_key).any(matches_key)
+                || self.config.has_app_override(&device_key, app_key)
+            {
+                return true;
+            }
+            if self
+                .config
+                .devices
+                .get(&device_key)
+                .is_some_and(|d| d.action_ring.per_app.keys().any(|k| matches_key(k)))
+            {
+                return true;
+            }
+            if self
+                .config
+                .devices
+                .get(&device_key)
+                .and_then(|d| d.crown.as_ref())
+                .is_some_and(|crown| crown.per_app.keys().any(|k| matches_key(k)))
+            {
+                return true;
+            }
+        }
+        self.config
+            .action_ring
+            .per_app
+            .keys()
+            .any(|k| matches_key(k))
+    }
+
+    /// Whether `app_key` already has a per-application layout in the currently
+    /// active Actions Ring scope (shared ring or per-device custom ring).
+    #[must_use]
+    pub fn is_action_ring_starter_app_configured(&self, app_key: &str) -> bool {
+        self.current_action_ring()
+            .per_app
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case(app_key))
+    }
+
+    /// Apply a built-in starter template directly onto the active Actions Ring
+    /// scope (`SHARED_ACTION_RING_SCOPE` or per-device custom ring) without
+    /// modifying any device's mouse buttons, DPI, or SmartShift settings.
+    #[cfg(test)]
+    pub fn commit_apply_starter_template_to_action_ring(
+        &mut self,
+        template_id: &str,
+    ) -> Result<StateEvents, String> {
+        let custom_device_key = (!self.editing_shared_action_ring_scope())
+            .then(|| {
+                self.current_record()
+                    .and_then(super::devices::DeviceRecord::persistent_config_key)
+                    .map(str::to_owned)
+            })
+            .flatten();
+        let applied = self.config.edit(|config| {
+            openlogi_core::config::apply_starter_template_to_action_ring(
+                config.target_action_ring_mut(custom_device_key.as_deref()),
+                template_id,
+            )
+        });
+        if !applied {
+            return Err(rust_i18n::t!("presets.unknown_template", id = template_id).into_owned());
+        }
+        if !self.persist_and_reload("Actions Ring starter template") {
+            return Err(rust_i18n::t!("presets.save_config_failed").into_owned());
+        }
+        let shared = StateEvent::BindingsChanged(DeviceKey::of_record(
+            super::action_ring::SHARED_ACTION_RING_SCOPE,
+        ));
+        Ok(StateEvents::from(StateEvent::SettingsChanged)
+            .and(shared)
+            .and(self.for_current_device(StateEvent::BindingsChanged)))
+    }
+
+    /// Apply each selected [`openlogi_core::app_discovery::DetectedInstalledApp`]'s
+    /// curated Actions Ring layout non-destructively onto the active Actions
+    /// Ring scope (`SHARED_ACTION_RING_SCOPE` or custom device ring), working
+    /// even when zero hardware devices are paired.
+    pub fn commit_apply_detected_starter_apps_to_action_ring(
+        &mut self,
+        selected: &[openlogi_core::app_discovery::DetectedInstalledApp],
+    ) -> Result<(usize, StateEvents), String> {
+        use openlogi_core::config::{
+            apply_starter_template_to_action_ring, starter_template_ring_layout,
+        };
+
+        if selected.is_empty() {
+            return Ok((0, StateEvents::none()));
+        }
+        let custom_device_key = (!self.editing_shared_action_ring_scope())
+            .then(|| {
+                self.current_record()
+                    .and_then(super::devices::DeviceRecord::persistent_config_key)
+                    .map(str::to_owned)
+            })
+            .flatten();
+        let mut applied_count = 0usize;
+        self.config.edit(|config| {
+            let ring = config.target_action_ring_mut(custom_device_key.as_deref());
+            for detected in selected {
+                let app_key = detected.app_key.trim();
+                if app_key.is_empty() {
+                    if apply_starter_template_to_action_ring(ring, detected.template_id) {
+                        applied_count += 1;
+                    }
+                } else if let Some(layout) = starter_template_ring_layout(detected.template_id) {
+                    ring.per_app.entry(app_key.to_owned()).or_insert(layout);
+                    applied_count += 1;
+                }
+            }
+        });
+        if applied_count > 0 && !self.persist_and_reload("Actions Ring starter app profiles") {
+            return Err(rust_i18n::t!("presets.save_config_failed").into_owned());
+        }
+        let shared = StateEvent::BindingsChanged(DeviceKey::of_record(
+            super::action_ring::SHARED_ACTION_RING_SCOPE,
+        ));
+        let events = StateEvents::from(StateEvent::SettingsChanged)
+            .and(shared)
+            .and(self.for_current_device(StateEvent::BindingsChanged));
+        Ok((applied_count, events))
+    }
+
+    /// Apply each selected [`openlogi_core::app_discovery::DetectedInstalledApp`]'s
+    /// curated [`openlogi_core::config::StarterAppTemplate`] non-destructively
+    /// onto the target persistent device in one atomic save and agent reload.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "gates per-app ring, Crown tool cycle, button bindings, DPI, and SmartShift by device kind and hardware capabilities"
+    )]
+    pub fn commit_apply_detected_starter_apps(
+        &mut self,
+        selected: &[openlogi_core::app_discovery::DetectedInstalledApp],
+    ) -> Result<(String, usize, StateEvents), String> {
+        use openlogi_core::binding::{Binding, ButtonId};
+        use openlogi_core::config::{starter_template_by_id, starter_template_ring_layout};
+        use openlogi_core::hid::CrownConfig;
+
+        let Some((device_key, display_name)) = self.target_profile_device() else {
+            return Err(rust_i18n::t!("presets.select_device_first").into_owned());
+        };
+        if selected.is_empty() {
+            return Ok((display_name, 0, StateEvents::none()));
+        }
+        let (kind, capabilities) = self.target_profile_device_meta(&device_key);
+        let is_keyboard = kind.is_some_and(DeviceKind::is_keyboard_family);
+        let allow_thumbwheel = capabilities.is_none_or(|c| c.thumbwheel);
+        let allow_dpi = capabilities.is_none_or(|c| c.pointer);
+        let allow_smartshift = capabilities.is_none_or(|c| c.hires_wheel);
+
+        let mut applied_count = 0usize;
+        self.config.edit(|config| {
+            let supports_crown = capabilities.is_some_and(|c| c.crown)
+                || config
+                    .devices
+                    .get(&device_key)
+                    .is_some_and(|d| d.crown.is_some());
+            for detected in selected {
+                let Some(template) = starter_template_by_id(detected.template_id) else {
+                    continue;
+                };
+                let app_key = detected.app_key.as_str();
+                if let Some(layout) = starter_template_ring_layout(template.id) {
+                    config
+                        .target_action_ring_mut(Some(&device_key))
+                        .per_app
+                        .entry(app_key.to_owned())
+                        .or_insert(layout);
+                }
+                if is_keyboard {
+                    if supports_crown && !template.crown_tools.is_empty() {
+                        let crown = config
+                            .devices
+                            .entry(device_key.clone())
+                            .or_default()
+                            .crown
+                            .get_or_insert_with(CrownConfig::default);
+                        let prof = crown.per_app.entry(app_key.to_owned()).or_default();
+                        if prof.tool_cycle.is_empty() {
+                            prof.tool_cycle = template.crown_tools.to_vec();
+                        }
+                        if prof.turn_adjust.is_none() {
+                            prof.turn_adjust = template.crown_tools.first().cloned();
+                        }
+                    }
+                    applied_count += 1;
+                    continue;
+                }
+                for (button, action) in template.bindings {
+                    if !allow_thumbwheel
+                        && matches!(
+                            button,
+                            ButtonId::ThumbwheelScrollUp | ButtonId::ThumbwheelScrollDown
+                        )
+                    {
+                        continue;
+                    }
+                    let already_bound = config
+                        .per_app_overrides(&device_key, app_key)
+                        .is_some_and(|m| m.contains_key(button));
+                    if !already_bound {
+                        config.set_per_app_full_binding(
+                            &device_key,
+                            app_key,
+                            *button,
+                            Some(Binding::Single(action.clone())),
+                        );
+                    }
+                }
+                if allow_dpi
+                    && let Some(dpi) = template.dpi_override
+                    && config.per_app_dpi_override(&device_key, app_key).is_none()
+                {
+                    config.set_per_app_dpi(&device_key, app_key, Some(dpi));
+                }
+                if allow_smartshift
+                    && let Some(smartshift) = template.smartshift_override
+                    && config
+                        .per_app_smartshift_override(&device_key, app_key)
+                        .is_none()
+                {
+                    config.set_per_app_smartshift(&device_key, app_key, Some(smartshift));
+                }
+                applied_count += 1;
+            }
+        });
+        if applied_count > 0 && !self.persist_and_reload("detected starter app profiles") {
+            return Err(rust_i18n::t!("presets.save_config_failed").into_owned());
+        }
+        self.restore_binding_projections();
+        self.pointer.dpi = self
+            .editing_app_dpi_override()
+            .unwrap_or_else(|| self.dpi_for_current());
+        let events = StateEvents::from(StateEvent::SettingsChanged)
+            .and(self.for_current_device(StateEvent::BindingsChanged))
+            .and(self.for_current_device(StateEvent::DpiChanged))
+            .and(self.for_current_device(StateEvent::SmartShiftChanged))
+            .and(self.for_current_device(StateEvent::CrownChanged));
+        Ok((display_name, applied_count, events))
     }
 
     /// Export all configured per-application profiles into a portable bundle.
@@ -843,6 +1249,124 @@ impl AppState {
             .and(self.for_current_device(StateEvent::DpiChanged))
             .and(self.for_current_device(StateEvent::SmartShiftChanged));
         Ok((imported, events))
+    }
+
+    /// Persist configurable 2-tier low/critical battery thresholds, reminder
+    /// interval, and full-charge notifications, reloading the agent immediately.
+    pub fn commit_battery_alerts(
+        &mut self,
+        alerts: openlogi_core::config::BatteryAlertSettings,
+    ) -> StateEvents {
+        let alerts = alerts.resolved();
+        if self.config.app_settings.battery_alerts == alerts {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.battery_alerts = alerts);
+        self.persist_and_reload("battery alert settings");
+        StateEvent::SettingsChanged.into()
+    }
+
+    /// Trigger a live preview of a Low, Critical, or Fully Charged battery
+    /// alert card on screen via the background agent.
+    pub fn preview_battery_notice(&self, critical: bool, charged: bool) {
+        let _ = self
+            .ipc_commands
+            .send(crate::services::ipc::PreviewBatteryNotice { critical, charged }.into());
+    }
+
+    /// Apply a scanned `Logi Options+` import plan (`Merge` or `Overwrite`),
+    /// taking an automatic pre-import rollback snapshot first when backed by a
+    /// disk config file, persisting `config.toml`, and reloading the agent.
+    pub fn commit_apply_options_plus_import(
+        &mut self,
+        plan: &openlogi_core::options_plus_import::OptionsPlusImportPlan,
+        overwrite: bool,
+    ) -> Result<(usize, StateEvents), String> {
+        if self.config.should_reload_agent() {
+            let _ = openlogi_core::system_backup::create_auto_rollback_snapshot(
+                openlogi_core::system_backup::AutoSnapshotReason::PreOptionsPlusImport,
+            );
+        }
+        let applied = self
+            .config
+            .edit(|config| plan.apply_to_config(config, overwrite));
+        if !self.persist_and_reload("Logi Options+ profile import") {
+            return Err(rust_i18n::t!("presets.save_config_failed").into_owned());
+        }
+        self.restore_binding_projections();
+        self.pointer.dpi = self
+            .editing_app_dpi_override()
+            .unwrap_or_else(|| self.dpi_for_current());
+        self.refresh_smart_action_status();
+        let events = StateEvents::from(StateEvent::SettingsChanged)
+            .and(StateEvent::SmartActionsChanged)
+            .and(self.for_current_device(StateEvent::BindingsChanged))
+            .and(self.for_current_device(StateEvent::CrownChanged))
+            .and(self.for_current_device(StateEvent::TouchpadChanged))
+            .and(self.for_current_device(StateEvent::DpiChanged))
+            .and(self.for_current_device(StateEvent::SmartShiftChanged));
+        Ok((applied, events))
+    }
+
+    /// Clone a read-only snapshot of the current in-memory [`Config`] for
+    /// dry-run migration planners (`Logitech Options` / `Logi Options+`).
+    #[must_use]
+    pub fn config_snapshot(&self) -> openlogi_core::config::Config {
+        (*self.config).clone()
+    }
+
+    /// Apply a scanned legacy `Logitech Options` XML import plan (`Merge` or
+    /// `Overwrite`), taking an automatic pre-import rollback snapshot first
+    /// when backed by a disk config file, persisting `config.toml`, and
+    /// reloading the agent.
+    pub fn commit_apply_legacy_options_import(
+        &mut self,
+        plan: &openlogi_core::legacy_options_import::LegacyOptionsImportPlan,
+        overwrite: bool,
+    ) -> Result<(usize, StateEvents), String> {
+        if self.config.should_reload_agent() {
+            let _ = openlogi_core::system_backup::create_auto_rollback_snapshot(
+                openlogi_core::system_backup::AutoSnapshotReason::PreLegacyOptionsImport,
+            );
+        }
+        let applied = self
+            .config
+            .edit(|config| plan.apply_to_config(config, overwrite));
+        if !self.persist_and_reload("Logitech Options (legacy) profile import") {
+            return Err(rust_i18n::t!("presets.save_config_failed").into_owned());
+        }
+        self.restore_binding_projections();
+        self.pointer.dpi = self
+            .editing_app_dpi_override()
+            .unwrap_or_else(|| self.dpi_for_current());
+        let events = StateEvents::from(StateEvent::SettingsChanged)
+            .and(self.for_current_device(StateEvent::BindingsChanged))
+            .and(self.for_current_device(StateEvent::CrownChanged))
+            .and(self.for_current_device(StateEvent::TouchpadChanged))
+            .and(self.for_current_device(StateEvent::DpiChanged))
+            .and(self.for_current_device(StateEvent::SmartShiftChanged))
+            .and(self.for_current_device(StateEvent::DeviceConfigChanged));
+        Ok((applied, events))
+    }
+
+    /// Reload in-memory `ConfigState`, locale, projections, and the background
+    /// agent right after [`openlogi_core::system_backup::restore_system_backup`]
+    /// replaces `config.toml` and user assets on disk.
+    pub fn reload_after_backup_restore(&mut self) -> Result<StateEvents, String> {
+        let Ok(events) = self.reconcile_external_config() else {
+            return Err(rust_i18n::t!("presets.save_config_failed").into_owned());
+        };
+        openlogi_core::locale::reload_external_catalogs();
+        openlogi_core::locale::activate(self.config.app_settings.language.as_deref());
+        if self.config.should_reload_agent() {
+            self.send_ipc(crate::services::ipc::LoadConfig);
+        }
+        self.refresh_smart_action_status();
+        Ok(events
+            .and(StateEvent::LanguageChanged)
+            .and(StateEvent::FlowChanged)
+            .and(StateEvent::InventoryChanged))
     }
 }
 

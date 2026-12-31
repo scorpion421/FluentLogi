@@ -220,7 +220,10 @@ impl FlowController {
                 peer.as_str()
             ));
         }
-        Err(format!("Flow runtime is not connected to {}", peer.as_str()))
+        Err(format!(
+            "Flow runtime is not connected to {}",
+            peer.as_str()
+        ))
     }
 
     /// Switch to the next connected Flow peer (or wake the first configured
@@ -256,9 +259,7 @@ impl FlowController {
         if !cfg.wake_on_lan_enabled {
             return Err("Wake-on-LAN is disabled in Flow settings".to_owned());
         }
-        let configured_mac = cfg
-            .peer(peer.as_str())
-            .and_then(|p| p.mac_address.clone());
+        let configured_mac = cfg.peer(peer.as_str()).and_then(|p| p.mac_address.clone());
         let observed_mac = self
             .inner
             .observable
@@ -282,7 +283,9 @@ impl FlowController {
                     .ok()
             })
         });
-        let mac: MacAddress = mac_text.parse().map_err(|e: openlogi_flow::wol::MacAddressError| e.to_string())?;
+        let mac: MacAddress = mac_text
+            .parse()
+            .map_err(|e: openlogi_flow::wol::MacAddressError| e.to_string())?;
         let sent = tokio::task::spawn_blocking(move || send_wake_on_lan(mac, target_hint))
             .await
             .map_err(|e| e.to_string())?
@@ -305,7 +308,10 @@ impl FlowController {
     pub async fn auto_detect_channels(&self) -> Result<u32, String> {
         let inventory = Arc::clone(&self.inner.inventory.borrow());
         let mut local_probed = Vec::new();
-        for record in inventory.iter().filter(|r| r.online && r.supports_change_host) {
+        for record in inventory
+            .iter()
+            .filter(|r| r.online && r.supports_change_host)
+        {
             let Some(route) = record.route.clone() else {
                 continue;
             };

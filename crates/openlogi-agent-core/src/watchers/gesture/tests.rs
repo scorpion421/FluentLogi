@@ -1140,3 +1140,90 @@ async fn smooth_to_standard_transition_flushes_main_wheel_without_cancelling_hel
     scroll.shutdown();
     actions.shutdown();
 }
+
+#[tokio::test(start_paused = true)]
+async fn regression_3a_device_io_suspension_clears_thumbwheel_tap_deadline_without_busy_spin() {
+    use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
+
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let (ring, _ring_rx) = mpsc::unbounded_channel();
+    let access = ReceiverAccess::default();
+    let device_access = DeviceAccess {
+        channel: CaptureChannelSlot::default(),
+        registry: openlogi_hid::ChannelRegistry::default(),
+        receiver_access: access.clone(),
+        device_io,
+        transport_turns: crate::hardware::TransportTurns::default(),
+    };
+    let mut actions = crate::runtime::ActionRuntime::new(
+        Arc::default(),
+        Arc::default(),
+        device_access.clone(),
+        ring,
+    )
+    .unwrap();
+    let mut scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
+        false,
+        VerticalScrollSensitivity::default(),
+    )))
+    .unwrap();
+
+    let outputs = GestureOutputs::new(actions.dispatcher(), scroll.input(), Arc::default());
+    let mut state = GestureManagerState::new(outputs);
+
+    let mut cfg = openlogi_core::config::Config::default();
+    cfg.set_binding("mouse-a", ButtonId::Thumbwheel, Binding::Single(Action::Copy));
+    cfg.set_binding(
+        "mouse-a",
+        ButtonId::ThumbwheelDoubleTap,
+        Binding::Single(Action::Paste),
+    );
+    let dt_plan = crate::capture_plan::plan_for_device(
+        &cfg,
+        crate::capture_plan::PlanDevice {
+            physical_key: physical_key(),
+            config_key: "mouse-a",
+            route: route(),
+            layout: None,
+        },
+        None,
+        0,
+        true,
+    );
+
+    // Arm a pending 260 ms ThumbwheelDoubleTap window.
+    state.input_dispatcher.dispatch(
+        &session_id(1),
+        &dt_plan.dispatch,
+        CapturedInput::ButtonPulse(ButtonId::Thumbwheel),
+    );
+    assert!(
+        state
+            .deadline(ReceiverRequestState::default(), true)
+            .is_some()
+    );
+
+    // When DeviceIoGate suspends (`device_io_allowed == false`), `deadline()` MUST
+    // return `None` so `capture_manager::run` never spins in a 0 ms sleep loop,
+    // and `reconcile(..., false, ...)` drops the stale pre-suspend pending tap!
+    assert_eq!(state.deadline(ReceiverRequestState::default(), false), None);
+
+    let published = Arc::new(CapturePublication::default());
+    let (events, _events_rx) = mpsc::unbounded_channel();
+    let channels = SessionChannels {
+        access: device_access,
+        hook_maps: Arc::default(),
+        events,
+    };
+    state
+        .reconcile(ReceiverRequestState::default(), false, &published, &channels)
+        .await;
+    assert_eq!(
+        state.deadline(ReceiverRequestState::default(), true),
+        None,
+        "reconciling under suspended DeviceIoGate must clear stale pending thumbwheel taps"
+    );
+
+    scroll.shutdown();
+    actions.shutdown();
+}

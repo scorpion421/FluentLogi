@@ -13,23 +13,110 @@ use windows_sys::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
-    MonitorFromPoint, MonitorFromWindow,
+    COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW,
+    COLOR_WINDOWTEXT, GetMonitorInfoW, GetSysColor, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
 };
+use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetForegroundWindow, GetWindowLongW, GetWindowRect,
-    HWND_TOPMOST, IsWindow, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetForegroundWindow, SetWindowLongW, SetWindowPos, WS_CAPTION, WS_EX_NOACTIVATE, WS_POPUP,
-    WS_THICKFRAME,
+    GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongW,
+    GetWindowRect, HWND_TOPMOST, IsWindow, SPI_GETHIGHCONTRAST, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongW, SetWindowPos,
+    SystemParametersInfoW, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    WS_POPUP, WS_THICKFRAME,
 };
 
 use openlogi_core::config::{HudDisplayTarget, HudOverlaySettings};
+use openlogi_ipc::FlowEdgeFlash;
 
-use super::{NoticePlacement, RingPlacement, TrayPlacement};
+#[cfg(not(test))]
+use super::point_outside_ring_hit_area;
+use super::{
+    FlowEdgePlacement, NoticePlacement, OverlayHighContrast, RingPlacement, TrayPlacement,
+    flow_edge_flash_bounds,
+};
+
+/// Rising-edge outside-click detector for an open Actions Ring window on Windows.
+///
+/// Snapshots any mouse buttons already physically held when the ring opens so
+/// holding or releasing the trigger button never false-fires a click-away, while
+/// a fresh mouse-down outside the circular ring footprint dismisses the ring
+/// without consuming the user's click.
+#[cfg(not(test))]
+pub(crate) struct RingClickAwayDetector {
+    was_down: [bool; 3],
+}
+
+#[cfg(not(test))]
+impl RingClickAwayDetector {
+    #[expect(
+        unsafe_code,
+        reason = "read-only GetAsyncKeyState queries initialize the button state and clear stale transition latches"
+    )]
+    pub(crate) fn new() -> Self {
+        let vks = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON];
+        let mut was_down = [false; 3];
+        for (slot, vk) in was_down.iter_mut().zip(vks) {
+            // SAFETY: querying GetAsyncKeyState for standard mouse virtual keys is side-effect-free.
+            let raw = unsafe { GetAsyncKeyState(i32::from(vk)) }.cast_unsigned();
+            *slot = (raw & 0x8000) != 0;
+        }
+        Self { was_down }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "read-only Win32 key-state, cursor, DPI, and window-rect queries"
+    )]
+    pub(crate) fn is_outside_click(
+        &mut self,
+        window: &Window,
+        footprint_logical: f32,
+        sub_ring_chrome_half_extents: Option<(f32, f32)>,
+    ) -> bool {
+        let vks = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON];
+        let mut fresh_press = false;
+        for (slot, vk) in self.was_down.iter_mut().zip(vks) {
+            // SAFETY: read-only mouse button state query.
+            let raw = unsafe { GetAsyncKeyState(i32::from(vk)) }.cast_unsigned();
+            let down_now = (raw & 0x8000) != 0;
+            let latched = (raw & 0x0001) != 0;
+            if !*slot && (down_now || latched) {
+                fresh_press = true;
+            }
+            *slot = down_now;
+        }
+        if !fresh_press {
+            return false;
+        }
+        let Ok(hwnd) = win32_hwnd(window) else {
+            return false;
+        };
+        let mut cursor = POINT::default();
+        let mut rect = RECT::default();
+        // SAFETY: `cursor` is writable for the duration of the call.
+        let got_cursor = unsafe { GetCursorPos(&raw mut cursor) } != 0;
+        // SAFETY: `hwnd` belongs to the borrowed GPUI window and `rect` is writable.
+        let got_rect = unsafe { GetWindowRect(hwnd, &raw mut rect) } != 0;
+        if !got_cursor || !got_rect {
+            return false;
+        }
+        // SAFETY: `hwnd` belongs to the borrowed GPUI window.
+        let raw_dpi = unsafe { GetDpiForWindow(hwnd) };
+        let dpi = if raw_dpi != 0 { raw_dpi } else { 96 };
+        point_outside_ring_hit_area(
+            (cursor.x, cursor.y),
+            (rect.left, rect.top, rect.right, rect.bottom),
+            footprint_logical,
+            sub_ring_chrome_half_extents,
+            dpi,
+        )
+    }
+}
 
 impl RingPlacement {
     pub(crate) fn capture(_cx: &mut App, edge: Pixels) -> Result<Self> {
@@ -44,7 +131,7 @@ impl RingPlacement {
     }
 
     pub(crate) fn show(self, window: &mut Window) -> Result<()> {
-        place(window, self.display_id, self.display, |dpi| {
+        place(window, self.display_id, self.display, false, |dpi| {
             self.bounds(dpi)
         })
     }
@@ -57,6 +144,7 @@ impl NoticePlacement {
         app_id: Option<&str>,
         hud: HudOverlaySettings,
         inset_logical: f32,
+        click_through: bool,
     ) -> Result<Self> {
         let hud = hud.resolved();
         let sample = sample_monitor_for(hud.display)?;
@@ -70,14 +158,256 @@ impl NoticePlacement {
             position: hud.position,
             margin_logical,
             app_id: app_id.map(str::to_owned),
+            click_through,
         })
     }
 
     pub(crate) fn show(self, window: &mut Window) -> Result<()> {
-        place(window, self.display_id, self.display, |dpi| {
-            self.bounds(dpi)
+        place(
+            window,
+            self.display_id,
+            self.display,
+            self.click_through,
+            |dpi| self.bounds(dpi),
+        )
+    }
+
+    /// Resize or move an already-shown popup in place without bouncing through
+    /// a 1px bootstrap anchor when it stays on the same monitor.
+    #[expect(
+        unsafe_code,
+        reason = "read-only monitor/DPI check and in-place SetWindowPos on borrowed HWND"
+    )]
+    pub(crate) fn reposition(self, window: &mut Window) -> Result<()> {
+        let hwnd = win32_hwnd(window)?;
+        // SAFETY: read-only monitor query on the borrowed live window.
+        let current_monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        if current_monitor as usize as u64 != u64::from(self.display_id) {
+            return self.show(window);
+        }
+        // SAFETY: `hwnd` belongs to the borrowed GPUI window.
+        let raw_dpi = unsafe { GetDpiForWindow(hwnd) };
+        let dpi = if raw_dpi != 0 { raw_dpi } else { self.dpi };
+        set_bounds(
+            hwnd,
+            self.bounds(dpi),
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+        )
+    }
+}
+
+impl FlowEdgePlacement {
+    #[expect(
+        unsafe_code,
+        reason = "read-only Win32 monitor and DPI queries for the target Flow edge monitor"
+    )]
+    pub(crate) fn capture(_cx: &mut App, flash: &FlowEdgeFlash) -> Result<Self> {
+        let bounds = flow_edge_flash_bounds(flash);
+        let center = bounds.center();
+        let probe = POINT {
+            x: center.x.0,
+            y: center.y.0,
+        };
+        // SAFETY: POINT is passed by value to MonitorFromPoint.
+        let monitor = unsafe { MonitorFromPoint(probe, MONITOR_DEFAULTTONEAREST) };
+        let mut info = MONITORINFO {
+            cbSize: u32::try_from(std::mem::size_of::<MONITORINFO>())?,
+            ..MONITORINFO::default()
+        };
+        // SAFETY: `monitor` comes from MonitorFromPoint and `info` has valid cbSize.
+        if unsafe { GetMonitorInfoW(monitor, &raw mut info) } == 0 {
+            return Err(std::io::Error::last_os_error()).context("query Flow edge monitor bounds");
+        }
+        let (mut dpi, mut dpi_y) = (0, 0);
+        // SAFETY: `monitor` is valid and both DPI outputs are writable.
+        let hr =
+            unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi, &raw mut dpi_y) };
+        let resolved_dpi = if hr >= 0 && dpi != 0 { dpi } else { 96 };
+        Ok(Self {
+            display_id: DisplayId::from(monitor as usize as u64),
+            display: device_bounds(info.rcMonitor),
+            dpi: resolved_dpi,
+            bounds,
         })
     }
+
+    #[expect(
+        unsafe_code,
+        reason = "configure borderless click-through Win32 style and topmost edge bounds on borrowed HWND"
+    )]
+    pub(crate) fn show(&self, window: &mut Window) -> Result<()> {
+        let hwnd = win32_hwnd(window)?;
+        if let Err(error) = make_frameless(hwnd) {
+            warn!(%error, "could not remove Flow edge highlight window frame");
+        }
+        if let Err(error) = make_click_through(hwnd) {
+            warn!(%error, "could not make Flow edge highlight window click-through");
+        }
+        let anchor = Bounds::new(
+            self.display.center(),
+            size(DevicePixels(1), DevicePixels(1)),
+        );
+        set_bounds(
+            hwnd,
+            anchor,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
+        )?;
+        // SAFETY: `hwnd` belongs to the borrowed GPUI window on its owning UI thread.
+        if unsafe {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                self.bounds.origin.x.0,
+                self.bounds.origin.y.0,
+                self.bounds.size.width.0,
+                self.bounds.size.height.0,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error())
+                .context("position Flow edge highlight window");
+        }
+        Ok(())
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "reposition existing click-through Flow edge HWND on its owning UI thread"
+    )]
+    pub(crate) fn reposition(&self, window: &mut Window) -> Result<()> {
+        let hwnd = win32_hwnd(window)?;
+        // SAFETY: `hwnd` belongs to the borrowed GPUI window on its owning UI thread.
+        if unsafe {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                self.bounds.origin.x.0,
+                self.bounds.origin.y.0,
+                self.bounds.size.width.0,
+                self.bounds.size.height.0,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error())
+                .context("reposition Flow edge highlight window");
+        }
+        Ok(())
+    }
+}
+
+/// Resolve the active Windows Fluent 2 single system accent (`AccentFillColorDefault`),
+/// respecting Windows High Contrast `COLOR_HIGHLIGHT`, DWM `AccentColor`, and
+/// Light/Dark fallback tokens without gradients.
+#[must_use]
+pub(crate) fn system_accent_color(dark_mode: bool) -> gpui::Hsla {
+    if let Some(hc) = query_high_contrast() {
+        return hc.highlight;
+    }
+    if let Some(dwm_accent) = query_dwm_accent_hsla(dark_mode) {
+        return dwm_accent;
+    }
+    if dark_mode {
+        gpui::rgb(0x0060_cdff).into()
+    } else {
+        openlogi_ui::color::accent()
+    }
+}
+
+/// Query the active Windows High-Contrast palette via `SPI_GETHIGHCONTRAST` +
+/// `GetSysColor`, returning `None` when High Contrast is disabled.
+#[expect(
+    unsafe_code,
+    reason = "read-only SystemParametersInfoW(SPI_GETHIGHCONTRAST) and GetSysColor queries"
+)]
+#[must_use]
+pub(crate) fn query_high_contrast() -> Option<OverlayHighContrast> {
+    let Ok(cb_size) = u32::try_from(std::mem::size_of::<HIGHCONTRASTW>()) else {
+        return None;
+    };
+    let mut hc = HIGHCONTRASTW {
+        cbSize: cb_size,
+        dwFlags: 0,
+        lpszDefaultScheme: std::ptr::null_mut(),
+    };
+    // SAFETY: `hc` has initialized `cbSize` matching `HIGHCONTRASTW`.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            hc.cbSize,
+            (&raw mut hc).cast(),
+            0,
+        )
+    };
+    if ok == 0 || (hc.dwFlags & HCF_HIGHCONTRASTON) == 0 {
+        return None;
+    }
+    // SAFETY: read-only system color queries (`0x00BBGGRR`).
+    let (window, window_text, gray_text, highlight, highlight_text, btn_text) = unsafe {
+        (
+            GetSysColor(COLOR_WINDOW),
+            GetSysColor(COLOR_WINDOWTEXT),
+            GetSysColor(COLOR_GRAYTEXT),
+            GetSysColor(COLOR_HIGHLIGHT),
+            GetSysColor(COLOR_HIGHLIGHTTEXT),
+            GetSysColor(COLOR_BTNTEXT),
+        )
+    };
+    Some(OverlayHighContrast {
+        window: abgr_to_hsla(window),
+        window_text: abgr_to_hsla(window_text),
+        gray_text: abgr_to_hsla(gray_text),
+        highlight: abgr_to_hsla(highlight),
+        highlight_text: abgr_to_hsla(highlight_text),
+        btn_text: abgr_to_hsla(btn_text),
+    })
+}
+
+fn query_dwm_accent_hsla(dark_mode: bool) -> Option<gpui::Hsla> {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+
+    let raw: u32 = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey("Software\\Microsoft\\Windows\\DWM")
+        .ok()
+        .and_then(|key| key.get_value("AccentColor").ok())?;
+    let mut hsla = abgr_to_hsla(raw);
+    if dark_mode && hsla.l < 0.58 {
+        hsla.l = 0.62;
+    }
+    Some(hsla)
+}
+
+fn abgr_to_hsla(abgr: u32) -> gpui::Hsla {
+    let [r, g, b, _] = abgr.to_le_bytes();
+    let packed_rgb = (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
+    gpui::rgb(packed_rgb).into()
+}
+
+fn is_taskbar_window_class(class_name: &str) -> bool {
+    matches!(class_name, "Shell_TrayWnd" | "NotifyIconOverflowWindow")
+}
+
+#[expect(
+    unsafe_code,
+    reason = "read-only Win32 GetClassNameW query on a live HWND"
+)]
+fn is_taskbar_hwnd(hwnd: HWND) -> bool {
+    if hwnd.is_null() {
+        return false;
+    }
+    let mut buf = [0u16; 64];
+    // SAFETY: `buf` is writable for up to `buf.len()` UTF-16 code units.
+    let len = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), 64) };
+    if len <= 0 {
+        return false;
+    }
+    let Ok(len) = usize::try_from(len) else {
+        return false;
+    };
+    let class = String::from_utf16_lossy(&buf[..len.min(buf.len())]);
+    is_taskbar_window_class(&class)
 }
 
 impl TrayPlacement {
@@ -90,6 +420,7 @@ impl TrayPlacement {
         anchor_x: i32,
         anchor_y: i32,
         size: Size<Pixels>,
+        inset_logical: f32,
     ) -> Result<Self> {
         let anchor_pt = POINT {
             x: anchor_x,
@@ -114,8 +445,12 @@ impl TrayPlacement {
             "could not read tray monitor DPI (HRESULT {hr:#x})"
         );
         // SAFETY: read-only query of the foreground HWND before the flyout opens.
-        let fg_raw = unsafe { GetForegroundWindow() } as isize;
-        let prior_foreground = (fg_raw != 0).then_some(fg_raw);
+        let fg_hwnd = unsafe { GetForegroundWindow() };
+        let prior_foreground = if fg_hwnd.is_null() || is_taskbar_hwnd(fg_hwnd) {
+            None
+        } else {
+            Some(fg_hwnd as isize)
+        };
         Ok(Self {
             display_id: DisplayId::from(monitor as usize as u64),
             anchor: point(DevicePixels(anchor_x), DevicePixels(anchor_y)),
@@ -123,6 +458,7 @@ impl TrayPlacement {
             work: device_bounds(info.rcWork),
             dpi,
             size,
+            inset_logical,
             opens_above: None,
             prior_foreground,
         })
@@ -210,7 +546,7 @@ impl TrayPlacement {
         // SAFETY: `IsWindow` validates the captured handle before
         // `SetForegroundWindow` touches it.
         unsafe {
-            if IsWindow(hwnd) != 0 {
+            if IsWindow(hwnd) != 0 && !is_taskbar_hwnd(hwnd) {
                 SetForegroundWindow(hwnd);
             }
         }
@@ -264,10 +600,21 @@ impl TrayPlacement {
         if !got_cursor || !got_rect {
             return false;
         }
-        cursor.x < rect.left
-            || cursor.x >= rect.right
-            || cursor.y < rect.top
-            || cursor.y >= rect.bottom
+        // Shrink by the transparent shadow inset so clicks right outside the
+        // visible card dismiss the flyout immediately.
+        // SAFETY: `hwnd` belongs to the borrowed GPUI window.
+        let raw_dpi = unsafe { GetDpiForWindow(hwnd) };
+        let dpi = if raw_dpi != 0 { raw_dpi } else { 96 };
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "scaled 12 DIP shadow inset is a few dozen physical pixels"
+        )]
+        let inset_px =
+            (f64::from(crate::fluent::STACK_INSET) * f64::from(dpi) / 96.0).round() as i32;
+        cursor.x < rect.left + inset_px
+            || cursor.x >= rect.right - inset_px
+            || cursor.y < rect.top + inset_px
+            || cursor.y >= rect.bottom - inset_px
     }
 }
 
@@ -370,6 +717,7 @@ fn place(
     window: &mut Window,
     display_id: DisplayId,
     display: Bounds<DevicePixels>,
+    click_through: bool,
     bounds: impl FnOnce(u32) -> Bounds<DevicePixels>,
 ) -> Result<()> {
     let RawWindowHandle::Win32(handle) = window
@@ -385,10 +733,14 @@ fn place(
     if let Err(error) = make_frameless(hwnd) {
         warn!(%error, "could not remove the overlay window frame");
     }
-    // Without this, the click that picks a ring slot takes the foreground
-    // from the application the slot's shortcut is meant for. The ring still
-    // opens if it fails: actions that press no keys keep working.
-    if let Err(error) = make_nonactivating(hwnd) {
+    if click_through {
+        if let Err(error) = make_click_through(hwnd) {
+            warn!(%error, "could not make the overlay window click-through");
+        }
+    } else if let Err(error) = make_nonactivating(hwnd) {
+        // Without this, the click that picks a ring slot takes the foreground
+        // from the application the slot's shortcut is meant for. The ring still
+        // opens if it fails: actions that press no keys keep working.
         warn!(%error, "could not keep the overlay window from taking the foreground");
     }
     // Pin the 1px bootstrap well inside the selected monitor (GPUI should
@@ -498,6 +850,24 @@ fn make_nonactivating(hwnd: HWND) -> Result<()> {
     if unsafe { SetWindowLongW(hwnd, GWL_EXSTYLE, nonactivating.cast_signed()) } == 0 {
         return Err(std::io::Error::last_os_error())
             .context("keep the overlay window from taking the foreground");
+    }
+    Ok(())
+}
+
+/// Mark a transient indicator window click-through, non-activating, and hidden
+/// from the taskbar / Alt+Tab switcher (`WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`).
+#[expect(
+    unsafe_code,
+    reason = "extended-style read and write on a borrowed HWND for click-through edge indicator"
+)]
+fn make_click_through(hwnd: HWND) -> Result<()> {
+    // SAFETY: `hwnd` belongs to the still-borrowed GPUI window.
+    let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) }.cast_unsigned();
+    let click_through = ex_style | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    // SAFETY: `hwnd` is live on its owning UI thread.
+    if unsafe { SetWindowLongW(hwnd, GWL_EXSTYLE, click_through.cast_signed()) } == 0 {
+        return Err(std::io::Error::last_os_error())
+            .context("make Flow edge highlight window click-through");
     }
     Ok(())
 }
@@ -612,5 +982,33 @@ mod tests {
             PopUp::GPUI_EX_STYLE,
             "the overlay stays a topmost tool window"
         );
+    }
+
+    #[test]
+    fn flow_edge_flash_window_is_click_through_toolwindow_and_nonactivating() {
+        let window = PopUp::open();
+        make_click_through(window.0).expect("apply click-through extended style");
+        let ex_style = window.ex_style();
+        let required = WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        assert_eq!(ex_style & required, required);
+        assert_eq!(ex_style & WS_EX_TOPMOST, WS_EX_TOPMOST);
+    }
+
+    #[test]
+    fn abgr_decoder_extracts_opaque_rgb_channels() {
+        let decoded = abgr_to_hsla(0xFF_B8_5F_00);
+        let expected: gpui::Hsla = gpui::rgb(0x0000_5fb8).into();
+        assert!((decoded.h - expected.h).abs() < 1e-5);
+        assert!((decoded.s - expected.s).abs() < 1e-5);
+        assert!((decoded.l - expected.l).abs() < 1e-5);
+        assert!((decoded.a - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn taskbar_window_classes_are_excluded_from_prior_foreground_restoration() {
+        assert!(is_taskbar_window_class("Shell_TrayWnd"));
+        assert!(is_taskbar_window_class("NotifyIconOverflowWindow"));
+        assert!(!is_taskbar_window_class("Chrome_WidgetWin_1"));
+        assert!(!is_taskbar_window_class("Notepad"));
     }
 }

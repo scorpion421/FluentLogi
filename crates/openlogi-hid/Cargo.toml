@@ -12,7 +12,7 @@ categories = ["hardware-support", "asynchronous"]
 readme = "README.md"
 
 [dependencies]
-openlogi-core = { path = "../openlogi-core", version = "0.11.0", features = ["worker"] }
+openlogi-core = { path = "../openlogi-core", features = ["worker"] }
 openlogi-fixture = { workspace = true }
 hidpp = { workspace = true }
 async-hid = { workspace = true }
@@ -24,7 +24,7 @@ tracing = { workspace = true }
 futures-concurrency = "7"
 serde_json.workspace = true
 atomic-write-file = { workspace = true }
-openlogi-device = { version = "0.11.0", path = "../openlogi-device" }
+openlogi-device = { path = "../openlogi-device" }
 
 # Native Win32 HID report writes (windows_hid.rs) - a fallback for async-hid's
 # write path on Windows, plus the composite short/long endpoint handling in
@@ -41,9 +41,6 @@ windows-sys = { workspace = true, features = [
     # it behind Win32_System_IO as well.
     "Win32_System_IO",
 ] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2-io-kit = { workspace = true, features = ["std", "hidsystem"] }
 
 [lints]
 workspace = true

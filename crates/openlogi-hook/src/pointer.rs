@@ -2,10 +2,6 @@
 
 use crate::ForegroundApp;
 
-#[cfg(target_os = "linux")]
-use crate::linux::pointer as platform;
-#[cfg(target_os = "macos")]
-use crate::macos::pointer as platform;
 #[cfg(target_os = "windows")]
 use crate::windows::pointer as platform;
 

@@ -265,7 +265,8 @@ impl SessionManager {
     /// Wakes all sleeping reconnect timers immediately and resets backoff,
     /// used when a network adapter transition or user reconnect request occurs.
     pub fn nudge_reconnect(&self) {
-        self.nudge.send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+        self.nudge
+            .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
     }
 
     /// Returns the handle for one configured peer.

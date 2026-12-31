@@ -18,14 +18,17 @@ use std::future::Future;
 
 use openlogi_core::config::{ConfigRevision, FlowPeerName, Lighting};
 use openlogi_core::hid::{
-    BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, HardwareResetReport, HardwareTelemetry,
-    LightCommand, OnboardState, PersistentRemapSummary, PointerSpeed, ReceiverSelector, ReportRate,
-    ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
+    BacklightChange, BacklightState, CrownState, CrownTactileMode, DeviceRoute, DisableKeysMask,
+    DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, FnLockState, ForceSensingInfo,
+    HardwareResetReport, HardwareTelemetry, LightCommand, OnboardState, OsLayoutState,
+    PersistentRemapSummary, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo,
+    SidetoneLevel, SmartShiftStatus, SolarDashboardStatus, TouchpadConfig, TouchpadState,
+    WriteError,
 };
 use openlogi_ipc::{
-    AgentClient, ChosenLight, ConfigReloadError, FlowPairTarget, FlowPairingCommandError,
-    PairingCommandError, PairingFailure, SavedConfig, SavedConfigVerdict, StatusToastPayload,
+    AgentClient, ChosenLight, ConfigReloadError, CrownPluginServerStatus, FirmwareInventoryReport,
+    FlowPairTarget, FlowPairingCommandError, LvfsUpdateCandidate, PairingCommandError,
+    PairingFailure, SavedConfig, SavedConfigVerdict, SmartActionRuntimeStatus, StatusToastPayload,
 };
 use tarpc::client::RpcError;
 use tarpc::context;
@@ -94,6 +97,14 @@ pub(super) async fn run<R: Request>(
 /// restarting, so a panel keeps retrying instead of latching "unsupported".
 fn or_unavailable<T>(outcome: Result<Result<T, WriteError>, Unavailable>) -> Result<T, WriteError> {
     outcome.unwrap_or(Err(WriteError::AgentUnavailable))
+}
+
+/// Unwrap a string-error RPC answer, returning a plain unreachable message when
+/// the agent could not be contacted.
+fn or_unavailable_string<T>(
+    outcome: Result<Result<T, String>, Unavailable>,
+) -> Result<T, String> {
+    outcome.unwrap_or_else(|_| Err("Agent is unavailable".to_owned()))
 }
 
 /// A fire-and-forget "apply now": a device-side refusal is logged, not
@@ -1419,6 +1430,424 @@ impl Request for ResetPersistentRemaps {
     }
 }
 
+/// Open the live Actions Ring overlay at the current cursor position (`"Test ring now"`).
+pub struct OpenActionsRingPreview {
+    pub device_key: Option<String>,
+}
+
+impl Request for OpenActionsRingPreview {
+    type Answer = Result<bool, String>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .action_ring_open(context::current(), self.device_key.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        if let Ok(Err(error)) = outcome {
+            warn!(%error, "agent rejected OpenActionsRingPreview");
+        }
+    }
+}
+
+/// Query any `RegisterHotKey` conflict reported for the global Actions Ring shortcut.
+pub struct QueryActionRingHotkeyConflict;
+
+impl Request for QueryActionRingHotkeyConflict {
+    type Answer = Option<String>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client.action_ring_hotkey_conflict(context::current()).await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        if let Ok(conflict) = outcome {
+            let _ = updates.send(GuiUpdate::ActionRingHotkeyConflict(conflict));
+        }
+    }
+}
+
+/// Read a device's `0x4600 Crown` capabilities and live mode; answers over `reply`.
+pub struct ReadCrown {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<CrownState, WriteError>>,
+}
+
+impl Request for ReadCrown {
+    type Answer = Result<CrownState, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_crown(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Switch a device's `0x4600 Crown` tactile mode live (`Ratchet` vs `FreeSpin`).
+pub struct SetCrownMode {
+    pub key: DeviceKey,
+    pub route: DeviceRoute,
+    pub mode: CrownTactileMode,
+}
+
+impl Request for SetCrownMode {
+    type Answer = Result<CrownState, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_crown_mode(context::current(), self.route.clone(), self.mode)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::CrownWritten {
+            key: self.key,
+            route: self.route,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Read a device's `0x6501` / `0x6100 Touchpad` capabilities and enable flags; answers over `reply`.
+pub struct ReadTouchpad {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Result<TouchpadState, WriteError>>,
+}
+
+impl Request for ReadTouchpad {
+    type Answer = Result<TouchpadState, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_touchpad(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(or_unavailable(outcome));
+    }
+}
+
+/// Apply `0x6501` Touchpad enable flags live to `route`.
+pub struct SetTouchpad {
+    pub key: DeviceKey,
+    pub route: DeviceRoute,
+    pub config: TouchpadConfig,
+}
+
+impl Request for SetTouchpad {
+    type Answer = Result<TouchpadState, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_touchpad(context::current(), self.route.clone(), self.config.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::TouchpadWritten {
+            key: self.key,
+            route: self.route,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Trigger a library Smart Action by `id` (`"Test run"`).
+pub struct RunSmartAction {
+    pub id: String,
+}
+
+impl Request for RunSmartAction {
+    type Answer = Result<(), String>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .run_smart_action(context::current(), self.id.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        if let Ok(Err(error)) = outcome {
+            warn!(%error, id = %self.id, "agent refused RunSmartAction");
+        }
+        let _ = updates.send(GuiUpdate::SmartActionRunChanged);
+    }
+}
+
+/// Stop all currently executing Smart Actions (`"Stop active"`).
+pub struct StopSmartActions;
+
+impl Request for StopSmartActions {
+    type Answer = u32;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client.stop_smart_actions(context::current()).await
+    }
+
+    fn deliver(self, _outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::SmartActionRunChanged);
+    }
+}
+
+/// Query running Smart Action IDs and any `RegisterHotKey` shortcut conflicts.
+pub struct QuerySmartActionStatus;
+
+impl Request for QuerySmartActionStatus {
+    type Answer = SmartActionRuntimeStatus;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client.smart_action_status(context::current()).await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        if let Ok(status) = outcome {
+            let _ = updates.send(GuiUpdate::SmartActionStatusLoaded(status));
+        }
+    }
+}
+
+/// Query live runtime status of the opt-in localhost Logi Craft SDK WebSocket server.
+pub struct QueryCrownPluginServerStatus;
+
+impl Request for QueryCrownPluginServerStatus {
+    type Answer = CrownPluginServerStatus;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client.crown_plugin_server_status(context::current()).await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        if let Ok(status) = outcome {
+            let _ = updates.send(GuiUpdate::CrownPluginServerStatusLoaded(status));
+        }
+    }
+}
+
+/// Preview a low, critical, or fully-charged battery notice card on screen.
+pub struct PreviewBatteryNotice {
+    pub critical: bool,
+    pub charged: bool,
+}
+
+impl Request for PreviewBatteryNotice {
+    type Answer = ();
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .preview_battery_notice(context::current(), self.critical, self.charged)
+            .await
+    }
+
+    fn deliver(self, _outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {}
+}
+
+/// Read a device's `0x4301 SolarKeyboardDashboard` charge and ambient lux status.
+pub struct ReadSolarStatus {
+    pub key: DeviceKey,
+    pub route: DeviceRoute,
+}
+
+impl Request for ReadSolarStatus {
+    type Answer = Result<SolarDashboardStatus, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_solar_status(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::SolarStatusLoaded {
+            key: self.key,
+            route: self.route,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Trigger an immediate ambient light measurement on a `0x4301` solar keyboard.
+pub struct TriggerSolarLightCheck {
+    pub key: DeviceKey,
+    pub route: DeviceRoute,
+}
+
+impl Request for TriggerSolarLightCheck {
+    type Answer = Result<SolarDashboardStatus, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .trigger_solar_light_check(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::SolarStatusLoaded {
+            key: self.key,
+            route: self.route,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Read a device's hardware primary left/right button swap state.
+pub struct ReadButtonSwap {
+    pub key: DeviceKey,
+    pub route: DeviceRoute,
+}
+
+impl Request for ReadButtonSwap {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_button_swap(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::ButtonSwapLoaded {
+            key: self.key,
+            route: self.route,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Write a device's hardware primary left/right button swap state.
+pub struct SetButtonSwap {
+    pub key: DeviceKey,
+    pub route: DeviceRoute,
+    pub swapped: bool,
+}
+
+impl Request for SetButtonSwap {
+    type Answer = Result<bool, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .set_button_swap(context::current(), self.route.clone(), self.swapped)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::ButtonSwapWritten {
+            key: self.key,
+            route: self.route,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Read the live `0x4531 MultiPlatform` OS-layout state on `route`.
+pub struct ReadOsLayout {
+    pub key: DeviceKey,
+    pub route: DeviceRoute,
+}
+
+impl Request for ReadOsLayout {
+    type Answer = Result<OsLayoutState, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .read_os_layout(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::OsLayoutLoaded {
+            key: self.key,
+            route: self.route,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Switch the keyboard on `route` (`0x4531 MultiPlatform`) to match the host OS.
+pub struct SyncOsLayoutToHost {
+    pub key: DeviceKey,
+    pub route: DeviceRoute,
+}
+
+impl Request for SyncOsLayoutToHost {
+    type Answer = Result<OsLayoutState, WriteError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .sync_os_layout_to_host(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::OsLayoutLoaded {
+            key: self.key,
+            route: self.route,
+            result: or_unavailable(outcome),
+        });
+    }
+}
+
+/// Inspect firmware entities (`0x0003` / receiver `0xF1` / `0xF4`) and
+/// read-only security advisories for one device (`Some(device_key)`) or all
+/// connected devices.
+pub async fn inspect_firmware(
+    client: &AgentClient,
+    device_key: Option<String>,
+) -> Result<Result<Vec<FirmwareInventoryReport>, String>, RpcError> {
+    client.inspect_firmware(context::current(), device_key).await
+}
+
+/// Query the public LVFS metadata feed on demand for read-only release info
+/// matching `device_key`.
+pub async fn check_lvfs_updates(
+    client: &AgentClient,
+    device_key: String,
+) -> Result<Result<Vec<LvfsUpdateCandidate>, String>, RpcError> {
+    client.check_lvfs_updates(context::current(), device_key).await
+}
+
+/// Inspect `0x0003` firmware entities for one device or all connected targets.
+pub struct InspectFirmware {
+    pub device_key: Option<String>,
+}
+
+impl Request for InspectFirmware {
+    type Answer = Result<Vec<FirmwareInventoryReport>, String>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        inspect_firmware(client, self.device_key.clone()).await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::FirmwareInspected(or_unavailable_string(outcome)));
+    }
+}
+
+/// Check LVFS metadata on demand for read-only firmware info matching `device_key`.
+pub struct CheckLvfsUpdates {
+    pub device_key: String,
+}
+
+impl Request for CheckLvfsUpdates {
+    type Answer = Result<Vec<LvfsUpdateCandidate>, String>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        check_lvfs_updates(client, self.device_key.clone()).await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::LvfsUpdatesChecked {
+            device_key: self.device_key,
+            result: or_unavailable_string(outcome),
+        });
+    }
+}
+
 /// The message from the GPUI thread to the client thread: one variant per
 /// request type, so the state tests can see exactly what was sent. Every
 /// request converts into it with `From`, and running it dispatches to the
@@ -1508,6 +1937,25 @@ commands! {
     ResumeFromPanic,
     ReadPersistentRemaps,
     ResetPersistentRemaps,
+    OpenActionsRingPreview,
+    QueryActionRingHotkeyConflict,
+    ReadCrown,
+    SetCrownMode,
+    ReadTouchpad,
+    SetTouchpad,
+    RunSmartAction,
+    StopSmartActions,
+    QuerySmartActionStatus,
+    QueryCrownPluginServerStatus,
+    PreviewBatteryNotice,
+    ReadSolarStatus,
+    TriggerSolarLightCheck,
+    ReadButtonSwap,
+    SetButtonSwap,
+    ReadOsLayout,
+    SyncOsLayoutToHost,
+    InspectFirmware,
+    CheckLvfsUpdates,
     #[cfg(all(target_os = "macos", debug_assertions))]
     PollEventMonitor,
 }

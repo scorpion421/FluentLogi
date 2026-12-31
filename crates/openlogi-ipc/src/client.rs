@@ -1,11 +1,11 @@
 //! Connecting a client to the agent, handshake and all.
 //!
-//! Every client — the settings app, the overlay helper, the CLI — has to
+//! Every client - the settings app, the overlay helper, the CLI - has to
 //! connect, wrap the stream, spawn the tarpc client, check the agent's protocol
 //! version, and declare what kind of client it is before any real RPC. That
 //! sequence is a policy, and a policy every consumer must apply identically has
-//! exactly one owner. This module exports the *decision* — [`connect_as`]
-//! either yields a usable [`AgentClient`] or says why not in [`ConnectError`] —
+//! exactly one owner. This module exports the *decision* - [`connect_as`]
+//! either yields a usable [`AgentClient`] or says why not in [`ConnectError`] -
 //! and keeps the ingredients (the raw version number, the declare call) out of
 //! the public surface, so no consumer can recombine them a second way.
 //!
@@ -33,9 +33,10 @@ use tarpc::client::{self, RpcError};
 use tarpc::context::{self, Context};
 
 use crate::{
-    AgentClient, BacklightObservation, ClientKind, Generation, LockKeyObservation,
-    NoticeObservation, OBSERVE_HOLD, Observation, PROTOCOL_VERSION, RingObservation,
-    SmoothScrollObservation, StatusToastObservation, TrayFlyoutObservation, transport,
+    AgentClient, BacklightObservation, ClientKind, CrownHudObservation, DpiScrubObservation,
+    FlowEdgeFlashObservation, Generation, LockKeyObservation, NoticeObservation, OBSERVE_HOLD,
+    Observation, Observed, PROTOCOL_VERSION, RingObservation, SmoothScrollObservation,
+    StatusToastObservation, TrayFlyoutObservation, transport,
 };
 
 /// Why a client could not be established.
@@ -46,7 +47,7 @@ pub enum ConnectError {
     #[error("could not reach the agent's IPC endpoint: {0}")]
     Endpoint(#[from] std::io::Error),
     /// The socket accepted the connection but the agent never finished the
-    /// handshake — a hung or dying agent rather than an absent one.
+    /// handshake - a hung or dying agent rather than an absent one.
     #[error("the agent did not complete the IPC handshake: {0}")]
     Handshake(#[from] RpcError),
     /// The agent answered, but speaks a different protocol. The variant says
@@ -72,8 +73,8 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 /// A protocol mismatch between this build and the agent, judged once here.
 ///
 /// The direction is the whole point. An older agent is a leftover waiting to
-/// be replaced — by launchd's respawn, its own update watch, or the GUI's
-/// spawn — so a client keeps retrying. A newer one means *this process* is the
+/// be replaced - by launchd's respawn, its own update watch, or the GUI's
+/// spawn - so a client keeps retrying. A newer one means *this process* is the
 /// stale side, and only its relaunch helps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ProtocolSkew {
@@ -119,7 +120,7 @@ impl ProtocolSkew {
 }
 
 /// Connect to the agent as `kind`: reach the socket, verify the protocol,
-/// declare — all within [`HANDSHAKE_TIMEOUT`].
+/// declare - all within [`HANDSHAKE_TIMEOUT`].
 ///
 /// The declaration comes last, and only once the versions agree: it is what
 /// arms a dormant agent when `kind` is [`ClientKind::Gui`], and a mismatched
@@ -137,7 +138,7 @@ pub async fn connect_as(kind: ClientKind) -> Result<AgentClient, ConnectError> {
 }
 
 /// Ask whichever agent holds the socket which protocol it speaks, and nothing
-/// else — within [`HANDSHAKE_TIMEOUT`].
+/// else - within [`HANDSHAKE_TIMEOUT`].
 ///
 /// For the agent's takeover handshake, which must judge a lock holder without
 /// declaring itself a client of it. Everything else uses [`connect_as`].
@@ -158,7 +159,7 @@ async fn open() -> Result<AgentClient, ConnectError> {
 }
 
 /// [`connect_as`] over any way of opening a client, so the timeout can be
-/// exercised against an in-memory agent — or an endpoint that never opens.
+/// exercised against an in-memory agent - or an endpoint that never opens.
 async fn connect_with(
     open: impl Future<Output = Result<AgentClient, ConnectError>>,
     kind: ClientKind,
@@ -177,7 +178,7 @@ async fn probe_with(
     .await
 }
 
-/// Bound one connect sequence — opening included — by [`HANDSHAKE_TIMEOUT`].
+/// Bound one connect sequence - opening included - by [`HANDSHAKE_TIMEOUT`].
 async fn within_timeout<T>(
     sequence: impl Future<Output = Result<T, ConnectError>>,
 ) -> Result<T, ConnectError> {
@@ -252,9 +253,27 @@ impl Stamped for TrayFlyoutObservation {
     }
 }
 
+impl Stamped for DpiScrubObservation {
+    fn generation(&self) -> Generation {
+        self.generation
+    }
+}
+
+impl Stamped for CrownHudObservation {
+    fn generation(&self) -> Generation {
+        self.generation
+    }
+}
+
+impl<T> Stamped for Observed<T> {
+    fn generation(&self) -> Generation {
+        self.revision
+    }
+}
+
 /// One connection's view of the agent's generation counter.
 ///
-/// Starts at 0 — "I have seen nothing" — so the first answer is the agent's
+/// Starts at 0 - "I have seen nothing" - so the first answer is the agent's
 /// whole state, and lives no longer than its connection: a replacement agent
 /// numbers its own generations from 1 again, so a ledger carried across a
 /// reconnect would make the new agent's first answers look stale.
@@ -409,6 +428,44 @@ impl Observer<TrayFlyoutObservation> {
         Self::new(client, |client, since| {
             let client = client.clone();
             Box::pin(async move { client.observe_tray_flyout(observe_context(), since).await })
+        })
+    }
+}
+
+impl Observer<DpiScrubObservation> {
+    /// Observe the interactive hold-and-move DPI slider overlay over `client`.
+    #[must_use]
+    pub fn dpi_scrub(client: AgentClient) -> Self {
+        Self::new(client, |client, since| {
+            let client = client.clone();
+            Box::pin(async move { client.observe_dpi_scrub(observe_context(), since).await })
+        })
+    }
+}
+
+impl Observer<CrownHudObservation> {
+    /// Observe the `0x4600 Crown` capacitive touch preview HUD over `client`.
+    #[must_use]
+    pub fn crown_hud(client: AgentClient) -> Self {
+        Self::new(client, |client, since| {
+            let client = client.clone();
+            Box::pin(async move { client.observe_crown_hud(observe_context(), since).await })
+        })
+    }
+}
+
+impl Observer<Observed<FlowEdgeFlashObservation>> {
+    /// Observe transient Flow screen-edge handoff highlights over `client`.
+    #[must_use]
+    pub fn flow_edge_flash(client: AgentClient) -> Self {
+        Self::new(client, |client, since| {
+            let client = client.clone();
+            let last_revision = (since != 0).then_some(since);
+            Box::pin(async move {
+                client
+                    .observe_flow_edge_flash(observe_context(), last_revision)
+                    .await
+            })
         })
     }
 }
@@ -777,6 +834,25 @@ mod tests {
                                 current_level: 1,
                                 levels: 3,
                                 visible: true,
+                                inhibit_reason: None,
+                                language: None,
+                            })
+                        }
+                        AgentRequest::ObserveDpiScrub { since } => {
+                            recorded.lock().unwrap().push(("dpi scrub", since));
+                            AgentResponse::ObserveDpiScrub(DpiScrubObservation {
+                                generation: since + 1,
+                                shown: None,
+                                language: None,
+                                unit: crate::DpiScrubUnit::Dpi,
+                            })
+                        }
+                        AgentRequest::ObserveCrownHud { since } => {
+                            recorded.lock().unwrap().push(("crown hud", since));
+                            AgentResponse::ObserveCrownHud(CrownHudObservation {
+                                generation: since + 1,
+                                shown: None,
+                                language: None,
                             })
                         }
                         AgentRequest::ObserveLockKeys { since } => {
@@ -787,6 +863,14 @@ mod tests {
                                 language: None,
                             })
                         }
+                        AgentRequest::ObserveFlowEdgeFlash { last_revision } => {
+                            let since = last_revision.unwrap_or(0);
+                            recorded.lock().unwrap().push(("flow edge flash", since));
+                            AgentResponse::ObserveFlowEdgeFlash(Observed::new(
+                                since + 1,
+                                FlowEdgeFlashObservation { flash: None },
+                            ))
+                        }
                         other => panic!("an observer sent an unexpected request: {other:?}"),
                     };
                     Ok(answer)
@@ -796,7 +880,8 @@ mod tests {
         );
         let mut notices = Observer::notices(client.clone());
         let mut backlight = Observer::backlight(client.clone());
-        let mut lock_keys = Observer::lock_keys(client);
+        let mut lock_keys = Observer::lock_keys(client.clone());
+        let mut flow_flash = Observer::flow_edge_flash(client);
 
         for expected in [1, 2] {
             let observed = notices.next().await.expect("the agent is up");
@@ -805,9 +890,12 @@ mod tests {
             assert_eq!(observed.map(|observed| observed.generation), Some(expected));
             let observed = lock_keys.next().await.expect("the agent is up");
             assert_eq!(observed.map(|observed| observed.generation), Some(expected));
+            let observed = flow_flash.next().await.expect("the agent is up");
+            assert_eq!(observed.map(|observed| observed.revision), Some(expected));
         }
         assert_eq!(asked_by(&asked, "notices"), [0, 1]);
         assert_eq!(asked_by(&asked, "backlight"), [0, 1]);
         assert_eq!(asked_by(&asked, "lock keys"), [0, 1]);
+        assert_eq!(asked_by(&asked, "flow edge flash"), [0, 1]);
     }
 }

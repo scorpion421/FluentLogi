@@ -403,7 +403,9 @@ impl<P: Pointer> PointerLoop<P> {
     /// When the detector's contact in progress is next due a sample.
     fn dwell_deadline(&self) -> Option<Duration> {
         let detector_dwell = self.detector.dwell_deadline();
-        let drag_dwell = self.drag_started_at.map(|started| started + DRAG_DROP_DWELL);
+        let drag_dwell = self
+            .drag_started_at
+            .map(|started| started + DRAG_DROP_DWELL);
         match (detector_dwell, drag_dwell) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (Some(a), None) => Some(a),

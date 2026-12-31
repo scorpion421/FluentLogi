@@ -7,10 +7,11 @@ use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle, Focusable,
     Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton as GpuiMouseButton,
     ParentElement, Pixels, Point, Render, RenderOnce, SharedString, Size,
-    StatefulInteractiveElement as _, Styled, Subscription, Window, canvas, div, hsla,
-    prelude::FluentBuilder as _, px, rgb, size,
+    StatefulInteractiveElement as _, Styled, Subscription, Window, canvas, div,
+    prelude::FluentBuilder as _, px, size,
 };
 use gpui_kit::base::{Button as BaseButton, ElementExt as _};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     h_flex,
     input::{InputEvent, InputState},
@@ -54,7 +55,7 @@ use crate::services::custom_hardware::{
 };
 use crate::state::{AppState, BindingLayer, DeviceKey, DeviceRecord, StateEvent};
 use crate::ui::layout_studio::{StudioOverlayState, paint_studio_overlays, snap_anchor_point};
-use crate::ui::theme::{self, ACCENT_BLUE};
+use crate::ui::theme;
 
 const SIDE_GAP: f32 = 24.;
 /// The narrowest a label card gets at standard two-sided or one-sided widths.
@@ -91,6 +92,10 @@ const CARD_EDGE_INSET: f32 = SIDE_GAP;
 const HOTSPOT_DOT: f32 = 12.;
 /// Left out for a device without an Actions Ring tab.
 const NO_ACTIONS_RING: &[Action] = &[Action::ShowActionsRing];
+/// Left out for a device without a `0x1a01` 3D motion sensor.
+const NO_AIR_MOUSE: &[Action] = &[Action::PresenterAirMouse];
+/// Left out for a device with neither Actions Ring nor `0x1a01` 3D motion sensor.
+const NO_RING_OR_AIR_MOUSE: &[Action] = &[Action::ShowActionsRing, Action::PresenterAirMouse];
 
 /// The held actions, which only a button press can run.
 fn held_actions(offer_gshift: bool) -> &'static [Action] {
@@ -109,7 +114,7 @@ const MODEL_VERTICAL_RESERVE: f32 = 154.;
 mod labels;
 use labels::{CardSize, MAX_VALUE_LINES, ValueMetrics, binding_label_for_control, label_control};
 /// Floor for the scaled model height. Below this the evenly-slotted side labels
-/// (≈[`LABEL_H`](super::geometry::LABEL_H) each) start to overlap; the window's minimum height is sized to
+/// (~[`LABEL_H`](super::geometry::LABEL_H) each) start to overlap; the window's minimum height is sized to
 /// keep the viewport above [`MODEL_VERTICAL_RESERVE`] + this.
 const MODEL_MIN_H: f32 = 360.;
 
@@ -143,8 +148,11 @@ struct MouseWorkspaceData<'a> {
     studio_allowed: bool,
     wheel_hold: &'a BTreeSet<ButtonId>,
     editing_app: Option<String>,
+    editing_gshift: bool,
     overridden: Option<&'a BTreeMap<ButtonId, Action>>,
     has_custom_bindings: bool,
+    has_app_profiles: bool,
+    divertable_cids: &'a [u16],
     /// Actions the picker offers beyond the catalog.
     extra_actions: &'static [Action],
     /// Catalog actions the picker leaves out.
@@ -199,7 +207,9 @@ impl<'a> MouseWorkspaceData<'a> {
                 show_primary_clicks,
                 studio_allowed: state.app_settings().is_device_layout_studio_allowed(),
                 wheel_hold: state.wheel_hold_buttons(),
-                editing_app: if state.binding_layer() == BindingLayer::GShift {
+                editing_app: if let Some(app) = state.editing_app() {
+                    Some(profile_name(state, app))
+                } else if state.binding_layer() == BindingLayer::GShift {
                     let key = if state.current_gaming_layout().is_some() {
                         "actions.g_shift"
                     } else {
@@ -207,15 +217,25 @@ impl<'a> MouseWorkspaceData<'a> {
                     };
                     Some(tr!(key).to_string())
                 } else {
-                    state.editing_app().map(|app| profile_name(state, app))
+                    None
                 },
+                editing_gshift: state.binding_layer() == BindingLayer::GShift,
                 overridden: state.editing_app_overrides(),
                 has_custom_bindings: state.has_custom_bindings_in_current_scope(false),
+                has_app_profiles: state.app_profiles().next().is_some(),
+                divertable_cids: record.map_or(&[][..], |r| r.divertable_cids.as_slice()),
                 extra_actions: held_actions(state.binding_layer() == BindingLayer::Normal),
-                hidden_actions: if record.is_none_or(crate::app::offers_actions_ring) {
-                    &[]
-                } else {
-                    NO_ACTIONS_RING
+                hidden_actions: {
+                    let has_ring = record.is_none_or(crate::app::offers_actions_ring);
+                    let has_sensor_3d = record
+                        .and_then(|r| r.capabilities)
+                        .is_some_and(|caps| caps.sensor_3d);
+                    match (has_ring, has_sensor_3d) {
+                        (true, true) => &[],
+                        (true, false) => NO_AIR_MOUSE,
+                        (false, true) => NO_ACTIONS_RING,
+                        (false, false) => NO_RING_OR_AIR_MOUSE,
+                    }
                 },
             }
         })
@@ -242,10 +262,13 @@ impl<'a> MouseWorkspaceData<'a> {
             studio_allowed: false,
             wheel_hold: &NO_WHEEL_HOLD,
             editing_app: None,
+            editing_gshift: false,
             overridden: None,
             has_custom_bindings: false,
+            has_app_profiles: false,
+            divertable_cids: &[],
             extra_actions: &[],
-            hidden_actions: &[],
+            hidden_actions: NO_AIR_MOUSE,
         }
     }
 }
@@ -257,12 +280,16 @@ pub struct MouseModelView {
     current_binding_scope: Option<(Option<String>, crate::state::BindingLayer)>,
     hovered: Option<MouseControlId>,
     mode: EditorMode,
+    pub(super) freehand_direction: Option<GestureDirection>,
     action_search: Entity<InputState>,
+    pub(super) freehand_search: Entity<InputState>,
     pub(super) custom_shortcut_input: Entity<InputState>,
     pub(super) custom_application_input: Entity<InputState>,
+    pub(super) custom_application_target: Entity<crate::features::binding_editor::OpenTargetState>,
     pub(super) custom_command_input: Entity<InputState>,
     pub(super) custom_type_text_input: Entity<InputState>,
     pub(super) workflow_step_input: Entity<InputState>,
+    pub(super) workflow_open_target: Entity<crate::features::binding_editor::OpenTargetState>,
     pub(super) long_press_ms_input: Entity<InputState>,
     pub(super) workflow_steps: Vec<WorkflowStep>,
     pub(super) workflow_draft: WorkflowDraft,
@@ -277,19 +304,29 @@ pub struct MouseModelView {
 }
 
 impl MouseModelView {
-    /// Create the mouse model view.
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let action_search =
+    fn build_search_input(window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        let input =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr!("actions.search_actions")));
-        cx.subscribe(&action_search, |_, _, event: &InputEvent, cx| {
+        cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
         })
         .detach();
+        input
+    }
+
+    /// Create the mouse model view.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "constructs picker inputs, separated OpenTargetState controllers, and AppState observer"
+    )]
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let action_search = Self::build_search_input(window, cx);
+        let freehand_search = Self::build_search_input(window, cx);
         let custom_shortcut_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(tr!("action_ring.shortcut_e_g_cmd_plus_shift_plus_p"))
+                .placeholder(crate::features::binding_editor::shortcut_placeholder())
         });
         cx.subscribe(&custom_shortcut_input, |view, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -300,7 +337,7 @@ impl MouseModelView {
         .detach();
         let custom_application_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(tr!("action_ring.application_folder_path_or_url"))
+                .placeholder(tr!("action_ring.open_target_file_placeholder"))
         });
         cx.subscribe(
             &custom_application_input,
@@ -312,6 +349,23 @@ impl MouseModelView {
             },
         )
         .detach();
+        let view_weak_app = cx.weak_entity();
+        let on_app_edit: std::rc::Rc<dyn Fn(&mut App)> = std::rc::Rc::new(move |cx| {
+            let _ = view_weak_app.update(cx, |view, cx| {
+                view.edit_picker_drafts(|drafts| drafts.invalid.application = false);
+                cx.notify();
+            });
+        });
+        let custom_application_target = cx.new(|cx| {
+            crate::features::binding_editor::OpenTargetState::new_with_input(
+                custom_application_input.clone(),
+                crate::features::binding_editor::OpenTargetModeSet::All,
+                "",
+                Some(on_app_edit),
+                window,
+                cx,
+            )
+        });
         let custom_command_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(text_editor_placeholder(PowerUserKind::RunShellCommand))
@@ -347,6 +401,23 @@ impl MouseModelView {
             }
         })
         .detach();
+        let view_weak_wf = cx.weak_entity();
+        let on_wf_edit: std::rc::Rc<dyn Fn(&mut App)> = std::rc::Rc::new(move |cx| {
+            let _ = view_weak_wf.update(cx, |view, cx| {
+                view.workflow_draft.invalid = false;
+                cx.notify();
+            });
+        });
+        let workflow_open_target = cx.new(|cx| {
+            crate::features::binding_editor::OpenTargetState::new_with_input(
+                workflow_step_input.clone(),
+                crate::features::binding_editor::OpenTargetModeSet::FilesystemOnly,
+                "",
+                Some(on_wf_edit),
+                window,
+                cx,
+            )
+        });
         let long_press_ms_input = Self::build_long_press_ms_input(window, cx);
         let state_obs = AppState::repaint_on(cx, |event| {
             matches!(
@@ -364,12 +435,16 @@ impl MouseModelView {
             current_binding_scope: None,
             hovered: None,
             mode: EditorMode::Idle,
+            freehand_direction: None,
             action_search,
+            freehand_search,
             custom_shortcut_input,
             custom_application_input,
+            custom_application_target,
             custom_command_input,
             custom_type_text_input,
             workflow_step_input,
+            workflow_open_target,
             long_press_ms_input,
             workflow_steps: Vec::new(),
             workflow_draft: WorkflowDraft::default(),
@@ -398,7 +473,10 @@ impl MouseModelView {
         self.mode = mem::take(&mut self.mode).select_long_press_arm(arm);
     }
 
-    fn build_long_press_ms_input(window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+    fn build_long_press_ms_input(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr!("actions.hold_duration_custom_placeholder"))
         });
@@ -421,9 +499,9 @@ impl MouseModelView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ms) =
-            crate::features::keyboard::function_row::parse_hold_duration_ms(&input.read(cx).value())
-        else {
+        let Some(ms) = crate::features::keyboard::function_row::parse_hold_duration_ms(
+            &input.read(cx).value(),
+        ) else {
             return;
         };
         let Some((button, _)) = self
@@ -451,6 +529,31 @@ impl MouseModelView {
         cx.notify();
     }
 
+    fn current_selection_action(&self, cx: &App) -> Option<Action> {
+        let selection = self.mode.selection()?;
+        let state = AppState::try_read(cx)?;
+        if let Some((button, direction)) = selection.button() {
+            if let Some(map) = state.gesture_bindings().get(&button) {
+                return map.get(&direction).cloned();
+            }
+            if state.binding_layer() != BindingLayer::GShift
+                && let Some(Binding::LongPress(lp)) = state.current_full_binding(button)
+            {
+                let arm_action = match selection.long_press_arm() {
+                    MouseLongPressArm::Short => lp.short(),
+                    MouseLongPressArm::Long => lp.long(),
+                };
+                return Some(arm_action.clone());
+            }
+            return state.button_bindings().get(&button).cloned();
+        }
+        let tap_button = match selection.thumbwheel_tap_target() {
+            super::editor_mode::ThumbwheelTapTarget::Single => ButtonId::Thumbwheel,
+            super::editor_mode::ThumbwheelTapTarget::Double => ButtonId::ThumbwheelDoubleTap,
+        };
+        state.button_bindings().get(&tap_button).cloned()
+    }
+
     /// Open the action picker on the selection with every custom-action
     /// draft cleared, so a shortcut, application or command typed for one
     /// button doesn't reappear for another. Callers must `cx.notify()`.
@@ -465,9 +568,20 @@ impl MouseModelView {
         ] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
+        self.custom_application_target
+            .update(cx, |state, cx| state.reset("", window, cx));
+        self.workflow_open_target
+            .update(cx, |state, cx| state.reset("", window, cx));
         self.workflow_steps.clear();
         self.workflow_draft = WorkflowDraft::default();
+        let current = self.current_selection_action(cx);
+        let seeded_mod_click = super::inspector::ModifiedClickDraft::from_action(current.as_ref());
+        let seeded_hold_mod = super::inspector::HoldModifierDraft::from_action(current.as_ref());
         self.mode = mem::take(&mut self.mode).open_picker();
+        self.edit_picker_drafts(|drafts| {
+            drafts.modified_click = seeded_mod_click;
+            drafts.hold_modifier = seeded_hold_mod;
+        });
     }
 
     /// Close the action picker, ending any recording. Callers must
@@ -477,18 +591,58 @@ impl MouseModelView {
     }
 
     /// Open or close the selection's action picker. On the thumb wheel that
-    /// picker is the capacitive tap, not the rotation preset.
+    /// picker is the capacitive single tap, not the rotation preset.
     pub(super) fn toggle_action_picker(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
         opening: bool,
     ) {
+        self.mode = mem::take(&mut self.mode)
+            .set_thumbwheel_tap_target(super::editor_mode::ThumbwheelTapTarget::Single);
         if opening {
             self.open_action_picker(window, cx);
         } else {
             self.close_action_picker();
         }
+    }
+
+    /// Open or close the thumb wheel's capacitive double-tap action picker.
+    pub(super) fn toggle_thumbwheel_double_tap_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        opening: bool,
+    ) {
+        self.mode = mem::take(&mut self.mode)
+            .set_thumbwheel_tap_target(super::editor_mode::ThumbwheelTapTarget::Double);
+        if opening {
+            self.open_action_picker(window, cx);
+        } else {
+            self.close_action_picker();
+        }
+    }
+
+    /// Expand or collapse the inline action picker for one `Free-hand Fn motion`
+    /// direction inside the `MX-Shift` inspector card.
+    pub(super) fn toggle_freehand_direction(
+        &mut self,
+        direction: GestureDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.freehand_direction == Some(direction) {
+            self.freehand_direction = None;
+        } else {
+            self.freehand_search
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.freehand_direction = Some(direction);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_freehand_direction(&mut self) {
+        self.freehand_direction = None;
     }
 
     /// Open or close the thumb wheel's rotation-preset list without touching
@@ -551,6 +705,11 @@ impl MouseModelView {
             drafts.invalid.type_text = false;
             drafts.invalid.modified_click = false;
             drafts.invalid.hold_modifier = false;
+            if opening && tool == ExpandedPowerTool::ModifiedClick {
+                drafts.modified_click = super::inspector::ModifiedClickDraft::from_action(current);
+            } else if opening && tool == ExpandedPowerTool::HoldModifier {
+                drafts.hold_modifier = super::inspector::HoldModifierDraft::from_action(current);
+            }
         }
         if opening && tool == ExpandedPowerTool::Workflow {
             if let Some(Action::Workflow(steps)) = current
@@ -591,8 +750,14 @@ impl MouseModelView {
         };
         self.workflow_step_input.update(cx, |input, cx| {
             input.set_value(next_value, window, cx);
-            input.set_placeholder(kind.placeholder(), window, cx);
+            if kind != WorkflowStepKind::OpenApplication {
+                input.set_placeholder(kind.placeholder(), window, cx);
+            }
         });
+        if kind == WorkflowStepKind::OpenApplication {
+            self.workflow_open_target
+                .update(cx, |s, cx| s.reset("", window, cx));
+        }
         cx.notify();
     }
 
@@ -681,7 +846,16 @@ impl MouseModelView {
 
     pub(super) fn submit_workflow_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self.workflow_step_input.read(cx).value().to_string();
-        let Some(step) = self.workflow_draft.build_step(&raw) else {
+        let step_opt = if self.workflow_draft.kind == WorkflowStepKind::OpenApplication {
+            self.workflow_open_target
+                .read(cx)
+                .build_target(cx)
+                .ok()
+                .map(WorkflowStep::OpenApplication)
+        } else {
+            self.workflow_draft.build_step(&raw)
+        };
+        let Some(step) = step_opt else {
             self.workflow_draft.invalid = true;
             cx.notify();
             return;
@@ -699,6 +873,10 @@ impl MouseModelView {
         };
         self.workflow_step_input
             .update(cx, |input, cx| input.set_value(reset, window, cx));
+        if self.workflow_draft.kind == WorkflowStepKind::OpenApplication {
+            self.workflow_open_target
+                .update(cx, |s, cx| s.reset("", window, cx));
+        }
         cx.notify();
     }
 
@@ -721,11 +899,13 @@ impl MouseModelView {
         ActionPickerContext {
             open: self.mode.tap_disclosed(),
             search: &self.action_search,
+            freehand_search: &self.freehand_search,
             shortcut_input: &self.custom_shortcut_input,
-            application_input: &self.custom_application_input,
+            application_target: &self.custom_application_target,
             command_input: &self.custom_command_input,
             type_text_input: &self.custom_type_text_input,
             workflow_step_input: &self.workflow_step_input,
+            workflow_open_target: &self.workflow_open_target,
             long_press_ms_input: &self.long_press_ms_input,
             workflow_steps: &self.workflow_steps,
             workflow_draft: &self.workflow_draft,
@@ -737,6 +917,7 @@ impl MouseModelView {
             shortcut_recording: self.mode.is_recording(),
             shortcut_record_focus: &self.shortcut_record_focus,
             invalid,
+            freehand_direction: self.freehand_direction,
             view,
             toggle: Self::toggle_action_picker,
         }
@@ -752,13 +933,25 @@ impl MouseModelView {
             self.current_binding_scope = Some(binding_scope);
             self.hovered = None;
             self.mode = EditorMode::Idle;
+            self.freehand_direction = None;
             self.studio = None;
             self.workflow_steps.clear();
             self.workflow_draft = WorkflowDraft::default();
             return;
         }
         if self.current_binding_scope.as_ref() != Some(&binding_scope) {
+            if binding_scope.1 != BindingLayer::GShift
+                && self
+                    .mode
+                    .selection()
+                    .and_then(super::editor_mode::Selection::button)
+                    .is_some_and(|(btn, _)| btn.is_shift_only_main_wheel())
+            {
+                self.mode = EditorMode::Idle;
+            }
             self.current_binding_scope = Some(binding_scope);
+            self.hovered = None;
+            self.freehand_direction = None;
             self.workflow_steps.clear();
             self.workflow_draft = WorkflowDraft::default();
         }
@@ -810,6 +1003,7 @@ impl MouseModelView {
                     None,
                 )
             };
+        self.hovered = None;
         self.studio = Some(MouseStudioState::open(
             &depot_or_model,
             config_key.as_deref(),
@@ -821,8 +1015,13 @@ impl MouseModelView {
     }
 
     pub(super) fn exit_studio(&mut self, cx: &mut Context<Self>) {
+        self.hovered = None;
         self.studio = None;
         cx.notify();
+    }
+
+    pub(super) fn is_studio_place_armed(&self) -> bool {
+        self.studio.as_ref().is_some_and(|s| s.place_armed.is_some())
     }
 
     pub(super) fn set_studio_active(&mut self, active: bool, cx: &mut Context<Self>) {
@@ -1402,14 +1601,22 @@ impl MouseModelView {
             cx,
         );
         crate::ui::components::localize_placeholder(
-            &self.custom_shortcut_input,
-            tr!("action_ring.shortcut_e_g_cmd_plus_shift_plus_p"),
+            &self.freehand_search,
+            tr!("actions.search_actions"),
             window,
             cx,
         );
         crate::ui::components::localize_placeholder(
-            &self.custom_application_input,
-            tr!("action_ring.application_folder_path_or_url"),
+            &self.custom_shortcut_input,
+            crate::features::binding_editor::shortcut_placeholder(),
+            window,
+            cx,
+        );
+        self.custom_application_target
+            .update(cx, |state, cx| state.sync_locale(window, cx));
+        crate::ui::components::localize_placeholder(
+            &self.custom_command_input,
+            text_editor_placeholder(PowerUserKind::RunShellCommand),
             window,
             cx,
         );
@@ -1419,12 +1626,17 @@ impl MouseModelView {
             window,
             cx,
         );
-        crate::ui::components::localize_placeholder(
-            &self.workflow_step_input,
-            self.workflow_draft.kind.placeholder(),
-            window,
-            cx,
-        );
+        if self.workflow_draft.kind == WorkflowStepKind::OpenApplication {
+            self.workflow_open_target
+                .update(cx, |state, cx| state.sync_locale(window, cx));
+        } else {
+            crate::ui::components::localize_placeholder(
+                &self.workflow_step_input,
+                self.workflow_draft.kind.placeholder(),
+                window,
+                cx,
+            );
+        }
         crate::ui::components::localize_placeholder(
             &self.long_press_ms_input,
             tr!("actions.hold_duration_custom_placeholder"),
@@ -1518,8 +1730,11 @@ impl Render for MouseModelView {
             studio_allowed,
             wheel_hold,
             editing_app,
+            editing_gshift,
             overridden,
             has_custom_bindings,
+            has_app_profiles,
+            divertable_cids,
             extra_actions,
             hidden_actions,
         } = MouseWorkspaceData::read(cx).unwrap_or_else(MouseWorkspaceData::empty);
@@ -1543,6 +1758,7 @@ impl Render for MouseModelView {
             .copied()
             .filter(|button| {
                 editing_app.is_none()
+                    || editing_gshift
                     || !overridden.is_some_and(|overrides| overrides.contains_key(button))
             })
             .collect();
@@ -1600,8 +1816,18 @@ impl Render for MouseModelView {
             height: mouse_h,
             card,
         };
+        let hotspots_with_tooltips: Vec<(Hotspot, SharedString)> = hotspots_outer
+            .iter()
+            .copied()
+            .map(|hs| {
+                let binding = binding_label_for_control(hs.id, bindings, &gesture_buttons);
+                let tip: SharedString =
+                    format!("{}: {}", tr!(hs.id.translation_key()), binding.text).into();
+                (hs, tip)
+            })
+            .collect();
         let hotspots_layer = hotspots_layer(
-            &hotspots_outer,
+            &hotspots_with_tooltips,
             model,
             hovered,
             active,
@@ -1622,6 +1848,7 @@ impl Render for MouseModelView {
                     model,
                     selected == Some(label.id),
                     studio_mode,
+                    pal,
                     &view,
                 )
             }))
@@ -1633,6 +1860,7 @@ impl Render for MouseModelView {
                 mouse_left,
                 mouse_w,
                 CARD_EDGE_INSET,
+                pal,
                 &view,
             ));
         }
@@ -1674,8 +1902,11 @@ impl Render for MouseModelView {
                     show_primary_clicks,
                     wheel_hold,
                     editing_app: editing_app.as_deref(),
+                    editing_gshift,
                     overridden,
                     has_custom_bindings,
+                    has_app_profiles,
+                    divertable_cids,
                     press_force: PressForce::of(force_sensing.as_ref(), self.press_force()),
                     extra_actions,
                     hidden_actions,
@@ -2019,8 +2250,9 @@ fn leader_canvas(
 ) -> impl IntoElement {
     canvas(
         move |_bounds, _, _| (hotspots, labels, highlight, studio_overlay),
-        move |bounds, payload, window, _app| {
+        move |bounds, payload, window, app| {
             let (hotspots, labels, highlight, studio_overlay) = payload;
+            let pal = theme::palette(app);
             paint_leader_lines(
                 bounds,
                 LeaderGeometry {
@@ -2031,6 +2263,7 @@ fn leader_canvas(
                 &hotspots,
                 &labels,
                 highlight,
+                pal,
                 window,
             );
             if let Some(overlay) = studio_overlay {
@@ -2040,6 +2273,7 @@ fn leader_canvas(
                     mouse_w,
                     mouse_h,
                     &overlay,
+                    pal,
                     window,
                 );
             }
@@ -2106,7 +2340,7 @@ struct ModelRect {
 }
 
 fn hotspots_layer(
-    hotspots: &[Hotspot],
+    hotspots: &[(Hotspot, SharedString)],
     model: ModelRect,
     hovered: Option<MouseControlId>,
     active: Option<MouseControlId>,
@@ -2120,17 +2354,23 @@ fn hotspots_layer(
         .top(px(0.))
         .w(px(model.width))
         .h(px(model.height))
-        .children(hotspots.iter().enumerate().map(|(idx, hotspot)| {
-            hotspot_control(
-                idx,
-                *hotspot,
-                hovered,
-                active,
-                selected == Some(hotspot.id),
-                studio_mode,
-                view,
-            )
-        }))
+        .children(
+            hotspots
+                .iter()
+                .enumerate()
+                .map(|(idx, (hotspot, tooltip))| {
+                    hotspot_control(
+                        idx,
+                        *hotspot,
+                        tooltip.clone(),
+                        hovered,
+                        active,
+                        selected == Some(hotspot.id),
+                        studio_mode,
+                        view,
+                    )
+                }),
+        )
 }
 
 /// Shape-based silhouette used when no asset is cached for the device.
@@ -2148,6 +2388,11 @@ impl RenderOnce for Silhouette {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self { w, h } = self;
         let pal = theme::palette(cx);
+        let detail_fill = if pal.is_high_contrast {
+            pal.border
+        } else {
+            pal.text_muted.opacity(0.45)
+        };
         div()
             .absolute()
             .inset_0()
@@ -2165,7 +2410,7 @@ impl RenderOnce for Silhouette {
                     .w(px(28.))
                     .h(px(110.))
                     .rounded_md()
-                    .bg(hsla(0., 0., 0.25, 1.0)),
+                    .bg(detail_fill),
             )
             .child(
                 div()
@@ -2184,14 +2429,19 @@ impl RenderOnce for Silhouette {
                     .w(px(34.))
                     .h(px(150.))
                     .rounded_md()
-                    .bg(hsla(0., 0., 0.25, 1.0)),
+                    .bg(detail_fill),
             )
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "positions one mouse hotspot dot with its tooltip and interaction state"
+)]
 fn hotspot_control(
     idx: usize,
     hotspot: Hotspot,
+    tooltip: SharedString,
     hovered: Option<MouseControlId>,
     active: Option<MouseControlId>,
     selected: bool,
@@ -2202,6 +2452,7 @@ fn hotspot_control(
     let trigger = HotspotTrigger {
         id: ("hotspot-trigger", idx).into(),
         hotspot,
+        tooltip,
         hovered: hovered == Some(hotspot.id) || active == Some(hotspot.id),
         view,
         selected,
@@ -2220,6 +2471,7 @@ fn hotspot_control(
 struct HotspotTrigger {
     id: ElementId,
     hotspot: Hotspot,
+    tooltip: SharedString,
     hovered: bool,
     view: Entity<MouseModelView>,
     selected: bool,
@@ -2232,6 +2484,7 @@ impl RenderOnce for HotspotTrigger {
         let highlighted = self.hovered || self.selected;
         let selected = self.selected;
         let studio_mode = self.studio_mode;
+        let tooltip = self.tooltip;
         let view = self.view;
         let click_view = view.clone();
         let drag_view = view.clone();
@@ -2246,6 +2499,8 @@ impl RenderOnce for HotspotTrigger {
                 name => tr!(btn.translation_key())
             ))
             .aria_selected(selected)
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .cursor_pointer()
             .flex()
             .items_center()
             .justify_center()
@@ -2266,25 +2521,27 @@ impl RenderOnce for HotspotTrigger {
                     .rounded_full()
                     .border_1()
                     .border_color(if highlighted || studio_mode {
-                        gpui::Hsla::from(rgb(ACCENT_BLUE))
+                        pal.accent
                     } else {
-                        hsla(0., 0., 0.95, 0.85)
+                        pal.text_primary
                     })
-                    .bg(if highlighted {
-                        gpui::Hsla::from(rgb(ACCENT_BLUE))
-                    } else {
-                        hsla(0., 0., 0.18, 0.85)
-                    }),
+                    .bg(if highlighted { pal.accent } else { pal.panel }),
             )
             .focus_visible(move |style| style.rounded_full().focus_ring(pal))
             .when(studio_mode, |el| {
                 el.on_mouse_down(GpuiMouseButton::Left, move |_, _, cx| {
+                    if drag_view.read(cx).is_studio_place_armed() {
+                        return;
+                    }
                     cx.stop_propagation();
                     drag_view.update(cx, |this, cx| {
                         this.start_studio_anchor_drag(btn, cx);
                     });
                 })
                 .on_mouse_down(GpuiMouseButton::Right, move |_, _, cx| {
+                    if reset_view.read(cx).is_studio_place_armed() {
+                        return;
+                    }
                     cx.stop_propagation();
                     reset_view.update(cx, |this, cx| {
                         this.reset_studio_control(btn, cx);

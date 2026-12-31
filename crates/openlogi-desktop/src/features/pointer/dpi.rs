@@ -417,10 +417,10 @@ fn preset_chip(idx: usize, value: Dpi, active: bool, presets: &[Dpi]) -> impl In
                 .compact()
                 .ghost()
                 .h_full()
+                .px_1p5()
                 .flex()
                 .items_center()
                 .label(format!("{value}"))
-                .selected(active)
                 .on_click(move |_event, _window, cx| {
                     // Only apply once the supported DPI list is known, so the
                     // click writes a snapped, device-valid value - and can't be

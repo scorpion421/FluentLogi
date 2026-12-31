@@ -154,7 +154,7 @@ async fn try_reload_agent() -> bool {
 #[cfg(test)]
 mod tests {
     use clap::Parser;
-    use openlogi_core::binding::{Action, ButtonId};
+    use openlogi_core::binding::{Action, Binding, ButtonId};
     use openlogi_core::config::ConfigEdit;
     use openlogi_core::hid::Dpi;
 
@@ -247,7 +247,7 @@ mod tests {
                     .per_app_bindings
                     .get("code.exe")
                     .and_then(|map| map.get(&ButtonId::Back)),
-                Some(&Action::Copy)
+                Some(&Binding::Single(Action::Copy))
             );
             assert_eq!(device.per_app_dpi.get("code.exe"), Some(&Dpi::new(2400)));
             assert!(!device.per_app_bindings.contains_key("firefox.exe"));

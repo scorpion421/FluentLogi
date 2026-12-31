@@ -316,7 +316,7 @@ impl LightingPanel {
             .rounded(pal.control_radius + px(outer))
             .border(px(SWATCH_RING))
             .border_color(if custom.is_some() {
-                theme::accent()
+                pal.accent
             } else {
                 gpui::transparent_black()
             })
@@ -432,13 +432,13 @@ fn swatch(color: Rgb, current: &Lighting, pal: Palette) -> impl IntoElement {
         .rounded(pal.control_radius + px(outer))
         .border(px(SWATCH_RING))
         .border_color(if selected {
-            theme::accent()
+            pal.accent
         } else {
             gpui::transparent_black()
         })
         .hover(move |style| {
             style.border_color(if selected {
-                theme::accent()
+                pal.accent
             } else {
                 pal.text_muted
             })

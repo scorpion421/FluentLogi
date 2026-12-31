@@ -3,7 +3,7 @@
 //!
 //! Every write path in `openlogi-device` passes through this module so that:
 //! 1. Firmware update (`DFU` `0x00c0..=0x00d3`), hidden manufacturing, and
-//!    engineering features can never be written by end-user code.
+//!    engineering features can NEVER be written by any code in FluentLogi.
 //! 2. `0x1b04` `persistently_diverted = true` is structurally forbidden (keys
 //!    never go silent on BIOS/login screens or without a running agent).
 //! 3. Non-volatile `EEPROM` / flash writes (`0x1b04` remap, `0x1c00`, `0x1815`,
@@ -23,10 +23,11 @@ use crate::reprog_controls::CidReportingChange;
 pub const NVM_WRITE_MIN_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Explicitly audited reverse-engineered end-user features that Logitech
-/// firmware marks with `FeatureType::HIDDEN` on some models (`MX Master 3S/4`).
-const AUDITED_HIDDEN_END_USER_FEATURES: [u16; 4] = [
+/// firmware marks with `FeatureType::HIDDEN` on some models (`MX Master 3S/4`, `Spotlight`).
+const AUDITED_HIDDEN_END_USER_FEATURES: [u16; 5] = [
     0x19b0, // HapticFeedback (MX Master 4)
     0x19c0, // ForceSensingButton (MX Master 4)
+    0x1a01, // Sensor3D (Spotlight volatile air-mouse gyro; gated to func <= 0x01)
     0x2250, // XyStats (local optical odometer)
     0x2251, // WheelStats (local wheel revolution odometer)
 ];
@@ -53,13 +54,30 @@ pub fn assert_writable_feature(
     Ok(())
 }
 
+/// Reject forbidden features and enforce per-feature function-ID whitelists
+/// (specifically restricting `0x1a01 Sensor3D` to volatile read/reporting
+/// functions `<= 0x01` and blocking calibration/flash functions `>= 0x02`).
+pub fn assert_writable_feature_function(
+    feature_id: u16,
+    feature_type: Option<FeatureType>,
+    function_id: u8,
+) -> Result<(), WriteError> {
+    assert_writable_feature(feature_id, feature_type)?;
+    if feature_id == hidpp::feature::sensor_3d::FEATURE_ID
+        && !hidpp::feature::sensor_3d::is_volatile_safe_function(function_id)
+    {
+        return Err(WriteError::ForbiddenFeature { feature_id });
+    }
+    Ok(())
+}
+
 /// Whether `feature_id` lies in a permanently blocked DFU, bootloader,
 /// manufacturing, or RF calibration range.
 #[must_use]
 pub const fn is_forbidden_feature_id(feature_id: u16) -> bool {
     matches!(
         feature_id,
-        0x00c0..=0x00d3 // DFU / DFUControl / DFUControlSigned / DFUControlBolt
+        0x00c0..=0x00d3 // DFU / DFUControl / DFUControlSigned / DFUControlBolt / DfuResumable
             | 0x1800..=0x1807 // GenericTest / Manufacturing / RFTest
             | 0x1830..=0x18b0 // PowerModes / Manufacturing / Compliance
             | 0x1e00..=0x1eff // EnableHidden / Manufacturing engineering bank
@@ -122,12 +140,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn firewall_blocks_dfu_hidden_and_engineering_features() {
-        for dfu in [0x00c0, 0x00c1, 0x00c2, 0x00c3, 0x00d0, 0x00d3] {
+    fn firewall_unconditionally_blocks_all_dfu_hidden_and_engineering_features() {
+        for dfu in 0x00c0..=0x00d3 {
             assert_eq!(
                 assert_writable_feature(dfu, Some(FeatureType::empty())),
                 Err(WriteError::ForbiddenFeature { feature_id: dfu }),
-                "DFU feature {dfu:#06x} must be blocked"
+                "DFU feature {dfu:#06x} must be unconditionally blocked"
             );
         }
         for hidden_bank in [0x1802, 0x1861, 0x1e00, 0x1eb0, 0x9000, 0x9300] {
@@ -189,5 +207,24 @@ mod tests {
         assert_eq!(d1, Duration::from_millis(400));
         // Independent devices do not block each other.
         assert_eq!(limiter.reserve_delay("dev-b", t0), Duration::ZERO);
+    }
+
+    #[test]
+    fn firewall_allows_only_volatile_safe_sensor_3d_functions() {
+        for typ in [Some(FeatureType::empty()), Some(FeatureType::HIDDEN), None] {
+            assert_eq!(assert_writable_feature_function(0x1a01, typ, 0x00), Ok(()));
+            assert_eq!(assert_writable_feature_function(0x1a01, typ, 0x01), Ok(()));
+            for forbidden_fn in 0x02..=0x0f {
+                assert_eq!(
+                    assert_writable_feature_function(0x1a01, typ, forbidden_fn),
+                    Err(WriteError::ForbiddenFeature { feature_id: 0x1a01 }),
+                    "0x1a01 function {forbidden_fn:#04x} must be blocked"
+                );
+            }
+        }
+        assert_eq!(
+            assert_writable_feature_function(0x1a01, Some(FeatureType::ENGINEERING), 0x01),
+            Err(WriteError::ForbiddenFeature { feature_id: 0x1a01 })
+        );
     }
 }

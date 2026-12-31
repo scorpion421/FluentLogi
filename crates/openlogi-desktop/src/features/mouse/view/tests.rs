@@ -577,8 +577,11 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
                 show_primary_clicks: false,
                 wheel_hold: &BTreeSet::new(),
                 editing_app: None,
+                editing_gshift: false,
                 overridden: None,
                 has_custom_bindings: false,
+                has_app_profiles: false,
+                divertable_cids: &[],
                 press_force: None,
                 extra_actions: &[],
                 hidden_actions: &[],
@@ -586,15 +589,18 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
             ActionPickerContext {
                 open: true,
                 search: &view.action_search,
+                freehand_search: &view.freehand_search,
                 shortcut_input: &view.custom_shortcut_input,
-                application_input: &view.custom_application_input,
+                application_target: &view.custom_application_target,
                 command_input: &view.custom_command_input,
                 type_text_input: &view.custom_type_text_input,
                 workflow_step_input: &view.workflow_step_input,
+                workflow_open_target: &view.workflow_open_target,
                 long_press_ms_input: &view.long_press_ms_input,
                 workflow_steps: &view.workflow_steps,
                 workflow_draft: &view.workflow_draft,
                 expanded_tool: None,
+                freehand_direction: None,
                 modified_click: crate::features::mouse::inspector::ModifiedClickDraft::default(),
                 hold_modifier: crate::features::mouse::inspector::HoldModifierDraft::default(),
                 shortcut_mode: ShortcutMode::Tap,
@@ -1017,13 +1023,14 @@ fn a_carried_over_wheel_hold_can_still_be_turned_off(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_app_profile_explains_that_an_action_replaces_wheel_hold(cx: &mut TestAppContext) {
+fn an_app_profile_offers_and_toggles_per_app_wheel_hold_without_mutating_default(
+    cx: &mut TestAppContext,
+) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     let mut config = Config::ephemeral();
     config.set_wheel_hold(crate::state::tests::KNOWN_MOUSE_KEY, ButtonId::Back, true);
     let (view, cx) = wheel_hold_view(cx, true, config, ButtonId::Back);
-    assert!(cx.debug_bounds("inspector-wheel-hold-app-note").is_none());
 
     cx.update(|_, cx| {
         AppState::apply(cx, |state| {
@@ -1033,34 +1040,26 @@ fn an_app_profile_explains_that_an_action_replaces_wheel_hold(cx: &mut TestAppCo
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
     assert!(
-        cx.debug_bounds("inspector-wheel-hold-row").is_none(),
-        "the switch is device-wide, so an app profile does not show it"
+        cx.debug_bounds("inspector-wheel-hold-row").is_some(),
+        "per-app profiles offer the wheel-hold switch directly"
     );
+    assert!(holds_the_wheel(cx, ButtonId::Back));
+
+    click_picker_control(cx, "inspector-wheel-hold-row-control");
     assert!(
-        cx.debug_bounds("inspector-wheel-hold-app-note").is_some(),
-        "the app profile says what picking an action does"
+        !holds_the_wheel(cx, ButtonId::Back),
+        "toggling wheel-hold off in Safari overrides Back to Single in Safari"
     );
-    view.update(cx, |view, _| {
-        view.select(MouseControlId::Button(ButtonId::Forward));
-    });
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(
-        cx.debug_bounds("inspector-wheel-hold-app-note").is_none(),
-        "a button that does not hold the wheel has nothing to explain"
-    );
-    view.update(cx, |view, _| {
-        view.select(MouseControlId::Button(ButtonId::Back));
-    });
+
     cx.update(|_, cx| {
-        AppState::apply(cx, |state| {
-            state.commit_binding(ButtonId::Back, Action::Copy)
-        });
+        AppState::apply(cx, |state| state.set_editing_app(None));
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
-        cx.debug_bounds("inspector-wheel-hold-app-note").is_none(),
-        "once the app overrides the button, its own action already applies"
+        holds_the_wheel(cx, ButtonId::Back),
+        "Default profile keeps its own wheel-hold binding untouched"
     );
+
     drop(view);
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
@@ -1135,10 +1134,10 @@ fn a_gesture_button_without_raw_wheel_offers_no_wheel_hold(cx: &mut TestAppConte
     cx.run_until_parked();
 }
 
-/// An app profile replaces a gesture button's gestures with a button binding,
-/// which gets a release, so its picker offers the held actions too.
+/// An app profile unlocks full gesture editing and mode switching on an
+/// inherited gesture button without mutating Default.
 #[gpui::test]
-fn an_inherited_gesture_button_offers_the_held_actions(cx: &mut TestAppContext) {
+fn an_app_profile_edits_gestures_or_demotes_to_single_action(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     let mut config = Config::ephemeral();
@@ -1154,11 +1153,24 @@ fn an_inherited_gesture_button_offers_the_held_actions(cx: &mut TestAppContext) 
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
-    assert!(cx.debug_bounds("inspector-gesture-override-Copy").is_some());
+    assert!(cx.debug_bounds("inspector-gesture-action-Copy").is_some());
+    assert!(in_gesture_mode(cx, ButtonId::Back));
+
+    click_picker_control(cx, "inspector-single-action");
     assert!(
-        cx.debug_bounds("inspector-gesture-override-DpiShift")
-            .is_some()
+        !in_gesture_mode(cx, ButtonId::Back),
+        "demoting gestures in Safari switches Safari to single-action mode"
     );
+
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| state.set_editing_app(None));
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        in_gesture_mode(cx, ButtonId::Back),
+        "Default keeps its gesture binding untouched"
+    );
+
     drop(view);
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
@@ -1860,4 +1872,90 @@ fn medium_inspector_window_keeps_balanced_two_sided_mouse_labels() {
     assert!(layout.labels.iter().any(|l| l.side == Side::Right));
     assert!(layout.canvas_w <= 620.01, "canvas_w={}", layout.canvas_w);
     assert_cards_on_the_canvas(&layout);
+}
+
+#[gpui::test]
+fn opening_picker_seeds_modified_click_draft_and_isolates_freehand_search(
+    cx: &mut TestAppContext,
+) {
+    use gpui::AppContext as _;
+    use openlogi_core::binding::{BareModifiers, ClickCount, ModifiedClick, MouseButton};
+
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        let resolver = AssetResolver::new();
+        let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let state = cx.new(|_| {
+            AppState::new(Sources {
+                inventories: &[crate::state::tests::direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+                ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+            })
+        });
+        AppState::set_global(state, cx);
+    });
+
+    let mods: BareModifiers = "Alt+Shift".parse().expect("valid modifiers");
+    let custom_click = Action::ModifiedClick(ModifiedClick::with_count(
+        mods,
+        MouseButton::Right,
+        ClickCount::Triple,
+    ));
+    cx.update(|cx| {
+        AppState::apply(cx, |state| {
+            state.commit_binding(ButtonId::Forward, custom_click.clone())
+        });
+    });
+
+    let (view, vcx) = cx.add_window_view(MouseModelView::new);
+    vcx.simulate_resize(size(px(1280.), px(820.)));
+    vcx.run_until_parked();
+
+    view.update_in(vcx, |view, window, cx| {
+        view.select(MouseControlId::Button(ButtonId::Forward));
+        view.open_action_picker(window, cx);
+        let seeded = picker_drafts(view).modified_click;
+        assert!(!seeded.ctrl);
+        assert!(seeded.shift);
+        assert!(seeded.alt);
+        assert!(!seeded.win);
+        assert_eq!(seeded.button, MouseButton::Right);
+        assert_eq!(seeded.count, ClickCount::Triple);
+
+        // Free-hand search InputState must stay independent of `action_search`.
+        view.action_search
+            .update(cx, |s, cx| s.set_value("Paste", window, cx));
+        view.toggle_freehand_direction(GestureDirection::Up, window, cx);
+        assert_eq!(
+            view.action_search.read(cx).value(),
+            "Paste",
+            "toggling free-hand direction must not clear button action_search"
+        );
+        assert_eq!(view.freehand_search.read(cx).value(), "");
+        view.mode = EditorMode::Idle;
+    });
+
+    // Switch to MX-Shift: `freehand-fn-motion-card` and `freehand-fn-duolink-hint` render
+    // when no keyboard has `fn_triggers_mx_shift` enabled, and the hint disappears once enabled.
+    vcx.update(|_, cx| {
+        AppState::apply(cx, |state| {
+            state.set_binding_layer(crate::state::BindingLayer::GShift)
+        });
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(vcx.debug_bounds("freehand-fn-motion-card").is_some());
+    assert!(vcx.debug_bounds("freehand-fn-duolink-hint").is_some());
+
+    vcx.update(|_, cx| {
+        AppState::apply(cx, |state| state.commit_fn_triggers_mx_shift(true));
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        vcx.debug_bounds("freehand-fn-duolink-hint").is_none(),
+        "DuoLink readiness hint hides once a device enables fn_triggers_mx_shift"
+    );
+
+    drop(view);
+    vcx.update(|window, _| window.remove_window());
+    vcx.run_until_parked();
 }

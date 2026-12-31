@@ -2,7 +2,7 @@ use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
     App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable, InteractiveElement,
     IntoElement, MouseButton, NavigationDirection, ParentElement, Render, Styled, Subscription,
-    Window, div, prelude::FluentBuilder as _, rgb,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
@@ -13,13 +13,14 @@ use gpui_kit::component::{
 use openlogi_core::binding::GamingButtons;
 use openlogi_core::device::DeviceKind;
 use openlogi_ipc::InventoryHealth;
-use tracing::info;
+use tracing::{debug, info};
 
 use self::menu::{APP_KEY_CONTEXT, NavigateBack};
 use crate::features::action_ring::ActionRingPanel;
 use crate::features::audio::AudioPanel;
 use crate::features::camera::controls::{CameraControlsPanel, CameraPanelPart};
 use crate::features::camera::preview::CameraPreview;
+use crate::features::crown::CrownPanel;
 use crate::features::keyboard::disable_keys::DisableKeysPanel;
 use crate::features::keyboard::function_row::FunctionRowView;
 use crate::features::lighting::keyboard_rgb::LightingPanel;
@@ -28,7 +29,9 @@ use crate::features::mouse::view::MouseModelView;
 use crate::features::pointer::dpi::DpiPanel;
 use crate::features::pointer::momentum::{MomentumPanel, MomentumScope};
 use crate::features::pointer::smartshift::SmartShiftPanel;
-use crate::features::profiles::{AppCatalogPicker, ProfileIconCache};
+use crate::features::profiles::{AppCatalogPicker, ProfileIconCache, SharedAppCatalog};
+use crate::features::smart_actions::SmartActionsPanel;
+use crate::features::touchpad::TouchpadPanel;
 use crate::services::assets::user_cache_root;
 use crate::state::{AgentLink, AppState, DeviceRecord, RemovalOrigin, StateEvent, StateEvents};
 use crate::ui::caption;
@@ -36,7 +39,7 @@ use crate::ui::theme::{self, ContentWidth, Typography as _};
 use crate::windows::settings::{InlineSettingsHost, SettingsPage, SettingsView};
 
 pub(crate) mod deeplink;
-mod detail;
+pub(crate) mod detail;
 mod home;
 pub(crate) mod menu;
 mod nav;
@@ -63,6 +66,10 @@ pub(crate) use home::{glow_canvas, keyboard_glow};
 enum Route {
     /// The device gallery.
     Home,
+    /// Shared cross-device Actions Ring Studio accessible even with zero paired devices.
+    ActionsRing,
+    /// Reusable local Smart Actions 2.0 Studio accessible even with zero paired devices.
+    SmartActions,
     /// A single device's settings, identified by its user-facing record key.
     Device { record_key: String },
     /// App-wide settings rendered inline inside the main window.
@@ -85,6 +92,10 @@ enum DetailTab {
     ActionsRing,
     /// The keyboard function-row remapper with clickable F-key bubbles.
     Keys,
+    /// Rotary Crown (`0x4600`) tactile mode, 2-way rotation, and press/tap bindings.
+    Crown,
+    /// Integrated or wireless Touchpad (`0x6501` / `0x6100`) tap, scroll, zoom, and gestures.
+    Touchpad,
     /// Pointer tuning - DPI and presets.
     Pointer,
     /// RGB lighting - color, brightness, on/off.
@@ -176,6 +187,12 @@ impl DetailTab {
         if caps.haptic_panel || (buttons && can_show_mouse_model && !gaming) || shows_keys_tab {
             tabs.push(Self::ActionsRing);
         }
+        if caps.crown {
+            tabs.push(Self::Crown);
+        }
+        if caps.touchpad || matches!(record.kind, DeviceKind::Touchpad) {
+            tabs.push(Self::Touchpad);
+        }
         let has_software_scroll = openlogi_hook::SOFTWARE_SCROLL_INVERSION
             && record.capabilities.is_some()
             && matches!(record.kind, DeviceKind::Mouse | DeviceKind::Trackball);
@@ -183,6 +200,7 @@ impl DetailTab {
             || caps.pointer_scaling
             || caps.scroll_inversion
             || caps.hires_wheel
+            || caps.button_swap
             || has_software_scroll
         {
             tabs.push(Self::Pointer);
@@ -217,7 +235,13 @@ impl DetailTab {
             // keypads) bind per-device controls per app profile; markerless
             // F-row-only keyboards bind globally.
             Self::Keys => keys_tab_edits_app_profiles(state),
-            Self::Lighting | Self::Camera | Self::Light | Self::Audio | Self::Device => false,
+            Self::Lighting
+            | Self::Camera
+            | Self::Light
+            | Self::Audio
+            | Self::Crown
+            | Self::Touchpad
+            | Self::Device => false,
         }
     }
 
@@ -226,6 +250,8 @@ impl DetailTab {
             Self::Buttons => tr!("device.buttons"),
             Self::ActionsRing => tr!("action_ring.actions_ring"),
             Self::Keys => tr!("device.keys"),
+            Self::Crown => tr!("crown.tab_label"),
+            Self::Touchpad => tr!("touchpad.tab_label"),
             Self::Pointer => tr!("device.pointer"),
             Self::Lighting | Self::Light => tr!("device.lighting"),
             Self::Camera => tr!("camera.camera"),
@@ -276,7 +302,10 @@ pub struct AppView {
     route: Route,
     mouse_model: Entity<MouseModelView>,
     action_ring_panel: Entity<ActionRingPanel>,
+    smart_actions_panel: Entity<SmartActionsPanel>,
     keyboard_model: Entity<FunctionRowView>,
+    crown_panel: Entity<CrownPanel>,
+    touchpad_panel: Entity<TouchpadPanel>,
     backlight_panel: Entity<detail::backlight::BacklightPanel>,
     disable_keys_panel: Entity<DisableKeysPanel>,
     dpi_panel: Entity<DpiPanel>,
@@ -294,6 +323,8 @@ pub struct AppView {
     app_catalog: Entity<AppCatalogPicker>,
     /// Redraw the profile picker after discovery, filtering, or expansion changes.
     _app_catalog_obs: Subscription,
+    /// Redraw the header update button and left-rail dot when `SharedUpdater` transitions.
+    _updater_obs: Option<Subscription>,
     appearance_obs: Option<Subscription>,
     /// Invalidates the root only for semantic state changes its current route
     /// reads; feature entities subscribe to their own events directly.
@@ -320,6 +351,23 @@ pub struct AppView {
 
 /// Open the dialog that says why a pairing the user asked to remove stayed -
 /// a forgotten device's, or a leftover slot's.
+fn log_initial_device(state: &AppState) {
+    if let Some(record) = state.current_record() {
+        info!(
+            device_key = %record.config_key,
+            display = %record.display_name,
+            "initial device selected"
+        );
+    } else if matches!(state.agent_link(), AgentLink::Connecting) {
+        debug!("awaiting initial device inventory snapshot from agent");
+    } else {
+        info!(
+            root = ?user_cache_root(),
+            "no devices with HID++ model info - using synthetic silhouette"
+        );
+    }
+}
+
 fn explain_refused_removals(
     state: &Entity<AppState>,
     window: &mut Window,
@@ -361,25 +409,14 @@ impl AppView {
         // sender) before any window opens, so there is no fallback state here.
 
         let state = AppState::global(cx);
-        {
-            let state = state.read(cx);
-            if let Some(record) = state.current_record() {
-                info!(
-                    device_key = %record.config_key,
-                    display = %record.display_name,
-                    "initial device selected"
-                );
-            } else {
-                info!(
-                    root = ?user_cache_root(),
-                    "no devices with HID++ model info - using synthetic silhouette"
-                );
-            }
-        }
+        log_initial_device(state.read(cx));
 
         let mouse_model = cx.new(|cx| MouseModelView::new(window, cx));
         let action_ring_panel = cx.new(ActionRingPanel::new);
+        let smart_actions_panel = cx.new(SmartActionsPanel::new);
         let keyboard_model = cx.new(FunctionRowView::new);
+        let crown_panel = cx.new(CrownPanel::new);
+        let touchpad_panel = cx.new(TouchpadPanel::new);
         let backlight_panel = cx.new(detail::backlight::BacklightPanel::new);
         let disable_keys_panel = cx.new(DisableKeysPanel::new);
         let dpi_panel = cx.new(DpiPanel::new);
@@ -397,7 +434,13 @@ impl AppView {
             SettingsView::new_inline(SettingsPage::General, profile_icons.clone(), window, cx)
         });
         let app_catalog = cx.new(|cx| AppCatalogPicker::new(profile_icons.clone(), window, cx));
+        cx.set_global(SharedAppCatalog {
+            catalog: app_catalog.clone(),
+            icons: profile_icons.clone(),
+        });
         let app_catalog_obs = cx.observe(&app_catalog, |_, _, cx| cx.notify());
+        let updater_obs = crate::platform::updater::shared(cx)
+            .map(|updater| cx.observe(&updater, |_, _, cx| cx.notify()));
         let state_obs = cx.subscribe(&state, |view, _, event: &StateEvent, cx| {
             if view.repaints_for(event, cx) {
                 cx.notify();
@@ -424,7 +467,10 @@ impl AppView {
             route: Route::Home,
             mouse_model,
             action_ring_panel,
+            smart_actions_panel,
             keyboard_model,
+            crown_panel,
+            touchpad_panel,
             backlight_panel,
             disable_keys_panel,
             dpi_panel,
@@ -441,6 +487,7 @@ impl AppView {
             profile_icons,
             app_catalog,
             _app_catalog_obs: app_catalog_obs,
+            _updater_obs: updater_obs,
             appearance_obs: None,
             state_obs,
             removal_obs,
@@ -459,6 +506,8 @@ impl AppView {
         let is_current =
             |key| AppState::try_read(cx).is_some_and(|state| state.is_current_device(key));
         let on_home = matches!(self.route, Route::Home);
+        let on_actions_ring = matches!(self.route, Route::ActionsRing);
+        let on_smart_actions = matches!(self.route, Route::SmartActions);
         let on_device = matches!(self.route, Route::Device { .. });
         // The Secure Input bar shows only while a key binding exists, and the
         // Keys tab's own view repaints only itself.
@@ -473,10 +522,14 @@ impl AppView {
             | StateEvent::DeviceSelected(_)
             | StateEvent::DeviceConfigChanged(_)
             | StateEvent::FlowChanged
-            | StateEvent::LanguageChanged => true,
-            StateEvent::ForegroundChanged => on_device,
+            | StateEvent::FirmwareChanged
+            | StateEvent::LanguageChanged
+            | StateEvent::SettingsChanged => true,
+            StateEvent::ForegroundChanged => on_device || on_actions_ring || on_smart_actions,
+            StateEvent::SmartActionsChanged => on_smart_actions || on_actions_ring || on_device,
             StateEvent::BindingsChanged(key) => {
-                footer_tracks_bindings()
+                on_actions_ring
+                    || footer_tracks_bindings()
                     || (on_device
                         && matches!(
                             self.active_tab,
@@ -486,13 +539,15 @@ impl AppView {
                                 | DetailTab::Pointer
                                 | DetailTab::Device
                         )
-                        && is_current(key))
+                        && (is_current(key)
+                            || key.as_str() == crate::state::SHARED_ACTION_RING_SCOPE))
             }
             StateEvent::DpiChanged(key)
             | StateEvent::FnLockChanged(key)
             | StateEvent::BacklightChanged(key)
             | StateEvent::EasySwitchChanged(key)
-            | StateEvent::HardwareTelemetryChanged(key) => {
+            | StateEvent::HardwareTelemetryChanged(key)
+            | StateEvent::SolarStatusChanged(key) => {
                 on_device && self.active_tab == DetailTab::Device && is_current(key)
             }
             StateEvent::LightingChanged(key) => {
@@ -514,17 +569,12 @@ impl AppView {
             | StateEvent::PointerSpeedChanged(_)
             | StateEvent::SidetoneChanged(_)
             | StateEvent::ForceSensingChanged(_)
+            | StateEvent::CrownChanged(_)
+            | StateEvent::TouchpadChanged(_)
             | StateEvent::DeviceRemovalFailed { .. }
             | StateEvent::StalePairingRemovalFailed { .. }
             | StateEvent::CameraPermissionChanged
             | StateEvent::DiagnosticsChanged => false,
-            // App-wide settings render in their own window. The root only
-            // cares when a persistence/reload failure opens or closes its
-            // fail-closed configuration-error screen.
-            StateEvent::SettingsChanged => {
-                self.config_issue_visible
-                    || AppState::try_read(cx).is_some_and(|state| state.config_issue().is_some())
-            }
         }
     }
 
@@ -562,11 +612,13 @@ impl AppView {
     /// route to its detail screen.
     fn open_device(&mut self, record_key: String, cx: &mut Context<Self>) {
         AppState::apply(cx, |state| {
-            state
+            let unpin = state.set_force_shared_action_ring_editor(false);
+            let sel = state
                 .devices()
                 .iter()
                 .position(|record| record.record_key() == record_key)
-                .map_or_else(StateEvents::none, |idx| state.select_device(idx))
+                .map_or_else(StateEvents::none, |idx| state.select_device(idx));
+            unpin.and(sel)
         });
         AppState::load_current_device_reads(cx);
         self.route = Route::Device { record_key };
@@ -576,6 +628,22 @@ impl AppView {
             .map(|state| state.read(cx))
             .and_then(AppState::current_record)
             .map_or(DetailTab::Device, DetailTab::default_for);
+        cx.notify();
+    }
+
+    /// Open the top-level cross-device Actions Ring Studio.
+    pub(crate) fn open_actions_ring(&mut self, cx: &mut Context<Self>) {
+        AppState::apply(cx, |state| state.set_force_shared_action_ring_editor(true));
+        self.route = Route::ActionsRing;
+        cx.notify();
+    }
+
+    /// Open the top-level Smart Actions 2.0 Studio.
+    pub(crate) fn open_smart_actions(&mut self, cx: &mut Context<Self>) {
+        if let Some(state) = AppState::try_read(cx) {
+            state.refresh_smart_action_status();
+        }
+        self.route = Route::SmartActions;
         cx.notify();
     }
 
@@ -628,7 +696,7 @@ impl AppView {
             .child(
                 Icon::new(IconName::TriangleAlert)
                     .size_8()
-                    .text_color(rgb(theme::STATUS_CONNECTING)),
+                    .text_color(pal.status_warning),
             )
             .child(
                 div()
@@ -665,6 +733,12 @@ impl AppView {
             .child(
                 BaseButton::new("skip-accessibility")
                     .accessibility_label(tr!("permissions.not_now_use_dpi_and_other_features_only"))
+                    .min_h(px(theme::COMPACT_CONTROL_H))
+                    .px_2()
+                    .py_1()
+                    .flex()
+                    .items_center()
+                    .rounded(pal.control_radius)
                     .text_caption()
                     .text_color(pal.text_muted)
                     .cursor_pointer()
@@ -680,23 +754,9 @@ impl AppView {
 }
 
 fn request_accessibility(origin: &ClickEvent, window: &mut Window, cx: &mut App) {
-    // Ask the *agent* to fire the prompt (it owns the hook, so the system dialog
-    // must name and authorize openlogi-agent - prompting in the GUI would grant
-    // the wrong binary), then open the System Settings pane so the user can flip
-    // the switch, or drag the agent in when its row is missing. Shared by the
-    // gate button, the footer, and the Settings window.
     if let Some(state) = AppState::try_global(cx) {
         state.read(cx).request_accessibility_prompt();
     }
-    #[cfg(target_os = "macos")]
-    crate::platform::permission_guide::open(
-        openlogi_permissions::Permission::Accessibility,
-        origin,
-        window,
-        cx,
-    );
-    // No other platform has a pane to open.
-    #[cfg(not(target_os = "macos"))]
     let _ = (origin, window);
 }
 
@@ -868,7 +928,9 @@ impl AppView {
         // the selection fell back to another device) pop quietly back to the
         // gallery rather than render a different device under the same screen.
         let show_device = match &self.route {
-            Route::Home | Route::Settings { .. } => false,
+            Route::Home | Route::ActionsRing | Route::SmartActions | Route::Settings { .. } => {
+                false
+            }
             Route::Device { record_key } => AppState::try_global(cx)
                 .map(|state| state.read(cx))
                 .and_then(AppState::current_record)
@@ -877,10 +939,38 @@ impl AppView {
         if !show_device && matches!(self.route, Route::Device { .. }) {
             self.route = Route::Home;
         }
+        let show_actions_ring = matches!(self.route, Route::ActionsRing);
+        let show_smart_actions = matches!(self.route, Route::SmartActions);
 
-        window.set_window_title(&widgets::main_window_title(show_device, false, cx));
+        if show_actions_ring {
+            window.set_window_title(&format!("FluentLogi - {}", tr!("action_ring.actions_ring")));
+        } else if show_smart_actions {
+            window.set_window_title(&format!("FluentLogi - {}", tr!("smart_actions.title")));
+        } else {
+            window.set_window_title(&widgets::main_window_title(show_device, false, cx));
+        }
 
-        let (header_el, content_el) = if show_device {
+        let (header_el, content_el) = if show_actions_ring {
+            self.camera_preview
+                .update(cx, |preview, cx| preview.set_target(None, cx));
+            (
+                widgets::actions_ring_header(cx).into_any_element(),
+                detail::action_ring_workspace(
+                    &self.action_ring_panel,
+                    &self.profile_icons,
+                    &self.app_catalog,
+                    cx,
+                )
+                .into_any_element(),
+            )
+        } else if show_smart_actions {
+            self.camera_preview
+                .update(cx, |preview, cx| preview.set_target(None, cx));
+            (
+                widgets::smart_actions_header(cx).into_any_element(),
+                self.smart_actions_panel.clone().into_any_element(),
+            )
+        } else if show_device {
             // Resolve the active section once for both the navigation rail and
             // its workspace. The stored tab may not belong to this device - it
             // can linger across a hot-plug onto a different kind - so fall back
@@ -917,6 +1007,8 @@ impl AppView {
                         mouse_model: &self.mouse_model,
                         action_ring: &self.action_ring_panel,
                         keyboard_model: &self.keyboard_model,
+                        crown_panel: &self.crown_panel,
+                        touchpad_panel: &self.touchpad_panel,
                         backlight_panel: &self.backlight_panel,
                         disable_keys_panel: &self.disable_keys_panel,
                         dpi_panel: &self.dpi_panel,

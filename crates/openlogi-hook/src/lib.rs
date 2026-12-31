@@ -21,7 +21,7 @@
 //!     EventDisposition::PassThrough
 //! }).unwrap();
 //!
-//! // … later, on shutdown:
+//! // ... later, on shutdown:
 //! hook.stop();
 //! ```
 
@@ -175,6 +175,21 @@ static GESTURE_HOLD_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// in place while scrubbing (`WM_MOUSEMOVE` returns `1` on Windows).
 static GESTURE_CURSOR_LOCKED: AtomicBool = AtomicBool::new(false);
 
+/// Whether a physical OS-hook mouse button is currently held as a gesture hold
+/// (distinct from buttonless `DuoLink` `Fn` free-hand tracking).
+static OS_BUTTON_GESTURE_HOLD: AtomicBool = AtomicBool::new(false);
+
+/// Record whether a physical OS-hook mouse button currently owns a gesture hold.
+pub fn set_os_button_gesture_hold(active: bool) {
+    OS_BUTTON_GESTURE_HOLD.store(active, Ordering::Release);
+}
+
+/// Whether a physical OS-hook mouse button currently owns a gesture hold.
+#[must_use]
+pub fn os_button_gesture_hold() -> bool {
+    OS_BUTTON_GESTURE_HOLD.load(Ordering::Acquire)
+}
+
 /// Mark an OS-hook gesture hold as active or inactive.
 ///
 /// Clears accumulated raw deltas on transition and releases any cursor lock
@@ -207,6 +222,31 @@ pub fn set_gesture_cursor_locked(locked: bool) {
 #[must_use]
 pub fn gesture_cursor_locked() -> bool {
     GESTURE_CURSOR_LOCKED.load(Ordering::Acquire)
+}
+
+/// Non-blocking observer notified when a non-injected physical lock key
+/// (`Caps Lock`, `Num Lock`, or `Scroll Lock`) is released on the OS keyboard
+/// hook, carrying the resulting OS toggle state (`true` = engaged).
+pub type LockKeyObserverSink =
+    Arc<dyn Fn(openlogi_core::device::LockKey, bool) + Send + Sync + 'static>;
+
+static LOCK_KEY_OBSERVER_SINK: std::sync::RwLock<Option<LockKeyObserverSink>> =
+    std::sync::RwLock::new(None);
+
+/// Install or clear the OS lock-key fallback observer sink.
+pub fn set_lock_key_observer_sink(sink: Option<LockKeyObserverSink>) {
+    if let Ok(mut guard) = LOCK_KEY_OBSERVER_SINK.write() {
+        *guard = sink;
+    }
+}
+
+/// Notify any installed lock-key observer of an OS lock-key state read.
+pub fn notify_lock_key_observer(key: openlogi_core::device::LockKey, engaged: bool) {
+    if let Ok(guard) = LOCK_KEY_OBSERVER_SINK.try_read()
+        && let Some(sink) = guard.as_ref()
+    {
+        sink(key, engaged);
+    }
 }
 
 /// Raw physical keystroke intercepted by the OS keyboard hook while the Flow
@@ -384,7 +424,11 @@ pub fn try_intercept_flow_tunnel_key(
     let delivered = FLOW_TUNNEL_SINK
         .try_read()
         .ok()
-        .and_then(|guard| guard.as_ref().map(|sink| sink(FlowKeyTunnelEvent::Key(key))))
+        .and_then(|guard| {
+            guard
+                .as_ref()
+                .map(|sink| sink(FlowKeyTunnelEvent::Key(key)))
+        })
         .unwrap_or(false);
 
     if delivered {
@@ -770,7 +814,7 @@ pub enum HookError {
     /// macOS Accessibility permission has not been granted to this process.
     #[error(
         "macOS Accessibility permission is required to capture mouse events; \
-         grant it in System Settings → Privacy & Security → Accessibility"
+         grant it in System Settings -> Privacy & Security -> Accessibility"
     )]
     AccessibilityDenied,
     /// `CGEventTapCreate` returned null, or the run loop source could not be
@@ -871,8 +915,6 @@ impl HookBackend for Unsupported {
 
 // The backend this build talks to - the crate's one platform switch.
 cfg_select! {
-    target_os = "macos" => { type Backend = macos::Backend; }
-    target_os = "linux" => { type Backend = linux::Backend; }
     target_os = "windows" => { type Backend = windows::Backend; }
     _ => { type Backend = Unsupported; }
 }
@@ -960,7 +1002,7 @@ impl Hook {
     }
 
     /// Show the macOS Accessibility permission dialog and register this
-    /// process in System Settings → Privacy & Security → Accessibility.
+    /// process in System Settings -> Privacy & Security -> Accessibility.
     ///
     /// Unlike [`Self::has_accessibility`], this passes the
     /// `kAXTrustedCheckOptionPrompt` option, so macOS surfaces the native
@@ -1174,12 +1216,6 @@ pub fn watch_frontmost_application_activations(
 pub fn cursor_position() -> Option<CursorPosition> {
     Backend::cursor_position()
 }
-
-#[cfg(target_os = "macos")]
-mod macos;
-
-#[cfg(target_os = "linux")]
-mod linux;
 
 #[cfg(any(target_os = "windows", test))]
 mod windows;

@@ -6,10 +6,10 @@
 //! thicker line; the other controls keep muted lines so their mapping remains
 //! visible.
 
-use gpui::{Bounds, PathBuilder, Pixels, Point, Window, hsla, point, px, rgb};
+use gpui::{Bounds, PathBuilder, Pixels, Point, Window, point, px};
 
 use super::hotspots::{Hotspot, MouseControlId};
-use crate::ui::theme::ACCENT_BLUE;
+use crate::ui::theme::Palette;
 
 /// How far past the silhouette a leader's 45° run may reach. Kept small
 /// enough to fit inside the gap between mouse and card so the run never ends
@@ -58,6 +58,7 @@ pub fn paint(
     hotspots: &[Hotspot],
     labels: &[Label],
     highlighted: Option<MouseControlId>,
+    pal: Palette,
     window: &mut Window,
 ) {
     for label in labels {
@@ -70,6 +71,7 @@ pub fn paint(
             *hotspot,
             *label,
             highlighted == Some(label.id),
+            pal,
             window,
         );
     }
@@ -81,6 +83,7 @@ fn paint_one(
     hotspot: Hotspot,
     label: Label,
     highlight: bool,
+    pal: Palette,
     window: &mut Window,
 ) {
     let Geometry {
@@ -113,13 +116,14 @@ fn paint_one(
     }
 
     if let Ok(built) = path.build() {
-        if highlight {
-            window.paint_path(built, rgb(ACCENT_BLUE));
+        let color = if highlight {
+            pal.accent
+        } else if pal.is_high_contrast {
+            pal.text_muted
         } else {
-            // Muted gray - readable against the dark background without
-            // competing with the highlighted line.
-            window.paint_path(built, hsla(0., 0., 0.55, 0.35));
-        }
+            pal.text_muted.opacity(0.45)
+        };
+        window.paint_path(built, color);
     }
 }
 

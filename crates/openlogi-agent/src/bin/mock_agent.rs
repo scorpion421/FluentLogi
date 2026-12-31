@@ -32,7 +32,7 @@
 //!   camera-linked light rendering has something to follow.
 //! - DPI / SmartShift writes persist in memory and read back, so sliders and
 //!   toggles behave like a live device.
-//! - `start_pairing` runs a scripted Bolt flow: discovery → passkey → paired,
+//! - `start_pairing` runs a scripted Bolt flow: discovery -> passkey -> paired,
 //!   and the paired keyboard joins the inventory.
 //! - `start_flow_pairing` runs a scripted Flow pairing: two nearby computers
 //!   appear, any of them or a typed address shows a code, and once both users
@@ -62,6 +62,10 @@ use openlogi_core::config::{AppSettings, Config, Lighting};
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceInventory, DeviceKind, LockKey,
     PairedDevice, StandaloneDevice, prettify_codename,
+};
+use openlogi_core::firmware::{
+    FirmwareEntityKind, FirmwareEntityRecord, FirmwareInventoryReport, FirmwareTransportKind,
+    LvfsUpdateCandidate,
 };
 use openlogi_core::hid::{DisableKeysMask, DisableKeysState, HidppOperation};
 use openlogi_core::single_instance::{self, InstanceError, Role};
@@ -597,7 +601,7 @@ impl State {
 
     /// The inventory as polled. Rebuilt per call so the online mouse's battery
     /// is re-derived from elapsed time: successive snapshots visibly differ and
-    /// the GUI's poll → repaint loop can be watched working.
+    /// the GUI's poll -> repaint loop can be watched working.
     fn render_inventory(&self) -> Vec<DeviceInventory> {
         let mut inventories = self.profile.inventories.clone();
         if self.clock.is_demo()
@@ -914,6 +918,7 @@ fn agent_status() -> AgentStatus {
         secure_input: openlogi_ipc::SecureInput::Off,
         virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
         panic_safe_mode: false,
+        available_update: None,
     }
 }
 
@@ -1755,6 +1760,405 @@ impl Agent for MockAgent {
         Err(WriteError::FeatureUnsupported {
             feature_hex: 0x1c00,
         })
+    }
+
+    async fn action_ring_activate_with_options(
+        self,
+        _: Context,
+        _session_id: u64,
+        _slot: ActionRingSlot,
+        _force_keep_open: bool,
+    ) -> Result<(), ActionRingCommandError> {
+        Ok(())
+    }
+
+    async fn action_ring_adjust(
+        self,
+        _: Context,
+        _session_id: u64,
+        _slot: ActionRingSlot,
+        _steps: i32,
+    ) -> Result<(), ActionRingCommandError> {
+        Ok(())
+    }
+
+    async fn action_ring_dwell_sub_ring(
+        self,
+        _: Context,
+        _session_id: u64,
+        _slot: ActionRingSlot,
+    ) -> Result<bool, ActionRingCommandError> {
+        Ok(false)
+    }
+
+    async fn action_ring_open(
+        self,
+        _: Context,
+        _device_key: Option<String>,
+    ) -> Result<bool, String> {
+        Ok(true)
+    }
+
+    async fn action_ring_dismiss(self, _: Context) -> bool {
+        false
+    }
+
+    async fn action_ring_hotkey_conflict(self, _: Context) -> Option<String> {
+        None
+    }
+
+    async fn read_crown(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::CrownState, WriteError> {
+        Ok(openlogi_core::hid::CrownState {
+            tactile_mode: openlogi_core::hid::CrownTactileMode::Ratchet,
+            supports_ratchet_control: true,
+            supports_touch_tap: true,
+            supports_proximity: true,
+            supports_press: true,
+        })
+    }
+
+    async fn set_crown_mode(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        mode: openlogi_core::hid::CrownTactileMode,
+    ) -> Result<openlogi_core::hid::CrownState, WriteError> {
+        Ok(openlogi_core::hid::CrownState {
+            tactile_mode: mode,
+            supports_ratchet_control: true,
+            supports_touch_tap: true,
+            supports_proximity: true,
+            supports_press: true,
+        })
+    }
+
+    async fn read_touchpad(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::TouchpadState, WriteError> {
+        Ok(openlogi_core::hid::TouchpadState::default())
+    }
+
+    async fn set_touchpad(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        config: openlogi_core::hid::TouchpadConfig,
+    ) -> Result<openlogi_core::hid::TouchpadState, WriteError> {
+        Ok(openlogi_core::hid::TouchpadState {
+            support: openlogi_core::hid::TouchpadGestureSupport {
+                tap_to_click: true,
+                natural_scroll: true,
+                vertical_scroll: true,
+                horizontal_scroll: true,
+                pinch_to_zoom: true,
+                multifinger_gestures: true,
+                raw_xy: false,
+            },
+            tap_to_click: config.tap_to_click,
+            natural_scroll: config.natural_scroll,
+            vertical_scroll: config.vertical_scroll,
+            horizontal_scroll: config.horizontal_scroll,
+            pinch_to_zoom: config.pinch_to_zoom,
+        })
+    }
+
+    async fn run_smart_action(self, _: Context, _id: String) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn stop_smart_actions(self, _: Context) -> u32 {
+        0
+    }
+
+    async fn smart_action_status(self, _: Context) -> openlogi_ipc::SmartActionRuntimeStatus {
+        openlogi_ipc::SmartActionRuntimeStatus::default()
+    }
+
+    async fn preview_battery_notice(self, _: Context, _critical: bool, _charged: bool) {}
+
+    async fn read_solar_status(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::SolarDashboardStatus, WriteError> {
+        Ok(openlogi_core::hid::SolarDashboardStatus::new(85, 140))
+    }
+
+    async fn trigger_solar_light_check(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::SolarDashboardStatus, WriteError> {
+        Ok(openlogi_core::hid::SolarDashboardStatus::new(85, 140))
+    }
+
+    async fn read_button_swap(self, _: Context, _route: DeviceRoute) -> Result<bool, WriteError> {
+        Ok(false)
+    }
+
+    async fn set_button_swap(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+        swapped: bool,
+    ) -> Result<bool, WriteError> {
+        Ok(swapped)
+    }
+
+    async fn observe_dpi_scrub(
+        self,
+        _: Context,
+        since: Generation,
+    ) -> openlogi_ipc::DpiScrubObservation {
+        openlogi_ipc::DpiScrubObservation {
+            generation: since.max(1),
+            shown: None,
+            language: None,
+            unit: openlogi_ipc::DpiScrubUnit::Dpi,
+        }
+    }
+
+    async fn observe_crown_hud(
+        self,
+        _: Context,
+        since: Generation,
+    ) -> openlogi_ipc::CrownHudObservation {
+        openlogi_ipc::CrownHudObservation {
+            generation: since.max(1),
+            shown: None,
+            language: None,
+        }
+    }
+
+    async fn read_os_layout(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::OsLayoutState, WriteError> {
+        Ok(openlogi_core::hid::OsLayoutState {
+            active_platform: openlogi_core::hid::HostOsPlatform::current_host(),
+            matches_host: true,
+            settable: true,
+        })
+    }
+
+    async fn sync_os_layout_to_host(
+        self,
+        _: Context,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::OsLayoutState, WriteError> {
+        Ok(openlogi_core::hid::OsLayoutState {
+            active_platform: openlogi_core::hid::HostOsPlatform::current_host(),
+            matches_host: true,
+            settable: true,
+        })
+    }
+
+    async fn observe_flow_edge_flash(
+        self,
+        _: Context,
+        last_revision: Option<u64>,
+    ) -> openlogi_ipc::Observed<openlogi_ipc::FlowEdgeFlashObservation> {
+        if last_revision == Some(1) {
+            tokio::time::sleep(openlogi_ipc::OBSERVE_HOLD).await;
+        }
+        openlogi_ipc::Observed::new(1, openlogi_ipc::FlowEdgeFlashObservation { flash: None })
+    }
+
+    async fn crown_plugin_server_status(
+        self,
+        _: Context,
+    ) -> openlogi_ipc::CrownPluginServerStatus {
+        openlogi_ipc::CrownPluginServerStatus::default()
+    }
+
+    async fn inspect_firmware(
+        self,
+        _: Context,
+        device_key: Option<String>,
+    ) -> Result<Vec<FirmwareInventoryReport>, String> {
+        let reports = {
+            let state = self.state.lock().await;
+            build_mock_firmware_reports(&state)
+        };
+        let Some(wanted) = device_key else {
+            return Ok(reports);
+        };
+        let matched: Vec<FirmwareInventoryReport> = reports
+            .into_iter()
+            .filter(|report| report.device_key.eq_ignore_ascii_case(&wanted))
+            .collect();
+        if matched.is_empty() {
+            return Err(format!("Device '{wanted}' was not found in mock inventory"));
+        }
+        Ok(matched)
+    }
+
+    async fn check_lvfs_updates(
+        self,
+        _: Context,
+        device_key: String,
+    ) -> Result<Vec<LvfsUpdateCandidate>, String> {
+        let report = {
+            let state = self.state.lock().await;
+            build_mock_firmware_reports(&state)
+                .into_iter()
+                .find(|entry| entry.device_key.eq_ignore_ascii_case(&device_key))
+                .ok_or_else(|| format!("Device '{device_key}' was not found in mock inventory"))?
+        };
+        let prefix = report
+            .active_main_entity()
+            .map_or("MPM", |entity| entity.prefix.as_str());
+        Ok(vec![LvfsUpdateCandidate {
+            component_id: format!("com.logitech.{prefix}.firmware"),
+            name: report.device_name.clone(),
+            version: "22.02.0010".to_owned(),
+            summary: format!("Mock LVFS firmware update for {}", report.device_name),
+            download_url: format!("https://fwupd.org/downloads/mock-{prefix}.cab"),
+            sha256_hex: "0".repeat(64),
+            release_notes: "Mock LVFS release notes for GUI development.".to_owned(),
+            size_bytes: 262_144,
+            matched_guid: report
+                .lvfs_guid_hint
+                .unwrap_or_else(|| "00000000-0000-5000-8000-000000000000".to_owned()),
+        }])
+    }
+}
+
+fn build_mock_firmware_reports(state: &State) -> Vec<FirmwareInventoryReport> {
+    let mut reports = Vec::new();
+    for inventory in state.render_inventory() {
+        let receiver_id = inventory
+            .receiver
+            .unique_id
+            .clone()
+            .unwrap_or_else(|| format!("{:04x}", inventory.receiver.product_id));
+        let is_unifying = matches!(inventory.receiver.product_id, 0xc52b | 0xc532);
+        reports.push(build_mock_receiver_firmware_report(
+            &inventory,
+            &receiver_id,
+            is_unifying,
+        ));
+        for paired in inventory.paired {
+            reports.push(build_mock_paired_firmware_report(
+                &paired,
+                &receiver_id,
+                is_unifying,
+            ));
+        }
+    }
+    reports
+}
+
+fn build_mock_receiver_firmware_report(
+    inventory: &DeviceInventory,
+    receiver_id: &str,
+    is_unifying: bool,
+) -> FirmwareInventoryReport {
+    let receiver_entities = if is_unifying {
+        vec![FirmwareEntityRecord {
+            entity_index: 0,
+            kind: FirmwareEntityKind::MainApplication,
+            prefix: "RQR12".to_owned(),
+            major: 12,
+            minor: 7,
+            build: 29,
+            active: true,
+            transport_pid: Some(inventory.receiver.product_id),
+        }]
+    } else {
+        vec![FirmwareEntityRecord {
+            entity_index: 0,
+            kind: FirmwareEntityKind::MainApplication,
+            prefix: "RBM".to_owned(),
+            major: 5,
+            minor: 2,
+            build: 41,
+            active: true,
+            transport_pid: Some(inventory.receiver.product_id),
+        }]
+    };
+    let advisories =
+        FirmwareInventoryReport::detect_security_advisories(&receiver_entities, false);
+    FirmwareInventoryReport {
+        device_key: format!("receiver:{receiver_id}"),
+        device_name: inventory.receiver.name.clone(),
+        transport: if is_unifying {
+            FirmwareTransportKind::UnifyingReceiver
+        } else {
+            FirmwareTransportKind::BoltReceiver
+        },
+        is_receiver: true,
+        entities: receiver_entities,
+        in_bootloader_mode: false,
+        battery_percent: None,
+        charging: false,
+        advisories,
+        lvfs_guid_hint: Some("11111111-2222-5333-8444-555555555555".to_owned()),
+    }
+}
+
+fn build_mock_paired_firmware_report(
+    paired: &PairedDevice,
+    receiver_id: &str,
+    is_unifying: bool,
+) -> FirmwareInventoryReport {
+    let prefix = match paired.kind {
+        DeviceKind::Keyboard => "MPK",
+        _ => "MPM",
+    };
+    let entities = vec![FirmwareEntityRecord {
+        entity_index: 0,
+        kind: FirmwareEntityKind::MainApplication,
+        prefix: prefix.to_owned(),
+        major: 22,
+        minor: 1,
+        build: 5,
+        active: true,
+        transport_pid: paired.wpid,
+    }];
+    let key = paired.model_info.as_ref().map_or_else(
+        || format!("{receiver_id}:slot:{}", paired.slot),
+        |info| {
+            let [a, b, c, d] = info.unit_id;
+            format!("{a:02x}{b:02x}{c:02x}{d:02x}")
+        },
+    );
+    let name = paired.codename.as_deref().map_or_else(
+        || {
+            paired.wpid.map_or_else(
+                || format!("Logitech Slot {}", paired.slot),
+                |wpid| format!("Logitech {wpid:04X}"),
+            )
+        },
+        prettify_codename,
+    );
+    FirmwareInventoryReport {
+        device_key: key,
+        device_name: name,
+        transport: if is_unifying {
+            FirmwareTransportKind::UnifyingReceiver
+        } else {
+            FirmwareTransportKind::BoltReceiver
+        },
+        is_receiver: false,
+        entities,
+        in_bootloader_mode: false,
+        battery_percent: paired.battery.as_ref().and_then(|b| b.percentage),
+        charging: paired.battery.as_ref().is_some_and(|b| {
+            matches!(
+                b.status,
+                BatteryStatus::Charging | BatteryStatus::ChargingSlow | BatteryStatus::Full
+            )
+        }),
+        advisories: Vec::new(),
+        lvfs_guid_hint: Some("66666666-7777-5888-8999-aaaaaaaaaaaa".to_owned()),
     }
 }
 

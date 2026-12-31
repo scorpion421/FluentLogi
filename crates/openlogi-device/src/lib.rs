@@ -22,6 +22,7 @@ mod keypad_vendor;
 
 pub mod backend;
 pub mod backlight;
+pub mod firmware_inspect;
 pub mod host_lock;
 pub mod inventory;
 pub mod pairing;
@@ -47,7 +48,7 @@ pub use channel::route::{
 pub use channel::{ChannelPool, ChannelRegistry, SharedChannel, WeakSharedChannel};
 pub use device_io::{DeviceIoGate, DeviceIoSignal, IoSuspended, device_io_channel};
 pub use inventory::hotplug::watch_hotplug;
-pub use inventory::standalone::enumerate_standalone;
+pub use inventory::standalone::{LEGACY_USB_HID_DRIVER_ID, enumerate_standalone};
 pub use inventory::{Enumerator, InventoryError, enumerate};
 pub use openlogi_core::hid::FnLockState;
 pub use openlogi_core::hid::smartshift;
@@ -56,15 +57,20 @@ pub use openlogi_core::hid::smartshift::{
 };
 pub use openlogi_core::hid::{
     OnboardMode, OnboardProfile, OnboardState, PhysicalFormFactor, PhysicalKeyboardLayout,
+    SolarDashboardStatus, SolarLightTier,
 };
 pub use pairing::{
     Click, DiscoveredDevice, PairingCommand, PairingError, PairingEvent, PairingReceiver,
     PasskeyMethod, ReceiverFamily, ReceiverSelector, list_pairing_receivers, run_pairing, unpair,
 };
+pub use session::crown::{CrownCapturedEvent, CrownEventDecoder, run_crown_capture_session};
 pub use session::gesture::{
     CaptureChannelSlot, CaptureError, CaptureHost, CaptureSessionFailure, CaptureSessionOutcome,
     CaptureSessionStop, CapturedInput, PendingCaptureRestore, SharedGestureSteps,
     run_capture_session, run_capture_session_with_steps,
+};
+pub use session::hidpp10::{
+    Hidpp10ButtonEvent, Hidpp10CaptureWanted, Hidpp10EventDecoder, run_hidpp10_capture_session,
 };
 pub use session::host_switch::{
     FollowerLink, FollowerRelease, HELD_KEY_RELEASE_TIMEOUT, HostSwitchError, HostSwitchFollowUp,
@@ -78,42 +84,53 @@ pub use session::keyboard::{
     GamingWanted, KeyboardWanted, RESERVED_KEYBOARD_CONTROLS, is_reserved_keyboard_control,
     run_keyboard_capture_session,
 };
+pub use session::sensor_3d::{
+    AIR_MOUSE_GYRO_DEADZONE, AirMouseScaler, apply_gyro_deadzone, run_sensor_3d_air_mouse_session,
+};
+pub use session::touchpad::{TouchpadMultifingerDecoder, run_touchpad_gesture_session};
 pub use write::{
     ButtonSpyError, ButtonSpyWatch, DisableKeysMask, DisableKeysState, Dpi, DpiCapabilities,
     DpiInfo, DpiLed, DpiTarget, EasySwitchHosts, EasySwitchSlot, FeatureEntry, FirmwareEntity,
     FirmwareEntityInfo, ForceSensingInfo, HapticRestore, HapticRestoreOutcome, HapticWaveform,
     HardwareResetReport, HarvestedHardwareStats, HidppFeatureErrorKind, HidppOperation,
-    HostConnection, HostOs, HostOsInfo, HostOsKind, KeyDisplay, KeyImageJpeg,
+    HostConnection, HostOs, HostOsInfo, HostOsKind, HostOsPlatform, KeyDisplay, KeyImageJpeg,
     LITRA_BEAM_PRODUCT_ID, LITRA_GLOW_PRODUCT_ID, LightChange, LightCommand, LightControls,
-    LightWatch, LightingMethod, LitraDescriptor, LitraModel, OsLayoutOutcome, OsMask, OsVersion,
+    LightWatch, LightingMethod, LitraDescriptor, LitraModel, OsLayoutOutcome, OsLayoutState,
+    OsMask, OsVersion,
     PersistentRemapEntry, PersistentRemapSummary, PointerSpeed, RAW_BATTERY_FEATURES,
     RAW_FEATURE_PARAMS, RawFeatureAnswers, RawFeatureCall, RawFeatureReply, ReportRate,
     ReportRateInfo, ReprogControlEntry, ScrollReportingTarget, ScrollResolution, ScrollWheelMode,
     SidetoneLevel, WriteError, apply_litra, commands_for_light_settings, dump_features,
     dump_firmware_entities, dump_reprog_controls, enable_all_keys_by_usage_on,
     encode_litra_command, ensure_haptics_armed_on, factory_reset_hardware,
-    factory_reset_hardware_on, find_litra, get_backlight, get_backlight_on,
-    get_change_host_info_on, get_change_host_info_on_channel, get_disable_keys,
-    get_disable_keys_on, get_dpi, get_dpi_info, get_dpi_info_on, get_easy_switch_hosts,
-    get_easy_switch_hosts_on, get_easy_switch_hosts_on_channel, get_fn_lock, get_fn_lock_on,
-    get_force_sensing_on, get_onboard,
-    get_onboard_on, get_pointer_speed_on, get_report_rate_info, get_report_rate_info_on,
-    get_scroll_wheel_mode, get_scroll_wheel_mode_on, get_sidetone, get_sidetone_on,
-    get_smartshift_status, get_smartshift_status_on, get_unit_id_on, harvest_hardware_telemetry_on,
-    keep_os_layout_on, key_display_for, litra_model_for_route, matches_litra, play_haptic,
-    play_haptic_on, raw_feature_calls, read_battery_raw, read_litra_state,
-    read_persistent_remaps_on, rename_easy_switch_host, rename_easy_switch_host_on,
-    reset_hardware_remaps, reset_hardware_remaps_on, reset_persistent_remaps_on,
-    restore_haptics_on, sanitize_orphaned_diversions, sanitize_orphaned_diversions_on,
-    set_disable_keys, set_disable_keys_on, set_disable_keys_write_through_on, set_dpi,
-    set_dpi_led_on, set_dpi_on, set_dpi_target_on, set_fn_lock, set_fn_lock_on,
-    set_force_sensing_on, set_keyboard_color, set_keyboard_color_on, set_keyboard_color_with,
-    set_keyboard_color_with_on, set_pointer_speed_on, set_report_rate, set_report_rate_on,
-    set_scroll_inversion, set_scroll_inversion_on, set_scroll_resolution, set_scroll_resolution_on,
+    factory_reset_hardware_on, find_litra, get_backlight, get_backlight_on, get_button_swap,
+    get_button_swap_on, get_change_host_info_on, get_change_host_info_on_channel, get_crown_state,
+    get_crown_state_on, get_disable_keys, get_disable_keys_on, get_dpi, get_dpi_info,
+    get_dpi_info_on, get_easy_switch_hosts, get_easy_switch_hosts_on,
+    get_easy_switch_hosts_on_channel, get_fn_lock, get_fn_lock_on, get_force_sensing_on,
+    get_hidpp10_dpi_info_on, get_onboard, get_onboard_on, get_pointer_speed_on,
+    get_report_rate_info, get_report_rate_info_on, get_scroll_wheel_mode, get_scroll_wheel_mode_on,
+    get_sidetone, get_sidetone_on, get_smartshift_status, get_smartshift_status_on,
+    get_solar_status, get_solar_status_on, get_touchpad_state, get_touchpad_state_on,
+    get_unit_id_on, harvest_hardware_telemetry_on, keep_os_layout_on, key_display_for,
+    litra_model_for_route, matches_litra, play_haptic, play_haptic_on, raw_feature_calls,
+    read_battery_raw, read_litra_state, read_os_layout_on, read_persistent_remaps_on,
+    rename_easy_switch_host,
+    rename_easy_switch_host_on, reset_hardware_remaps, reset_hardware_remaps_on,
+    reset_persistent_remaps_on, restore_haptics_on, sanitize_orphaned_diversions,
+    sanitize_orphaned_diversions_on, set_button_swap, set_button_swap_on, set_crown_tactile_mode,
+    set_crown_tactile_mode_on, set_disable_keys, set_disable_keys_on,
+    set_disable_keys_write_through_on, set_dpi, set_dpi_led_on, set_dpi_on, set_dpi_target_on,
+    set_fn_lock, set_fn_lock_on, set_force_sensing_on, set_hidpp10_dpi_on, set_keyboard_color,
+    set_keyboard_color_on, set_keyboard_color_with, set_keyboard_color_with_on,
+    set_pointer_speed_on, set_report_rate, set_report_rate_on, set_scroll_inversion,
+    set_scroll_inversion_on, set_scroll_resolution, set_scroll_resolution_on,
     set_scroll_wheel_mode, set_scroll_wheel_mode_on, set_sidetone, set_sidetone_on, set_smartshift,
-    set_smartshift_on, set_smartshift_sensitivity, set_smartshift_torque, toggle_smartshift,
-    toggle_smartshift_on, update_backlight, update_backlight_on, watch_button_spy, watch_litra,
-    write_key_image_on,
+    set_smartshift_on, set_smartshift_sensitivity, set_smartshift_torque, set_touchpad_config,
+    set_touchpad_config_on, sync_os_layout_on, toggle_smartshift, toggle_smartshift_on,
+    toggle_smartshift_status_on,
+    trigger_solar_light_check, trigger_solar_light_check_on, update_backlight, update_backlight_on,
+    watch_button_spy, watch_litra, write_key_image_on,
 };
 
 /// Scripted transport helpers for tests in higher layers.

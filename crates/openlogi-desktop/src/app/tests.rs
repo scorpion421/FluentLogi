@@ -282,10 +282,10 @@ fn the_pointer_tab_offers_the_smooth_wheel(cx: &mut gpui::TestAppContext) {
     );
 }
 
-/// Each detail tab opens at its top. One call site builds every tab's
-/// scrolling body, so with a shared scroll position the Actions Ring opened
-/// as far down as the Pointer tab had been scrolled, its title hidden under
-/// the profile bar.
+/// Each detail tab opens at its top. One call site builds every card-grid tab's
+/// scrolling body (`Pointer`, `Device`, `Camera`, `Lighting`), so each tab carries
+/// its own scroll key instead of inheriting another tab's scroll offset; likewise,
+/// the master-detail `ActionsRing` workspace opens unscrolled at its top.
 #[gpui::test]
 fn a_tab_opens_at_its_top_after_another_tab_scrolled(cx: &mut gpui::TestAppContext) {
     use gpui::{Bounds, Modifiers, Pixels, ScrollDelta, ScrollEvent, point, px, size};
@@ -302,7 +302,7 @@ fn a_tab_opens_at_its_top_after_another_tab_scrolled(cx: &mut gpui::TestAppConte
     // Short enough that both tabs scroll: a tab that fits clamps any offset
     // to zero and would hide a shared one.
     cx.simulate_resize(size(px(1280.), px(600.)));
-    let open_tab = |cx: &mut gpui::VisualTestContext, rail: &'static str| -> Bounds<Pixels> {
+    let open_tab_body = |cx: &mut gpui::VisualTestContext, rail: &'static str| -> Bounds<Pixels> {
         let item = cx.debug_bounds(rail).expect("the rail lists the tab");
         cx.simulate_click(item.center(), Modifiers::none());
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -310,8 +310,8 @@ fn a_tab_opens_at_its_top_after_another_tab_scrolled(cx: &mut gpui::TestAppConte
             .expect("the tab has a scrolling body")
     };
 
-    let ring_top = open_tab(cx, "detail-navigation-ActionsRing").top();
-    let pointer = open_tab(cx, "detail-navigation-Pointer");
+    let device_top = open_tab_body(cx, "detail-navigation-Device").top();
+    let pointer = open_tab_body(cx, "detail-navigation-Pointer");
     cx.simulate_event(ScrollEvent {
         position: point(pointer.left() + px(8.), px(300.)),
         delta: ScrollDelta::Pixels(point(px(0.), px(-5000.))),
@@ -327,9 +327,22 @@ fn a_tab_opens_at_its_top_after_another_tab_scrolled(cx: &mut gpui::TestAppConte
     );
 
     assert_eq!(
-        open_tab(cx, "detail-navigation-ActionsRing").top(),
-        ring_top,
-        "the Actions Ring opens at its top"
+        open_tab_body(cx, "detail-navigation-Device").top(),
+        device_top,
+        "the Device tab opens at its top after Pointer scrolled"
+    );
+
+    let ring_nav = cx
+        .debug_bounds("detail-navigation-ActionsRing")
+        .expect("the rail lists Actions Ring");
+    cx.simulate_click(ring_nav.center(), Modifiers::none());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let ring_preview = cx
+        .debug_bounds("ring-radial-preview")
+        .expect("Actions Ring master-detail stage renders");
+    assert!(
+        ring_preview.top() > px(0.),
+        "Actions Ring workspace opens unscrolled at its top: {ring_preview:?}"
     );
 }
 
@@ -1168,7 +1181,7 @@ fn record(kind: DeviceKind, capabilities: Option<Capabilities>) -> DeviceRecord 
 /// row's transport glyph blank. Every transport must carry the corner color.
 #[gpui::test]
 fn home_transport_icon_paints_in_its_transport_color(cx: &mut gpui::TestAppContext) {
-    use gpui::{Hsla, Styled as _, rgb};
+    use gpui::{Hsla, Styled as _};
 
     use super::home::transport_icon;
     use crate::ui::theme;
@@ -1196,9 +1209,9 @@ fn home_transport_icon_paints_in_its_transport_color(cx: &mut gpui::TestAppConte
     };
     let camera = record(DeviceKind::Camera, None);
     let expected: [(&DeviceRecord, Hsla); 4] = [
-        (&bolt, rgb(theme::STATUS_CONNECTED).into()),
-        (&lightspeed, rgb(theme::STATUS_CONNECTED).into()),
-        (&bluetooth, rgb(theme::ACCENT_BLUE).into()),
+        (&bolt, pal.status_success),
+        (&lightspeed, pal.status_success),
+        (&bluetooth, pal.accent),
         (&camera, pal.text_muted),
     ];
     for (record, color) in expected {
@@ -1333,6 +1346,11 @@ fn tabs_prefer_buttons_when_a_keyboard_kind_measures_a_pointer() {
         button_analytics: false,
         persistent_remap: false,
         disable_keys_by_usage: false,
+        crown: false,
+        touchpad: false,
+        solar_dashboard: false,
+        button_swap: false,
+        sensor_3d: false,
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, caps));
     assert!(
@@ -1382,6 +1400,11 @@ fn tabs_follow_capabilities_not_kind() {
         button_analytics: false,
         persistent_remap: false,
         disable_keys_by_usage: false,
+        crown: false,
+        touchpad: false,
+        solar_dashboard: false,
+        button_swap: false,
+        sensor_3d: false,
     });
     // After 0x0005 kind-correction the record has kind=Mouse, not Keyboard.
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Mouse, caps));
@@ -1478,6 +1501,11 @@ fn keyboard_without_asset_hides_buttons_tab() {
         button_analytics: false,
         persistent_remap: false,
         disable_keys_by_usage: false,
+        crown: false,
+        touchpad: false,
+        solar_dashboard: false,
+        button_swap: false,
+        sensor_3d: false,
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, caps));
     assert!(
@@ -1521,6 +1549,11 @@ fn keyboard_with_buttons_shows_keys_tab() {
         button_analytics: false,
         persistent_remap: false,
         disable_keys_by_usage: false,
+        crown: false,
+        touchpad: false,
+        solar_dashboard: false,
+        button_swap: false,
+        sensor_3d: false,
     });
     let keyboard = record(DeviceKind::Keyboard, caps);
     let tabs = DetailTab::tabs_for(&keyboard);
@@ -1717,6 +1750,7 @@ fn status_with(secure_input: openlogi_ipc::SecureInput) -> openlogi_ipc::AgentSt
         secure_input,
         virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
         panic_safe_mode: false,
+        available_update: None,
     }
 }
 
@@ -1980,8 +2014,12 @@ fn an_unreachable_agent_keeps_the_header_and_offers_retry(cx: &mut gpui::TestApp
     });
     draw(cx);
     assert!(
-        cx.debug_bounds("home-settings").is_some(),
-        "the header stays, so Settings stays reachable without a menu bar"
+        cx.debug_bounds("nav-settings").is_some(),
+        "the left navigation rail stays, so Settings stays reachable without a menu bar"
+    );
+    assert!(
+        cx.debug_bounds("home-settings").is_none() && cx.debug_bounds("home-flow").is_none(),
+        "redundant top-bar Flow and Settings buttons are gone"
     );
     let add_device = cx
         .debug_bounds("header-add-device")
@@ -2157,8 +2195,8 @@ fn the_flow_button_opens_one_flow_window(cx: &mut gpui::TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
     let button = cx
-        .debug_bounds("home-flow")
-        .expect("the header carries the Flow button");
+        .debug_bounds("nav-flow")
+        .expect("the left navigation rail carries the Flow button");
     let windows = cx.update(|_, cx| cx.windows().len());
     cx.simulate_click(button.center(), Modifiers::none());
     cx.run_until_parked();
@@ -2371,8 +2409,6 @@ fn home_header_and_gallery_share_exact_alignment_and_uniform_control_heights(
         let expected_h = px(theme::CONTROL_H);
         let toolbar_controls = [
             "device-view-grid",
-            "home-flow",
-            "home-settings",
             "header-add-device",
         ]
         .map(|selector| (selector, cx.debug_bounds(selector).expect(selector)));
@@ -2390,4 +2426,183 @@ fn home_header_and_gallery_share_exact_alignment_and_uniform_control_heights(
             );
         }
     }
+}
+
+#[test]
+fn crown_and_touchpad_tabs_follow_device_capabilities() {
+    // MX Master 2S exposes 0x6501 for its gesture button, and from_feature_ids
+    // never marks 0x6501 alone as a touchpad surface (so mice never receive DetailTab::Touchpad).
+    let mx_master_2s = Capabilities::from_feature_ids(&[0x1b04, 0x2201, 0x6501]);
+    assert!(!mx_master_2s.touchpad);
+    assert!(!mx_master_2s.crown);
+    let mouse_tabs = DetailTab::tabs_for(&record(DeviceKind::Mouse, Some(mx_master_2s)));
+    assert!(!mouse_tabs.contains(&DetailTab::Touchpad));
+    assert!(!mouse_tabs.contains(&DetailTab::Crown));
+
+    // Craft keyboard exposes 0x4600 Crown and gets DetailTab::Crown.
+    let craft = Capabilities::from_feature_ids(&[0x1b04, 0x1982, 0x4600]);
+    assert!(craft.crown);
+    assert!(!craft.touchpad);
+    let craft_tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, Some(craft)));
+    assert!(craft_tabs.contains(&DetailTab::Crown));
+    assert!(!craft_tabs.contains(&DetailTab::Touchpad));
+
+    // K400 Plus / K830 integrated touchpad keyboard exposes 0x6501 / 0x6100 and gets DetailTab::Touchpad.
+    let k400_plus = Capabilities::from_feature_ids(&[0x1b04, 0x6501, 0x6100]);
+    assert!(k400_plus.touchpad);
+    let k400_tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, Some(k400_plus)));
+    assert!(k400_tabs.contains(&DetailTab::Touchpad));
+    assert!(!k400_tabs.contains(&DetailTab::Crown));
+}
+
+#[test]
+fn smart_actions_library_crud_reverse_lookup_and_pruning() {
+    use openlogi_core::binding::{Action, ActionRingSlot, ButtonId, RingAction, WorkflowStep};
+    use openlogi_core::config::{Config, SmartAction, SmartActionCategory, SmartActionRepeatMode};
+
+    use crate::services::assets::AssetResolver;
+    use crate::state::tests::direct_inventory;
+    use crate::state::{AppState, Sources};
+
+    let resolver = AssetResolver::new();
+    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let inventories = [direct_inventory([0xa3, 0x93, 0xca, 0xe0])];
+    let mut state = AppState::new(Sources {
+        inventories: &inventories,
+        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+    });
+
+    let _ = state.commit_upsert_smart_action(SmartAction {
+        id: "focus-mode".into(),
+        name: "Focus Mode".into(),
+        description: Some("Mute and dim".into()),
+        icon: None,
+        enabled: true,
+        category: SmartActionCategory::Productivity,
+        triggers: Vec::new(),
+        repeat_mode: SmartActionRepeatMode::Once,
+        steps: vec![WorkflowStep::SystemAction(Box::new(Action::MuteMic))],
+    });
+    assert!(state.smart_actions().contains_key("focus-mode"));
+
+    // Bind both a mouse button and an Actions Ring slot to the library Smart Action.
+    let _ = state.commit_binding(
+        ButtonId::GestureButton,
+        Action::RunSmartAction("focus-mode".into()),
+    );
+    let _ = state.commit_action_ring_slot(
+        ActionRingSlot::Top,
+        Some(RingAction::new(Action::RunSmartAction("focus-mode".into())).unwrap()),
+    );
+
+    let refs = state.bound_hardware_for_smart_action("focus-mode");
+    assert_eq!(
+        refs.len(),
+        2,
+        "expected mouse button + Actions Ring badge: {refs:?}"
+    );
+    assert!(refs.iter().any(|r| r.contains("Actions Ring: #1")));
+
+    // Deleting the Smart Action removes it from the library and prunes dangling references.
+    let _ = state.commit_remove_smart_action("focus-mode");
+    assert!(!state.smart_actions().contains_key("focus-mode"));
+    assert!(
+        state
+            .bound_hardware_for_smart_action("focus-mode")
+            .is_empty()
+    );
+}
+
+#[gpui::test]
+fn header_update_button_and_rail_dot_follow_agent_update_and_preference(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{AppContext as _, Modifiers, px};
+    use gpui_kit::component::Root;
+    use openlogi_ipc::SecureInput;
+
+    use super::{AppView, Route};
+    use crate::services::{assets::AssetResolver, i18n::LOCALE_LOCK};
+    use crate::state::{AgentLink, AppState, Sources};
+    use crate::ui::theme;
+    use crate::windows::settings::SettingsPage;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::register_builtin_themes(cx);
+        let (commands, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let resolver = AssetResolver::new();
+        let state = cx.new(|_| {
+            let mut state = AppState::new(Sources::in_memory(
+                openlogi_core::config::Config::ephemeral(),
+                &resolver,
+                commands,
+            ));
+            let _ = state.set_agent_link(AgentLink::Ready(status_with(SecureInput::Off)));
+            state
+        });
+        AppState::set_global(state, cx);
+    });
+
+    let mut view_entity = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| AppView::new(window, cx));
+        view_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let view_entity = view_entity.expect("AppView created");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    // When no update is available, zero header update pill or rail dot renders.
+    assert!(cx.debug_bounds("header-update-available").is_none());
+    assert!(cx.debug_bounds("nav-settings-update-dot").is_none());
+
+    // Publish a newly discovered update from the background agent.
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| {
+            let mut status = status_with(SecureInput::Off);
+            status.available_update = Some("99.0.0".to_owned());
+            state.set_agent_link(AgentLink::Ready(status))
+        });
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let pill = cx
+        .debug_bounds("header-update-available")
+        .expect("header update button renders when update is available");
+    assert!(
+        (pill.size.height - px(theme::CONTROL_H)).abs() <= px(0.5),
+        "header update button height {:?} must match CONTROL_H",
+        pill.size.height
+    );
+    assert!(cx.debug_bounds("nav-settings-update-dot").is_some());
+
+    // Opting out of `show_header_update_button` hides both indicators cleanly.
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| state.commit_show_header_update_button(false));
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("header-update-available").is_none());
+    assert!(cx.debug_bounds("nav-settings-update-dot").is_none());
+
+    // Re-enabling and clicking the header button navigates inline to Settings -> About.
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| state.commit_show_header_update_button(true));
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let pill = cx
+        .debug_bounds("header-update-available")
+        .expect("header update button reappears when re-enabled");
+    cx.simulate_click(pill.center(), Modifiers::none());
+    cx.run_until_parked();
+    let route_is_about = cx.update(|_, cx| {
+        matches!(
+            view_entity.read(cx).route,
+            Route::Settings {
+                page: SettingsPage::About
+            }
+        )
+    });
+    assert!(route_is_about, "clicking header update button opens Settings -> About");
 }

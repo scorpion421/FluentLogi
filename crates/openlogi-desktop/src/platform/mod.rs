@@ -1,11 +1,7 @@
-//! Platform and OS integration helpers.
+//! Platform and OS integration helpers for Windows 11.
 
-pub mod app_icon;
 pub mod installation;
 pub mod os;
-#[cfg(target_os = "macos")]
-pub(crate) mod permission_guide;
 pub mod portable_updater;
-pub mod registration;
 pub mod updater;
 pub mod windows_fluent;

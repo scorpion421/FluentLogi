@@ -20,6 +20,12 @@ use tracing::warn;
 
 use super::ActionDispatchTarget;
 
+/// Hold threshold (`LOGI_FF_RWD_TIMER`) before physical `NextTrack` / `PrevTrack`
+/// transitions from a single track skip into continuous `MediaFastForward` / `MediaRewind`.
+pub(crate) const MEDIA_HOLD_SEEK_DELAY: Duration = Duration::from_millis(380);
+/// Repeat cadence for continuous `MediaFastForward` / `MediaRewind` while held.
+pub(crate) const MEDIA_HOLD_SEEK_REPEAT: Duration = Duration::from_millis(150);
+
 /// OS-hook callbacks must fail open rather than block.
 const EVENT_QUEUE_CAPACITY: usize = 128;
 /// Bounds how long graceful process exit waits for terminal handlers.
@@ -47,7 +53,7 @@ pub(crate) struct HidppSessionId {
     epoch: CaptureEpoch,
 }
 
-/// Feeds [`HidppSessionId::new`] — one counter for the whole process.
+/// Feeds [`HidppSessionId::new`] - one counter for the whole process.
 static NEXT_SESSION_EPOCH: AtomicU64 = AtomicU64::new(1);
 
 impl HidppSessionId {
@@ -206,12 +212,45 @@ enum PressBehavior {
     /// The wheel moved during the press, which made it a virtual thumb wheel;
     /// release fires nothing.
     WheelHoldScrolled,
+    /// Hold-to-seek media track press (`NextTrack` / `PrevTrack` when
+    /// `app_settings.media_hold_to_seek` is `true`): fires `track` if released
+    /// before `380 ms`, or enters a `150 ms` `seek` loop at `380 ms` without
+    /// firing `track` on release.
+    MediaHoldSeek {
+        track: Action,
+        seek: Action,
+        seeking: bool,
+        next_deadline: Instant,
+    },
 }
 
 impl PressBehavior {
     fn new(binding: Option<&Binding>, pressed_at: Instant) -> Self {
+        Self::new_with_seek(binding, pressed_at, false)
+    }
+
+    fn new_with_seek(
+        binding: Option<&Binding>,
+        pressed_at: Instant,
+        media_hold_to_seek: bool,
+    ) -> Self {
         match binding {
             None => Self::LifecycleOnly,
+            Some(Binding::Single(action))
+                if media_hold_to_seek && action.is_hold_seek_media_track() =>
+            {
+                let seek = if *action == Action::NextTrack {
+                    Action::MediaFastForward
+                } else {
+                    Action::MediaRewind
+                };
+                Self::MediaHoldSeek {
+                    track: action.clone(),
+                    seek,
+                    seeking: false,
+                    next_deadline: pressed_at + MEDIA_HOLD_SEEK_DELAY,
+                }
+            }
             Some(Binding::Single(action)) => Self::Immediate(action.clone()),
             Some(binding @ Binding::Gesture(_)) => Self::Immediate(binding.click_action()),
             Some(Binding::LongPress(binding)) => Self::LongPressPending {
@@ -228,6 +267,7 @@ impl PressBehavior {
     fn deadline(&self) -> Option<Instant> {
         match self {
             Self::LongPressPending { deadline, .. } => Some(*deadline),
+            Self::MediaHoldSeek { next_deadline, .. } => Some(*next_deadline),
             Self::LifecycleOnly
             | Self::Immediate(_)
             | Self::LongPressFired
@@ -243,7 +283,8 @@ impl PressBehavior {
             | Self::LongPressPending { .. }
             | Self::LongPressFired
             | Self::WheelHoldPending { .. }
-            | Self::WheelHoldScrolled => None,
+            | Self::WheelHoldScrolled
+            | Self::MediaHoldSeek { .. } => None,
         }
     }
 
@@ -251,10 +292,16 @@ impl PressBehavior {
         match self {
             Self::LongPressPending { short, .. } => Some(short),
             Self::WheelHoldPending { click } => Some(click),
+            Self::MediaHoldSeek {
+                track,
+                seeking: false,
+                ..
+            } => Some(track),
             Self::LifecycleOnly
             | Self::Immediate(_)
             | Self::LongPressFired
-            | Self::WheelHoldScrolled => None,
+            | Self::WheelHoldScrolled
+            | Self::MediaHoldSeek { seeking: true, .. } => None,
         }
     }
 
@@ -267,15 +314,44 @@ impl PressBehavior {
     }
 
     fn fire_long(&mut self, now: Instant) -> Option<Action> {
-        let Self::LongPressPending { long, deadline, .. } = self else {
-            return None;
-        };
-        if now < *deadline {
-            return None;
+        match self {
+            Self::LongPressPending { long, deadline, .. } => {
+                if now < *deadline {
+                    return None;
+                }
+                let action = long.clone();
+                *self = Self::LongPressFired;
+                Some(action)
+            }
+            Self::MediaHoldSeek {
+                seek,
+                seeking,
+                next_deadline,
+                ..
+            } => {
+                if now < *next_deadline {
+                    return None;
+                }
+                *seeking = true;
+                let mut next = *next_deadline + MEDIA_HOLD_SEEK_REPEAT;
+                if next <= now {
+                    next = now + MEDIA_HOLD_SEEK_REPEAT;
+                }
+                *next_deadline = next;
+                Some(seek.clone())
+            }
+            _ => None,
         }
-        let action = long.clone();
-        *self = Self::LongPressFired;
-        Some(action)
+    }
+
+    fn fire_overdue_on_release(&mut self, released_at: Instant) -> Option<Action> {
+        match self {
+            Self::LongPressPending { .. }
+            | Self::MediaHoldSeek {
+                seeking: false, ..
+            } => self.fire_long(released_at),
+            _ => None,
+        }
     }
 }
 
@@ -311,6 +387,10 @@ impl ActivePress {
 
     fn fire_long(&mut self, now: Instant) -> Option<Action> {
         self.behavior.fire_long(now)
+    }
+
+    fn fire_overdue_on_release(&mut self, released_at: Instant) -> Option<Action> {
+        self.behavior.fire_overdue_on_release(released_at)
     }
 }
 
@@ -528,6 +608,7 @@ pub(crate) struct ButtonInputHandle {
     generation: Arc<AtomicU64>,
     accepting: Arc<AtomicBool>,
     next_press: Arc<AtomicU64>,
+    media_hold_to_seek: Arc<AtomicBool>,
 }
 
 impl ButtonInputHandle {
@@ -561,9 +642,14 @@ impl ButtonInputHandle {
         target: ActionDispatchTarget,
     ) -> Option<PressToken> {
         let generation = self.generation.load(Ordering::Acquire);
+        let behavior = PressBehavior::new_with_seek(
+            Some(&Binding::Single(action.clone())),
+            Instant::now(),
+            self.media_hold_to_seek.load(Ordering::Acquire),
+        );
         let press = self.new_press(
             PressKey::for_key(ButtonSource::current_hook(), keycode),
-            PressBehavior::Immediate(action.clone()),
+            behavior,
             generation,
             target,
         );
@@ -699,7 +785,11 @@ impl ButtonInputHandle {
         let generation = self.generation.load(Ordering::Acquire);
         let press = self.new_press(
             PressKey::new(source, button),
-            PressBehavior::new(binding, Instant::now()),
+            PressBehavior::new_with_seek(
+                binding,
+                Instant::now(),
+                self.media_hold_to_seek.load(Ordering::Acquire),
+            ),
             generation,
             target,
         );
@@ -753,7 +843,7 @@ impl ButtonInputHandle {
                 false
             }
             Err(mpsc::TrySendError::Disconnected(_)) => {
-                warn!("button lifecycle worker unavailable — event ignored");
+                warn!("button lifecycle worker unavailable - event ignored");
                 false
             }
         }
@@ -764,7 +854,7 @@ impl ButtonInputHandle {
     /// generation changes, so the change needs its wake like any other.
     fn invalidate_after_dropped_command(&self) {
         self.invalidate_all();
-        warn!("button lifecycle queue full — invalidating active presses");
+        warn!("button lifecycle queue full - invalidating active presses");
     }
 
     fn stop_accepting(&self) {
@@ -780,7 +870,15 @@ pub(crate) struct ButtonRuntimeOwner {
 }
 
 impl ButtonRuntimeOwner {
+    #[cfg(test)]
     pub(crate) fn spawn(
+        on_event: impl FnMut(ButtonRuntimeEvent) + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::spawn_with_media_hold_to_seek(Arc::new(AtomicBool::new(true)), on_event)
+    }
+
+    pub(crate) fn spawn_with_media_hold_to_seek(
+        media_hold_to_seek: Arc<AtomicBool>,
         mut on_event: impl FnMut(ButtonRuntimeEvent) + Send + 'static,
     ) -> io::Result<Self> {
         let (events, event_rx) = mpsc::sync_channel(EVENT_QUEUE_CAPACITY);
@@ -791,6 +889,7 @@ impl ButtonRuntimeOwner {
             generation: Arc::clone(&generation),
             accepting: Arc::new(AtomicBool::new(true)),
             next_press: Arc::new(AtomicU64::new(1)),
+            media_hold_to_seek,
         };
         let worker = thread::Builder::new()
             .name("openlogi-buttons".into())

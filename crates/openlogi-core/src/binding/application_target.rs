@@ -1,7 +1,39 @@
 //! Validated operating-system launch targets.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+/// Strip Win32 extended-length verbatim prefixes (`\\?\C:\...` and
+/// `\\?\UNC\server\share\...`) returned by `std::fs::canonicalize` on Windows.
+///
+/// Win32 `ShellExecuteExW` rejects `\\?\` verbatim paths and users expect
+/// standard drive or UNC paths in UI inputs and configuration files.
+/// Non-filesystem device namespaces such as `\\?\Volume{GUID}\` and all URLs
+/// or POSIX paths are returned untouched.
+#[must_use]
+pub fn strip_windows_verbatim_prefix(path: &str) -> Cow<'_, str> {
+    let Some(rest) = path.strip_prefix(r"\\?\") else {
+        return Cow::Borrowed(path);
+    };
+    if rest
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"UNC\"))
+        && rest.len() > 4
+    {
+        return Cow::Owned(format!(r"\\{}", &rest[4..]));
+    }
+    let bytes = rest.as_bytes();
+    if bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes.get(2).is_none_or(|b| matches!(b, b'\\' | b'/'))
+    {
+        return Cow::Borrowed(rest);
+    }
+    Cow::Borrowed(path)
+}
 
 /// Why an application launch target could not be constructed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
@@ -25,7 +57,8 @@ impl ApplicationTarget {
         path: impl Into<String>,
         display_name: impl Into<String>,
     ) -> Result<Self, ApplicationTargetError> {
-        let path = path.into().trim().to_string();
+        let raw = path.into();
+        let path = strip_windows_verbatim_prefix(raw.trim()).into_owned();
         if path.is_empty() {
             return Err(ApplicationTargetError::EmptyPath);
         }
@@ -105,5 +138,39 @@ mod tests {
         let encoded = toml::to_string(&target).expect("target serialization failed");
         assert!(encoded.contains("path = \"https://example.test\""));
         assert_eq!(toml::from_str::<ApplicationTarget>(&encoded), Ok(target));
+    }
+
+    #[test]
+    fn strips_windows_verbatim_prefixes_and_preserves_unc_and_device_paths() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\C:\Program Files\Shotcut\shotcut.exe"),
+            r"C:\Program Files\Shotcut\shotcut.exe"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\fileserver\tools\app.exe"),
+            r"\\fileserver\tools\app.exe"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\unc\fileserver\tools\app.exe"),
+            r"\\fileserver\tools\app.exe"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\Volume{1234-5678}\"),
+            r"\\?\Volume{1234-5678}\"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix("https://example.com"),
+            "https://example.com"
+        );
+
+        let healed = ApplicationTarget::new(r"\\?\C:\Program Files\Shotcut\shotcut.exe", "")
+            .expect("verbatim Windows path should normalize");
+        assert_eq!(healed.path(), r"C:\Program Files\Shotcut\shotcut.exe");
+        assert_eq!(healed.display_name(), "shotcut");
+
+        let unc = ApplicationTarget::new(r"\\?\UNC\nas\share\tool.exe", "Tool")
+            .expect("verbatim UNC path should normalize");
+        assert_eq!(unc.path(), r"\\nas\share\tool.exe");
+        assert_eq!(unc.display_name(), "Tool");
     }
 }

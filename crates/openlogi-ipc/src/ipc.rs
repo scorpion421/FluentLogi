@@ -13,17 +13,20 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use openlogi_core::app::ForegroundApp;
-use openlogi_core::binding::{ActionRingIcon, ActionRingSize, ActionRingSlot};
+use openlogi_core::binding::{ActionRingIcon, ActionRingSize, ActionRingSlot, RingSlotAccent};
 use openlogi_core::config::{ConfigRevision, FlowPeerName, FlowPublicKey, Lighting};
 use openlogi_core::device::{
     BatteryInfo, ChangedOnLight, DeviceInventory, DeviceKind, LightState, LockKey, StandaloneDevice,
 };
+pub use openlogi_core::firmware::{FirmwareInventoryReport, LvfsUpdateCandidate};
+pub use openlogi_core::hid::{HostOsPlatform, OsLayoutState};
 use openlogi_core::hid::{
-    BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, HardwareResetReport, HardwareTelemetry,
-    LightCommand, OnboardState, PairingError, PasskeyMethod, PersistentRemapSummary, PointerSpeed,
-    ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
-    WriteError,
+    BacklightChange, BacklightState, CrownState, CrownTactileMode, DeviceRoute, DisableKeysMask,
+    DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, FnLockState, ForceSensingInfo,
+    HardwareResetReport, HardwareTelemetry, LightCommand, OnboardState, PairingError,
+    PasskeyMethod, PersistentRemapSummary, PointerSpeed, ReceiverSelector, ReportRate,
+    ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, SolarDashboardStatus,
+    TouchpadConfig, TouchpadState, WriteError,
 };
 use serde::{Deserialize, Serialize};
 pub use succession::Identity;
@@ -239,7 +242,56 @@ pub use succession::Identity;
 ///      flow_enabled_on_peer, kvm_active}`, `FlowStatus::{active_transfer,
 ///      local_displays}`, and `Agent::{flow_switch_to_peer, flow_wake_peer,
 ///      flow_auto_detect_channels, flow_cancel_transfer}` appended.
-pub const PROTOCOL_VERSION: u32 = 58;
+/// v59: Actions Ring 2.0 extensions: `ActionRingPresentation::{adjust_label,
+///      status_value, toggled_on, keep_open, accent}`,
+///      `ActionRingInvocation::{breadcrumb, opacity_percent, timeout_seconds,
+///      show_number_badges, folder_dwell_ms}`, and `Agent::{
+///      action_ring_activate_with_options, action_ring_adjust,
+///      action_ring_dwell_sub_ring, action_ring_open, action_ring_dismiss,
+///      action_ring_hotkey_conflict}` appended.
+/// v60: `Action::OpenMainRing` and `ActionRingIcon::{ActionsRing, MouseLeft,
+///      MouseRight}` appended for bidirectional Main Ring <-> Sub-ring
+///      interlinking and distinct mouse/ring iconography.
+/// v61: Smart Actions 2.0, Low-Battery Warning 2.0, and Crown/Touchpad runtime:
+///      `Action::RunSmartAction`, expanded `WorkflowStep` variants,
+///      `Capabilities::{crown, touchpad}`, `HidppOperation::{ReadCrown,
+///      WriteCrown, ReadTouchpad, WriteTouchpad}`, `NoticeKind::BatteryCharged`,
+///      `SmartActionRuntimeStatus`, and `Agent::{read_crown, set_crown_mode,
+///      read_touchpad, set_touchpad, run_smart_action, stop_smart_actions,
+///      smart_action_status, preview_battery_notice}` appended.
+/// v62: Legacy Logitech Options hardware parity: `Capabilities::{solar_dashboard,
+///      button_swap}`, `HidppOperation::{ReadSolarDashboard,
+///      TriggerSolarLightCheck, ReadButtonSwap, WriteButtonSwap}`,
+///      `SolarDashboardStatus`, `SolarLightTier`, and `Agent::{read_solar_status,
+///      trigger_solar_light_check, read_button_swap, set_button_swap}` appended.
+/// v63: Classic Logitech Options Gems parity: `ButtonId::ThumbwheelDoubleTap`,
+///      `ClickCount` on `ModifiedClick`, 11 appended `Action` variants
+///      (`InteractiveDpiControl`, `CycleCrownTool`, `OpenFluentLogi`,
+///      `ContextMenu`, `MediaStop`, `OpenDefaultMail`, `OpenMediaPlayer`,
+///      `MinimizeAllWindows`, `SignOut`, `Hibernate`, `ShutDown`),
+///      `BacklightInhibitReason` + `BacklightObservation::inhibit_reason`,
+///      `HostOsPlatform`, `OsLayoutState`, `HidppOperation::ReadOsLayout`,
+///      `DpiScrubPayload`, `DpiScrubObservation`, `CrownHudPayload`,
+///      `CrownHudObservation`, and `Agent::{observe_dpi_scrub,
+///      observe_crown_hud, read_os_layout, sync_os_layout_to_host}` appended.
+/// v64: `BacklightObservation::language` appended so transient keyboard
+///      backlight indicators and inhibit banners localize with the active UI
+///      language.
+/// v65: Classic Logitech Options Secrets parity: 9 appended `Action` variants
+///      (`Pan2D`, `PanTouch`, `PanSpaceDrag`, `RotateLeft`, `RotateRight`,
+///      `ZoomRotate2D`, `MediaFastForward`, `MediaRewind`, `PresenterAirMouse`),
+///      `ButtonId::{MainWheelUp, MainWheelDown}`, `Capabilities::sensor_3d`,
+///      `DpiScrubUnit` + `DpiScrubObservation::unit`, `Observed<T>`,
+///      `FlowEdgeSide`, `FlowEdgeFlash`, `FlowEdgeFlashObservation`,
+///      `CrownPluginServerStatus`, and `Agent::{observe_flow_edge_flash,
+///      crown_plugin_server_status}` appended.
+/// v66: `AgentStatus::available_update` appended for background update feed
+///      awareness across the system tray badge, context menu, and desktop GUI.
+/// v67: firmware inspector and manual LVFS update check RPCs appended.
+/// v68: remove all DFU flashing, offline bundle verification, and bootloader
+///      recovery RPCs; firmware inspection and manual LVFS update checks are
+///      strictly read-only.
+pub const PROTOCOL_VERSION: u32 = 68;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -342,6 +394,10 @@ pub struct AgentStatus {
     /// order is wire format.
     #[serde(default)]
     pub panic_safe_mode: bool,
+    /// Normalized SemVer string (without leading `v`) when the background feed
+    /// checker discovered a newer release on the active channel, or `None`.
+    #[serde(default)]
+    pub available_update: Option<String>,
 }
 
 impl AgentStatus {
@@ -950,11 +1006,24 @@ pub struct ActionRingPresentation {
     pub literal: bool,
     /// Fully resolved icon; the overlay does not need the executable action.
     pub icon: ActionRingIcon,
-    /// Optional custom SVG or PNG icon file path selected by the user.
+    /// Optional custom SVG, PNG, or WebP icon file path (or portable filename
+    /// under `custom_icons/`) selected by the user.
     pub custom_icon_path: Option<String>,
     /// True when activating this slot opens a nested sub-ring rather than
     /// closing the ring session.
     pub is_sub_ring: bool,
+    /// Localization key or label of a 2-way analog adjuster attached to this
+    /// slot (`Some(...)` enables wheel, drag, and arrow-key adjustment).
+    pub adjust_label: Option<String>,
+    /// Live runtime status value displayed in the hover speech bubble (for
+    /// example `"68%"`, `"Muted"`, `"1600 DPI"`, `"Smooth"`).
+    pub status_value: Option<String>,
+    /// Optional boolean active-state highlight (`Some(true)` draws an active ring).
+    pub toggled_on: Option<bool>,
+    /// True when clicking this slot keeps the ring open and refreshes live status.
+    pub keep_open: bool,
+    /// Optional subtle semantic Fluent 2 border accent.
+    pub accent: Option<RingSlotAccent>,
 }
 
 /// One request for the overlay helper to display an Actions Ring.
@@ -972,6 +1041,16 @@ pub struct ActionRingInvocation {
     /// Active nested sub-ring title when displaying a sub-ring, or `None` on
     /// the root ring.
     pub sub_ring_title: Option<String>,
+    /// Multi-level nested folder trail (`["Media", "Audio"]`, up to 3 levels).
+    pub breadcrumb: Vec<String>,
+    /// Ring surface opacity percentage (`40..=100`).
+    pub opacity_percent: u8,
+    /// Auto-close timeout in seconds (`0` disables automatic timeout dismissal).
+    pub timeout_seconds: u8,
+    /// Whether subtle `1..8` quick-pick number badges are drawn on slots.
+    pub show_number_badges: bool,
+    /// Folder hover-dwell duration in milliseconds (`0` disables auto-open).
+    pub folder_dwell_ms: u16,
 }
 
 /// The ring the overlay should be showing, stamped with its generation.
@@ -989,6 +1068,15 @@ pub struct RingObservation {
     pub invocation: Option<ActionRingInvocation>,
 }
 
+/// Hardware reason why a keyboard's `0x1982` backlight remained off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BacklightInhibitReason {
+    /// Ambient light sensor saturated in bright daylight (`AlsSaturated`).
+    AmbientLightSaturated,
+    /// Automatic low-battery power-save cutoff (`< 10%` charge).
+    LowBatteryPowerSave,
+}
+
 /// A transient keyboard backlight level indicator.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BacklightObservation {
@@ -1000,6 +1088,159 @@ pub struct BacklightObservation {
     pub levels: u8,
     /// Whether the firmware reports a visible backlight state.
     pub visible: bool,
+    /// Optional hardware inhibit cause when `current_level == 0` despite an increment key press.
+    pub inhibit_reason: Option<BacklightInhibitReason>,
+    /// Configured UI locale, or `None` to follow the overlay host's system locale.
+    pub language: Option<String>,
+}
+
+/// Live state of the interactive hold-and-move DPI slider overlay.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DpiScrubPayload {
+    /// Display name of the pointing device being adjusted.
+    pub device_name: String,
+    /// Zero-based active preset slot (`0` = Speed 1, `1` = Speed 2).
+    pub active_slot: u8,
+    /// Preset 1 (`Speed 1`) DPI value.
+    pub slot_1_dpi: u16,
+    /// Preset 2 (`Speed 2`) DPI value.
+    pub slot_2_dpi: u16,
+    /// Current live DPI value being scrubbed or toggled.
+    pub current_dpi: u16,
+    /// Sensor minimum DPI.
+    pub min_dpi: u16,
+    /// Sensor maximum DPI.
+    pub max_dpi: u16,
+    /// Sensor DPI step size (`0` when discrete preset list).
+    pub step_dpi: u16,
+    /// `true` while holding and dragging left/right; `false` on quick toggle click.
+    pub scrubbing: bool,
+}
+
+/// Unit displayed on the interactive [`DpiScrubObservation`] overlay.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DpiScrubUnit {
+    /// Hardware optical sensor resolution in dots per inch (`DPI`).
+    #[default]
+    Dpi,
+    /// Pointer motion scaling (`0x2205`) slider percentage (`0..=100%`).
+    PointerSpeedPercent,
+}
+
+/// One observation from [`Agent::observe_dpi_scrub`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DpiScrubObservation {
+    /// Monotonic generation bumped on every DPI scrub show/update/hide transition.
+    pub generation: Generation,
+    /// Currently visible interactive DPI slider payload, or `None` when dismissed.
+    pub shown: Option<DpiScrubPayload>,
+    /// Configured UI locale, or `None` to follow the overlay host's system locale.
+    pub language: Option<String>,
+    /// Display unit (`Dpi` vs `PointerSpeedPercent`).
+    #[serde(default)]
+    pub unit: DpiScrubUnit,
+}
+
+/// Generic revision-stamped observation envelope returned by long-poll RPCs
+/// taking `last_revision: Option<u64>`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Observed<T> {
+    /// Monotonic revision of this observed state (`1..`).
+    pub revision: u64,
+    /// Complete state snapshot at `revision`.
+    pub value: T,
+}
+
+impl<T> Observed<T> {
+    /// Construct a revision-stamped observation envelope.
+    #[must_use]
+    pub const fn new(revision: u64, value: T) -> Self {
+        Self { revision, value }
+    }
+}
+
+/// Screen border along which a [`FlowEdgeFlash`] highlight renders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FlowEdgeSide {
+    /// Left border of the target monitor.
+    Left,
+    /// Right border of the target monitor.
+    Right,
+    /// Top border of the target monitor.
+    Top,
+    /// Bottom border of the target monitor.
+    Bottom,
+}
+
+/// Transient screen-edge accent flash triggered when Flow hands pointer focus
+/// off across or onto a monitor border.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlowEdgeFlash {
+    /// Which side of the target monitor to illuminate.
+    pub side: FlowEdgeSide,
+    /// Virtual-desktop X coordinate of the target monitor's top-left corner.
+    pub monitor_x: i32,
+    /// Virtual-desktop Y coordinate of the target monitor's top-left corner.
+    pub monitor_y: i32,
+    /// Width of the target monitor in pixels.
+    pub monitor_width: u32,
+    /// Height of the target monitor in pixels.
+    pub monitor_height: u32,
+    /// Start offset along `side` in monitor-local pixels.
+    pub segment_start_px: i32,
+    /// End offset along `side` in monitor-local pixels.
+    pub segment_end_px: i32,
+    /// Monotonic handoff event sequence number so back-to-back crossings re-animate.
+    pub sequence: u64,
+}
+
+/// Payload observed via [`Agent::observe_flow_edge_flash`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlowEdgeFlashObservation {
+    /// Active Flow screen-edge flash, or `None` when idle/dismissed.
+    pub flash: Option<FlowEdgeFlash>,
+}
+
+/// Live runtime status of the opt-in localhost Logi Craft SDK WebSocket server
+/// (`127.0.0.1:10134`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrownPluginServerStatus {
+    /// Whether the localhost WebSocket listener is bound and accepting plugin sessions.
+    pub listening: bool,
+    /// Number of currently connected Craft SDK plugin WebSocket sessions.
+    pub connected_clients: usize,
+    /// Foreground/registered creative plugin application name currently controlling the Crown, if any.
+    pub active_plugin_app: Option<String>,
+}
+
+/// Live state of the `0x4600 Crown` capacitive touch preview HUD.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrownHudPayload {
+    /// Optional foreground application name when a per-app profile is active.
+    pub app_name: Option<String>,
+    /// Active tool title (e.g. `"Brush size"`, `"Volume"`, `"Zoom"`).
+    pub active_tool_label: String,
+    /// Zero-based index within the active `tool_cycle`.
+    pub tool_index: u8,
+    /// Total number of tools in the active `tool_cycle` (`1` when single tool).
+    pub tool_count: u8,
+    /// Action hint for counter-clockwise rotation.
+    pub left_label: String,
+    /// Action hint for clockwise rotation.
+    pub right_label: String,
+    /// Whether the Crown is currently in stepped ratchet mode.
+    pub ratchet: bool,
+}
+
+/// One observation from [`Agent::observe_crown_hud`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrownHudObservation {
+    /// Monotonic generation bumped on every Crown HUD show/update/hide transition.
+    pub generation: Generation,
+    /// Currently visible Crown HUD payload, or `None` when dismissed.
+    pub shown: Option<CrownHudPayload>,
+    /// Configured UI locale, or `None` to follow the overlay host's system locale.
+    pub language: Option<String>,
 }
 
 /// The transient lock-key indicator: the lock key a keyboard just turned on
@@ -1165,6 +1406,8 @@ pub enum TrayFlyoutIcon {
     Microphone,
     /// Muted microphone icon.
     MicrophoneOff,
+    /// Update available call-to-action icon (rendered with accent highlight).
+    UpdateAvailable,
 }
 
 /// One node in the Windows 11 Fluent 2 tray flyout menu tree.
@@ -1263,6 +1506,24 @@ pub enum NoticeKind {
         /// The reading that made the battery low.
         battery: BatteryInfo,
     },
+    /// A charging device reached full charge while `notify_when_charged` is enabled.
+    BatteryCharged {
+        /// Display name of the device, or `None` to fall back to `kind`.
+        name: Option<String>,
+        /// Device category fallback.
+        kind: DeviceKind,
+        /// Full-charge battery reading.
+        battery: BatteryInfo,
+    },
+}
+
+/// Live runtime execution and global-shortcut registration status for Smart Actions 2.0.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmartActionRuntimeStatus {
+    /// Smart Action IDs currently executing an active sequence, hold, or toggle loop.
+    pub running_ids: Vec<String>,
+    /// Global shortcut registration conflicts keyed by Smart Action ID.
+    pub hotkey_conflicts: BTreeMap<String, String>,
 }
 
 /// One notice the overlay is showing.
@@ -1689,4 +1950,95 @@ pub trait Agent {
     async fn flow_auto_detect_channels() -> Result<u32, String>;
     /// Abort any currently running incoming bulk clipboard or file transfer.
     async fn flow_cancel_transfer();
+    /// Execute `slot` on `session_id`, keeping the session open and refreshing
+    /// live status when `force_keep_open` or the slot's own `keep_open` flag is set.
+    async fn action_ring_activate_with_options(
+        session_id: u64,
+        slot: ActionRingSlot,
+        force_keep_open: bool,
+    ) -> Result<(), ActionRingCommandError>;
+    /// Apply `steps` (negative = decrement, positive = increment) on a 2-way
+    /// adjustable slot of `session_id` without closing the ring.
+    async fn action_ring_adjust(
+        session_id: u64,
+        slot: ActionRingSlot,
+        steps: i32,
+    ) -> Result<(), ActionRingCommandError>;
+    /// Auto-enter `slot`'s nested sub-ring after hovering for `folder_dwell_ms`
+    /// while the physical trigger remains held. Returns `Ok(true)` when the
+    /// session switched into the sub-ring.
+    async fn action_ring_dwell_sub_ring(
+        session_id: u64,
+        slot: ActionRingSlot,
+    ) -> Result<bool, ActionRingCommandError>;
+    /// Open (or toggle closed if already showing) the Actions Ring at the
+    /// cursor, using `device_key`'s override when specified or the shared ring.
+    async fn action_ring_open(device_key: Option<String>) -> Result<bool, String>;
+    /// Dismiss any currently showing Actions Ring session unconditionally
+    /// across all folder depths, returning `true` when an active session closed.
+    async fn action_ring_dismiss() -> bool;
+    /// Report any OS registration conflict for the configured global Actions
+    /// Ring keyboard shortcut (`None` when unset or active without conflict).
+    async fn action_ring_hotkey_conflict() -> Option<String>;
+    /// Read the live tactile mode and capabilities of a `0x4600 Crown` dial on `route`.
+    async fn read_crown(route: DeviceRoute) -> Result<CrownState, WriteError>;
+    /// Switch the volatile tactile mode (`Ratchet` or `FreeSpin`) of a `0x4600 Crown`
+    /// dial on `route` and return the updated hardware snapshot.
+    async fn set_crown_mode(
+        route: DeviceRoute,
+        mode: CrownTactileMode,
+    ) -> Result<CrownState, WriteError>;
+    /// Read the live `0x6501` / `0x6100` touchpad gesture capabilities and enable flags on `route`.
+    async fn read_touchpad(route: DeviceRoute) -> Result<TouchpadState, WriteError>;
+    /// Apply `config`'s `0x6501` touchpad enable flags (`tap_to_click`, `natural_scroll`,
+    /// two-finger scroll, `pinch_to_zoom`) on `route` and return the read-back state.
+    async fn set_touchpad(
+        route: DeviceRoute,
+        config: TouchpadConfig,
+    ) -> Result<TouchpadState, WriteError>;
+    /// Trigger a configured library Smart Action by `id` immediately.
+    async fn run_smart_action(id: String) -> Result<(), String>;
+    /// Cancel all running Smart Action sequences and loops immediately, releasing any held keys.
+    async fn stop_smart_actions() -> u32;
+    /// Query active Smart Action loops/sequences and global-hotkey conflicts.
+    async fn smart_action_status() -> SmartActionRuntimeStatus;
+    /// Post a live preview battery alert (`Low`, `Critical`, or `BatteryCharged`) on the notice overlay.
+    async fn preview_battery_notice(critical: bool, charged: bool);
+    /// Read the live battery charge percentage and ambient lux reading (`0x4301`
+    /// `SolarKeyboardDashboard`, e.g. `K750` solar keyboard) on `route`.
+    async fn read_solar_status(route: DeviceRoute) -> Result<SolarDashboardStatus, WriteError>;
+    /// Trigger an immediate ambient light check (and status LED pulse) on a
+    /// `0x4301` solar keyboard on `route`, returning the measured status.
+    async fn trigger_solar_light_check(
+        route: DeviceRoute,
+    ) -> Result<SolarDashboardStatus, WriteError>;
+    /// Read the hardware left/right primary mouse button swap state (`0x2005`,
+    /// `0x2001`, or `HID++ 1.0` register `0x01`) on `route`.
+    async fn read_button_swap(route: DeviceRoute) -> Result<bool, WriteError>;
+    /// Set the hardware left/right primary mouse button swap state on `route`
+    /// (`true` = right button is primary, `false` = left button is primary).
+    async fn set_button_swap(route: DeviceRoute, swapped: bool) -> Result<bool, WriteError>;
+    /// Long-poll the interactive hold-and-move DPI slider overlay state.
+    async fn observe_dpi_scrub(since: Generation) -> DpiScrubObservation;
+    /// Long-poll the `0x4600 Crown` capacitive touch preview HUD state.
+    async fn observe_crown_hud(since: Generation) -> CrownHudObservation;
+    /// Read the live `0x4531 MultiPlatform` OS-layout state on `route`.
+    async fn read_os_layout(route: DeviceRoute) -> Result<OsLayoutState, WriteError>;
+    /// Switch the keyboard on `route` (`0x4531 MultiPlatform`) to match the host OS
+    /// and return the read-back layout state.
+    async fn sync_os_layout_to_host(route: DeviceRoute) -> Result<OsLayoutState, WriteError>;
+    /// Long-poll transient Flow screen-edge handoff highlights.
+    async fn observe_flow_edge_flash(
+        last_revision: Option<u64>,
+    ) -> Observed<FlowEdgeFlashObservation>;
+    /// Query the live status of the opt-in localhost Logi Craft SDK WebSocket server.
+    async fn crown_plugin_server_status() -> CrownPluginServerStatus;
+    /// Inspect firmware entities and read-only security advisories for one
+    /// device (`Some(device_key)`) or all connected devices (`None`).
+    async fn inspect_firmware(
+        device_key: Option<String>,
+    ) -> Result<Vec<FirmwareInventoryReport>, String>;
+    /// Query the public LVFS metadata feed (manual opt-in, read-only) for
+    /// matching firmware release information for `device_key`.
+    async fn check_lvfs_updates(device_key: String) -> Result<Vec<LvfsUpdateCandidate>, String>;
 }

@@ -491,10 +491,12 @@ async fn handle_packet(
                 {
                     guard.remove(&oldest);
                 }
-                let entry = guard.entry(public_key).or_insert_with(|| CachedSessionPeer {
-                    addresses: BTreeSet::new(),
-                    last_seen: Instant::now(),
-                });
+                let entry = guard
+                    .entry(public_key)
+                    .or_insert_with(|| CachedSessionPeer {
+                        addresses: BTreeSet::new(),
+                        last_seen: Instant::now(),
+                    });
                 entry.addresses.insert(dial_addr);
                 entry.last_seen = Instant::now();
             }

@@ -285,3 +285,73 @@ async fn an_unchanged_board_answers_after_the_hold() {
     assert_eq!(unchanged.generation, since);
     assert_eq!(started.elapsed(), OBSERVE_HOLD);
 }
+
+#[tokio::test(start_paused = true)]
+async fn two_tier_escalation_reminders_and_charge_complete_follow_battery_alert_settings() {
+    use super::BatteryNoticeEvent;
+    use openlogi_core::config::{BatteryAlertSettings, BatteryReminderInterval};
+
+    let settings = AppSettings {
+        low_battery_notifications: true,
+        battery_alerts: BatteryAlertSettings {
+            low_threshold_percent: 15,
+            critical_threshold_percent: 5,
+            repeat_reminder: BatteryReminderInterval::Every12Hours,
+            notify_when_charged: true,
+        },
+        ..AppSettings::default()
+    };
+
+    let mut watch = LowBatteryWatch::default();
+    let t0 = tokio::time::Instant::now();
+
+    // 20% is healthy when user configured 15% warning threshold.
+    assert_eq!(
+        watch.evaluate_reading(&settings, "mouse", &discharging(20), t0),
+        None
+    );
+
+    // Crossing 15% announces Low once.
+    assert_eq!(
+        watch.evaluate_reading(&settings, "mouse", &discharging(15), t0),
+        Some(BatteryNoticeEvent::Low)
+    );
+    assert_eq!(
+        watch.evaluate_reading(&settings, "mouse", &discharging(10), t0),
+        None
+    );
+
+    // 12 hours later at 10%, periodic reminder repeats Low.
+    let t12h = t0 + Duration::from_hours(12);
+    assert_eq!(
+        watch.evaluate_reading(&settings, "mouse", &discharging(10), t12h),
+        Some(BatteryNoticeEvent::Low)
+    );
+
+    // Dropping to 5% in the same discharge cycle escalates immediately to Critical!
+    let t13h = t12h + Duration::from_hours(1);
+    assert_eq!(
+        watch.evaluate_reading(&settings, "mouse", &discharging(5), t13h),
+        Some(BatteryNoticeEvent::Critical)
+    );
+    assert_eq!(
+        watch.evaluate_reading(&settings, "mouse", &discharging(4), t13h),
+        None
+    );
+
+    // Plugging in clears discharge state and reaching Full (100%) emits Charged once.
+    let charging = reading(Some(45), BatteryLevel::Good, BatteryStatus::Charging);
+    assert_eq!(
+        watch.evaluate_reading(&settings, "mouse", &charging, t13h),
+        None
+    );
+    let full = reading(Some(100), BatteryLevel::Full, BatteryStatus::Full);
+    assert_eq!(
+        watch.evaluate_reading(&settings, "mouse", &full, t13h),
+        Some(BatteryNoticeEvent::Charged)
+    );
+    assert_eq!(
+        watch.evaluate_reading(&settings, "mouse", &full, t13h),
+        None
+    );
+}

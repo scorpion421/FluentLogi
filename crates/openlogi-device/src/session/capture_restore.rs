@@ -257,15 +257,26 @@ fn holds(
         && holds(change.raw_wheel, current.raw_wheel)
 }
 
-/// A non-empty set of `0x1b04` controls owned through one feature index.
+/// A non-empty set of `0x1b04` / `0x1b03` / `0x1b02` controls owned through one feature index.
 pub(crate) struct ReprogRestore {
+    feature_id: u16,
     feature_index: u8,
     controls: Vec<ArmedReporting>,
 }
 
 impl ReprogRestore {
+    #[cfg(test)]
     pub(crate) fn new(feature_index: u8, controls: Vec<ArmedReporting>) -> Option<Self> {
+        Self::with_feature_id(reprog_controls::FEATURE_ID, feature_index, controls)
+    }
+
+    pub(crate) fn with_feature_id(
+        feature_id: u16,
+        feature_index: u8,
+        controls: Vec<ArmedReporting>,
+    ) -> Option<Self> {
         (!controls.is_empty()).then_some(Self {
+            feature_id,
             feature_index,
             controls,
         })
@@ -404,8 +415,12 @@ impl RestorePlan for CaptureRestorePlan {
         let device_index = current.device_index();
         let mut restored = true;
         if let Some(reprog) = &self.reprog {
-            let controls =
-                ReprogControlsV4::new(channel.clone(), device_index, reprog.feature_index);
+            let controls = ReprogControlsV4::with_feature_id(
+                channel.clone(),
+                device_index,
+                reprog.feature_index,
+                reprog.feature_id,
+            );
             for &reporting in &reprog.controls {
                 let reporting = reporting.kernel_diversion_on(current.route());
                 restored &= restore_reporting(&controls, reporting, "captured control").await;

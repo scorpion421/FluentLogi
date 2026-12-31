@@ -767,9 +767,8 @@ mod tests {
             other => panic!("expected Flow, got {other:?}"),
         }
 
-        let switch =
-            Cli::try_parse_from(["fluentlogi", "flow", "switch", "Work PC", "--json"])
-                .expect("flow switch --json parses");
+        let switch = Cli::try_parse_from(["fluentlogi", "flow", "switch", "Work PC", "--json"])
+            .expect("flow switch --json parses");
         match switch.cmd.expect("subcommand") {
             Command::Flow(args) => {
                 assert!(args.json);
@@ -802,6 +801,54 @@ mod tests {
         match auto_ch.cmd.expect("subcommand") {
             Command::Flow(args) => assert_eq!(args.action, Some(FlowCmd::AutoChannels)),
             other => panic!("expected Flow, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn firmware_subcommands_parse_through_top_level_cli() {
+        use cmd::firmware::FirmwareCmd;
+
+        let list = Cli::try_parse_from([
+            "fluentlogi",
+            "firmware",
+            "list",
+            "--device",
+            "unit:mx3s",
+            "--json",
+        ])
+        .expect("firmware list parses");
+        match list.cmd.expect("subcommand") {
+            Command::Firmware(args) => {
+                assert!(args.json);
+                assert_eq!(
+                    args.action,
+                    FirmwareCmd::List {
+                        device: Some("unit:mx3s".to_owned()),
+                    }
+                );
+            }
+            other => panic!("expected Firmware, got {other:?}"),
+        }
+
+        let check = Cli::try_parse_from([
+            "fluentlogi",
+            "firmware",
+            "check",
+            "--device",
+            "unit:mx3s",
+        ])
+        .expect("firmware check parses");
+        match check.cmd.expect("subcommand") {
+            Command::Firmware(args) => {
+                assert!(!args.json);
+                assert_eq!(
+                    args.action,
+                    FirmwareCmd::Check {
+                        device: "unit:mx3s".to_owned(),
+                    }
+                );
+            }
+            other => panic!("expected Firmware, got {other:?}"),
         }
     }
 }

@@ -186,11 +186,15 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
                 }
                 Some(cmd) = asset_commands.recv() => rt.on_asset_command(cmd, cx),
                 // Unguarded: we hold a live `sync_tx`, so this arm simply pends
-                // between downloads. The old guard existed to let `else => break`
-                // fire, which the always-armed camera timer above already makes
-                // unreachable. Manual commands no longer queue behind a sync -
-                // per-key in-flight state makes the exclusion the cache's job.
-                Some(()) = sync_done.recv() => rt.on_sync_finished(cx),
+                // between downloads. Coalesce burst notifications across the
+                // index + per-device model subscriptions over a brief settle
+                // window so parallel startup cache hits rebuild `AssetResolver`
+                // and decode high-resolution PNGs once rather than N times.
+                Some(()) = sync_done.recv() => {
+                    cx.background_executor().timer(Duration::from_millis(40)).await;
+                    while sync_done.try_recv().is_ok() {}
+                    rt.on_sync_finished(cx);
+                }
                 Some(cmd) = deeplinks.recv() => {
                     cx.update(|cx| rt.deeplinks.dispatch(cmd, cx));
                 }
@@ -203,27 +207,6 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
 
 /// Ensure the agent's launchd service is registered, at startup: a fresh
 /// install registers on first GUI launch, an app update triggers the
-/// re-registration Apple requires for a changed executable. The spawn
-/// cascade in `services::ipc` also registers on demand - whichever runs
-/// first wins; this one still covers the update re-register while the agent
-/// is alive. Preference-independent (see `platform::registration`), so there
-/// is no stale input to stage around. On the background executor (XPC must
-/// not delay first paint); skipped for dev profiles, whose registration
-/// stays an explicit toggle.
-#[cfg(target_os = "macos")]
-fn ensure_registration_at_startup(cx: &mut gpui::AsyncApp) {
-    if openlogi_core::paths::is_dev_profile() {
-        return;
-    }
-    cx.background_executor()
-        .spawn(async {
-            if let Err(error) = crate::platform::registration::ensure_registered() {
-                tracing::warn!(error, "startup service registration failed");
-            }
-        })
-        .detach();
-}
-
 /// State the event loop carries between events.
 struct Runtime {
     /// The camera set last merged into the UI.
@@ -262,6 +245,10 @@ struct Runtime {
     /// `openlogi://` commands, including a link waiting for the device list
     /// each snapshot refreshes.
     deeplinks: app::deeplink::Deeplinks,
+    /// `true` on initial connect or after an IPC disconnect so the first
+    /// snapshot refreshes auxiliary status (`action_ring_hotkey_conflict` and
+    /// `smart_action_status`) without re-polling them on every pointer hover.
+    needs_aux_status_refresh: bool,
 }
 
 impl Runtime {
@@ -284,6 +271,7 @@ impl Runtime {
             inventories: Vec::new(),
             standalone: Vec::new(),
             deeplinks: app::deeplink::Deeplinks::default(),
+            needs_aux_status_refresh: true,
         }
     }
 
@@ -295,13 +283,45 @@ impl Runtime {
     fn on_agent_update(&mut self, update: ipc::GuiUpdate, cx: &AsyncApp) {
         match update {
             ipc::GuiUpdate::Snapshot(snapshot) => {
-                self.apply_snapshot(&snapshot, cx);
+                let should_refresh_aux = self.needs_aux_status_refresh
+                    || self
+                        .snapshot
+                        .as_ref()
+                        .is_none_or(|prev| prev.config_revision != snapshot.config_revision);
+                let foreground_only = !should_refresh_aux
+                    && self
+                        .snapshot
+                        .as_ref()
+                        .is_some_and(|prev| is_foreground_only_change(prev, &snapshot));
+
+                if foreground_only {
+                    let fg = snapshot.foreground.clone();
+                    cx.update(|cx| {
+                        AppState::update(cx, |state, cx| {
+                            state.set_foreground(fg).emit(cx);
+                        });
+                    });
+                } else {
+                    self.apply_snapshot(&snapshot, cx);
+                }
                 self.snapshot = Some(*snapshot);
+                self.needs_aux_status_refresh = false;
+                if should_refresh_aux {
+                    cx.update(|cx| {
+                        if let Some(state) = AppState::try_read(cx) {
+                            state.refresh_action_ring_hotkey_conflict();
+                            state.refresh_smart_action_status();
+                            state.refresh_crown_plugin_server_status();
+                        }
+                    });
+                }
             }
             ipc::GuiUpdate::Reconnecting => {
+                self.needs_aux_status_refresh = true;
                 cx.update(|cx| AppState::apply(cx, AppState::agent_link_lost));
             }
             ipc::GuiUpdate::Unreachable => {
+                self.needs_aux_status_refresh = true;
                 cx.update(|cx| {
                     set_agent_link(state::AgentLink::Unreachable { retrying: false }, cx);
                 });
@@ -342,7 +362,14 @@ impl Runtime {
                 cx.update(|cx| apply_config_load(result, cx));
             }
             ipc::GuiUpdate::ConfigReloadResult { context, result } => {
-                cx.update(|cx| apply_saved_config_reload(context, result, cx));
+                cx.update(|cx| {
+                    apply_saved_config_reload(context, result, cx);
+                    if let Some(state) = AppState::try_read(cx) {
+                        state.refresh_action_ring_hotkey_conflict();
+                        state.refresh_smart_action_status();
+                        state.refresh_crown_plugin_server_status();
+                    }
+                });
             }
             ipc::GuiUpdate::DpiWritten {
                 key,
@@ -451,6 +478,76 @@ impl Runtime {
                     });
                 });
             }
+            ipc::GuiUpdate::ActionRingHotkeyConflict(conflict) => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_action_ring_hotkey_conflict(conflict)
+                    });
+                });
+            }
+            ipc::GuiUpdate::CrownWritten { key, route, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| state.apply_crown_written(&key, &route, &result));
+                });
+            }
+            ipc::GuiUpdate::TouchpadWritten { key, route, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_touchpad_written(&key, &route, &result)
+                    });
+                });
+            }
+            ipc::GuiUpdate::SmartActionRunChanged => {
+                cx.update(|cx| {
+                    if let Some(state) = AppState::try_read(cx) {
+                        state.refresh_smart_action_status();
+                    }
+                });
+            }
+            ipc::GuiUpdate::SmartActionStatusLoaded(status) => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| state.apply_smart_action_status(status));
+                });
+            }
+            ipc::GuiUpdate::CrownPluginServerStatusLoaded(status) => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| state.apply_crown_plugin_server_status(status));
+                });
+            }
+            ipc::GuiUpdate::SolarStatusLoaded { key, route, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_solar_status_loaded(&key, &route, result)
+                    });
+                });
+            }
+            ipc::GuiUpdate::ButtonSwapLoaded { key, route, result }
+            | ipc::GuiUpdate::ButtonSwapWritten { key, route, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_button_swap_result(&key, &route, &result)
+                    });
+                });
+            }
+            ipc::GuiUpdate::OsLayoutLoaded { key, route, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_os_layout_loaded(&key, &route, result)
+                    });
+                });
+            }
+            ipc::GuiUpdate::FirmwareInspected(result) => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| state.apply_firmware_inspected(result));
+                });
+            }
+            ipc::GuiUpdate::LvfsUpdatesChecked { device_key, result } => {
+                cx.update(|cx| {
+                    AppState::apply(cx, |state| {
+                        state.apply_lvfs_updates_checked(device_key, result)
+                    });
+                });
+            }
         }
     }
 
@@ -487,8 +584,6 @@ impl Runtime {
                         state.asset_models(),
                     )
                 });
-            #[cfg(target_os = "macos")]
-            crate::platform::permission_guide::dismiss_once_granted(&snapshot.status, cx);
             // A reconnect can drop an in-flight reply without changing the
             // inventory. Retry any cache entry that the reply lifecycle reset
             // to Unknown on every completed snapshot; resolved entries no-op.
@@ -498,6 +593,10 @@ impl Runtime {
             if changes.inventory_changed() {
                 app::menu::rebuild(cx);
             }
+            crate::platform::updater::sync_with_agent_hint(
+                snapshot.status.available_update.as_deref(),
+                cx,
+            );
             self.deeplinks.retry(cx);
             (auto_download, asset_source, models)
         });
@@ -727,6 +826,32 @@ fn camera_targets(cams: &[Camera]) -> impl Iterator<Item = AssetTarget> + '_ {
     })
 }
 
+/// `true` when two consecutive [`AgentSnapshot`]s differ at most in
+/// `foreground` (for example, hovering over different windows under
+/// `mouse_profile_target = "pointer"`), allowing the GUI to skip redundant
+/// device-list rebuilds, asset-index lookups, and auxiliary hotkey/macro RPCs.
+fn is_foreground_only_change(prev: &AgentSnapshot, next: &AgentSnapshot) -> bool {
+    let AgentSnapshot {
+        status,
+        inventory,
+        standalone,
+        camera_active,
+        pairing,
+        foreground: _,
+        lights,
+        flow,
+        config_revision,
+    } = next;
+    prev.status == *status
+        && prev.inventory == *inventory
+        && prev.standalone == *standalone
+        && prev.camera_active == *camera_active
+        && prev.pairing == *pairing
+        && prev.lights == *lights
+        && prev.flow == *flow
+        && prev.config_revision == *config_revision
+}
+
 /// Update [`AppState`]'s agent link, refreshing the windows only when it
 /// actually changed (the IPC client may repeat a notice across reconnect
 /// episodes).
@@ -861,5 +986,22 @@ mod tests {
             .collect();
 
         assert_eq!(keys[0], keys[1]);
+    }
+
+    #[test]
+    fn foreground_only_change_detects_pointer_hover_updates_and_rejects_other_diffs() {
+        use openlogi_fixture::{CANONICAL_DEVICE_PROFILE_JSON, DeviceProfile};
+
+        let profile: DeviceProfile =
+            serde_json::from_str(CANONICAL_DEVICE_PROFILE_JSON).expect("canonical profile");
+        let base = crate::state::tests::device_list::snapshot_candidate(&profile);
+
+        let mut hovered = base.clone();
+        hovered.foreground.current = None;
+        assert!(super::is_foreground_only_change(&base, &hovered));
+
+        let mut camera_changed = hovered.clone();
+        camera_changed.camera_active = !base.camera_active;
+        assert!(!super::is_foreground_only_change(&base, &camera_changed));
     }
 }

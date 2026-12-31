@@ -226,6 +226,9 @@ fn number(value: SharedString, widest: Vec<SharedString>) -> Div {
 /// other in-app controls, in the value's own colour.
 fn entry_button(button: BaseButton, number: Div, pal: Palette) -> BaseButton {
     button
+        .cursor_pointer()
+        .min_w(px(theme::COMPACT_CONTROL_H))
+        .min_h(px(theme::COMPACT_CONTROL_H))
         .px_1p5()
         .py_0p5()
         .rounded(pal.control_radius)

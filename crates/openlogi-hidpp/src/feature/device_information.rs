@@ -42,6 +42,21 @@ fn four_digit_field(field: u16) -> u16 {
     packed_bcd_u16(field).unwrap_or_else(|| field.min(FOUR_DIGIT_MAX))
 }
 
+/// Decodes a packed BCD byte (`0x24` -> `24`), falling back to raw binary if
+/// either nibble is outside `0..=9` (capped at `99`).
+#[must_use]
+pub fn decode_bcd_or_binary_u8(raw: u8) -> u8 {
+    packed_bcd_u8(raw).unwrap_or_else(|| raw.min(99))
+}
+
+/// Decodes a packed BCD 16-bit word (`0x0016` -> `16`), falling back to raw
+/// binary capped at `9999` (`0x00a9` -> `169`), matching Logi Options+
+/// `Feature0003FirmwareInfo::convertToBCDIfNeeded`.
+#[must_use]
+pub fn decode_bcd_or_binary_u16(raw: u16) -> u16 {
+    four_digit_field(raw)
+}
+
 /// Implements the `DeviceInformation` / `0x0003` feature.
 #[derive(Clone, Feature)]
 #[creatable(id = 0x0003, version = 0)]
@@ -261,6 +276,25 @@ impl DeviceEntityFirmwareInfo {
         let [high, low, ..] = self.transport_specific_info;
         (self.active && self.entity_type == DeviceEntityType::MainApplication)
             .then_some(u16::from_be_bytes([high, low]))
+    }
+
+    /// Non-zero `trPid` (bytes 9..11 big-endian) reported by a
+    /// [`DeviceEntityType::MainApplication`] or [`DeviceEntityType::Bootloader`]
+    /// entity, regardless of whether that entity is currently active.
+    ///
+    /// Used by the DFU re-enumeration engine to discover a wired device's
+    /// dedicated bootloader USB PID before and during `0x00d0` bootloader mode
+    /// without altering runtime inventory matching ([`Self::transport_pid`]).
+    #[must_use]
+    pub fn raw_transport_pid(&self) -> Option<u16> {
+        let [high, low, ..] = self.transport_specific_info;
+        let pid = u16::from_be_bytes([high, low]);
+        (pid != 0
+            && matches!(
+                self.entity_type,
+                DeviceEntityType::MainApplication | DeviceEntityType::Bootloader
+            ))
+        .then_some(pid)
     }
 
     fn from_payload(payload: &[u8; 16]) -> Result<Self, Hidpp20Error> {

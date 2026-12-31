@@ -827,3 +827,55 @@ fn gshift_is_held_only_by_a_plain_binding() {
     cfg.set_binding("g502", ButtonId::Forward, Binding::Single(Action::GShift));
     assert!(cfg.uses_gshift("g502"));
 }
+
+#[test]
+fn swap_left_right_fn_mx_shift_and_gshift_gestures_roundtrip_and_fold() {
+    let mut cfg = Config::default();
+    assert!(!cfg.swap_left_right("mouse"));
+    assert!(!cfg.fn_triggers_mx_shift("keyboard"));
+    assert!(cfg.gshift_gesture_bindings("mouse").is_empty());
+
+    let route = "receiver:82839805:slot:5";
+    cfg.set_swap_left_right(route, true);
+    cfg.set_fn_triggers_mx_shift("keyboard", true);
+    cfg.set_gshift_gesture_binding(
+        route,
+        ButtonId::GestureButton,
+        std::collections::BTreeMap::from([
+            (GestureDirection::Click, Action::PlayPause),
+            (GestureDirection::Up, Action::VolumeUp),
+            (GestureDirection::Down, Action::VolumeDown),
+        ]),
+    );
+    assert!(cfg.uses_gshift(route));
+    assert!(cfg.uses_gshift("keyboard"));
+
+    let mut restored = write_and_read(&cfg);
+    assert!(restored.swap_left_right(route));
+    assert!(restored.fn_triggers_mx_shift("keyboard"));
+    assert_eq!(
+        restored
+            .gshift_gesture_bindings(route)
+            .get(&ButtonId::GestureButton)
+            .and_then(|m| m.get(&GestureDirection::Click)),
+        Some(&Action::PlayPause)
+    );
+
+    let canonical = crate::device_order::PhysicalDeviceKey::parse("unit:4f4c4410").expect("valid");
+    assert!(restored.adopt_route(&canonical, route, None));
+    assert!(restored.swap_left_right("unit:4f4c4410"));
+    assert_eq!(
+        restored
+            .gshift_gesture_bindings("unit:4f4c4410")
+            .get(&ButtonId::GestureButton)
+            .and_then(|m| m.get(&GestureDirection::Up)),
+        Some(&Action::VolumeUp)
+    );
+
+    restored.clear_gshift_gesture_binding("unit:4f4c4410", ButtonId::GestureButton);
+    assert!(restored.gshift_gesture_bindings("unit:4f4c4410").is_empty());
+    restored.set_swap_left_right("unit:4f4c4410", false);
+    let body = toml::to_string_pretty(&restored).expect("serialize");
+    assert!(!body.contains("swap_left_right"), "{body}");
+    assert!(!body.contains("gshift_gesture_bindings"), "{body}");
+}

@@ -324,6 +324,11 @@ impl Config {
         ConfigFile::load_from_path(path).map(|(config, _)| config)
     }
 
+    /// Parse and migrate an in-memory `config.toml` document without touching disk.
+    pub fn parse_from_str(virtual_path: &Path, source: &str) -> Result<Self, ConfigError> {
+        parse_config(virtual_path, source).map(|(config, _)| config)
+    }
+
     /// Atomically save to the default path. Long-lived writers should retain
     /// and use [`ConfigFile`] so concurrent edits can be detected.
     pub fn save_atomic(&self) -> Result<(), ConfigError> {
@@ -386,6 +391,13 @@ fn parse_config(path: &Path, source: &str) -> Result<(Config, u32), ConfigError>
             device: device.to_string(),
             key: key.to_string(),
         });
+    }
+    if header.schema_version <= 12 {
+        config.migrate_shared_action_ring();
+    }
+    config.action_ring.sanitize_sub_ring_graph();
+    for device in config.devices.values_mut() {
+        device.action_ring.sanitize_sub_ring_graph();
     }
     config.schema_version = SCHEMA_VERSION;
     Ok((config, header.schema_version))

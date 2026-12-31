@@ -11,13 +11,18 @@
 //! crate is what keeps the GUI from linking `openlogi-hid`/`hidpp`/`async-hid`.
 
 pub mod action_ring;
+pub mod app_triggers;
 pub mod backlight_overlay;
 pub mod capture_plan;
+pub mod crown_hud_overlay;
 mod dpi;
+pub mod dpi_scrub_overlay;
 pub mod event_monitor;
 pub mod flow;
+pub mod flow_edge_flash;
 pub mod hardware;
 pub mod lock_keys;
+pub mod macro_runner;
 pub mod notices;
 pub mod observable;
 pub mod orchestrator;

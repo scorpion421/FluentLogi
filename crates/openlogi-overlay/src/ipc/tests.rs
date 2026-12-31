@@ -1,7 +1,8 @@
 use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus, DeviceKind, LockKey};
 use openlogi_ipc::testing::in_memory_agent;
 use openlogi_ipc::{
-    AgentRequest, AgentResponse, LockKeyChange, Notice, NoticeKind, RingObservation,
+    AgentRequest, AgentResponse, FlowEdgeFlash, FlowEdgeSide, LockKeyChange, Notice, NoticeKind,
+    RingObservation,
 };
 
 use super::*;
@@ -39,7 +40,7 @@ fn an_agent_that_stays_away_past_the_deadline_ends_the_overlay() {
 async fn an_agent_that_keeps_coming_back_never_accumulates_its_way_to_an_exit() {
     let start = Instant::now();
     let mut link = ObservationLink::<RingObservation>::default();
-    // Each round the agent is gone for half the deadline, then answers —
+    // Each round the agent is gone for half the deadline, then answers -
     // which moves the clock out of the reconnecting phase. Five rounds is
     // two and a half deadlines in total, so a version that kept the clock
     // across transitions would have exited by the third.
@@ -63,6 +64,7 @@ fn activation_takes_priority_over_queued_hover_updates() {
     let activation = OverlayCommand::Activate {
         session_id: 1,
         slot: ActionRingSlot::Right,
+        force_keep_open: false,
     };
     assert!(matches!(
         coalesce_command(hover, activation),
@@ -77,7 +79,7 @@ fn activation_takes_priority_over_queued_hover_updates() {
     ));
 }
 
-/// Rings open back to back — dismiss one, open the next — and the view
+/// Rings open back to back - dismiss one, open the next - and the view
 /// only emits a hover when the hovered slot *changes*. Swallowing the new
 /// ring's first hover therefore loses it entirely for as long as the
 /// pointer stays put: no hover buzz, and the agent believing nothing is
@@ -102,6 +104,7 @@ async fn newer_activation_supersedes_a_stale_retry_immediately() {
     let replacement = OverlayCommand::Activate {
         session_id: 2,
         slot: ActionRingSlot::Right,
+        force_keep_open: false,
     };
     let (tx, mut rx) = mpsc::unbounded_channel();
     tx.send(replacement).unwrap();
@@ -123,6 +126,7 @@ async fn newer_activation_supersedes_a_stalled_terminal_request() {
     let replacement = OverlayCommand::Activate {
         session_id: 2,
         slot: ActionRingSlot::Right,
+        force_keep_open: false,
     };
     let stale_started = std::sync::Arc::new(tokio::sync::Notify::new());
     let replacement_sent = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -213,6 +217,17 @@ fn only_terminal_commands_are_retryable() {
     let activation = OverlayCommand::Activate {
         session_id: 1,
         slot: ActionRingSlot::Top,
+        force_keep_open: false,
+    };
+    let keep_open_activation = OverlayCommand::Activate {
+        session_id: 1,
+        slot: ActionRingSlot::Top,
+        force_keep_open: true,
+    };
+    let adjust = OverlayCommand::Adjust {
+        session_id: 1,
+        slot: ActionRingSlot::Top,
+        steps: 2,
     };
     let cancellation = OverlayCommand::Cancel { session_id: 1 };
     let tray_activate = OverlayCommand::TrayActivate {
@@ -221,10 +236,26 @@ fn only_terminal_commands_are_retryable() {
     };
     let tray_dismiss = OverlayCommand::TrayDismiss { session_id: 2 };
     assert!(!hover.is_terminal());
+    assert!(!keep_open_activation.is_terminal());
+    assert!(!adjust.is_terminal());
     assert!(activation.is_terminal());
     assert!(cancellation.is_terminal());
     assert!(tray_activate.is_terminal());
     assert!(tray_dismiss.is_terminal());
+
+    let adj_second = OverlayCommand::Adjust {
+        session_id: 1,
+        slot: ActionRingSlot::Top,
+        steps: 3,
+    };
+    assert_eq!(
+        coalesce_command(adjust, adj_second),
+        OverlayCommand::Adjust {
+            session_id: 1,
+            slot: ActionRingSlot::Top,
+            steps: 5,
+        }
+    );
 }
 
 #[test]
@@ -242,7 +273,95 @@ fn losing_the_agent_hides_the_backlight_indicator() {
     let lost = BACKLIGHT
         .lost
         .expect("the agent hides the indicator, so losing the agent must too");
-    assert!(!lost().visible);
+    let obs = lost();
+    assert!(!obs.visible);
+    assert_eq!(obs.inhibit_reason, None);
+    assert_eq!(obs.language, None);
+}
+
+#[test]
+fn losing_the_agent_hides_dpi_scrub_and_crown_huds() {
+    let dpi_lost = DPI_SCRUB
+        .lost
+        .expect("losing the agent must hide the DPI scrub HUD");
+    assert!(dpi_lost().shown.is_none());
+
+    let crown_lost = CROWN_HUD
+        .lost
+        .expect("losing the agent must hide the Crown HUD");
+    assert!(crown_lost().shown.is_none());
+
+    let flow_lost = FLOW_EDGE_FLASH
+        .lost
+        .expect("losing the agent must hide any open Flow edge highlight");
+    assert!(flow_lost().value.flash.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn flow_edge_flash_observer_delivers_flash_and_clears_when_agent_disconnects() {
+    let sample_flash = FlowEdgeFlash {
+        side: FlowEdgeSide::Right,
+        monitor_x: 0,
+        monitor_y: 0,
+        monitor_width: 2560,
+        monitor_height: 1440,
+        segment_start_px: 100,
+        segment_end_px: 1300,
+        sequence: 1,
+    };
+    let expected = sample_flash.clone();
+    let (hang_up, agent_gone) = tokio::sync::oneshot::channel::<()>();
+    let agent = in_memory_agent(
+        move |request| {
+            let sample_flash = sample_flash.clone();
+            Box::pin(async move {
+                let AgentRequest::ObserveFlowEdgeFlash { last_revision } = request else {
+                    panic!("the flow-edge-flash loop sent an unexpected request: {request:?}");
+                };
+                if last_revision.is_some() {
+                    return std::future::pending().await;
+                }
+                Ok(AgentResponse::ObserveFlowEdgeFlash(Observed::new(
+                    1,
+                    FlowEdgeFlashObservation {
+                        flash: Some(sample_flash),
+                    },
+                )))
+            })
+        },
+        async move {
+            let _ = agent_gone.await;
+        },
+    );
+    let mut agents = Some(agent);
+    let connect = move || {
+        let agent = agents.take();
+        async move {
+            match agent {
+                Some(agent) => Some(agent),
+                None => std::future::pending().await,
+            }
+        }
+    };
+    let mut hang_up = Some(hang_up);
+    let mut delivered = Vec::new();
+    let observing = observe(
+        connect,
+        FLOW_EDGE_FLASH,
+        |observed: Observed<FlowEdgeFlashObservation>| {
+            let has_flash = observed.value.flash.is_some();
+            delivered.push(observed.value.flash);
+            if let Some(hang_up) = hang_up.take() {
+                let _ = hang_up.send(());
+            }
+            has_flash
+        },
+    );
+
+    tokio::time::timeout(Duration::from_secs(5), observing)
+        .await
+        .expect("a lost agent's flow edge highlight is cleared");
+    assert_eq!(delivered, [Some(expected), None]);
 }
 
 /// A notice the agent is showing.

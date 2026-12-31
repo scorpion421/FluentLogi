@@ -1,6 +1,6 @@
 //! Wheel-hold: the inspector's switch for Back/Forward persists a binding
 //! shape and reloads the agent; it needs measured raw-wheel support to turn
-//! on, and it lives only in the global profile.
+//! on, and works in both the Default profile and per-application profiles.
 use openlogi_core::binding::{Binding, WheelHoldBinding};
 
 use super::fn_lock::drain;
@@ -119,16 +119,27 @@ fn a_carried_over_wheel_hold_turns_off_without_raw_wheel() {
 }
 
 #[test]
-fn wheel_hold_is_not_editable_from_an_app_profile() {
+fn wheel_hold_is_editable_from_an_app_profile_without_mutating_default() {
     let (mut state, mut receiver) = mouse_state(true);
     let _ = state.set_editing_app(Some("com.apple.Safari".into()));
     drain(&mut receiver);
 
     let _ = state.commit_wheel_hold(ButtonId::Back, true);
 
-    assert!(!state.config.is_wheel_hold(KNOWN_MOUSE_KEY, ButtonId::Back));
-    assert!(state.wheel_hold_buttons().is_empty());
-    assert!(drain(&mut receiver).is_empty());
+    assert!(
+        !state.config.is_wheel_hold(KNOWN_MOUSE_KEY, ButtonId::Back),
+        "per-app wheel-hold must not mutate Default"
+    );
+    assert!(state.wheel_hold_buttons().contains(&ButtonId::Back));
+    assert!(matches!(
+        state
+            .config
+            .per_app_overrides(KNOWN_MOUSE_KEY, "com.apple.Safari")
+            .and_then(|m| m.get(&ButtonId::Back)),
+        Some(Binding::WheelHold(_))
+    ));
+    let commands = drain(&mut receiver);
+    assert!(matches!(commands.as_slice(), [Command::ReloadConfig(_)]));
 }
 
 #[test]

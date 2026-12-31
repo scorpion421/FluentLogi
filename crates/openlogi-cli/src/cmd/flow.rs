@@ -92,11 +92,10 @@ pub async fn run(args: FlowArgs) -> Result<()> {
 
 async fn run_status(json: bool, out: &mut impl Write) -> Result<()> {
     let config = load_disk_config()?;
-    let recv_dir = openlogi_core::paths::resolve_flow_receive_dir(
-        config.flow.receive_directory.as_deref(),
-    )
-    .map(|p| p.display().to_string())
-    .unwrap_or_default();
+    let recv_dir =
+        openlogi_core::paths::resolve_flow_receive_dir(config.flow.receive_directory.as_deref())
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
 
     let (agent_connected, peers) = collect_peer_rows(&config).await;
     if json {
@@ -348,9 +347,9 @@ async fn reload_running_agent_if_up() {
 }
 
 async fn require_agent(op: &str) -> Result<AgentClient> {
-    agent::connect().await.with_context(|| {
-        format!("`fluentlogi {op}` requires a running FluentLogi agent")
-    })
+    agent::connect()
+        .await
+        .with_context(|| format!("`fluentlogi {op}` requires a running FluentLogi agent"))
 }
 
 fn parse_peer_name(raw: &str) -> Result<FlowPeerName> {

@@ -207,7 +207,10 @@ fn a_binding_committed_in_a_per_app_profile_leaves_the_global_one_alone() {
         state
             .config
             .per_app_overrides(KNOWN_MOUSE_KEY, "com.apple.Safari"),
-        Some(&BTreeMap::from([(ButtonId::Back, Action::Undo)]))
+        Some(&BTreeMap::from([(
+            ButtonId::Back,
+            Binding::Single(Action::Undo)
+        )]))
     );
     assert!(
         state.config.stored_bindings(KNOWN_MOUSE_KEY).is_empty(),
@@ -282,7 +285,10 @@ fn removing_an_action_ring_profile_leaves_button_overrides_untouched() {
         state
             .config
             .per_app_overrides(KNOWN_MOUSE_KEY, "com.apple.Safari"),
-        Some(&BTreeMap::from([(ButtonId::Back, Action::Undo)]))
+        Some(&BTreeMap::from([(
+            ButtonId::Back,
+            Binding::Single(Action::Undo)
+        )]))
     );
     assert_eq!(
         state.editing_app(),
@@ -345,24 +351,25 @@ fn clearing_a_thumbwheel_override_drops_both_directions() {
 }
 
 #[test]
-fn gesture_mode_is_not_editable_from_inside_a_per_app_profile() {
-    // The trap this guards: `set_gesture_mode` writes the device's global
-    // bindings, so honouring it here would change every application from a
-    // panel labelled with one. A per-app entry is `Action`-valued and has no
-    // per-direction shape to promote into.
+fn gesture_mode_is_editable_per_app_without_mutating_default_profile() {
     let mut state = state_editing("com.apple.Safari");
 
     let _ = state.commit_gesture_mode(ButtonId::DpiToggle, true);
+    let _ = state.commit_gesture_binding(ButtonId::DpiToggle, GestureDirection::Up, Action::Copy);
 
     assert!(
         !state
             .config
             .is_gesture_mode(KNOWN_MOUSE_KEY, ButtonId::DpiToggle),
-        "a per-app profile must not promote a button globally"
+        "a per-app gesture override must not promote the button globally"
     );
-    assert!(
-        state.current_gesture_maps().is_empty(),
-        "and no gesture menu is offered in that scope"
+    assert_eq!(
+        state
+            .current_gesture_maps()
+            .get(&ButtonId::DpiToggle)
+            .and_then(|map| map.get(&GestureDirection::Up)),
+        Some(&Action::Copy),
+        "per-app scope offers and edits its own gesture map"
     );
 }
 
@@ -374,14 +381,12 @@ fn a_gesture_button_stays_one_when_the_scope_returns_to_the_default_profile() {
     assert!(global.contains_key(&ButtonId::DpiToggle));
 
     let _ = state.set_editing_app(Some("com.apple.Safari".into()));
-    assert!(state.current_gesture_maps().is_empty());
     assert_eq!(
-        state.gesture_bindings(),
-        &global,
-        "the inspector cache keeps inherited gestures while per-app editing hides their controls"
+        state.current_gesture_maps(),
+        global,
+        "an unoverridden app profile inherits the default gesture maps"
     );
-    // The device still has its gestures - only the open profile cannot show
-    // them, which is what the device card must keep reporting.
+    assert_eq!(state.gesture_bindings(), &global);
     assert_eq!(
         state.device_gesture_binding_count(),
         global.values().map(BTreeMap::len).sum::<usize>()
@@ -672,5 +677,699 @@ fn last_left_click_standing_and_safety_revert_timer_protect_primary_clicks() {
     assert_eq!(
         state.button_bindings().get(&ButtonId::LeftClick),
         Some(&Action::RightClick)
+    );
+}
+
+#[test]
+fn mx_shift_layer_supports_five_direction_gestures_presets_demotion_and_reset() {
+    use crate::state::BindingLayer;
+
+    let mut state = state_with_a_known_mouse();
+    let _ = state.set_binding_layer(BindingLayer::GShift);
+    assert!(!state.has_custom_bindings_in_current_scope(false));
+    assert!(state.current_gesture_maps().is_empty());
+
+    // Promote MiddleClick to Gestures on the MX-Shift (GShift) layer.
+    let _ = state.commit_gesture_mode(ButtonId::MiddleClick, true);
+    assert!(state.has_custom_bindings_in_current_scope(false));
+    assert!(
+        state
+            .config
+            .gshift_gesture_bindings(KNOWN_MOUSE_KEY)
+            .contains_key(&ButtonId::MiddleClick)
+    );
+
+    // Edit Click and Up directions on MX-Shift.
+    let _ = state.commit_gesture_binding(ButtonId::MiddleClick, GestureDirection::Click, Action::PlayPause);
+    let _ = state.commit_gesture_binding(ButtonId::MiddleClick, GestureDirection::Up, Action::VolumeUp);
+    assert_eq!(
+        state
+            .current_gesture_maps()
+            .get(&ButtonId::MiddleClick)
+            .and_then(|m| m.get(&GestureDirection::Click)),
+        Some(&Action::PlayPause)
+    );
+    assert_eq!(
+        state.button_bindings().get(&ButtonId::MiddleClick),
+        Some(&Action::PlayPause)
+    );
+
+    // Apply a 4-direction gesture preset on MX-Shift.
+    let _ = state.commit_gesture_preset(
+        ButtonId::MiddleClick,
+        [
+            (GestureDirection::Up, Action::VolumeUp),
+            (GestureDirection::Down, Action::VolumeDown),
+            (GestureDirection::Left, Action::PrevTrack),
+            (GestureDirection::Right, Action::NextTrack),
+        ],
+    );
+    assert_eq!(
+        state
+            .current_gesture_maps()
+            .get(&ButtonId::MiddleClick)
+            .and_then(|m| m.get(&GestureDirection::Right)),
+        Some(&Action::NextTrack)
+    );
+
+    // Demote back to single action on MX-Shift; Click action survives in gshift_bindings.
+    let _ = state.commit_gesture_mode(ButtonId::MiddleClick, false);
+    assert!(!state.current_gesture_maps().contains_key(&ButtonId::MiddleClick));
+    assert_eq!(
+        state.button_bindings().get(&ButtonId::MiddleClick),
+        Some(&Action::PlayPause)
+    );
+
+    // Promote again and reset the MX-Shift scope.
+    let _ = state.commit_gesture_mode(ButtonId::MiddleClick, true);
+    let _ = state.reset_current_scope_bindings(false);
+    assert!(!state.has_custom_bindings_in_current_scope(false));
+    assert!(state.current_gesture_maps().is_empty());
+}
+
+#[test]
+fn per_app_full_bindings_and_apply_to_all_apps() {
+    use openlogi_core::binding::WheelHoldBinding;
+
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    inventory.paired[0]
+        .capabilities
+        .as_mut()
+        .expect("fixture capabilities")
+        .virtual_thumbwheel = true;
+    let resolver = AssetResolver::new();
+    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        inventories: &[inventory],
+        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+    });
+
+    // Seed two app profiles (`exe:code.exe` and `exe:chrome.exe`).
+    let _ = state.set_editing_app(Some("exe:code.exe".into()));
+    let _ = state.commit_long_press_binding(ButtonId::Back, Action::Undo, Action::Redo, None);
+    assert_eq!(
+        state.current_full_binding(ButtonId::Back),
+        Some(Binding::LongPress(LongPressBinding::new(
+            Action::Undo,
+            Action::Redo
+        )))
+    );
+    let _ = state.commit_wheel_hold(ButtonId::Forward, true);
+    assert_eq!(
+        state.current_full_binding(ButtonId::Forward),
+        Some(Binding::WheelHold(WheelHoldBinding::horizontal_scroll(
+            Action::MouseForward
+        )))
+    );
+
+    let _ = state.set_editing_app(Some("exe:chrome.exe".into()));
+    let _ = state.commit_binding(ButtonId::Back, Action::MouseBack);
+
+    // Return to Default, set a Gesture binding on Back, and apply to all apps.
+    let _ = state.set_editing_app(None);
+    assert!(
+        !matches!(
+            state.current_full_binding(ButtonId::Back),
+            Some(Binding::LongPress(_))
+        ),
+        "per-app LongPress must not mutate Default"
+    );
+    let _ = state.commit_gesture_mode(ButtonId::Back, true);
+    let _ = state.commit_gesture_binding(
+        ButtonId::Back,
+        GestureDirection::Up,
+        Action::MissionControl,
+    );
+
+    let (count, _) = state.apply_binding_to_all_apps(ButtonId::Back);
+    assert_eq!(count, 2);
+    assert_eq!(state.last_applied_to_all_apps_count(ButtonId::Back), Some(2));
+    for app in ["exe:code.exe", "exe:chrome.exe"] {
+        assert!(
+            state.config.app_profiles(KNOWN_MOUSE_KEY).any(|p| p == app),
+            "apply_binding_to_all_apps must keep profile tab {app}"
+        );
+        let effective = state
+            .config
+            .effective_bindings(KNOWN_MOUSE_KEY, Some(app))
+            .remove(&ButtonId::Back);
+        assert!(
+            matches!(effective, Some(Binding::Gesture(_))),
+            "expected {app} effective Back binding to become Gesture, got {effective:?}"
+        );
+    }
+}
+
+#[test]
+fn destructive_power_actions_cannot_replace_last_left_click() {
+    let resolver = AssetResolver::new();
+    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+    });
+
+    for destructive in [Action::SignOut, Action::Hibernate, Action::ShutDown] {
+        let _ = state.commit_binding(ButtonId::LeftClick, destructive.clone());
+        assert_eq!(
+            state.button_bindings().get(&ButtonId::LeftClick),
+            Some(&Action::LeftClick),
+            "{destructive:?} must be blocked when LeftClick is the sole primary click"
+        );
+    }
+
+    // LongPress whose long action is ShutDown must also be rejected on the sole LeftClick.
+    let _ = state.commit_long_press_binding(
+        ButtonId::LeftClick,
+        Action::LeftClick,
+        Action::ShutDown,
+        None,
+    );
+    assert!(
+        !matches!(
+            state.current_full_binding(ButtonId::LeftClick),
+            Some(Binding::LongPress(_))
+        )
+    );
+}
+
+#[test]
+fn freehand_fn_motion_commits_default_and_per_app_on_mx_shift() {
+    use crate::state::BindingLayer;
+
+    let resolver = AssetResolver::new();
+    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+    });
+
+    let _ = state.set_binding_layer(BindingLayer::GShift);
+    let _ = state.commit_fn_freehand_gesture_direction(
+        GestureDirection::Left,
+        Some(Action::PreviousDesktop),
+    );
+    assert_eq!(
+        state
+            .current_fn_freehand_gestures()
+            .get(&GestureDirection::Left),
+        Some(&Action::PreviousDesktop)
+    );
+
+    // Switch to an app profile while staying on MX-Shift (`BindingLayer::GShift`).
+    let _ = state.set_editing_app(Some("exe:code.exe".into()));
+    assert_eq!(state.binding_layer(), BindingLayer::GShift);
+    assert!(!state.editing_app_has_fn_freehand_override());
+
+    let _ = state.commit_fn_freehand_gestures(BTreeMap::from([
+        (GestureDirection::Up, Action::ZoomIn),
+        (GestureDirection::Down, Action::ZoomOut),
+    ]));
+    assert!(state.editing_app_has_fn_freehand_override());
+    assert_eq!(
+        state.current_fn_freehand_gestures().get(&GestureDirection::Up),
+        Some(&Action::ZoomIn)
+    );
+
+    // Clearing the per-app override falls back to Default's free-hand Fn map.
+    let _ = state.clear_app_fn_freehand_gestures();
+    assert!(!state.editing_app_has_fn_freehand_override());
+    assert_eq!(
+        state
+            .current_fn_freehand_gestures()
+            .get(&GestureDirection::Left),
+        Some(&Action::PreviousDesktop)
+    );
+}
+
+#[test]
+fn thumbwheel_double_tap_commits_and_clears_per_app_and_default() {
+    let resolver = AssetResolver::new();
+    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+    });
+
+    let _ = state.commit_binding(ButtonId::ThumbwheelDoubleTap, Action::PlayPause);
+    assert_eq!(
+        state.button_bindings().get(&ButtonId::ThumbwheelDoubleTap),
+        Some(&Action::PlayPause)
+    );
+
+    let _ = state.set_editing_app(Some("exe:vlc.exe".into()));
+    let _ = state.commit_binding(ButtonId::ThumbwheelDoubleTap, Action::MediaStop);
+    assert_eq!(
+        state.button_bindings().get(&ButtonId::ThumbwheelDoubleTap),
+        Some(&Action::MediaStop)
+    );
+
+    let _ = state.clear_app_binding(ButtonId::ThumbwheelDoubleTap);
+    assert_eq!(
+        state.button_bindings().get(&ButtonId::ThumbwheelDoubleTap),
+        Some(&Action::PlayPause)
+    );
+
+    let _ = state.set_editing_app(None);
+    let _ = state.clear_binding(ButtonId::ThumbwheelDoubleTap);
+    assert_eq!(
+        state.button_bindings().get(&ButtonId::ThumbwheelDoubleTap),
+        Some(&Action::None)
+    );
+}
+
+#[test]
+fn per_app_pointer_scroll_and_thumbwheel_overrides_round_trip() {
+    let resolver = AssetResolver::new();
+    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+    });
+
+    // Global thumbwheel direction defaults to false and toggles cleanly.
+    assert!(!state.current_invert_thumbwheel());
+    let _ = state.commit_invert_thumbwheel(true);
+    assert!(state.current_invert_thumbwheel());
+
+    // Open an app profile and override invert_scroll, invert_thumbwheel, and sensitivity.
+    let _ = state.set_editing_app(Some("exe:excel.exe".into()));
+    assert_eq!(state.editing_app_invert_thumbwheel_override(), None);
+    assert!(state.current_invert_thumbwheel());
+
+    let _ = state.commit_invert_thumbwheel(false);
+    assert_eq!(state.editing_app_invert_thumbwheel_override(), Some(false));
+    assert!(!state.current_invert_thumbwheel());
+
+    let fast = ThumbwheelSensitivity::from_rounded(1.5);
+    let _ = state.commit_current_thumbwheel_sensitivity(fast);
+    assert_eq!(state.editing_app_thumbwheel_sensitivity_override(), Some(fast));
+    assert_eq!(state.current_editing_thumbwheel_sensitivity(), fast);
+
+    if state.current_scroll_inversion_available() {
+        let _ = state.commit_invert_scroll(true);
+        assert_eq!(state.editing_app_invert_scroll_override(), Some(true));
+        assert!(state.current_invert_scroll());
+        let _ = state.clear_app_invert_scroll();
+        assert_eq!(state.editing_app_invert_scroll_override(), None);
+    }
+
+    let _ = state.clear_app_invert_thumbwheel();
+    assert_eq!(state.editing_app_invert_thumbwheel_override(), None);
+    assert!(state.current_invert_thumbwheel());
+
+    let _ = state.clear_app_thumbwheel_sensitivity();
+    assert_eq!(state.editing_app_thumbwheel_sensitivity_override(), None);
+}
+
+#[test]
+fn detected_starter_apps_apply_non_destructively_and_report_configured() {
+    use openlogi_core::app_discovery::DetectedInstalledApp;
+
+    let resolver = AssetResolver::new();
+    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+    });
+
+    // Pre-configure one custom binding on `exe:code.exe` to prove non-destructive merge.
+    let _ = state.set_editing_app(Some("exe:code.exe".into()));
+    let _ = state.commit_binding(ButtonId::Back, Action::Screenshot);
+    let _ = state.set_editing_app(None);
+
+    assert!(state.is_starter_app_configured("exe:code.exe"));
+    assert!(!state.is_starter_app_configured("exe:chrome.exe"));
+
+    let detected = vec![
+        DetectedInstalledApp {
+            exe_name: "code.exe".into(),
+            app_key: "exe:code.exe".into(),
+            display_name: "Visual Studio Code".into(),
+            template_id: "code-editors",
+            install_hint: "Microsoft VS Code/Code.exe".into(),
+        },
+        DetectedInstalledApp {
+            exe_name: "chrome.exe".into(),
+            app_key: "exe:chrome.exe".into(),
+            display_name: "Google Chrome".into(),
+            template_id: "web-browsers",
+            install_hint: "Google/Chrome/Application/chrome.exe".into(),
+        },
+    ];
+
+    let (_, applied, _) = state
+        .commit_apply_detected_starter_apps(&detected)
+        .expect("bulk starter onboarding succeeds");
+    assert_eq!(applied, 2);
+    assert!(state.is_starter_app_configured("exe:chrome.exe"));
+
+    // Existing custom Back binding on `exe:code.exe` must be preserved.
+    assert_eq!(
+        state
+            .config
+            .per_app_overrides(KNOWN_MOUSE_KEY, "exe:code.exe")
+            .and_then(|m| m.get(&ButtonId::Back)),
+        Some(&Binding::Single(Action::Screenshot))
+    );
+}
+
+#[test]
+fn per_app_freehand_fn_off_and_reset_scope_isolation_preserve_global_gshift() {
+    use crate::state::BindingLayer;
+
+    let resolver = AssetResolver::new();
+    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+    });
+
+    // Configure device-global G-Shift button and Default free-hand Fn motion.
+    let _ = state.set_binding_layer(BindingLayer::GShift);
+    let _ = state.commit_binding(ButtonId::Forward, Action::MissionControl);
+    let _ = state.commit_fn_freehand_gestures(BTreeMap::from([
+        (GestureDirection::Left, Action::PreviousDesktop),
+        (GestureDirection::Right, Action::NextDesktop),
+    ]));
+    assert!(
+        state
+            .config
+            .gshift_overrides(KNOWN_MOUSE_KEY)
+            .is_some_and(|m| m.get(&ButtonId::Forward) == Some(&Action::MissionControl))
+    );
+
+    // Default + Normal tracks fn_freehand_gestures as customized.
+    let _ = state.set_binding_layer(BindingLayer::Normal);
+    assert!(state.has_custom_default_device_bindings());
+
+    // Enter app profile `exe:figma.exe` on MX-Shift (`BindingLayer::GShift`) and set explicit `Off`.
+    let _ = state.set_editing_app(Some("exe:figma.exe".into()));
+    let _ = state.set_binding_layer(BindingLayer::GShift);
+    assert_eq!(
+        state
+            .current_fn_freehand_gestures()
+            .get(&GestureDirection::Left),
+        Some(&Action::PreviousDesktop),
+        "before overriding, app profile inherits Default free-hand Fn gestures"
+    );
+
+    let _ = state.commit_fn_freehand_gestures(BTreeMap::new());
+    assert!(
+        state.editing_app_has_fn_freehand_override(),
+        "explicit empty map must register as an explicit per-app Off override"
+    );
+    assert!(
+        state.current_fn_freehand_gestures().is_empty(),
+        "explicit per-app Off must suppress Default free-hand Fn gestures in that app"
+    );
+    assert!(state.has_custom_bindings_in_current_scope(false));
+
+    // Resetting while `editing_app.is_some()` on `BindingLayer::GShift` must ONLY reset
+    // the app profile and NEVER wipe device-global `gshift_bindings` or `fn_freehand_gestures`.
+    let _ = state.reset_current_scope_bindings(false);
+    assert!(!state.editing_app_has_fn_freehand_override());
+    assert_eq!(
+        state
+            .config
+            .gshift_overrides(KNOWN_MOUSE_KEY)
+            .and_then(|m| m.get(&ButtonId::Forward)),
+        Some(&Action::MissionControl),
+        "resetting an app profile on MX-Shift must never clear device-global gshift_bindings"
+    );
+    assert_eq!(
+        state
+            .current_fn_freehand_gestures()
+            .get(&GestureDirection::Left),
+        Some(&Action::PreviousDesktop),
+        "after resetting the app profile, Default free-hand Fn gestures remain intact"
+    );
+
+    // Returning to Default + Normal and resetting clears Default `fn_freehand_gestures` too.
+    let _ = state.set_editing_app(None);
+    let _ = state.set_binding_layer(BindingLayer::Normal);
+    let _ = state.reset_current_scope_bindings(false);
+    assert!(state.config.fn_freehand_gestures(KNOWN_MOUSE_KEY).is_empty());
+}
+
+#[test]
+fn starter_apps_respect_keyboard_capabilities_and_zero_device_action_ring_scope() {
+    use super::fn_lock::keyboard_inventory;
+    use openlogi_core::app_discovery::DetectedInstalledApp;
+
+    let resolver = AssetResolver::new();
+
+    // 1. Zero paired hardware devices: Action Ring onboarding still succeeds and
+    //    leaves `config.devices` completely empty.
+    let (cmd_empty, _rx_empty) = tokio::sync::mpsc::unbounded_channel();
+    let mut empty_state = AppState::new(Sources {
+        inventories: &[],
+        ..Sources::in_memory(Config::ephemeral(), &resolver, cmd_empty)
+    });
+    assert!(empty_state.target_profile_device().is_none());
+    assert!(empty_state.action_ring_profile_target_key().is_some());
+
+    let detected_browser = vec![DetectedInstalledApp {
+        exe_name: "firefox.exe".into(),
+        app_key: "exe:firefox.exe".into(),
+        display_name: "Mozilla Firefox".into(),
+        template_id: "web-browsers",
+        install_hint: "Mozilla Firefox/firefox.exe".into(),
+    }];
+    let (applied_ring, _) = empty_state
+        .commit_apply_detected_starter_apps_to_action_ring(&detected_browser)
+        .expect("Action Ring onboarding works with zero paired devices");
+    assert_eq!(applied_ring, 1);
+    assert!(empty_state.is_action_ring_starter_app_configured("exe:firefox.exe"));
+    let _ = empty_state
+        .commit_apply_starter_template_to_action_ring("code-editors")
+        .expect("Action Ring category template applies with zero paired devices");
+    assert!(empty_state.is_action_ring_starter_app_configured("exe:code.exe"));
+    assert!(
+        empty_state.config.devices.is_empty(),
+        "Action Ring starter onboarding must not create spurious device entries"
+    );
+
+    // 2. Keyboard device (`MX Mechanical` / `Craft`): applying starter templates or
+    //    detected starter apps never writes mouse buttons, per_app_dpi, or per_app_smartshift.
+    let mut kb_inv = keyboard_inventory(true);
+    if let Some(caps) = kb_inv.paired[0].capabilities.as_mut() {
+        caps.crown = true;
+    }
+    let (cmd_kb, _rx_kb) = tokio::sync::mpsc::unbounded_channel();
+    let mut kb_state = AppState::new(Sources {
+        inventories: &[kb_inv],
+        ..Sources::in_memory(Config::ephemeral(), &resolver, cmd_kb)
+    });
+    let (kb_key, _) = kb_state
+        .target_profile_device()
+        .expect("keyboard is a valid starter profile target");
+
+    let _ = kb_state
+        .commit_apply_starter_template("creative-design")
+        .expect("starter template applies to keyboard");
+    let (_, applied_kb, _) = kb_state
+        .commit_apply_detected_starter_apps(&detected_browser)
+        .expect("detected starter apps apply to keyboard");
+    assert_eq!(applied_kb, 1);
+
+    let kb_cfg = kb_state
+        .config
+        .devices
+        .get(&kb_key)
+        .expect("keyboard config exists");
+    assert!(
+        kb_cfg.per_app_bindings.is_empty(),
+        "keyboard must never receive mouse ButtonId overrides from starter templates"
+    );
+    assert!(
+        kb_cfg.per_app_dpi.is_empty(),
+        "keyboard must never receive per_app_dpi from starter templates"
+    );
+    assert!(
+        kb_cfg.per_app_smartshift.is_empty(),
+        "keyboard must never receive per_app_smartshift from starter templates"
+    );
+    assert!(
+        kb_cfg
+            .crown
+            .as_ref()
+            .is_some_and(|c| !c.per_app.is_empty()),
+        "Crown-capable keyboard receives per-app Crown tool_cycle presets"
+    );
+    assert!(kb_state.config.action_ring.per_app.contains_key("exe:firefox.exe"));
+}
+
+#[test]
+fn primary_left_and_right_clicks_reject_confirmation_power_actions() {
+    let resolver = AssetResolver::new();
+    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+    });
+
+    // Put LeftClick on MiddleClick so Last-Left-Click-Standing would not block LeftClick.
+    let _ = state.commit_binding(ButtonId::MiddleClick, Action::LeftClick);
+
+    for primary in [ButtonId::LeftClick, ButtonId::RightClick] {
+        let before = state.button_bindings().get(&primary).cloned();
+        for forbidden in [Action::SignOut, Action::ShutDown] {
+            assert!(forbidden.requires_power_confirmation());
+            let _ = state.commit_binding(primary, forbidden.clone());
+            assert_eq!(
+                state.button_bindings().get(&primary),
+                before.as_ref(),
+                "{forbidden:?} must be rejected on {primary:?}"
+            );
+            let _ = state.commit_long_press_binding(
+                primary,
+                Action::Copy,
+                forbidden.clone(),
+                Some(500),
+            );
+            assert!(
+                !matches!(
+                    state.current_full_binding(primary),
+                    Some(Binding::LongPress(_))
+                ),
+                "long-press {forbidden:?} must be rejected on {primary:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn pointer_per_app_dpi_survives_inventory_refresh_and_resets_with_profile() {
+    use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
+    use openlogi_core::hid::Dpi;
+
+    let resolver = AssetResolver::new();
+    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut inv = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut state = AppState::new(Sources {
+        inventories: std::slice::from_ref(&inv),
+        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+    });
+
+    let global_dpi = Dpi::new(1000);
+    let app_dpi = Dpi::new(2400);
+    let key = state.current_record().expect("mouse selected").device_key();
+    state.config.edit(|cfg| {
+        cfg.set_dpi(KNOWN_MOUSE_KEY, global_dpi);
+        cfg.set_per_app_dpi(KNOWN_MOUSE_KEY, "exe:blender.exe", Some(app_dpi));
+        cfg.set_per_app_smartshift(
+            KNOWN_MOUSE_KEY,
+            "exe:blender.exe",
+            Some(openlogi_core::config::SmartShift::from_persistable_status(
+                SmartShiftStatus {
+                    mode: SmartShiftMode::Free,
+                    auto_disengage: SmartShiftAutoDisengage::Permanent,
+                    tunable_torque: None,
+                },
+            )),
+        );
+    });
+    let _ = state.set_editing_app(Some("exe:blender.exe".into()));
+    assert_eq!(state.dpi(), app_dpi);
+
+    // Simulate a background battery update causing `refresh_inventories` to rebuild records.
+    inv.paired[0].battery = Some(BatteryInfo {
+        percentage: Some(72),
+        level: BatteryLevel::Good,
+        status: BatteryStatus::Discharging,
+    });
+    let _ = state.refresh_inventories(&[inv], &[], &resolver, &[]);
+    assert_eq!(
+        state.dpi(),
+        app_dpi,
+        "background inventory refresh must not snap Pointer DPI back to global DPI while editing an app profile"
+    );
+
+    // Resetting the app profile restores `self.pointer.dpi` to global_dpi and emits DpiChanged.
+    let reset_events = state.reset_app_profile(&key, "exe:blender.exe");
+    assert_eq!(state.dpi(), global_dpi);
+    assert!(reset_events.contains(&StateEvent::DpiChanged(key.clone())));
+    assert!(reset_events.contains(&StateEvent::SmartShiftChanged(key)));
+}
+
+#[test]
+fn device_gesture_binding_count_includes_per_app_and_freehand_gestures() {
+    use crate::state::BindingLayer;
+
+    let resolver = AssetResolver::new();
+    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+    });
+
+    let baseline = state.device_gesture_binding_count();
+
+    // Add 2 Default free-hand Fn directions.
+    let _ = state.set_binding_layer(BindingLayer::GShift);
+    let _ = state.commit_fn_freehand_gestures(BTreeMap::from([
+        (GestureDirection::Up, Action::VolumeUp),
+        (GestureDirection::Down, Action::VolumeDown),
+    ]));
+    assert_eq!(state.device_gesture_binding_count(), baseline + 2);
+
+    // Add a per-app gesture override on Forward (+4 default directions) and per-app free-hand (+1).
+    let _ = state.set_binding_layer(BindingLayer::Normal);
+    let _ = state.set_editing_app(Some("exe:gimp.exe".into()));
+    let _ = state.commit_gesture_mode(ButtonId::Forward, true);
+    let _ =
+        state.commit_gesture_binding(ButtonId::Forward, GestureDirection::Left, Action::Undo);
+    let _ = state.commit_fn_freehand_gestures(BTreeMap::from([(
+        GestureDirection::Right,
+        Action::Redo,
+    )]));
+    assert!(state.device_gesture_binding_count() >= baseline + 4);
+}
+
+#[test]
+fn keyboard_per_app_long_press_commits_without_mutating_default() {
+    use super::fn_lock::keyboard_inventory;
+    use openlogi_core::binding::Cid;
+
+    let resolver = AssetResolver::new();
+    let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        inventories: &[keyboard_inventory(true)],
+        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+    });
+    let kb_key = state
+        .current_record()
+        .and_then(|r| r.persistent_config_key())
+        .expect("persistent keyboard")
+        .to_owned();
+    let calc_key = ButtonId::Control(Cid::RIGHT_PAGING);
+
+    // Seed Default as Single(Copy).
+    let _ = state.commit_binding(calc_key, Action::Copy);
+    assert_eq!(
+        state.config.stored_bindings(&kb_key).get(&calc_key),
+        Some(&Binding::Single(Action::Copy))
+    );
+
+    // Switch to `exe:excel.exe` and configure Tap & long press (Paste / Undo, 650 ms).
+    let _ = state.set_editing_app(Some("exe:excel.exe".into()));
+    let _ = state.commit_long_press_binding(calc_key, Action::Paste, Action::Undo, Some(650));
+
+    let Some(Binding::LongPress(lp)) = state
+        .config
+        .per_app_overrides(&kb_key, "exe:excel.exe")
+        .and_then(|m| m.get(&calc_key))
+    else {
+        panic!("expected Binding::LongPress stored in per_app_bindings");
+    };
+    assert_eq!(lp.short(), &Action::Paste);
+    assert_eq!(lp.long(), &Action::Undo);
+    assert_eq!(lp.threshold_ms(), Some(650));
+
+    // Default binding must remain untouched as Single(Copy).
+    assert_eq!(
+        state.config.stored_bindings(&kb_key).get(&calc_key),
+        Some(&Binding::Single(Action::Copy))
     );
 }

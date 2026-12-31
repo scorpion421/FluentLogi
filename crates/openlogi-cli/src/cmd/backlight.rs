@@ -312,9 +312,9 @@ fn keeps_the_mode(change: BacklightChange) -> bool {
 }
 
 fn print_state(out: &mut impl Write, label: &str, state: BacklightState) -> io::Result<()> {
-    let extra_hands_in = state.hands_in_duration.map_or_else(String::new, |t| {
-        format!(" hands-in={}s", t.seconds())
-    });
+    let extra_hands_in = state
+        .hands_in_duration
+        .map_or_else(String::new, |t| format!(" hands-in={}s", t.seconds()));
     let extra_powered = state.powered_duration.map_or_else(String::new, |t| {
         format!(" powered-duration={}s", t.seconds())
     });
@@ -511,9 +511,8 @@ mod tests {
             "on/off, auto, level, battery-saving, duration, hands-in-duration"
         );
 
-        let mut with_factory = state_with_controls(
-            BacklightControls::DURATION | BacklightControls::HANDS_IN_DURATION,
-        );
+        let mut with_factory =
+            state_with_controls(BacklightControls::DURATION | BacklightControls::HANDS_IN_DURATION);
         with_factory.oob_duration = Some(duration(30));
         assert_eq!(
             offers(with_factory),
@@ -523,9 +522,8 @@ mod tests {
 
     #[test]
     fn print_state_formats_hands_in_duration_when_present() {
-        let mut state = state_with_controls(
-            BacklightControls::DURATION | BacklightControls::HANDS_IN_DURATION,
-        );
+        let mut state =
+            state_with_controls(BacklightControls::DURATION | BacklightControls::HANDS_IN_DURATION);
         state.duration = Some(duration(30));
         state.hands_in_duration = Some(duration(60));
         state.powered_duration = Some(duration(300));

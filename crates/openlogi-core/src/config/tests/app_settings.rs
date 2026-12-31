@@ -317,3 +317,19 @@ fn hud_overlay_defaults_clamp_and_roundtrip() {
         cfg.app_settings.hud_overlay
     );
 }
+
+#[test]
+fn media_hold_to_seek_defaults_on_and_roundtrips_when_disabled() {
+    assert!(Config::default().app_settings.media_hold_to_seek);
+    let default_body = toml::to_string_pretty(&Config::default()).expect("serialize default");
+    assert!(
+        !default_body.contains("media_hold_to_seek"),
+        "{default_body}"
+    );
+
+    let mut cfg = Config::default();
+    cfg.app_settings.media_hold_to_seek = false;
+    let saved = toml::to_string_pretty(&cfg).expect("serialize disabled");
+    assert!(saved.contains("media_hold_to_seek = false"), "{saved}");
+    assert!(!write_and_read(&cfg).app_settings.media_hold_to_seek);
+}

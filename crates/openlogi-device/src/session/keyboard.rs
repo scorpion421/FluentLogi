@@ -162,17 +162,17 @@ async fn arm_keyboard(
 ) -> Result<ArmedKeys, CaptureSessionFailure> {
     let device = open_device(shared).await?;
     let root = device.root();
-    // A G713 has the gaming cluster and no `0x1b04` at all: its controls are
-    // then simply never divertable.
-    let controls = root
-        .get_feature(reprog_controls::FEATURE_ID)
+    // A G713 has the gaming cluster and no `ReprogControls` at all: its controls
+    // are then simply never divertable.
+    let controls = reprog_controls::resolve_reprog_feature(&device)
         .await
         .map_err(CaptureError::from)?
-        .map(|info| {
-            ReprogControlsV4::new(
+        .map(|(feature_id, feature_index)| {
+            ReprogControlsV4::with_feature_id(
                 Arc::clone(shared.channel()),
                 shared.device_index(),
-                info.index,
+                feature_index,
+                feature_id,
             )
         });
     let table = match &controls {
@@ -920,10 +920,13 @@ impl ArmedCapture for ArmedKeys {
 
     fn into_pending(self, retired: &SharedChannel) -> Option<PendingCaptureRestore> {
         let g_keys = self.gaming().row.owed().map(GKeysRestore::new);
-        let reprog = self
-            .controls
-            .as_ref()
-            .and_then(|controls| ReprogRestore::new(controls.feature_index(), self.reporting));
+        let reprog = self.controls.as_ref().and_then(|controls| {
+            ReprogRestore::with_feature_id(
+                controls.feature_id(),
+                controls.feature_index(),
+                self.reporting,
+            )
+        });
         PendingCaptureRestore::new(retired, reprog, None, None, None, g_keys)
     }
 }

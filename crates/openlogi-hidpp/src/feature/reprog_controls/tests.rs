@@ -204,3 +204,109 @@ fn event_stream_publishes_only_another_clients_set_cid_reporting_response() {
         assert!(events.is_empty());
     });
 }
+
+#[test]
+fn reprog_controls_v2_and_v3_support_short_and_partial_payloads() {
+    use std::sync::Arc;
+
+    use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
+    use crate::feature::{CreatableFeature as _, EmittingFeature as _};
+    use crate::protocol::v20::{Message, MessageHeader};
+
+    let header = |feature_index, function, software| MessageHeader {
+        device_index: 1,
+        feature_index,
+        function_id: U4::from_lo(function),
+        software_id: U4::from_lo(software),
+    };
+
+    futures::executor::block_on(async {
+        let (raw, handle) = MockRawHidChannel::new();
+        let channel = Arc::new(channel_with_reader(raw).await);
+        let v2 = ReprogControlsV2Feature::new(Arc::clone(&channel), 1, 4);
+        let v3 = ReprogControlsV3Feature::new(Arc::clone(&channel), 1, 5);
+        let v2_events = v2.listen();
+
+        handle.queue_response(Message::Short(header(4, 0, 1), [6, 0, 0]).into());
+        let Ok(count) = v2.get_count().await else {
+            panic!("v2 get_count failed");
+        };
+        assert_eq!(count, 6);
+
+        // 5-byte v2 getCidInfo payload inside a long report (bytes 5..16 zero).
+        let mut v2_info = [0u8; 16];
+        v2_info[0..5].copy_from_slice(&[0x00, 0x52, 0x00, 0x38, 0x31]);
+        handle.queue_response(Message::Long(header(4, 1, 1), v2_info).into());
+        let Ok(info2) = v2.get_cid_info(0).await else {
+            panic!("v2 get_cid_info failed");
+        };
+        assert_eq!(info2.cid, ControlId(0x0052));
+        assert_eq!(info2.task_id, TaskId(0x0038));
+        assert!(info2.flags.is_mouse());
+        assert!(info2.flags.is_divertable());
+        assert_eq!(info2.position, 0);
+
+        // Short 3-byte getCidReporting reply on v2.
+        handle.queue_response(Message::Short(header(4, 2, 1), [0x00, 0x52, 0x01]).into());
+        let Ok(rep2) = v2.get_cid_reporting(ControlId(0x0052)).await else {
+            panic!("v2 get_cid_reporting failed");
+        };
+        assert!(rep2.diverted);
+        assert_eq!(rep2.remap, None);
+
+        // Short setCidReporting echo on v2.
+        handle.queue_response(Message::Short(header(4, 3, 1), [0x00, 0x52, 0x03]).into());
+        let Ok(echo2) = v2
+            .set_cid_reporting(
+                ControlId(0x0052),
+                CidReportingChange {
+                    diverted: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+        else {
+            panic!("v2 set_cid_reporting failed");
+        };
+        assert_eq!(echo2.diverted, Some(true));
+
+        // 8-byte v3 getCidInfo payload + remap reporting.
+        let mut v3_info = [0u8; 16];
+        v3_info[0..8].copy_from_slice(&[0x00, 0x56, 0x00, 0x3e, 0x31, 0x00, 0x01, 0x03]);
+        handle.queue_response(Message::Long(header(5, 1, 1), v3_info).into());
+        let Ok(info3) = v3.get_cid_info(1).await else {
+            panic!("v3 get_cid_info failed");
+        };
+        assert_eq!(info3.cid, ControlId(0x0056));
+        assert_eq!(info3.group, 1);
+        assert_eq!(info3.group_mask, GroupMask(0x03));
+
+        let mut v3_echo = [0u8; 16];
+        v3_echo[0..5].copy_from_slice(&[0x00, 0x56, 0x03, 0x00, 0x53]);
+        handle.queue_response(Message::Long(header(5, 3, 1), v3_echo).into());
+        let Ok(echo3) = v3
+            .set_cid_reporting(
+                ControlId(0x0056),
+                CidReportingChange {
+                    diverted: Some(true),
+                    remap: Some(ControlId(0x0053)),
+                    ..Default::default()
+                },
+            )
+            .await
+        else {
+            panic!("v3 set_cid_reporting failed");
+        };
+        assert_eq!(echo3.diverted, Some(true));
+        assert_eq!(echo3.remap, Some(ControlId(0x0053)));
+
+        // Event emission on v2.
+        handle
+            .send_incoming(Message::Short(header(4, 0, 0), [0x00, 0x52, 0x00]).into())
+            .await;
+        let Ok(ev) = v2_events.recv().await else {
+            panic!("expected v2 diverted button event");
+        };
+        assert!(ev.is_pressed(ControlId(0x0052)));
+    });
+}

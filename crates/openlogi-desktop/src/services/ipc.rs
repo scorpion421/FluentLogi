@@ -43,13 +43,16 @@
 use std::time::{Duration, Instant};
 
 use openlogi_core::hid::{
-    BacklightState, DeviceRoute, DisableKeysState, Dpi, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, HardwareResetReport, HardwareTelemetry, LightCommand, PersistentRemapSummary,
-    PointerSpeed, ReportRateInfo, SidetoneLevel, WriteError,
+    BacklightState, CrownState, DeviceRoute, DisableKeysState, Dpi, EasySwitchHosts, FnLockState,
+    ForceSensingInfo, HardwareResetReport, HardwareTelemetry, LightCommand, OsLayoutState,
+    PersistentRemapSummary, PointerSpeed, ReportRateInfo, SidetoneLevel, SolarDashboardStatus,
+    TouchpadState, WriteError,
 };
 use openlogi_ipc::client::{self, ConnectError};
 use openlogi_ipc::{
-    AgentClient, AgentSnapshot, ClientKind, ConfigReloadError, PairingFailure, SavedConfigVerdict,
+    AgentClient, AgentSnapshot, ClientKind, ConfigReloadError, CrownPluginServerStatus,
+    FirmwareInventoryReport, LvfsUpdateCandidate, PairingFailure, SavedConfigVerdict,
+    SmartActionRuntimeStatus,
 };
 use tarpc::client::RpcError;
 use tokio::sync::mpsc;
@@ -73,17 +76,23 @@ use request::LinkLost;
 pub use request::PollEventMonitor;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use request::PreviewTrayFlyout;
+#[cfg(test)]
+pub use request::ReadButtonSwap;
 pub use request::{
-    CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, FactoryResetHardware,
-    FlowAutoDetectChannels, FlowCancelTransfer, FlowSwitchToPeer, FlowWakePeer, LoadConfig,
-    PairDevice, PairFlowPeer, PreviewCustomToast, PreviewHudOverlay, ReadBacklight,
+    CancelFlowPairing, CancelPairing, CheckLvfsUpdates, Command, ConfirmFlowPairing,
+    FactoryResetHardware, FlowAutoDetectChannels, FlowCancelTransfer, FlowSwitchToPeer,
+    FlowWakePeer, InspectFirmware, LoadConfig, OpenActionsRingPreview, PairDevice, PairFlowPeer,
+    PreviewBatteryNotice, PreviewCustomToast, PreviewHudOverlay, QueryActionRingHotkeyConflict,
+    QueryCrownPluginServerStatus, QuerySmartActionStatus, ReadBacklight, ReadCrown,
     ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadFnLock, ReadForceSensing,
-    ReadHardwareTelemetry, ReadOnboard, ReadPersistentRemaps, ReadPointerSpeed, ReadReportRate,
-    ReadSidetone, ReadSmartShift, ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt,
-    ResetHardwareRemaps, ResetHardwareTelemetry, ResetPersistentRemaps, ResumeFromPanic,
-    RetryConnection, SetBacklight, SetDisableKeys, SetDpi, SetFnLock, SetForceSensing,
+    ReadHardwareTelemetry, ReadOnboard, ReadOsLayout, ReadPersistentRemaps, ReadPointerSpeed,
+    ReadReportRate, ReadSidetone, ReadSmartShift, ReadSolarStatus, ReadTouchpad, ReloadConfig,
+    RenameEasySwitchHost, RequestAccessibilityPrompt, ResetHardwareRemaps, ResetHardwareTelemetry,
+    ResetPersistentRemaps, ResumeFromPanic, RetryConnection, RunSmartAction, SetBacklight,
+    SetButtonSwap, SetCrownMode, SetDisableKeys, SetDpi, SetFnLock, SetForceSensing,
     SetHotkeyRecording, SetLight, SetLightManualPower, SetLighting, SetPointerSpeed, SetReportRate,
-    SetSidetone, SetSmartShift, StartFlowPairing, StartPairing, StopFlowPairing, UnpairDevice,
+    SetSidetone, SetSmartShift, SetTouchpad, StartFlowPairing, StartPairing, StopFlowPairing,
+    StopSmartActions, SyncOsLayoutToHost, TriggerSolarLightCheck, UnpairDevice,
 };
 
 /// Complete identity of one Disable Keys write/reload transaction.
@@ -295,6 +304,59 @@ pub enum GuiUpdate {
         key: DeviceKey,
         route: DeviceRoute,
         result: Result<PersistentRemapSummary, WriteError>,
+    },
+    /// Latest `RegisterHotKey` conflict reported for the global Actions Ring shortcut.
+    ActionRingHotkeyConflict(Option<String>),
+    /// Outcome of a live `0x4600 Crown` tactile mode write.
+    CrownWritten {
+        key: DeviceKey,
+        route: DeviceRoute,
+        result: Result<CrownState, WriteError>,
+    },
+    /// Outcome of a live `0x6501` Touchpad settings write.
+    TouchpadWritten {
+        key: DeviceKey,
+        route: DeviceRoute,
+        result: Result<TouchpadState, WriteError>,
+    },
+    /// Running Smart Actions list or conflict map changed; trigger a refresh.
+    SmartActionRunChanged,
+    /// Latest running Smart Actions list and `RegisterHotKey` conflicts.
+    SmartActionStatusLoaded(SmartActionRuntimeStatus),
+    /// Latest runtime status of the opt-in localhost Logi Craft SDK WebSocket server.
+    CrownPluginServerStatusLoaded(CrownPluginServerStatus),
+    /// Outcome of reading or triggering a `0x4301` solar keyboard dashboard reading.
+    SolarStatusLoaded {
+        key: DeviceKey,
+        route: DeviceRoute,
+        result: Result<SolarDashboardStatus, WriteError>,
+    },
+    /// Outcome of reading a mouse's hardware primary button swap state.
+    ButtonSwapLoaded {
+        key: DeviceKey,
+        route: DeviceRoute,
+        result: Result<bool, WriteError>,
+    },
+    /// Outcome of writing a mouse's hardware primary button swap state.
+    ButtonSwapWritten {
+        key: DeviceKey,
+        route: DeviceRoute,
+        result: Result<bool, WriteError>,
+    },
+    /// Outcome of reading or syncing a keyboard's `0x4531` OS layout state.
+    OsLayoutLoaded {
+        key: DeviceKey,
+        route: DeviceRoute,
+        result: Result<OsLayoutState, WriteError>,
+    },
+    /// Outcome of inspecting `0x0003` firmware entities for one device or all
+    /// connected targets. Answers [`InspectFirmware`].
+    FirmwareInspected(Result<Vec<FirmwareInventoryReport>, String>),
+    /// Outcome of an on-demand read-only LVFS update check for `device_key`.
+    /// Answers [`CheckLvfsUpdates`].
+    LvfsUpdatesChecked {
+        device_key: String,
+        result: Result<Vec<LvfsUpdateCandidate>, String>,
     },
 }
 
@@ -1351,6 +1413,7 @@ mod tests {
                 secure_input: openlogi_ipc::SecureInput::Off,
                 virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
                 panic_safe_mode: false,
+                available_update: None,
             },
             inventory: Vec::new(),
             standalone: Vec::new(),
@@ -1473,5 +1536,251 @@ mod tests {
         };
 
         assert_eq!(seen, [snapshot(false), snapshot(true)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn solar_and_button_swap_requests_deliver_updates_over_ipc() {
+        let agent = in_memory_agent(
+            move |request| {
+                Box::pin(async move {
+                    match request {
+                        AgentRequest::ReadSolarStatus { .. } => Ok(AgentResponse::ReadSolarStatus(
+                            Ok(SolarDashboardStatus::new(82, 160)),
+                        )),
+                        AgentRequest::TriggerSolarLightCheck { .. } => {
+                            Ok(AgentResponse::TriggerSolarLightCheck(Ok(
+                                SolarDashboardStatus::new(83, 240),
+                            )))
+                        }
+                        AgentRequest::ReadButtonSwap { .. } => {
+                            Ok(AgentResponse::ReadButtonSwap(Ok(false)))
+                        }
+                        AgentRequest::SetButtonSwap { swapped, .. } => {
+                            Ok(AgentResponse::SetButtonSwap(Ok(swapped)))
+                        }
+                        AgentRequest::ObserveDpiScrub { .. }
+                        | AgentRequest::ObserveCrownHud { .. }
+                        | AgentRequest::ObserveFlowEdgeFlash { .. }
+                        | AgentRequest::Observe { .. } => std::future::pending().await,
+                        other => panic!("unexpected request: {other:?}"),
+                    }
+                })
+            },
+            std::future::pending(),
+        );
+        let mut effects = ScriptedEffects::answering([Ok(agent)]);
+        let (update_tx, mut updates) = mpsc::unbounded_channel();
+        let (commands, mut cmd_rx) = mpsc::unbounded_channel();
+        let key = DeviceKey::from("k750");
+        let route = some_route();
+        for cmd in [
+            Command::from(ReadSolarStatus {
+                key: key.clone(),
+                route: route.clone(),
+            }),
+            TriggerSolarLightCheck {
+                key: key.clone(),
+                route: route.clone(),
+            }
+            .into(),
+            ReadButtonSwap {
+                key: key.clone(),
+                route: route.clone(),
+            }
+            .into(),
+            SetButtonSwap {
+                key,
+                route,
+                swapped: true,
+            }
+            .into(),
+        ] {
+            commands.send(cmd).unwrap();
+        }
+
+        let (read_lux, checked_lux, loaded_swap, written_swap) = tokio::select! {
+            () = observe_loop(&mut effects, &update_tx, &mut cmd_rx) => panic!("client stopped"),
+            outcomes = async {
+                let mut results = Vec::new();
+                while results.len() < 4 {
+                    if let Some(upd) = updates.recv().await {
+                        results.push(upd);
+                    }
+                }
+                let GuiUpdate::SolarStatusLoaded { result: Ok(s1), .. } = &results[0] else {
+                    panic!("expected first SolarStatusLoaded");
+                };
+                let GuiUpdate::SolarStatusLoaded { result: Ok(s2), .. } = &results[1] else {
+                    panic!("expected second SolarStatusLoaded");
+                };
+                let GuiUpdate::ButtonSwapLoaded { result: Ok(b1), .. } = &results[2] else {
+                    panic!("expected ButtonSwapLoaded");
+                };
+                let GuiUpdate::ButtonSwapWritten { result: Ok(b2), .. } = &results[3] else {
+                    panic!("expected ButtonSwapWritten");
+                };
+                (s1.ambient_lux, s2.ambient_lux, *b1, *b2)
+            } => outcomes,
+        };
+        assert_eq!(
+            (read_lux, checked_lux, loaded_swap, written_swap),
+            (160, 240, false, true)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn os_layout_and_crown_plugin_server_requests_deliver_updates_over_ipc() {
+        let agent = in_memory_agent(
+            move |request| {
+                Box::pin(async move {
+                    match request {
+                        AgentRequest::ReadOsLayout { .. } => {
+                            Ok(AgentResponse::ReadOsLayout(Ok(OsLayoutState {
+                                active_platform: openlogi_core::hid::HostOsPlatform::MacOs,
+                                matches_host: false,
+                                settable: true,
+                            })))
+                        }
+                        AgentRequest::SyncOsLayoutToHost { .. } => {
+                            Ok(AgentResponse::SyncOsLayoutToHost(Ok(OsLayoutState {
+                                active_platform: openlogi_core::hid::HostOsPlatform::Windows,
+                                matches_host: true,
+                                settable: true,
+                            })))
+                        }
+                        AgentRequest::CrownPluginServerStatus {} => Ok(
+                            AgentResponse::CrownPluginServerStatus(CrownPluginServerStatus {
+                                listening: true,
+                                connected_clients: 2,
+                                active_plugin_app: Some("Adobe Lightroom Classic".into()),
+                            }),
+                        ),
+                        AgentRequest::ObserveDpiScrub { .. }
+                        | AgentRequest::ObserveCrownHud { .. }
+                        | AgentRequest::ObserveFlowEdgeFlash { .. }
+                        | AgentRequest::Observe { .. } => std::future::pending().await,
+                        other => panic!("unexpected request: {other:?}"),
+                    }
+                })
+            },
+            std::future::pending(),
+        );
+        let mut effects = ScriptedEffects::answering([Ok(agent)]);
+        let (update_tx, mut updates) = mpsc::unbounded_channel();
+        let (commands, mut cmd_rx) = mpsc::unbounded_channel();
+        let key = DeviceKey::from("k750");
+        let route = some_route();
+        commands
+            .send(
+                ReadOsLayout {
+                    key: key.clone(),
+                    route: route.clone(),
+                }
+                .into(),
+            )
+            .unwrap();
+        commands
+            .send(SyncOsLayoutToHost { key, route }.into())
+            .unwrap();
+        commands.send(QueryCrownPluginServerStatus.into()).unwrap();
+
+        let (layout_mismatch, layout_synced, plugin_clients) = tokio::select! {
+            () = observe_loop(&mut effects, &update_tx, &mut cmd_rx) => panic!("client stopped"),
+            outcomes = async {
+                let mut results = Vec::new();
+                while results.len() < 3 {
+                    if let Some(upd) = updates.recv().await {
+                        results.push(upd);
+                    }
+                }
+                let GuiUpdate::OsLayoutLoaded { result: Ok(l1), .. } = &results[0] else {
+                    panic!("expected first OsLayoutLoaded");
+                };
+                let GuiUpdate::OsLayoutLoaded { result: Ok(l2), .. } = &results[1] else {
+                    panic!("expected second OsLayoutLoaded");
+                };
+                let GuiUpdate::CrownPluginServerStatusLoaded(ps) = &results[2] else {
+                    panic!("expected CrownPluginServerStatusLoaded");
+                };
+                assert!(ps.listening);
+                (l1.matches_host, l2.matches_host, ps.connected_clients)
+            } => outcomes,
+        };
+        assert_eq!((layout_mismatch, layout_synced, plugin_clients), (false, true, 2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn firmware_v68_readonly_requests_deliver_updates_over_ipc() {
+        use openlogi_core::firmware::FirmwareTransportKind;
+
+        let sample_report = FirmwareInventoryReport {
+            device_key: "unit:a393cae0".to_owned(),
+            device_name: "MX Master 3S".to_owned(),
+            transport: FirmwareTransportKind::BoltReceiver,
+            is_receiver: false,
+            entities: Vec::new(),
+            in_bootloader_mode: false,
+            battery_percent: Some(90),
+            charging: false,
+            advisories: Vec::new(),
+            lvfs_guid_hint: None,
+        };
+
+        let report_clone = sample_report.clone();
+        let agent = in_memory_agent(
+            move |request| {
+                let report = report_clone.clone();
+                Box::pin(async move {
+                    match request {
+                        AgentRequest::InspectFirmware { .. } => {
+                            Ok(AgentResponse::InspectFirmware(Ok(vec![report])))
+                        }
+                        AgentRequest::CheckLvfsUpdates { .. } => {
+                            Ok(AgentResponse::CheckLvfsUpdates(Ok(Vec::new())))
+                        }
+                        AgentRequest::Observe { .. } => std::future::pending().await,
+                        other => panic!("unexpected firmware request: {other:?}"),
+                    }
+                })
+            },
+            std::future::pending(),
+        );
+
+        let mut effects = ScriptedEffects::answering([Ok(agent)]);
+        let (update_tx, mut updates) = mpsc::unbounded_channel();
+        let (commands, mut cmd_rx) = mpsc::unbounded_channel();
+        for cmd in [
+            Command::from(InspectFirmware {
+                device_key: Some("unit:a393cae0".to_owned()),
+            }),
+            CheckLvfsUpdates {
+                device_key: "unit:a393cae0".to_owned(),
+            }
+            .into(),
+        ] {
+            commands.send(cmd).unwrap();
+        }
+
+        let received = tokio::select! {
+            () = observe_loop(&mut effects, &update_tx, &mut cmd_rx) => panic!("client stopped"),
+            outcomes = async {
+                let mut results = Vec::new();
+                while results.len() < 2 {
+                    if let Some(upd) = updates.recv().await {
+                        results.push(upd);
+                    }
+                }
+                results
+            } => outcomes,
+        };
+
+        assert!(matches!(
+            &received[0],
+            GuiUpdate::FirmwareInspected(Ok(reports)) if reports.len() == 1
+        ));
+        assert!(matches!(
+            &received[1],
+            GuiUpdate::LvfsUpdatesChecked { result: Ok(_), .. }
+        ));
     }
 }

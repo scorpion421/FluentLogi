@@ -5,12 +5,17 @@
 //! without owning worker shutdown. Source-specific hook interpretation lives
 //! in [`hook`]; the button state machine remains an internal implementation.
 
-mod button;
+pub(crate) mod button;
+pub mod continuous_2d;
 pub mod hook;
 mod pointer;
 pub mod scroll;
 pub mod shift;
 
+pub use continuous_2d::{
+    AirMouseHoldRegistry, Continuous2dBridge, DivertedHookGestureBridge, ROTATE_2D_STEP_PX,
+    ZOOM_2D_STEP_PX, air_mouse_holds, continuous_2d_bridge, diverted_hook_gesture_bridge,
+};
 pub use shift::{
     DIVERTED_LEFT_SHIFT_BIT, DIVERTED_RIGHT_SHIFT_BIT, GlobalShiftState, clear_diverted_shift_bits,
     diverted_shift_mask, global_shift, set_diverted_shift_bit,
@@ -18,8 +23,8 @@ pub use shift::{
 
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
 use openlogi_core::binding::{Action, Binding, ButtonId, Effect};
@@ -121,7 +126,13 @@ pub enum ActionRequest {
         /// Whether precision mode is now engaged.
         enabled: bool,
     },
-    /// SmartShift wheel mode toggle completed for `route`.
+    /// Toggle SmartShift wheel mode on the firing or active mouse and persist
+    /// the resulting mode to `config.toml` ([`Action::ToggleSmartShift`]).
+    ToggleSmartShift {
+        /// The pressing device, when known.
+        device_key: Option<String>,
+    },
+    /// SmartShift wheel mode change completed for `route` (e.g. from the tray).
     SmartShiftToggled {
         /// The target mouse route.
         route: DeviceRoute,
@@ -162,6 +173,232 @@ pub enum ActionRequest {
     FlowNextPeer,
     /// Switch devices and focus to the named Flow computer ([`Action::FlowSwitchPeer`]).
     FlowSwitchPeer(String),
+    /// Trigger a named library Smart Action ([`Action::RunSmartAction`]).
+    RunSmartAction {
+        /// Stable Smart Action ID in `Config.smart_actions`.
+        id: String,
+        /// Optional firing device key for relative `DeviceWorkflowOp` targets.
+        device_key: Option<String>,
+    },
+    /// Physical button or key bound to [`Action::RunSmartAction`] released (stops `WhileHeld`).
+    SmartActionReleased {
+        /// Stable Smart Action ID whose physical trigger ended.
+        id: String,
+    },
+    /// Execute an inline [`Action::Workflow`] containing sequences or hardware controls.
+    RunInlineWorkflow {
+        /// Steps to execute asynchronously with panic cancellation support.
+        steps: Vec<openlogi_core::binding::WorkflowStep>,
+        /// Optional firing device key.
+        device_key: Option<String>,
+    },
+    /// Execute one hardware [`openlogi_core::config::DeviceWorkflowOp`] from [`crate::macro_runner::MacroRunner`].
+    DeviceWorkflowControl {
+        /// Optional target or source device key.
+        device_key: Option<String>,
+        /// Hardware or Flow operation to execute.
+        operation: openlogi_core::config::DeviceWorkflowOp,
+    },
+    /// Diverted `0x4600 Crown` rotary, press, or tap event.
+    CrownInput {
+        /// Config key of the Crown device.
+        device_key: String,
+        /// Semantic rotary or tap event.
+        event: openlogi_hid::CrownCapturedEvent,
+    },
+    /// Diverted `0x6501` touchpad multi-finger swipe or 3-finger tap.
+    TouchpadGesture {
+        /// Config key of the Touchpad device.
+        device_key: String,
+        /// Committed multi-finger gesture direction.
+        direction: openlogi_core::binding::GestureDirection,
+    },
+    /// Press started on [`Action::InteractiveDpiControl`].
+    InteractiveDpiBegin {
+        /// Firing pointing device config key, when known.
+        device_key: Option<String>,
+        /// Exact timestamp when the physical button press began.
+        started_at: Instant,
+    },
+    /// `220 ms` hold timer elapsed while [`Action::InteractiveDpiControl`] remained down.
+    InteractiveDpiHoldTimeout,
+    /// Horizontal pointer delta recorded while [`Action::InteractiveDpiControl`] is held.
+    InteractiveDpiMotion {
+        /// Relative horizontal delta in pixels (`+` right, `-` left).
+        delta_x: i32,
+    },
+    /// Physical button bound to [`Action::InteractiveDpiControl`] released cleanly.
+    InteractiveDpiEnd {
+        /// Exact timestamp when the physical button release occurred.
+        ended_at: Instant,
+    },
+    /// Active [`Action::InteractiveDpiControl`] hold canceled without committing.
+    InteractiveDpiCancel,
+    /// One-shot [`Action::InteractiveDpiControl`] invocation (from Actions Ring,
+    /// Crown, Touchpad, Free-hand Fn, Smart Actions, or global F-keys): toggles
+    /// immediately between `Speed 1` and `Speed 2`.
+    InteractiveDpiQuickToggle {
+        /// Firing pointing device config key, when known.
+        device_key: Option<String>,
+    },
+    /// Cycle the active `0x4600 Crown` rotary tool ([`Action::CycleCrownTool`]).
+    CycleCrownTool {
+        /// Firing device config key, when known.
+        device_key: Option<String>,
+    },
+    /// Launch or focus the `FluentLogi` settings window ([`Action::OpenFluentLogi`]).
+    OpenFluentLogi,
+    /// Guarded power/session action requiring a second confirmation press within `2.5 s`.
+    ConfirmPowerAction(Action),
+    /// Non-injected physical lock-key release observed on the OS keyboard hook.
+    OsLockKeyObserved {
+        /// Which lock key was released.
+        key: openlogi_core::device::LockKey,
+        /// Post-press OS toggle state (`true` = engaged).
+        engaged: bool,
+    },
+    /// Physical hold started on [`Action::PresenterAirMouse`]: start volatile
+    /// `0x1a01 Sensor3D` gyroscope streaming until [`air_mouse_holds`] stops `hold_id`.
+    PresenterAirMouseBegin {
+        /// Firing presenter device config key, when known.
+        device_key: Option<String>,
+        /// Monotonic hold ticket registered in [`air_mouse_holds`].
+        hold_id: u64,
+    },
+}
+
+/// Lock-free bridge connecting held [`Action::InteractiveDpiControl`] button
+/// lifecycles (from either HID++ `0x1b04` or the OS mouse hook) to OS-hook
+/// horizontal cursor movement deltas and cursor freezing.
+#[derive(Default)]
+pub struct InteractiveDpiBridge {
+    active: AtomicBool,
+    cursor_frozen: AtomicBool,
+    total_dx: AtomicI32,
+    requests: Mutex<Option<tokio::sync::mpsc::UnboundedSender<ActionRequest>>>,
+}
+
+static INTERACTIVE_DPI_BRIDGE: OnceLock<InteractiveDpiBridge> = OnceLock::new();
+
+/// Shared process-wide [`InteractiveDpiBridge`].
+#[must_use]
+pub fn interactive_dpi_bridge() -> &'static InteractiveDpiBridge {
+    INTERACTIVE_DPI_BRIDGE.get_or_init(InteractiveDpiBridge::default)
+}
+
+impl InteractiveDpiBridge {
+    pub(crate) fn attach_sender(&self, tx: tokio::sync::mpsc::UnboundedSender<ActionRequest>) {
+        if let Ok(mut guard) = self.requests.lock()
+            && !self.is_active()
+        {
+            *guard = Some(tx);
+        }
+    }
+
+    fn send(&self, request: ActionRequest) {
+        if let Ok(guard) = self.requests.lock()
+            && let Some(tx) = guard.as_ref()
+        {
+            let _ = tx.send(request);
+        }
+    }
+
+    /// Whether an [`Action::InteractiveDpiControl`] button hold is currently down.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
+
+    /// Whether cursor travel is currently frozen for DPI scrubbing.
+    #[must_use]
+    pub fn is_cursor_frozen(&self) -> bool {
+        self.cursor_frozen.load(Ordering::Acquire)
+    }
+
+    /// Freeze cursor travel once hold duration crosses `220 ms` or drag crosses `12 px`.
+    pub fn freeze_cursor(&self) {
+        if self.is_active() {
+            self.cursor_frozen.store(true, Ordering::Release);
+            openlogi_hook::set_gesture_hold_active(true);
+            openlogi_hook::set_gesture_cursor_locked(true);
+        }
+    }
+
+    pub(crate) fn begin(
+        &self,
+        device_key: Option<&str>,
+        tx: &tokio::sync::mpsc::UnboundedSender<ActionRequest>,
+    ) {
+        let started_at = Instant::now();
+        if let Ok(mut guard) = self.requests.lock() {
+            *guard = Some(tx.clone());
+            self.total_dx.store(0, Ordering::Release);
+            self.cursor_frozen.store(false, Ordering::Release);
+            self.active.store(true, Ordering::Release);
+        } else {
+            self.total_dx.store(0, Ordering::Release);
+            self.cursor_frozen.store(false, Ordering::Release);
+            self.active.store(true, Ordering::Release);
+        }
+        openlogi_hook::set_gesture_hold_active(true);
+        let _ = tx.send(ActionRequest::InteractiveDpiBegin {
+            device_key: device_key.map(str::to_owned),
+            started_at,
+        });
+    }
+
+    /// Feed horizontal cursor motion `delta_x` while active; returns `true`
+    /// when cursor travel must be suppressed (`>= 12 px` drag or frozen hold).
+    pub fn on_motion(&self, delta_x: i32) -> bool {
+        if !self.is_active() {
+            return false;
+        }
+        let prev = self.total_dx.fetch_add(delta_x, Ordering::AcqRel);
+        let total = prev.saturating_add(delta_x);
+        if total.saturating_abs() >= crate::dpi_scrub_overlay::SCRUB_DRAG_THRESHOLD_PX {
+            self.cursor_frozen.store(true, Ordering::Release);
+            openlogi_hook::set_gesture_cursor_locked(true);
+        }
+        if delta_x != 0 {
+            self.send(ActionRequest::InteractiveDpiMotion { delta_x });
+        }
+        self.is_cursor_frozen()
+    }
+
+    pub(crate) fn end(&self) {
+        if self.active.swap(false, Ordering::AcqRel) {
+            let ended_at = Instant::now();
+            self.cursor_frozen.store(false, Ordering::Release);
+            openlogi_hook::set_gesture_cursor_locked(false);
+            openlogi_hook::set_gesture_hold_active(false);
+            self.send(ActionRequest::InteractiveDpiEnd { ended_at });
+        }
+    }
+
+    /// Abort any in-progress interactive DPI hold without toggling or saving.
+    pub fn cancel(&self) {
+        if self.active.swap(false, Ordering::AcqRel) {
+            self.cursor_frozen.store(false, Ordering::Release);
+            openlogi_hook::set_gesture_cursor_locked(false);
+            openlogi_hook::set_gesture_hold_active(false);
+            self.send(ActionRequest::InteractiveDpiCancel);
+        }
+    }
+
+    pub(crate) fn cancel_for(&self, tx: &tokio::sync::mpsc::UnboundedSender<ActionRequest>) {
+        let matches_owner = self
+            .requests
+            .lock()
+            .is_ok_and(|guard| guard.as_ref().is_some_and(|cur| cur.same_channel(tx)));
+        if matches_owner {
+            self.cancel();
+        }
+    }
+}
+
+/// Execute an OS action after passing the `2.5 s` power-confirmation guard.
+pub fn execute_confirmed_power_action(action: &Action) {
+    openlogi_inject::execute(action);
 }
 
 /// Application identity captured with a physical press and retained through
@@ -305,11 +542,11 @@ impl HeldShortcuts {
 }
 
 #[derive(Clone)]
-struct ActionExecutor {
-    dpi_cycle: Arc<RwLock<DpiCycles>>,
-    pointer_speeds: Arc<PointerSpeeds>,
-    access: DeviceAccess,
-    requests: tokio::sync::mpsc::UnboundedSender<ActionRequest>,
+pub(crate) struct ActionExecutor {
+    pub(crate) dpi_cycle: Arc<RwLock<DpiCycles>>,
+    pub(crate) pointer_speeds: Arc<PointerSpeeds>,
+    pub(crate) access: DeviceAccess,
+    pub(crate) requests: tokio::sync::mpsc::UnboundedSender<ActionRequest>,
 }
 
 /// The request the agent handles itself for `action` pressed on
@@ -334,6 +571,7 @@ fn agent_request(action: &Action, device_key: Option<&str>) -> Option<ActionRequ
             turn: PageTurn::Next,
         }),
         Action::ToggleSmoothScroll => Some(ActionRequest::ToggleSmoothScroll),
+        Action::ToggleSmartShift => Some(ActionRequest::ToggleSmartShift { device_key }),
         Action::CycleBacklightEffect => Some(ActionRequest::CycleBacklightEffect { device_key }),
         Action::BacklightLevelUp => Some(ActionRequest::BacklightLevelStep {
             device_key,
@@ -350,6 +588,33 @@ fn agent_request(action: &Action, device_key: Option<&str>) -> Option<ActionRequ
         Action::FlowToggle => Some(ActionRequest::FlowToggle),
         Action::FlowNextPeer => Some(ActionRequest::FlowNextPeer),
         Action::FlowSwitchPeer(peer) => Some(ActionRequest::FlowSwitchPeer(peer.clone())),
+        Action::InteractiveDpiControl => {
+            Some(ActionRequest::InteractiveDpiQuickToggle { device_key })
+        }
+        Action::CycleCrownTool => Some(ActionRequest::CycleCrownTool { device_key }),
+        Action::OpenFluentLogi => Some(ActionRequest::OpenFluentLogi),
+        action if action.requires_power_confirmation() => {
+            Some(ActionRequest::ConfirmPowerAction(action.clone()))
+        }
+        Action::RunSmartAction(id) => Some(ActionRequest::RunSmartAction {
+            id: id.clone(),
+            device_key,
+        }),
+        Action::Workflow(steps)
+            if steps.iter().any(|s| {
+                matches!(
+                    s,
+                    openlogi_core::binding::WorkflowStep::DeviceControl { .. }
+                        | openlogi_core::binding::WorkflowStep::InputSequence { .. }
+                        | openlogi_core::binding::WorkflowStep::SystemAction(_)
+                )
+            }) =>
+        {
+            Some(ActionRequest::RunInlineWorkflow {
+                steps: steps.clone(),
+                device_key,
+            })
+        }
         _ => action
             .easy_switch_host()
             .map(|slot| ActionRequest::SwitchHost { device_key, slot }),
@@ -369,7 +634,7 @@ impl ActionExecutor {
             return false;
         };
         let route = write.route.clone();
-        info!(on, target = ?write.target, "precision mode toggled → writing pointer speed");
+        info!(on, target = ?write.target, "precision mode toggled -> writing pointer speed");
         self.write_speed_with_notify(
             write,
             None,
@@ -498,7 +763,7 @@ impl ActionExecutor {
         {
             cycles.reapplied(device_key, dpi);
         }
-        info!(target = ?write.target, "host mode entered → writing the saved DPI");
+        info!(target = ?write.target, "host mode entered -> writing the saved DPI");
         self.write_speed(write);
     }
 
@@ -543,7 +808,7 @@ impl ActionExecutor {
         } else {
             DpiCycleState::step_down_from
         };
-        info!("DPI preset step on a DPI OpenLogi never set → reading the mouse first");
+        info!("DPI preset step on a DPI OpenLogi never set -> reading the mouse first");
         let SpeedPlace {
             route,
             ticket,
@@ -589,30 +854,6 @@ impl ActionExecutor {
             },
         );
         true
-    }
-
-    fn toggle_smartshift(&self, device_key: Option<&str>) {
-        let target = self
-            .dpi_cycle
-            .read()
-            .ok()
-            .and_then(|cycles| cycles.target_for(device_key));
-        let Some(route) = target else {
-            debug!("no target device - SmartShift toggle skipped");
-            return;
-        };
-        info!("SmartShift toggle -> flipping wheel mode");
-        let requests = self.requests.clone();
-        let op = self.access.op(&route);
-        op.detach("SmartShift toggle", move |c| async move {
-            let next_mode = openlogi_hid::toggle_smartshift_on(&c).await?;
-            debug!(?next_mode, "SmartShift toggled");
-            let _ = requests.send(ActionRequest::SmartShiftToggled {
-                route,
-                ratchet: Some(next_mode == openlogi_hid::SmartShiftMode::Ratchet),
-            });
-            Ok(())
-        });
     }
 
     fn dispatch_to(&self, action: &Action, device_key: Option<&str>, target: ActionDispatchTarget) {
@@ -662,10 +903,6 @@ impl ActionExecutor {
                     None
                 }
             },
-            Action::ToggleSmartShift => {
-                self.toggle_smartshift(device_key);
-                return;
-            }
             Action::TogglePrecisionMode => {
                 if !self.toggle_precision_mode(device_key, PrecisionPress::Assigned) {
                     debug!("no online mouse with pointer scaling - precision toggle skipped");
@@ -708,7 +945,7 @@ impl ActionExecutor {
         if let Some((dpi, target)) = next {
             // No target: a dev environment without a real device.
             if let Some(target) = target {
-                info!(%dpi, "DPI action → writing to device");
+                info!(%dpi, "DPI action -> writing to device");
                 // Numbered with the pointer-speed writes: on a DPI mouse it
                 // ends precision mode, and an older precision write must not
                 // land after it.
@@ -738,10 +975,10 @@ impl ActionExecutor {
 fn log_bound_action(control: &PressControl, action: &Action) {
     match control {
         PressControl::Button(button) => {
-            info!(button = %button, action = %action.label(), "button → executing bound action");
+            info!(button = %button, action = %action.label(), "button -> executing bound action");
         }
         PressControl::Key(keycode) => {
-            info!(keycode, action = %action.label(), "key → executing bound action");
+            info!(keycode, action = %action.label(), "key -> executing bound action");
         }
     }
 }
@@ -868,6 +1105,15 @@ struct ButtonEventHandler {
     /// can choose a slot; a ring a gesture or a long press opened stays open
     /// past the release that follows it.
     ring_triggers: HashSet<PressToken>,
+    /// Presses that launched a Smart Action, so releasing or canceling a press
+    /// stops any `WhileHeld` repetition immediately.
+    smart_action_holds: HashMap<PressToken, String>,
+    /// Presses holding [`Action::InteractiveDpiControl`].
+    interactive_dpi_holds: HashSet<PressToken>,
+    /// Presses holding continuous 2D actions (`Pan2D`, `PanTouch`, `PanSpaceDrag`, `ZoomRotate2D`).
+    continuous_2d_holds: HashSet<PressToken>,
+    /// Presses holding [`Action::PresenterAirMouse`] (`0x1a01`).
+    air_mouse_holds: HashSet<PressToken>,
 }
 
 impl ButtonEventHandler {
@@ -877,6 +1123,10 @@ impl ButtonEventHandler {
             held: HeldShortcuts::default(),
             held_dpi: HeldDpiShifts::default(),
             ring_triggers: HashSet::new(),
+            smart_action_holds: HashMap::new(),
+            interactive_dpi_holds: HashSet::new(),
+            continuous_2d_holds: HashSet::new(),
+            air_mouse_holds: HashSet::new(),
         }
     }
 
@@ -890,6 +1140,16 @@ impl ButtonEventHandler {
                     if matches!(action, Action::ShowActionsRing) {
                         self.ring_triggers.insert(press.token().clone());
                     }
+                    if let Action::RunSmartAction(id) = action {
+                        self.smart_action_holds
+                            .insert(press.token().clone(), id.clone());
+                    }
+                    if matches!(action, Action::InteractiveDpiControl) {
+                        self.interactive_dpi_holds.insert(press.token().clone());
+                        interactive_dpi_bridge()
+                            .begin(press.device_key(), &self.executor.requests);
+                        return;
+                    }
                     self.start_action(press.token(), action, press.device_key(), press.target());
                 }
             }
@@ -902,6 +1162,25 @@ impl ButtonEventHandler {
             ButtonRuntimeEvent::Ended { press, reason } => {
                 self.held.end(press.token());
                 self.held_dpi.end(&self.executor, press.token());
+                if self.continuous_2d_holds.remove(press.token()) {
+                    continuous_2d_bridge().end_press(press.token());
+                }
+                if self.air_mouse_holds.remove(press.token()) {
+                    air_mouse_holds().stop_press(press.token());
+                }
+                if self.interactive_dpi_holds.remove(press.token()) {
+                    if reason == EndReason::Released {
+                        interactive_dpi_bridge().end();
+                    } else {
+                        interactive_dpi_bridge().cancel();
+                    }
+                }
+                if let Some(id) = self.smart_action_holds.remove(press.token()) {
+                    let _ = self
+                        .executor
+                        .requests
+                        .send(ActionRequest::SmartActionReleased { id });
+                }
                 // A canceled press may never have been let go, so it chooses
                 // nothing and the ring stays open for the pointer.
                 if self.ring_triggers.remove(press.token())
@@ -942,6 +1221,29 @@ impl ButtonEventHandler {
             self.held_dpi.start(&self.executor, press, device_key);
             return;
         }
+        if matches!(action, Action::InteractiveDpiControl) {
+            self.interactive_dpi_holds.insert(press.clone());
+            interactive_dpi_bridge().begin(device_key, &self.executor.requests);
+            return;
+        }
+        if action.is_continuous_2d_hold() {
+            if continuous_2d_bridge().begin_press(press.clone(), action) {
+                self.continuous_2d_holds.insert(press.clone());
+            }
+            return;
+        }
+        if action.is_presenter_air_mouse() {
+            let hold_id = air_mouse_holds().register(press.clone());
+            self.air_mouse_holds.insert(press.clone());
+            let _ = self
+                .executor
+                .requests
+                .send(ActionRequest::PresenterAirMouseBegin {
+                    device_key: device_key.map(str::to_owned),
+                    hold_id,
+                });
+            return;
+        }
         if !self.held.start(press, action) {
             self.executor.dispatch_to(action, device_key, target);
         }
@@ -952,8 +1254,8 @@ impl ButtonEventHandler {
 /// controls, keyboard capture, and Actions Ring slot activation.
 #[derive(Clone)]
 pub struct ActionDispatcher {
-    executor: ActionExecutor,
-    buttons: ButtonInputHandle,
+    pub(crate) executor: ActionExecutor,
+    pub(crate) buttons: ButtonInputHandle,
 }
 
 /// Unique owner of the button worker plus its cloneable action dispatcher.
@@ -973,6 +1275,24 @@ impl ActionRuntime {
         access: DeviceAccess,
         requests: tokio::sync::mpsc::UnboundedSender<ActionRequest>,
     ) -> io::Result<Self> {
+        Self::with_media_hold_to_seek(
+            dpi_cycle,
+            pointer_speeds,
+            access,
+            requests,
+            Arc::new(AtomicBool::new(true)),
+        )
+    }
+
+    /// Build the action executor sharing a live `media_hold_to_seek` setting flag.
+    pub fn with_media_hold_to_seek(
+        dpi_cycle: Arc<RwLock<DpiCycles>>,
+        pointer_speeds: Arc<PointerSpeeds>,
+        access: DeviceAccess,
+        requests: tokio::sync::mpsc::UnboundedSender<ActionRequest>,
+        media_hold_to_seek: Arc<AtomicBool>,
+    ) -> io::Result<Self> {
+        interactive_dpi_bridge().attach_sender(requests.clone());
         let executor = ActionExecutor {
             dpi_cycle,
             pointer_speeds,
@@ -980,7 +1300,10 @@ impl ActionRuntime {
             requests,
         };
         let mut button_handler = ButtonEventHandler::new(executor.clone());
-        let buttons = ButtonRuntimeOwner::spawn(move |event| button_handler.handle(event))?;
+        let buttons = ButtonRuntimeOwner::spawn_with_media_hold_to_seek(
+            media_hold_to_seek,
+            move |event| button_handler.handle(event),
+        )?;
         let input = buttons.input();
         Ok(Self {
             dispatcher: ActionDispatcher {
@@ -999,6 +1322,9 @@ impl ActionRuntime {
 
     /// Reject new button input, emit terminal cancellation, and join the worker.
     pub fn shutdown(&mut self) {
+        continuous_2d_bridge().cancel_all();
+        diverted_hook_gesture_bridge().cancel_all();
+        air_mouse_holds().stop_all();
         let _ = self.buttons.shutdown();
     }
 }
@@ -1145,6 +1471,10 @@ impl ActionDispatcher {
     /// generation are ignored even if they arrive after this call's wake-up.
     pub fn cancel_all_buttons(&self) {
         global_shift().clear_all();
+        interactive_dpi_bridge().cancel_for(&self.executor.requests);
+        continuous_2d_bridge().cancel_all();
+        diverted_hook_gesture_bridge().cancel_all();
+        air_mouse_holds().stop_all();
         self.buttons.invalidate_all();
     }
 

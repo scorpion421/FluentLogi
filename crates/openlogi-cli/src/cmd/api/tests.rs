@@ -38,6 +38,7 @@ fn snapshot() -> AgentSnapshot {
             secure_input: openlogi_ipc::SecureInput::Off,
             virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
             panic_safe_mode: false,
+            available_update: None,
         },
         inventory: vec![DeviceInventory {
             receiver: ReceiverInfo {

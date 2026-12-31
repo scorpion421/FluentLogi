@@ -243,18 +243,26 @@ impl Config {
             for overlay in device.per_app_bindings.values_mut() {
                 let overrides_direction = overlay.contains_key(&ButtonId::ThumbwheelScrollUp)
                     || overlay.contains_key(&ButtonId::ThumbwheelScrollDown);
-                let effective_up_is_old = overlay
-                    .get(&ButtonId::ThumbwheelScrollUp)
-                    .map_or(global_up_is_old, |action| action == &old_up);
-                let effective_down_is_old = overlay
-                    .get(&ButtonId::ThumbwheelScrollDown)
-                    .map_or(global_down_is_old, |action| action == &old_down);
+                let effective_up_is_old = match overlay.get(&ButtonId::ThumbwheelScrollUp) {
+                    None => global_up_is_old,
+                    Some(binding) => is_old_default(Some(binding), &old_up),
+                };
+                let effective_down_is_old = match overlay.get(&ButtonId::ThumbwheelScrollDown) {
+                    None => global_down_is_old,
+                    Some(binding) => is_old_default(Some(binding), &old_down),
+                };
                 if overrides_direction && effective_up_is_old && effective_down_is_old {
                     // Write the complete pair. This also handles a profile that
                     // reached the old defaults by overriding one half of a
                     // custom global pair and inheriting the other half.
-                    overlay.insert(ButtonId::ThumbwheelScrollUp, new_up.clone());
-                    overlay.insert(ButtonId::ThumbwheelScrollDown, new_down.clone());
+                    overlay.insert(
+                        ButtonId::ThumbwheelScrollUp,
+                        Binding::Single(new_up.clone()),
+                    );
+                    overlay.insert(
+                        ButtonId::ThumbwheelScrollDown,
+                        Binding::Single(new_down.clone()),
+                    );
                 }
             }
 
@@ -284,6 +292,37 @@ impl Config {
                     device.smooth_wheel_policy = Some(SmoothWheelPolicy::selective_with_defaults());
                 }
                 device.smooth_wheel = false;
+            }
+        }
+    }
+
+    /// Promote pre-v13 per-device Actions Ring configurations into the shared
+    /// top-level [`Config::action_ring`] while preserving distinct multi-device
+    /// ring customizations via [`DeviceConfig::use_custom_action_ring`].
+    #[cfg(feature = "fs")]
+    pub(super) fn migrate_shared_action_ring(&mut self) {
+        if self.action_ring.is_default() {
+            let promoted_key = self
+                .devices
+                .iter()
+                .find(|(_, device)| !device.action_ring.is_default())
+                .map(|(key, _)| key.clone());
+            if let Some(first_key) = promoted_key
+                && let Some(first_device) = self.devices.get_mut(&first_key)
+            {
+                self.action_ring = std::mem::take(&mut first_device.action_ring);
+                first_device.use_custom_action_ring = false;
+            }
+        }
+        for device in self.devices.values_mut() {
+            if device.action_ring.is_default() {
+                continue;
+            }
+            if device.action_ring == self.action_ring {
+                device.action_ring = crate::binding::ActionRingConfig::default();
+                device.use_custom_action_ring = false;
+            } else {
+                device.use_custom_action_ring = true;
             }
         }
     }

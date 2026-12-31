@@ -3,9 +3,9 @@
 //! Every process start walks the same ladder, and each state is a type:
 //!
 //! ```text
-//! startup::bootstrap ──► Booted ──gate──► Wanted ──arm──► Armed ──► Running ──► exit
-//!         │                 │                                         │
-//!         └─ init failed    └─ dormant start nobody wanted            └─ signal / process request
+//! startup::bootstrap --> Booted --gate--> Wanted --arm--> Armed --> Running --> exit
+//!         |                 |                                         |
+//!         +- init failed    +- dormant start nobody wanted            +- signal / process request
 //! ```
 //!
 //! The moves are the type protection for these lifecycle contracts: the
@@ -263,6 +263,9 @@ impl Wanted {
             demand,
         } = core;
         observable.set_virtual_keyboard(virtual_keyboard.status());
+        server
+            .update_monitor
+            .spawn_worker(Arc::clone(&orchestrator));
         // Closing the channel turns post-arming declarations into no-ops in
         // the server's `declare_client` handler.
         drop(demand);
@@ -282,6 +285,7 @@ impl Wanted {
                 hook: None,
                 capture_mouse_events,
                 held_pointer: None,
+                active_dpi_scrub: None,
                 virtual_keyboard,
             },
         }
@@ -316,6 +320,9 @@ struct Running {
     /// it closes. The watcher publishes only transitions, so a pointer that
     /// left the ring for another unidentifiable surface sends nothing more.
     held_pointer: Option<openlogi_hook::PointerContext>,
+    /// Active held [`openlogi_core::binding::Action::InteractiveDpiControl`] session,
+    /// when a button bound to interactive DPI control is currently down.
+    active_dpi_scrub: Option<ActiveDpiScrub>,
     /// The virtual HID keyboard synthesized keys type through, when this
     /// platform and build have one; without it macOS posts them as
     /// `CGEvent`s. The exit path releases it only after the action workers
@@ -342,6 +349,12 @@ impl Armed {
         // HID++ watchers need no Accessibility - start them up front.
         running.restart_hidpp_watchers();
         running.shared.flow.arm();
+        let crown_ws_enabled = running
+            .orchestrator
+            .lock()
+            .await
+            .any_crown_plugin_websocket_enabled();
+        running.server.crown_ws.reconcile(crown_ws_enabled).await;
         let (mut watchers, inventory_refresh) = startup::spawn_state_watchers(&running.shared);
         let mut ring = running.inputs.ring.subscribe();
 
@@ -409,6 +422,11 @@ impl Armed {
                             .await
                             .announce_precision_changed(&route, enabled);
                     }
+                    ActionRequest::ToggleSmartShift { device_key } => {
+                        running
+                            .toggle_smartshift_for_action(device_key.as_deref())
+                            .await;
+                    }
                     ActionRequest::SmartShiftToggled { route, ratchet } => {
                         running
                             .orchestrator
@@ -444,9 +462,15 @@ impl Armed {
                         running.set_mic_mute(muted).await;
                     }
                     ActionRequest::PanicResetAll => {
+                        openlogi_agent_core::runtime::interactive_dpi_bridge().cancel();
+                        running.cancel_interactive_dpi();
+                        let _ = running.server.macro_runner.stop_all();
                         let _ = running.server.trigger_panic_reset_all().await;
                     }
                     ActionRequest::ReleaseAllHeldInputs => {
+                        openlogi_agent_core::runtime::interactive_dpi_bridge().cancel();
+                        running.cancel_interactive_dpi();
+                        let _ = running.server.macro_runner.stop_all();
                         running.inputs.dispatcher.cancel_all_buttons();
                     }
                     ActionRequest::FlowToggle => {
@@ -457,6 +481,87 @@ impl Armed {
                     }
                     ActionRequest::FlowSwitchPeer(peer) => {
                         running.flow_switch_peer(peer).await;
+                    }
+                    ActionRequest::RunSmartAction { id, device_key } => {
+                        running.server.trigger_smart_action(&id, device_key).await;
+                    }
+                    ActionRequest::SmartActionReleased { id } => {
+                        let _ = running.server.macro_runner.trigger_release(&id);
+                    }
+                    ActionRequest::RunInlineWorkflow { steps, device_key } => {
+                        running.server.run_inline_workflow(steps, device_key);
+                    }
+                    ActionRequest::DeviceWorkflowControl {
+                        device_key,
+                        operation,
+                    } => {
+                        running
+                            .execute_device_workflow_op(device_key.as_deref(), operation)
+                            .await;
+                    }
+                    ActionRequest::CrownInput { device_key, event } => {
+                        running.handle_crown_input(&device_key, event).await;
+                    }
+                    ActionRequest::TouchpadGesture {
+                        device_key,
+                        direction,
+                    } => {
+                        running
+                            .handle_touchpad_gesture(&device_key, direction)
+                            .await;
+                    }
+                    ActionRequest::InteractiveDpiBegin {
+                        device_key,
+                        started_at,
+                    } => {
+                        running
+                            .begin_interactive_dpi(device_key.as_deref(), started_at)
+                            .await;
+                    }
+                    ActionRequest::InteractiveDpiHoldTimeout => {
+                        running.handle_interactive_dpi_hold_timeout();
+                    }
+                    ActionRequest::InteractiveDpiMotion { delta_x } => {
+                        running.handle_interactive_dpi_motion(delta_x);
+                    }
+                    ActionRequest::InteractiveDpiEnd { ended_at } => {
+                        running.finish_interactive_dpi(ended_at).await;
+                    }
+                    ActionRequest::InteractiveDpiCancel => {
+                        running.cancel_interactive_dpi();
+                    }
+                    ActionRequest::InteractiveDpiQuickToggle { device_key } => {
+                        running
+                            .quick_toggle_interactive_dpi(device_key.as_deref())
+                            .await;
+                    }
+                    ActionRequest::CycleCrownTool { device_key } => {
+                        running
+                            .orchestrator
+                            .lock()
+                            .await
+                            .cycle_crown_tool(device_key.as_deref());
+                    }
+                    ActionRequest::OpenFluentLogi => {
+                        open_fluentlogi_window();
+                    }
+                    ActionRequest::ConfirmPowerAction(action) => {
+                        running.confirm_or_execute_power_action(action).await;
+                    }
+                    ActionRequest::OsLockKeyObserved { key, engaged } => {
+                        running
+                            .orchestrator
+                            .lock()
+                            .await
+                            .observe_os_lock_key_fallback(key, engaged, std::time::Instant::now());
+                    }
+                    ActionRequest::PresenterAirMouseBegin {
+                        device_key,
+                        hold_id,
+                    } => {
+                        running
+                            .begin_presenter_air_mouse(device_key.as_deref(), hold_id)
+                            .await;
                     }
                 },
                 Ok(()) = ring.changed() => {
@@ -525,6 +630,85 @@ impl Running {
         }
     }
 
+    /// Toggle SmartShift wheel mode on the firing or active mouse, announce the
+    /// status popup, update live orchestrator/GUI state, and persist the new
+    /// wheel mode to `config.toml` so restarts and reconnects keep it.
+    async fn toggle_smartshift_for_action(&self, device_key: Option<&str>) {
+        let Some(route) = self
+            .orchestrator
+            .lock()
+            .await
+            .resolve_smartshift_target(device_key)
+        else {
+            debug!("no target device - SmartShift toggle skipped");
+            return;
+        };
+        info!(%route, "SmartShift toggle -> flipping and persisting wheel mode");
+        let toggle_fut = self.shared.toggle_smartshift(&route);
+        let shared = self.shared.clone();
+        let orchestrator = Arc::clone(&self.orchestrator);
+        let server = self.server.clone();
+        tokio::spawn(async move {
+            let (seq, outcome) = toggle_fut.await;
+            let status = match outcome {
+                Ok(status) => status,
+                Err(error) => {
+                    warn!(%route, %error, "SmartShift toggle failed");
+                    return;
+                }
+            };
+            let ratchet = status.mode == openlogi_hid::SmartShiftMode::Ratchet;
+            let persist_target = {
+                let mut orch = orchestrator.lock().await;
+                orch.announce_wheel_mode(&route, Some(ratchet));
+                if !shared.is_latest_smartshift_request(&route, seq) {
+                    debug!(%route, seq, "newer SmartShift request queued; skipping intermediate save");
+                    return;
+                }
+                orch.record_toggled_smartshift(&route, status)
+            };
+            let Some(target) = persist_target else {
+                return;
+            };
+            let save_result = tokio::task::spawn_blocking(move || -> Result<bool, String> {
+                let path = openlogi_core::paths::config_path().map_err(|e| e.to_string())?;
+                for attempt in 0..3 {
+                    let mut edit = ConfigEdit::load(&path).map_err(|e| e.to_string())?;
+                    if !target.apply_to(edit.config_mut()) {
+                        return Ok(false);
+                    }
+                    match edit.commit() {
+                        Ok(_) => return Ok(true),
+                        Err(openlogi_core::config::ConfigError::Conflict { .. }) if attempt < 2 => {
+                        }
+                        Err(error) => return Err(error.to_string()),
+                    }
+                }
+                Ok(false)
+            })
+            .await;
+
+            match save_result {
+                Ok(Ok(true)) => {
+                    if shared.is_latest_smartshift_request(&route, seq)
+                        && let Err(error) = server.reload_from_disk().await
+                    {
+                        warn!(
+                            %route,
+                            error = %error.message,
+                            "SmartShift toggle saved, but agent reload failed"
+                        );
+                    }
+                }
+                Ok(Ok(false)) => {
+                    debug!(%route, "SmartShift toggle skipped config save (no persistent device key)");
+                }
+                Ok(Err(error)) => warn!(%route, %error, "SmartShift toggle failed to save"),
+                Err(error) => warn!(%route, %error, "SmartShift toggle save task panicked"),
+            }
+        });
+    }
+
     /// Toggle global smooth scrolling between `Selective` and `Off`, persist
     /// `config.toml`, reload live state, and flash the floating status popup.
     async fn toggle_smooth_scroll(&self) {
@@ -579,8 +763,8 @@ impl Running {
     /// Toggle `[flow].enabled` in `config.toml`, reload live state, and flash
     /// a floating status popup.
     async fn toggle_flow(&self) {
-        let edit_result =
-            tokio::task::spawn_blocking(move || -> Result<(bool, openlogi_core::config::AppSettings), String> {
+        let edit_result = tokio::task::spawn_blocking(
+            move || -> Result<(bool, openlogi_core::config::AppSettings), String> {
                 let path = openlogi_core::paths::config_path().map_err(|e| e.to_string())?;
                 let mut edit = ConfigEdit::load(&path).map_err(|e| e.to_string())?;
                 let next = !edit.config().flow.enabled;
@@ -588,8 +772,9 @@ impl Running {
                 let settings = edit.config().app_settings.clone();
                 edit.commit().map_err(|e| e.to_string())?;
                 Ok((next, settings))
-            })
-            .await;
+            },
+        )
+        .await;
 
         match edit_result {
             Ok(Ok((enabled, settings))) => {
@@ -646,6 +831,814 @@ impl Running {
         match self.shared.flow.switch_to_peer(peer_name.clone()).await {
             Ok(()) => info!(peer = %peer_name, "Flow action switched to peer"),
             Err(error) => warn!(peer = %peer_name, %error, "Flow switch-to-peer action refused"),
+        }
+    }
+
+    async fn execute_device_workflow_op(
+        &self,
+        device_key: Option<&str>,
+        operation: openlogi_core::config::DeviceWorkflowOp,
+    ) {
+        use openlogi_core::config::DeviceWorkflowOp;
+
+        match operation {
+            DeviceWorkflowOp::SetDpi { dpi } => {
+                let target = self
+                    .orchestrator
+                    .lock()
+                    .await
+                    .resolve_mouse_dpi_target(device_key);
+                if let Some((_key, route)) = target {
+                    let desired = openlogi_hid::Dpi::new(dpi.clamp(200, 32_000));
+                    let next = match self.shared.read_dpi(&route).await {
+                        Ok(info) => info.capabilities.nearest(desired),
+                        Err(_) => desired,
+                    };
+                    if self.shared.set_dpi(&route, next).await.is_ok() {
+                        self.orchestrator
+                            .lock()
+                            .await
+                            .announce_dpi_changed(&route, next.into_inner());
+                    }
+                }
+            }
+            DeviceWorkflowOp::CycleDpiPresets => {
+                self.inputs
+                    .dispatcher
+                    .dispatch(&openlogi_core::binding::Action::CycleDpiPresets, device_key);
+            }
+            DeviceWorkflowOp::SetSmartShiftMode { mode } => {
+                let route = self
+                    .orchestrator
+                    .lock()
+                    .await
+                    .resolve_smartshift_target(device_key);
+                if let Some(route) = route
+                    && let Ok(mut current) = self.shared.read_smartshift(&route).await
+                {
+                    let want = openlogi_hid::SmartShiftMode::from(mode);
+                    if current.mode != want {
+                        current.mode = want;
+                        if self.shared.set_smartshift(&route, current).await.is_ok() {
+                            self.orchestrator.lock().await.announce_wheel_mode(
+                                &route,
+                                Some(want == openlogi_hid::SmartShiftMode::Ratchet),
+                            );
+                        }
+                    }
+                }
+            }
+            DeviceWorkflowOp::ToggleSmartShift => {
+                self.toggle_smartshift_for_action(device_key).await;
+            }
+            DeviceWorkflowOp::SetSmoothScrolling { enabled } => {
+                let current_on = {
+                    let orch = self.orchestrator.lock().await;
+                    orch.is_smooth_scroll_enabled()
+                };
+                if current_on != enabled {
+                    self.toggle_smooth_scroll().await;
+                }
+            }
+            DeviceWorkflowOp::ToggleSmoothScrolling => {
+                self.toggle_smooth_scroll().await;
+            }
+            DeviceWorkflowOp::SetBacklightLevel { level } => {
+                self.orchestrator
+                    .lock()
+                    .await
+                    .set_backlight_level_for_action(device_key, level);
+            }
+            DeviceWorkflowOp::SetBacklightEffect { effect } => {
+                self.orchestrator
+                    .lock()
+                    .await
+                    .set_backlight_effect_for_action(device_key, effect);
+            }
+            DeviceWorkflowOp::CycleBacklightEffect => {
+                self.orchestrator
+                    .lock()
+                    .await
+                    .cycle_backlight_effect_for_action(device_key);
+            }
+            DeviceWorkflowOp::PlayHapticWaveform { waveform } => {
+                self.orchestrator
+                    .lock()
+                    .await
+                    .play_haptic_for_action(device_key, waveform);
+            }
+            DeviceWorkflowOp::SwitchEasySwitchChannel { channel } => {
+                let slot = channel.clamp(1, 3) - 1;
+                self.orchestrator
+                    .lock()
+                    .await
+                    .switch_host_for_action(device_key, slot);
+            }
+            DeviceWorkflowOp::FlowSwitchPeer { peer } => {
+                self.flow_switch_peer(peer).await;
+            }
+        }
+    }
+
+    async fn begin_presenter_air_mouse(&self, device_key: Option<&str>, hold_id: u64) {
+        let Some(stop_rx) = openlogi_agent_core::runtime::air_mouse_holds().subscribe(hold_id)
+        else {
+            return;
+        };
+        if !self.shared.device_io.allows_io() {
+            return;
+        }
+        let Some((_key, route)) = self
+            .orchestrator
+            .lock()
+            .await
+            .resolve_sensor_3d_target(device_key)
+        else {
+            debug!("PresenterAirMouse ignored - no online 0x1a01 device found");
+            return;
+        };
+        let Some(channel) = self.shared.channel_registry.lookup(&route) else {
+            debug!(%route, "PresenterAirMouse ignored - no active HID++ channel");
+            return;
+        };
+        tokio::spawn(async move {
+            openlogi_hid::run_sensor_3d_air_mouse_session(
+                channel,
+                stop_rx,
+                openlogi_inject::move_cursor_relative,
+            )
+            .await;
+        });
+    }
+
+    async fn try_forward_crown_to_plugin(
+        &self,
+        device_key: &str,
+        event: openlogi_hid::CrownCapturedEvent,
+    ) -> bool {
+        use openlogi_hid::CrownCapturedEvent;
+        if !matches!(
+            event,
+            CrownCapturedEvent::Touch { .. } | CrownCapturedEvent::Rotate { .. }
+        ) {
+            return false;
+        }
+        let (fg, ratchet, language) = {
+            let orch = self.orchestrator.lock().await;
+            let crown = orch.effective_crown_for(device_key);
+            let (lang, _) = orch.battery_preview_context();
+            (
+                orch.foreground_app_id(),
+                crown.tactile_mode == openlogi_core::hid::CrownTactileMode::Ratchet,
+                lang,
+            )
+        };
+        self.server
+            .crown_ws
+            .forward_crown_event(fg.as_deref(), event, ratchet, language)
+    }
+
+    async fn handle_crown_input(&self, device_key: &str, event: openlogi_hid::CrownCapturedEvent) {
+        use openlogi_hid::CrownCapturedEvent;
+
+        if self.try_forward_crown_to_plugin(device_key, event).await {
+            return;
+        }
+
+        if let CrownCapturedEvent::Touch { touching } = event {
+            self.orchestrator
+                .lock()
+                .await
+                .handle_crown_touch(device_key, touching);
+            return;
+        }
+
+        let crown = self
+            .orchestrator
+            .lock()
+            .await
+            .effective_crown_for(device_key);
+        match event {
+            CrownCapturedEvent::Touch { .. } => {}
+            CrownCapturedEvent::Rotate { steps, pressed } => {
+                if !pressed
+                    && crown.adjust_open_actions_ring
+                    && let Some((session_id, outcome)) =
+                        self.inputs.ring.adjust_hovered(i32::from(steps))
+                {
+                    self.server
+                        .apply_ring_adjust_outcome(session_id, outcome)
+                        .await;
+                    return;
+                }
+                let chosen = self
+                    .orchestrator
+                    .lock()
+                    .await
+                    .active_crown_tool_for(device_key, pressed);
+                if let Some(spec) = chosen {
+                    self.server
+                        .apply_standalone_two_way_spec(&spec, Some(device_key), i32::from(steps))
+                        .await;
+                }
+            }
+            CrownCapturedEvent::ShortPress => {
+                if crown.short_press != openlogi_core::binding::Action::None {
+                    self.inputs
+                        .dispatcher
+                        .dispatch(&crown.short_press, Some(device_key));
+                }
+            }
+            CrownCapturedEvent::LongPress => {
+                if crown.long_press != openlogi_core::binding::Action::None {
+                    self.inputs
+                        .dispatcher
+                        .dispatch(&crown.long_press, Some(device_key));
+                }
+            }
+            CrownCapturedEvent::Tap => {
+                if self
+                    .orchestrator
+                    .lock()
+                    .await
+                    .try_cycle_crown_tool_on_tap(device_key)
+                {
+                    return;
+                }
+                if crown.tap != openlogi_core::binding::Action::None {
+                    self.inputs
+                        .dispatcher
+                        .dispatch(&crown.tap, Some(device_key));
+                }
+            }
+            CrownCapturedEvent::DoubleTap => {
+                if crown.double_tap != openlogi_core::binding::Action::None {
+                    self.inputs
+                        .dispatcher
+                        .dispatch(&crown.double_tap, Some(device_key));
+                }
+            }
+        }
+    }
+
+    async fn confirm_or_execute_power_action(&self, action: openlogi_core::binding::Action) {
+        let prompt = match &action {
+            openlogi_core::binding::Action::SignOut => {
+                Some(rust_i18n::t!("classic_gems.power_confirm_sign_out").into_owned())
+            }
+            openlogi_core::binding::Action::ShutDown => {
+                Some(rust_i18n::t!("classic_gems.power_confirm_shut_down").into_owned())
+            }
+            _ => None,
+        };
+        let confirmed = self.orchestrator.lock().await.check_power_confirmation(
+            &action,
+            std::time::Instant::now(),
+            prompt,
+        );
+        if confirmed {
+            tokio::task::spawn_blocking(move || {
+                openlogi_agent_core::runtime::execute_confirmed_power_action(&action);
+            });
+        }
+    }
+
+    async fn read_dpi_or_fallback(
+        &self,
+        route: &openlogi_hid::DeviceRoute,
+        presets: &[openlogi_hid::Dpi],
+    ) -> Option<(u16, openlogi_core::hid::DpiCapabilities)> {
+        match self.shared.read_dpi(route).await {
+            Ok(info) => Some((info.current.into_inner(), info.capabilities)),
+            Err(error) => {
+                debug!(%route, %error, "interactive DPI read failed; using fallback range");
+                let fallback = presets.first().map_or(1000, |d| d.into_inner());
+                let fallback_caps =
+                    openlogi_core::hid::DpiCapabilities::new((100..=8000).step_by(50).collect())
+                        .ok()?;
+                Some((fallback, fallback_caps))
+            }
+        }
+    }
+
+    async fn build_interactive_dpi_session(
+        &self,
+        route: &openlogi_hid::DeviceRoute,
+        device_name: String,
+        kind: openlogi_agent_core::orchestrator::InteractiveSpeedKind,
+        remembered_slot: Option<u8>,
+        started_at: std::time::Instant,
+    ) -> Option<(
+        openlogi_agent_core::dpi_scrub_overlay::InteractiveDpiSession,
+        bool,
+    )> {
+        use openlogi_agent_core::dpi_scrub_overlay::InteractiveDpiSession;
+        use openlogi_agent_core::orchestrator::InteractiveSpeedKind;
+
+        match kind {
+            InteractiveSpeedKind::Dpi { presets } => {
+                let (current_dpi, capabilities) =
+                    self.read_dpi_or_fallback(route, &presets).await?;
+                let had_fewer = presets.len() < 2;
+                let session = InteractiveDpiSession::new(
+                    device_name,
+                    &presets,
+                    current_dpi,
+                    capabilities,
+                    remembered_slot,
+                    started_at,
+                );
+                Some((session, had_fewer))
+            }
+            InteractiveSpeedKind::PointerSpeed {
+                presets,
+                configured,
+            } => {
+                let current_speed = match self.shared.read_pointer_speed(route).await {
+                    Ok(speed) => speed,
+                    Err(error) => {
+                        debug!(%route, %error, "interactive 0x2205 read failed; using configured speed");
+                        configured.unwrap_or_default()
+                    }
+                };
+                let had_fewer = presets.is_none();
+                let session = InteractiveDpiSession::new_pointer_speed(
+                    device_name,
+                    presets,
+                    current_speed,
+                    remembered_slot,
+                    started_at,
+                );
+                Some((session, had_fewer))
+            }
+        }
+    }
+
+    async fn quick_toggle_interactive_dpi(&self, device_key: Option<&str>) {
+        use openlogi_agent_core::dpi_scrub_overlay::{
+            InteractiveDpiRelease, QUICK_TOGGLE_DISPLAY_DURATION,
+        };
+        use openlogi_ipc::DpiScrubUnit;
+
+        let Some(openlogi_agent_core::orchestrator::InteractiveDpiContext {
+            device_key: key,
+            route,
+            route_key,
+            active_app,
+            device_name,
+            presets: _,
+            kind,
+            remembered_slot,
+            language,
+        }) = self
+            .orchestrator
+            .lock()
+            .await
+            .resolve_interactive_dpi_context(device_key)
+        else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        let Some((session, had_fewer_than_two_presets)) = self
+            .build_interactive_dpi_session(&route, device_name, kind, remembered_slot, now)
+            .await
+        else {
+            return;
+        };
+        let unit = session.unit();
+        if let InteractiveDpiRelease::Toggled {
+            active_slot,
+            dpi,
+            slots,
+            payload,
+        } = session.finish(now)
+        {
+            self.observable.dpi_scrub().show_for_with_unit(
+                payload,
+                unit,
+                language,
+                QUICK_TOGGLE_DISPLAY_DURATION,
+            );
+            self.orchestrator
+                .lock()
+                .await
+                .remember_interactive_dpi_slot(&key, active_slot);
+            match unit {
+                DpiScrubUnit::Dpi => {
+                    self.persist_interactive_dpi_in_background(
+                        key,
+                        route,
+                        route_key,
+                        active_app,
+                        dpi,
+                        slots,
+                        true,
+                        had_fewer_than_two_presets,
+                    );
+                }
+                DpiScrubUnit::PointerSpeedPercent => {
+                    self.persist_interactive_pointer_speed_in_background(
+                        key,
+                        route,
+                        active_app,
+                        dpi,
+                        slots,
+                        true,
+                        had_fewer_than_two_presets,
+                    );
+                }
+            }
+        }
+    }
+
+    async fn begin_interactive_dpi(
+        &mut self,
+        device_key: Option<&str>,
+        started_at: std::time::Instant,
+    ) {
+        if let Some(prev) = self.active_dpi_scrub.take()
+            && let Some(timer) = prev.hold_timer
+        {
+            timer.abort();
+        }
+        let Some(openlogi_agent_core::orchestrator::InteractiveDpiContext {
+            device_key: key,
+            route,
+            route_key,
+            active_app,
+            device_name,
+            presets: _,
+            kind,
+            remembered_slot,
+            language,
+        }) = self
+            .orchestrator
+            .lock()
+            .await
+            .resolve_interactive_dpi_context(device_key)
+        else {
+            openlogi_agent_core::runtime::interactive_dpi_bridge().cancel();
+            return;
+        };
+        let Some((mut session, had_fewer_than_two_presets)) = self
+            .build_interactive_dpi_session(&route, device_name, kind, remembered_slot, started_at)
+            .await
+        else {
+            openlogi_agent_core::runtime::interactive_dpi_bridge().cancel();
+            return;
+        };
+        let unit = session.unit();
+        let hold_timer = if openlogi_agent_core::runtime::interactive_dpi_bridge().is_active() {
+            let now = std::time::Instant::now();
+            if let Some(payload) = session.poll_hold_timeout(now) {
+                openlogi_agent_core::runtime::interactive_dpi_bridge().freeze_cursor();
+                self.observable.dpi_scrub().show_live_with_unit(
+                    payload,
+                    unit,
+                    language.clone(),
+                );
+            }
+            let remaining = openlogi_agent_core::dpi_scrub_overlay::SCRUB_HOLD_THRESHOLD
+                .saturating_sub(now.saturating_duration_since(started_at));
+            let tx = self.inputs.trigger_tx.clone();
+            Some(tokio::spawn(async move {
+                tokio::time::sleep(remaining).await;
+                let _ = tx.send(ActionRequest::InteractiveDpiHoldTimeout);
+            }))
+        } else {
+            None
+        };
+        self.active_dpi_scrub = Some(ActiveDpiScrub {
+            device_key: key,
+            route,
+            route_key,
+            active_app,
+            language,
+            had_fewer_than_two_presets,
+            session,
+            hold_timer,
+        });
+    }
+
+    fn handle_interactive_dpi_hold_timeout(&mut self) {
+        if !openlogi_agent_core::runtime::interactive_dpi_bridge().is_active() {
+            return;
+        }
+        let Some(active) = self.active_dpi_scrub.as_mut() else {
+            return;
+        };
+        let unit = active.session.unit();
+        if let Some(payload) = active.session.poll_hold_timeout(std::time::Instant::now()) {
+            openlogi_agent_core::runtime::interactive_dpi_bridge().freeze_cursor();
+            self.observable.dpi_scrub().show_live_with_unit(
+                payload,
+                unit,
+                active.language.clone(),
+            );
+        }
+    }
+
+    fn handle_interactive_dpi_motion(&mut self, delta_x: i32) {
+        use openlogi_agent_core::dpi_scrub_overlay::pointer_speed_from_percent;
+        use openlogi_ipc::DpiScrubUnit;
+
+        let Some(active) = self.active_dpi_scrub.as_mut() else {
+            return;
+        };
+        let unit = active.session.unit();
+        let (payload, due_write) = active.session.on_motion(delta_x, std::time::Instant::now());
+        if active.session.is_scrubbing() {
+            openlogi_agent_core::runtime::interactive_dpi_bridge().freeze_cursor();
+        }
+        if let Some(payload) = payload {
+            self.observable.dpi_scrub().show_live_with_unit(
+                payload,
+                unit,
+                active.language.clone(),
+            );
+        }
+        if let Some(val) = due_write {
+            let shared = self.shared.clone();
+            let route = active.route.clone();
+            tokio::spawn(async move {
+                match unit {
+                    DpiScrubUnit::Dpi => {
+                        let _ = shared.set_dpi(&route, openlogi_hid::Dpi::new(val)).await;
+                    }
+                    DpiScrubUnit::PointerSpeedPercent => {
+                        let _ = shared
+                            .set_pointer_speed(&route, pointer_speed_from_percent(val))
+                            .await;
+                    }
+                }
+            });
+        }
+    }
+
+    async fn finish_interactive_dpi(&mut self, ended_at: std::time::Instant) {
+        use openlogi_agent_core::dpi_scrub_overlay::{
+            InteractiveDpiRelease, QUICK_TOGGLE_DISPLAY_DURATION, SCRUB_RELEASE_HIDE_DURATION,
+        };
+        use openlogi_ipc::DpiScrubUnit;
+
+        let Some(active) = self.active_dpi_scrub.take() else {
+            return;
+        };
+        if let Some(timer) = active.hold_timer {
+            timer.abort();
+        }
+        let unit = active.session.unit();
+        let outcome = active.session.finish(ended_at);
+        let (active_slot, dpi, slots, write_hardware, persist_slots) = match outcome {
+            InteractiveDpiRelease::Toggled {
+                active_slot,
+                dpi,
+                slots,
+                payload,
+            } => {
+                self.observable.dpi_scrub().show_for_with_unit(
+                    payload,
+                    unit,
+                    active.language,
+                    QUICK_TOGGLE_DISPLAY_DURATION,
+                );
+                (
+                    active_slot,
+                    dpi,
+                    slots,
+                    true,
+                    active.had_fewer_than_two_presets,
+                )
+            }
+            InteractiveDpiRelease::Scrubbed {
+                active_slot,
+                dpi,
+                slots,
+                needs_final_write,
+                payload,
+            } => {
+                self.observable.dpi_scrub().show_live_with_unit(
+                    payload,
+                    unit,
+                    active.language,
+                );
+                self.observable
+                    .dpi_scrub()
+                    .hide_after(SCRUB_RELEASE_HIDE_DURATION);
+                (active_slot, dpi, slots, needs_final_write, true)
+            }
+        };
+        self.orchestrator
+            .lock()
+            .await
+            .remember_interactive_dpi_slot(&active.device_key, active_slot);
+
+        let active_app = self
+            .orchestrator
+            .lock()
+            .await
+            .resolve_interactive_dpi_context(Some(&active.device_key))
+            .and_then(|ctx| ctx.active_app)
+            .or(active.active_app);
+        match unit {
+            DpiScrubUnit::Dpi => {
+                self.persist_interactive_dpi_in_background(
+                    active.device_key,
+                    active.route,
+                    active.route_key,
+                    active_app,
+                    dpi,
+                    slots,
+                    write_hardware,
+                    persist_slots,
+                );
+            }
+            DpiScrubUnit::PointerSpeedPercent => {
+                self.persist_interactive_pointer_speed_in_background(
+                    active.device_key,
+                    active.route,
+                    active_app,
+                    dpi,
+                    slots,
+                    write_hardware,
+                    persist_slots,
+                );
+            }
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "background DPI commit forwards device key, route, per-link/per-app scope, target DPI, and slot presets"
+    )]
+    fn persist_interactive_dpi_in_background(
+        &self,
+        device_key: String,
+        route: openlogi_hid::DeviceRoute,
+        route_key: String,
+        active_app: Option<String>,
+        dpi: u16,
+        slots: (u16, u16),
+        write_hardware: bool,
+        persist_slots: bool,
+    ) {
+        let shared = self.shared.clone();
+        let server = self.server.clone();
+        let orchestrator = Arc::clone(&self.orchestrator);
+        tokio::spawn(async move {
+            if write_hardware
+                && let Err(error) = shared.set_dpi(&route, openlogi_hid::Dpi::new(dpi)).await
+            {
+                warn!(%route, %error, "interactive DPI hardware write failed");
+            }
+            orchestrator.lock().await.announce_settings_changed(&route);
+            let save_result = tokio::task::spawn_blocking(move || -> Result<(), String> {
+                let path = openlogi_core::paths::config_path().map_err(|e| e.to_string())?;
+                for attempt in 0..3 {
+                    let mut edit = ConfigEdit::load(&path).map_err(|e| e.to_string())?;
+                    let updated_presets = persist_slots.then(|| {
+                        let mut list = edit
+                            .config()
+                            .devices
+                            .get(&device_key)
+                            .map(|d| d.dpi_presets.clone())
+                            .unwrap_or_default();
+                        if list.len() < 2 {
+                            vec![
+                                openlogi_hid::Dpi::new(slots.0),
+                                openlogi_hid::Dpi::new(slots.1),
+                            ]
+                        } else {
+                            list[0] = openlogi_hid::Dpi::new(slots.0);
+                            list[1] = openlogi_hid::Dpi::new(slots.1);
+                            list
+                        }
+                    });
+                    edit.config_mut().persist_interactive_dpi(
+                        &device_key,
+                        &route_key,
+                        active_app.as_deref(),
+                        openlogi_hid::Dpi::new(dpi),
+                        updated_presets,
+                    );
+                    match edit.commit() {
+                        Ok(_) => return Ok(()),
+                        Err(openlogi_core::config::ConfigError::Conflict { .. }) if attempt < 2 => {
+                        }
+                        Err(error) => return Err(error.to_string()),
+                    }
+                }
+                Ok(())
+            })
+            .await;
+            match save_result {
+                Ok(Ok(())) => {
+                    if let Err(error) = server.reload_from_disk().await {
+                        warn!(
+                            %route,
+                            error = %error.message,
+                            "interactive DPI saved, but agent reload failed"
+                        );
+                    }
+                }
+                Ok(Err(error)) => warn!(%route, %error, "interactive DPI failed to save"),
+                Err(error) => warn!(%route, %error, "interactive DPI save task panicked"),
+            }
+        });
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "background pointer-speed commit forwards device key, route, per-app scope, slider %, and slot presets"
+    )]
+    fn persist_interactive_pointer_speed_in_background(
+        &self,
+        device_key: String,
+        route: openlogi_hid::DeviceRoute,
+        active_app: Option<String>,
+        percent: u16,
+        slots: (u16, u16),
+        write_hardware: bool,
+        persist_slots: bool,
+    ) {
+        use openlogi_agent_core::dpi_scrub_overlay::pointer_speed_from_percent;
+
+        let shared = self.shared.clone();
+        let server = self.server.clone();
+        let orchestrator = Arc::clone(&self.orchestrator);
+        let speed = pointer_speed_from_percent(percent);
+        let updated_presets = persist_slots.then(|| {
+            [
+                pointer_speed_from_percent(slots.0),
+                pointer_speed_from_percent(slots.1),
+            ]
+        });
+        tokio::spawn(async move {
+            if write_hardware && let Err(error) = shared.set_pointer_speed(&route, speed).await {
+                warn!(%route, %error, "interactive 0x2205 pointer-speed write failed");
+            }
+            orchestrator.lock().await.announce_settings_changed(&route);
+            let save_result = tokio::task::spawn_blocking(move || -> Result<(), String> {
+                let path = openlogi_core::paths::config_path().map_err(|e| e.to_string())?;
+                for attempt in 0..3 {
+                    let mut edit = ConfigEdit::load(&path).map_err(|e| e.to_string())?;
+                    edit.config_mut().persist_interactive_pointer_speed(
+                        &device_key,
+                        active_app.as_deref(),
+                        speed,
+                        updated_presets,
+                    );
+                    match edit.commit() {
+                        Ok(_) => return Ok(()),
+                        Err(openlogi_core::config::ConfigError::Conflict { .. }) if attempt < 2 => {
+                        }
+                        Err(error) => return Err(error.to_string()),
+                    }
+                }
+                Ok(())
+            })
+            .await;
+            match save_result {
+                Ok(Ok(())) => {
+                    if let Err(error) = server.reload_from_disk().await {
+                        warn!(
+                            %route,
+                            error = %error.message,
+                            "interactive pointer speed saved, but agent reload failed"
+                        );
+                    }
+                }
+                Ok(Err(error)) => warn!(%route, %error, "interactive pointer speed failed to save"),
+                Err(error) => warn!(%route, %error, "interactive pointer speed save task panicked"),
+            }
+        });
+    }
+
+    fn cancel_interactive_dpi(&mut self) {
+        if let Some(active) = self.active_dpi_scrub.take() {
+            if let Some(timer) = active.hold_timer {
+                timer.abort();
+            }
+            self.observable
+                .dpi_scrub()
+                .hide_after(std::time::Duration::ZERO);
+        }
+    }
+
+    async fn handle_touchpad_gesture(
+        &self,
+        device_key: &str,
+        direction: openlogi_core::binding::GestureDirection,
+    ) {
+        let tp = self
+            .orchestrator
+            .lock()
+            .await
+            .effective_touchpad_for(device_key);
+        if let Some(action) = tp.three_finger_gestures.get(&direction)
+            && *action != openlogi_core::binding::Action::None
+        {
+            self.inputs.dispatcher.dispatch(action, Some(device_key));
         }
     }
 
@@ -822,20 +1815,14 @@ impl Running {
                 self.orchestrator.lock().await.reapply_after_system_resume();
             }
             InventoryEvent::BacklightChanged {
-                device_index: _,
+                device_index,
                 current_level,
                 levels,
                 visible,
+                status,
             } => {
-                let duration = self.orchestrator.lock().await.backlight_indicator_duration(
-                    current_level,
-                    levels,
-                    visible,
-                );
-                if let Some(duration) = duration {
-                    self.backlight_overlay
-                        .show_for(current_level, levels, visible, duration);
-                }
+                self.apply_backlight_changed(device_index, current_level, levels, visible, status)
+                    .await;
             }
             InventoryEvent::LockKeyChanged(change) => {
                 self.orchestrator.lock().await.announce_lock_key(change);
@@ -861,11 +1848,44 @@ impl Running {
         }
     }
 
+    async fn apply_backlight_changed(
+        &self,
+        device_index: u8,
+        current_level: u8,
+        levels: u8,
+        visible: bool,
+        status: openlogi_core::hid::BacklightStatus,
+    ) {
+        let decision = self
+            .orchestrator
+            .lock()
+            .await
+            .evaluate_backlight_broadcast(device_index, current_level, levels, visible, status);
+        if let Some((inhibit, duration, language)) = decision {
+            if let Some(reason) = inhibit {
+                self.backlight_overlay
+                    .show_inhibited_for(levels, reason, language, duration);
+            } else {
+                self.backlight_overlay
+                    .show_for(current_level, levels, visible, language, duration);
+            }
+        }
+    }
+
     /// Publish one foreground-app change and cancel button lifecycles whose
     /// bindings were resolved against the previous app profile.
     async fn apply_foreground(&self, app: ForegroundUpdate) {
-        if self.orchestrator.lock().await.set_current_app(app) {
+        let (cancel, due_macros) = {
+            let mut orch = self.orchestrator.lock().await;
+            let cancel = orch.set_current_app(app);
+            let due = orch.take_due_app_smart_actions(is_process_running_hint);
+            (cancel, due)
+        };
+        if cancel {
             self.inputs.dispatcher.cancel_all_buttons();
+        }
+        for action in due_macros {
+            self.server.spawn_smart_action(action, None);
         }
     }
 
@@ -910,18 +1930,15 @@ impl Running {
             self.ring_haptics.end_session(dismissed);
             return;
         }
+        let (speaker_volume, mic_muted) = server::sample_audio_status().await;
         if let Some(session) = self
             .orchestrator
             .lock()
             .await
-            .action_ring_session(device_key)
+            .action_ring_session_with_audio(device_key, true, speaker_volume, mic_muted)
         {
             let haptic_route = session.haptic_route.clone();
             let invocation = self.inputs.ring.begin(session);
-            // Re-arm the firmware haptic engine before the first buzz: power
-            // transitions can clear it, after which plays are accepted
-            // without feedback. This still precedes every hover, because the
-            // overlay can only hover once it has observed the invocation.
             self.ring_haptics
                 .begin_session(invocation.session_id, haptic_route);
         }
@@ -939,6 +1956,7 @@ impl Running {
                 session_id,
                 activation,
             } => server::run_ring_activation(
+                &self.server,
                 &self.inputs.dispatcher,
                 &self.ring_haptics,
                 session_id,
@@ -1117,6 +2135,8 @@ impl Running {
         reason: &str,
         tray_guard: Option<tokio::sync::oneshot::Sender<()>>,
     ) -> ! {
+        self.server.crown_ws.reconcile(false).await;
+        let _ = self.server.macro_runner.stop_all();
         // Flow holds receiver leases and device I/O, so it stops first.
         self.shared.flow.shutdown().await;
         self.ring_haptics.finish().await;
@@ -1152,12 +2172,54 @@ impl Running {
 }
 
 /// Prompt for Accessibility when the enabled mouse hook needs it.
+/// Active held [`openlogi_core::binding::Action::InteractiveDpiControl`] state.
+struct ActiveDpiScrub {
+    device_key: String,
+    route: openlogi_hid::DeviceRoute,
+    route_key: String,
+    active_app: Option<String>,
+    language: Option<String>,
+    had_fewer_than_two_presets: bool,
+    session: openlogi_agent_core::dpi_scrub_overlay::InteractiveDpiSession,
+    hold_timer: Option<tokio::task::JoinHandle<()>>,
+}
+
+fn open_fluentlogi_window() {
+    #[cfg(target_os = "windows")]
+    crate::tray_windows::open_fluentlogi();
+    #[cfg(target_os = "macos")]
+    crate::tray::open_fluentlogi();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        if let Err(error) = opener::open(openlogi_core::brand::DeeplinkCommand::Show.to_url()) {
+            warn!(%error, "could not open FluentLogi window");
+        }
+    }
+}
+
 fn prompt_missing_accessibility(capture_mouse_events: bool) {
     // With the hook disabled the agent needs no Accessibility at all, so the
     // opt-out also silences that prompt.
     if capture_mouse_events && !Hook::has_accessibility() {
         Hook::prompt_accessibility();
     }
+}
+
+fn is_process_running_hint(prev_id: &str) -> bool {
+    use sysinfo::{ProcessesToUpdate, System};
+    let needle = prev_id.strip_prefix("exe:").unwrap_or(prev_id);
+    let base = needle.rsplit('\\').next().unwrap_or(needle);
+    if base.is_empty() {
+        return false;
+    }
+    let stem = base.strip_suffix(".exe").unwrap_or(base);
+    let mut system = System::new();
+    system.refresh_processes(ProcessesToUpdate::All, true);
+    system.processes().values().any(|p| {
+        let name = p.name().to_string_lossy().to_ascii_lowercase();
+        let p_stem = name.strip_suffix(".exe").unwrap_or(&name);
+        name == base || p_stem == stem
+    })
 }
 
 /// Request Input Monitoring before starting the HID inventory on macOS.

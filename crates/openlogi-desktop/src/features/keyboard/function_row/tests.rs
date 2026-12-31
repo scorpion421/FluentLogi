@@ -1370,6 +1370,116 @@ fn open_application_editor_binds_the_selected_key(cx: &mut gpui::TestAppContext)
 }
 
 #[gpui::test]
+fn open_application_editor_separates_file_folder_url_and_installed_apps(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::features::binding_editor::OpenTargetKind;
+    use gpui::{Modifiers, VisualTestContext};
+    use openlogi_core::binding::ApplicationTarget;
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        redraw(cx);
+    }
+    fn f1_binding(cx: &mut VisualTestContext, trigger: &KeyTarget) -> Option<Action> {
+        cx.update(|_, cx| bound_action(AppState::try_read(cx).unwrap(), trigger))
+    }
+
+    let _locale = crate::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (view, cx) = keys_tab(cx);
+    let f1 = key_slots(None, None)[1].target.clone();
+    view.update(cx, |view, cx| {
+        view.select_key(Some(1), cx);
+        view.open_editor(PowerUserKind::OpenApplication, cx);
+    });
+    redraw(cx);
+
+    // Default File mode exposes dropdown, Installed apps trigger, editable path, and [...] browse button.
+    assert!(cx.debug_bounds("key-editor-open-kind-select").is_some());
+    assert!(cx.debug_bounds("key-editor:pick-installed-app").is_some());
+    assert!(cx.debug_bounds("key-editor-custom-application-browse").is_some());
+
+    // URL input is rejected while File mode is selected.
+    click(cx, "key-editor-custom-application-input");
+    cx.simulate_input("https://example.com/docs");
+    click(cx, "key-editor-custom-application-add");
+    view.read_with(cx, |view, _| assert!(view.is_editor_invalid()));
+    assert_eq!(f1_binding(cx, &f1), None);
+
+    // Switch dropdown to Folder: Installed apps hides while [...] browse remains visible.
+    let ot = view.read_with(cx, |view, _| {
+        view.open_target_state().expect("open_target_state")
+    });
+    cx.update(|window, cx| {
+        ot.update(cx, |state, cx| {
+            state.set_kind(OpenTargetKind::Folder, window, cx);
+        });
+    });
+    redraw(cx);
+    assert!(cx.debug_bounds("key-editor:pick-installed-app").is_none());
+    assert!(cx.debug_bounds("key-editor-custom-application-browse").is_some());
+
+    // Switch dropdown to URL: both Installed apps and [...] browse hide, and the existing URL commits cleanly.
+    cx.update(|window, cx| {
+        ot.update(cx, |state, cx| {
+            state.set_kind(OpenTargetKind::Url, window, cx);
+        });
+    });
+    redraw(cx);
+    assert!(cx.debug_bounds("key-editor:pick-installed-app").is_none());
+    assert!(cx.debug_bounds("key-editor-custom-application-browse").is_none());
+    click(cx, "key-editor-custom-application-add");
+    assert_eq!(
+        f1_binding(cx, &f1),
+        Some(Action::OpenApplication(
+            ApplicationTarget::new("https://example.com/docs", "").expect("valid url")
+        ))
+    );
+
+    // Reopening on a URL binding infers URL mode; picking an installed app switches back to File
+    // and preserves the friendly application name.
+    view.update(cx, |view, cx| {
+        view.open_editor(PowerUserKind::OpenApplication, cx);
+    });
+    redraw(cx);
+    let ot2 = view.read_with(cx, |view, _| {
+        view.open_target_state().expect("reopened open_target_state")
+    });
+    ot2.read_with(cx, |state, _| assert_eq!(state.kind(), OpenTargetKind::Url));
+    cx.update(|window, cx| {
+        ot2.update(cx, |state, cx| {
+            state.pick_installed_app(
+                r"\\?\C:\Program Files\Mozilla Firefox\firefox.exe",
+                "Mozilla Firefox".to_owned(),
+                window,
+                cx,
+            );
+        });
+    });
+    redraw(cx);
+    ot2.read_with(cx, |state, _| assert_eq!(state.kind(), OpenTargetKind::File));
+    assert!(cx.debug_bounds("key-editor:pick-installed-app").is_some());
+    assert!(cx.debug_bounds("key-editor-custom-application-browse").is_some());
+    click(cx, "key-editor-custom-application-add");
+    assert_eq!(
+        f1_binding(cx, &f1),
+        Some(Action::OpenApplication(
+            ApplicationTarget::new(
+                r"C:\Program Files\Mozilla Firefox\firefox.exe",
+                "Mozilla Firefox"
+            )
+            .expect("valid app target")
+        ))
+    );
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
 fn custom_shortcut_editor_binds_the_selected_key(cx: &mut gpui::TestAppContext) {
     use gpui::{Modifiers, VisualTestContext};
 
@@ -2014,6 +2124,109 @@ fn keyboard_layout_studio_opens_in_developer_mode_and_saves_and_resets(
             && vcx.debug_bounds("keys-enter-studio").is_none(),
         "disabling developer_mode must immediately exit Keyboard Layout Studio"
     );
+
+    drop(view);
+    vcx.update(|window, _| window.remove_window());
+    vcx.run_until_parked();
+}
+
+#[gpui::test]
+fn keyboard_modified_click_editor_seeds_and_per_app_long_press_resolves_arms(
+    cx: &mut gpui::TestAppContext,
+) {
+    use openlogi_core::binding::{BareModifiers, ClickCount, ModifiedClick, MouseButton};
+
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (view, vcx) = keys_tab(cx);
+
+    // Select F1 (index 1 on fallback F-row) and open ModifiedClick Power User editor.
+    let f1_target = key_slots(None, None)[1].target.clone();
+    view.update(vcx, |v, cx| {
+        v.select_key(Some(1), cx);
+        v.open_editor_for_target(PowerUserKind::ModifiedClick, f1_target.clone(), cx);
+    });
+    redraw(vcx);
+
+    view.update(vcx, |v, cx| {
+        assert_eq!(v.active_editor_kind(), Some(PowerUserKind::ModifiedClick));
+        // Default draft starts at Ctrl + Left + Single; switch to Alt+Shift + Middle + Triple.
+        v.toggle_modified_click_flag(HoldModifierFlag::Ctrl, cx);
+        v.toggle_modified_click_flag(HoldModifierFlag::Alt, cx);
+        v.toggle_modified_click_flag(HoldModifierFlag::Shift, cx);
+        v.set_modified_click_button(MouseButton::Middle, cx);
+        v.set_modified_click_count(ClickCount::Triple, cx);
+    });
+    redraw(vcx);
+
+    let save_bounds = vcx
+        .debug_bounds("key-modclick-save")
+        .expect("ModifiedClick save button renders in keyboard inspector");
+    vcx.simulate_click(save_bounds.center(), gpui::Modifiers::default());
+    redraw(vcx);
+
+    let expected_mods: BareModifiers = "Shift+Alt".parse().expect("valid modifiers");
+    let expected_action = Action::ModifiedClick(ModifiedClick::with_count(
+        expected_mods,
+        MouseButton::Middle,
+        ClickCount::Triple,
+    ));
+    vcx.update(|_, cx| {
+        let state = AppState::try_read(cx).expect("AppState installed");
+        assert_eq!(
+            bound_action(state, &f1_target),
+            Some(expected_action.clone())
+        );
+        assert!(power_user_selected(
+            Some(&expected_action),
+            PowerUserKind::ModifiedClick
+        ));
+    });
+
+    // Reopen ModifiedClick on F1: `SyncSlot` must seed `Alt+Shift + Middle + Triple`.
+    view.update(vcx, |v, cx| {
+        v.open_editor_for_target(PowerUserKind::ModifiedClick, f1_target.clone(), cx);
+    });
+    redraw(vcx);
+    view.read_with(vcx, |v, _| {
+        let EditorState::ModifiedClick { draft, seeded, .. } = &v.editor else {
+            panic!("expected EditorState::ModifiedClick");
+        };
+        assert!(*seeded);
+        assert!(!draft.ctrl);
+        assert!(draft.shift);
+        assert!(draft.alt);
+        assert!(!draft.win);
+        assert_eq!(draft.button, MouseButton::Middle);
+        assert_eq!(draft.count, ClickCount::Triple);
+    });
+
+    // Install an online HID++ keyboard and verify per-app LongPress resolves both arms
+    // in `active_editor_action` when `editing_app().is_some()`.
+    vcx.update(|_, cx| {
+        let resolver = crate::services::assets::AssetResolver::new();
+        let kb_inv = crate::state::tests::fn_lock::keyboard_inventory(true);
+        let calc_button = ButtonId::Control(Cid::RIGHT_PAGING);
+        let calc_target = KeyTarget::Control(calc_button);
+        AppState::global(cx).update(cx, |state, _| {
+            let _ = state.refresh_inventories(&[kb_inv], &[], &resolver, &[]);
+            let _ = state.commit_binding(calc_button, Action::Copy);
+            let _ = state.set_editing_app(Some("exe:code.exe".into()));
+            let _ = state.commit_long_press_binding(
+                calc_button,
+                Action::Paste,
+                Action::Screenshot,
+                Some(500),
+            );
+            assert_eq!(
+                active_editor_action(state, &calc_target, LongPressArm::Short),
+                Some(Action::Paste)
+            );
+            assert_eq!(
+                active_editor_action(state, &calc_target, LongPressArm::Long),
+                Some(Action::Screenshot)
+            );
+        });
+    });
 
     drop(view);
     vcx.update(|window, _| window.remove_window());

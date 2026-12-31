@@ -1,5 +1,5 @@
 //! Mouse hotspot geometry. Bounds are authored in model-local pixels (the
-//! SVG canvas is 420×560 — see [`MOUSE_MODEL_SIZE`]) and
+//! SVG canvas is 420x560 - see [`MOUSE_MODEL_SIZE`]) and
 //! stored as plain `f32` tuples so this module stays purely data and doesn't
 //! drag in `gpui` types.
 
@@ -40,7 +40,7 @@ impl MouseControlId {
     #[must_use]
     pub(crate) fn translation_key(self) -> &'static str {
         match self {
-            Self::Button(button) => button.translation_key(),
+            Self::Button(button) => crate::ui::action::button_translation_key(button),
             Self::ThumbwheelRotation => "pointer.thumb_wheel",
         }
     }
@@ -60,7 +60,7 @@ pub struct Hotspot {
 }
 
 impl Hotspot {
-    /// Returns the center point — convenient for leader lines.
+    /// Returns the center point - convenient for leader lines.
     #[inline]
     #[must_use]
     pub fn center(&self) -> (f32, f32) {
@@ -91,7 +91,7 @@ pub(super) fn gaming_fallback_hotspot(button: ButtonId) -> Option<Hotspot> {
 }
 
 /// Fallback hotspot layout for the no-asset path (synthetic silhouette).
-/// Primary L/R click are intentionally absent — Logi doesn't expose them
+/// Primary L/R click are intentionally absent - Logi doesn't expose them
 /// as remappable and we follow the same rule everywhere.
 #[must_use]
 pub fn default_hotspots(thumbwheel: bool) -> Vec<Hotspot> {
@@ -194,10 +194,23 @@ mod tests {
             !hotspots.iter().any(|h| {
                 matches!(
                     h.id,
-                    MouseControlId::Button(ButtonId::LeftClick | ButtonId::RightClick)
+                    MouseControlId::Button(
+                        ButtonId::LeftClick
+                            | ButtonId::RightClick
+                            | ButtonId::MainWheelUp
+                            | ButtonId::MainWheelDown
+                    )
                 )
             }),
-            "primary clicks are not remappable and must stay out of the model"
+            "primary clicks and shift-only main-wheel controls stay out of diagram callouts"
+        );
+        assert_eq!(
+            MouseControlId::Button(ButtonId::MainWheelUp).translation_key(),
+            "classic_secrets.main_wheel_up"
+        );
+        assert_eq!(
+            MouseControlId::Button(ButtonId::MainWheelDown).translation_key(),
+            "classic_secrets.main_wheel_down"
         );
     }
 }

@@ -6,7 +6,7 @@ use hidpp::{
     device::{Device, DeviceError},
     feature::hires_wheel::HiResWheelFeature,
     feature::{
-        CreatableFeature,
+        CreatableFeature, EmittingFeature as _,
         adc_measurement::{AdcMeasurement, AdcMeasurementFeature},
         battery_status::BatteryStatusFeature,
         battery_voltage::BatteryVoltageFeature,
@@ -15,9 +15,14 @@ use hidpp::{
         disable_keys::DisableKeysFeature,
         force_sensing_button::ForceSensingButtonFeature,
         gestures2::Gestures2Feature,
+        high_res_scrolling::HighResScrollingFeature,
         keyboard_layout::KeyboardInternationalLayoutsFeature,
         multi_platform::{MultiPlatformCapabilities, MultiPlatformFeature},
-        reprog_controls::{ReprogControlsFeature, control_ids},
+        reprog_controls::{
+            CidInfo, ReprogControlsFeature, ReprogControlsV2Feature, ReprogControlsV3Feature,
+            control_ids,
+        },
+        solar_dashboard::{SolarDashboardFeature, SolarEvent},
         unified_battery::UnifiedBatteryFeature,
     },
     protocol::{
@@ -27,9 +32,11 @@ use hidpp::{
     register::battery::{self as register_battery, BatteryRegister},
 };
 use openlogi_core::device::{
-    BatteryInfo, BatteryLevel, Capabilities, DeviceKind, DeviceModelInfo, DeviceTransports,
+    BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceKind, DeviceModelInfo,
+    DeviceTransports,
 };
 use openlogi_core::hid::PhysicalKeyboardLayout;
+use openlogi_device_registry::legacy_options;
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 use tracing::debug;
@@ -42,8 +49,8 @@ use super::events::{EventFeatureIndices, EventSubscriptionHandle};
 use super::mappings::{
     charge_register_battery_info, legacy_battery_info, legacy_battery_level_from_percentage,
     map_adc_battery_status, map_battery_level, map_battery_status, map_device_type,
-    map_voltage_battery_status, normalize_serial_number, status_register_battery_info,
-    voltage_battery_percentage,
+    map_legacy_device_kind, map_voltage_battery_status, normalize_serial_number,
+    status_register_battery_info, voltage_battery_percentage,
 };
 
 /// Everything a single device probe yields. Any field is `None` when the
@@ -84,6 +91,10 @@ pub(super) struct ProbedFeatures {
     /// when present and non-zero.
     #[serde(default)]
     pub(super) physical_layout: Option<PhysicalKeyboardLayout>,
+    /// Register-derived capabilities for a HID++ 1.0 device matched by `WPID`
+    /// in `openlogi_device_registry::legacy_options`, or `None` when unmatched.
+    #[serde(default)]
+    pub(super) hidpp10_capabilities: Option<Capabilities>,
 }
 
 /// Whether a probe's data is the device's answer or the cache's stand-in for
@@ -103,13 +114,13 @@ pub(super) enum Refresh {
 }
 
 impl ProbedFeatures {
-    /// The capabilities a completed HID++ 2.0 feature walk measured. `None`
-    /// for a HID++ 1.0 device too: it has no table to measure, so the UI keeps
-    /// its kind-based fallback.
+    /// The capabilities a completed HID++ 2.0 feature walk measured, or the
+    /// curated register profile of a `WPID`-matched HID++ 1.0 peripheral.
     pub(super) fn capabilities(&self) -> Option<Capabilities> {
         match self.protocol {
             ProbedProtocol::Hidpp20 { capabilities, .. } => Some(capabilities),
-            ProbedProtocol::Unanswered | ProbedProtocol::Hidpp10 => None,
+            ProbedProtocol::Hidpp10 => self.hidpp10_capabilities,
+            ProbedProtocol::Unanswered => None,
         }
     }
 
@@ -202,6 +213,8 @@ pub(super) enum BatteryProbe {
     StatusRegister,
     /// HID++ 1.0 register `0x0D`: a percentage.
     ChargeRegister,
+    /// HID++ 2.0 `0x4301 SolarKeyboardDashboard` (`Logitech K750`) at `feature_index`.
+    Solar(u8),
 }
 
 /// Read just the battery by addressing its feature at the known runtime index,
@@ -284,8 +297,41 @@ pub(super) async fn read_battery(
             .await
             .ok()
             .map(charge_register_battery_info),
+        BatteryProbe::Solar(feature_index) => {
+            read_solar_battery(channel, slot, feature_index).await
+        }
     };
     reading.map_or(BatteryRead::Unavailable, BatteryRead::Reading)
+}
+
+async fn read_solar_battery(
+    channel: &Arc<HidppChannel>,
+    slot: u8,
+    feature_index: u8,
+) -> Option<BatteryInfo> {
+    let feature = SolarDashboardFeature::new(Arc::clone(channel), slot, feature_index);
+    let events = feature.listen();
+    feature.set_light_measure(1, 1).await.ok()?;
+    let event = timeout(Duration::from_millis(600), events.recv())
+        .await
+        .ok()?
+        .ok()?;
+    let (status, has_lux) = match event {
+        SolarEvent::LightMeasure(s) | SolarEvent::CheckLightButton(s) => (s, true),
+        SolarEvent::Battery(s) => (s, false),
+        _ => return None,
+    };
+    let pct = status.battery_level.min(100);
+    let charging = has_lux && status.light_level >= 100;
+    Some(BatteryInfo {
+        percentage: Some(pct),
+        level: legacy_battery_level_from_percentage(pct),
+        status: if charging {
+            BatteryStatus::Charging
+        } else {
+            BatteryStatus::Discharging
+        },
+    })
 }
 
 /// Locate a device's battery feature in an enumerated feature-ID table,
@@ -301,6 +347,7 @@ pub(super) fn battery_feature_index(ids: impl IntoIterator<Item = u16>) -> Optio
     // A feature table holds at most `u8::MAX` entries (its count is a u8), so a
     // 1-based index always fits.
     let mut legacy = None;
+    let mut solar = None;
     let mut voltage = None;
     let mut adc = None;
     for (pos, id) in ids.into_iter().enumerate() {
@@ -321,6 +368,9 @@ pub(super) fn battery_feature_index(ids: impl IntoIterator<Item = u16>) -> Optio
                 mileage: true,
             });
         }
+        if id == SolarDashboardFeature::ID && solar.is_none() {
+            solar = Some(BatteryProbe::Solar(index));
+        }
         if id == BatteryVoltageFeature::ID && voltage.is_none() {
             voltage = Some(BatteryProbe::Voltage(index));
         }
@@ -328,7 +378,7 @@ pub(super) fn battery_feature_index(ids: impl IntoIterator<Item = u16>) -> Optio
             adc = Some(BatteryProbe::Adc(index));
         }
     }
-    legacy.or(voltage).or(adc)
+    legacy.or(solar).or(voltage).or(adc)
 }
 
 /// Read the marketing identity from HID++ `0x0005` when the device exposes it.
@@ -381,16 +431,27 @@ fn derive_capabilities(
 /// reads no register.
 ///
 /// Only online, responsive devices reach here.
+#[cfg(test)]
 pub(super) async fn probe_features(
     channel: &Arc<HidppChannel>,
     slot: u8,
     subscriptions: Option<&EventSubscriptionHandle>,
     registers: Option<&ReceiverRegisterPhase>,
 ) -> FeatureProbe {
+    probe_features_with_wpid(channel, slot, None, subscriptions, registers).await
+}
+
+pub(super) async fn probe_features_with_wpid(
+    channel: &Arc<HidppChannel>,
+    slot: u8,
+    wpid: Option<u16>,
+    subscriptions: Option<&EventSubscriptionHandle>,
+    registers: Option<&ReceiverRegisterPhase>,
+) -> FeatureProbe {
     match Device::new(Arc::clone(channel), slot).await {
         Ok(device) => probe_hidpp20(device, channel, slot, subscriptions).await,
         Err(DeviceError::UnsupportedProtocolVersion) => {
-            probe_hidpp10_held(channel, slot, registers).await
+            probe_hidpp10_held(channel, slot, wpid, registers).await
         }
         Err(e) => {
             debug!(slot, error = ?e, "Device::new failed");
@@ -410,7 +471,7 @@ pub(super) enum Refreshed {
     Unreachable,
     /// The device answered the ping, so its channel delivers replies. The
     /// probe after the ping is `None` when it ran past its budget.
-    Answered(Option<FeatureProbe>),
+    Answered(Option<Box<FeatureProbe>>),
 }
 
 /// [`probe_features`] for a device the cache already knows, with the work
@@ -424,9 +485,21 @@ pub(super) enum Refreshed {
 /// cut off by that budget counts as a failure, and two failures retire the
 /// channel. With its own budget, the walk ends first, and the caller still
 /// learns that the device answered.
+#[cfg(test)]
 pub(super) async fn refresh_features(
     channel: &Arc<HidppChannel>,
     slot: u8,
+    subscriptions: Option<&EventSubscriptionHandle>,
+    registers: Option<&ReceiverRegisterPhase>,
+    walk_budget: Duration,
+) -> Refreshed {
+    refresh_features_with_wpid(channel, slot, None, subscriptions, registers, walk_budget).await
+}
+
+pub(super) async fn refresh_features_with_wpid(
+    channel: &Arc<HidppChannel>,
+    slot: u8,
+    wpid: Option<u16>,
     subscriptions: Option<&EventSubscriptionHandle>,
     registers: Option<&ReceiverRegisterPhase>,
     walk_budget: Duration,
@@ -440,7 +513,7 @@ pub(super) async fn refresh_features(
             .await
         }
         Err(DeviceError::UnsupportedProtocolVersion) => {
-            timeout(walk_budget, probe_hidpp10_held(channel, slot, registers)).await
+            timeout(walk_budget, probe_hidpp10_held(channel, slot, wpid, registers)).await
         }
         Err(e) => {
             debug!(slot, error = ?e, "Device::new failed");
@@ -454,7 +527,30 @@ pub(super) async fn refresh_features(
             "refresh walk ran past its budget after the device answered its ping"
         );
     }
-    Refreshed::Answered(walk.ok())
+    Refreshed::Answered(walk.ok().map(Box::new))
+}
+
+fn hidpp10_features_for_wpid(wpid: Option<u16>) -> ProbedFeatures {
+    let mut features = ProbedFeatures {
+        protocol: ProbedProtocol::Hidpp10,
+        ..ProbedFeatures::default()
+    };
+    if let Some(desc) = wpid.and_then(legacy_options::find_by_wpid) {
+        let mapped_kind = map_legacy_device_kind(desc.kind);
+        features.kind = Some(mapped_kind);
+        features.marketing_name = Some(desc.canonical_name.to_owned());
+        features.hidpp10_capabilities = desc.hidpp10_profile.map(|profile| Capabilities {
+            buttons: matches!(mapped_kind, DeviceKind::Mouse | DeviceKind::Trackball)
+                || profile.supports_extra_buttons,
+            pointer: profile.dpi_table.is_some(),
+            hires_wheel: profile.supports_hires_wheel,
+            button_swap: profile.supports_button_swap,
+            fn_lock: profile.supports_fn_swap,
+            backlight: profile.supports_illumination,
+            ..Capabilities::default()
+        });
+    }
+    features
 }
 
 /// [`probe_hidpp10`] when the caller holds the receiver's register phase.
@@ -465,20 +561,18 @@ pub(super) async fn refresh_features(
 async fn probe_hidpp10_held(
     channel: &HidppChannel,
     slot: u8,
+    wpid: Option<u16>,
     registers: Option<&ReceiverRegisterPhase>,
 ) -> FeatureProbe {
     if let Some(registers) = registers {
-        probe_hidpp10(channel, slot, registers).await
+        probe_hidpp10(channel, slot, wpid, registers).await
     } else {
         debug!(
             slot,
             "HID++ 1.0 device outside a register phase, registers not read"
         );
         (
-            ProbedFeatures {
-                protocol: ProbedProtocol::Hidpp10,
-                ..ProbedFeatures::default()
-            },
+            hidpp10_features_for_wpid(wpid),
             None,
             EventFeatureIndices::default(),
         )
@@ -535,6 +629,13 @@ async fn probe_hidpp20(
             );
         }
     };
+    // `0x0005` reports the device's own marketing type and name. The type is
+    // the authoritative kind signal; the marketing name matters especially on
+    // Windows Bluetooth, where the OS HID collection is often just `"Mouse"`.
+    // Read before `probe_extra_capabilities` so touch-mouse surface detection
+    // on `0x6501` (`T620`, `T630`, `T400`) knows `DeviceKind::Mouse`.
+    let (kind, marketing_name) = read_marketing_identity(&device, slot).await;
+
     let mut capabilities_incomplete = false;
     let mut divertable_cids = Vec::new();
     if let Some(caps) = capabilities.as_mut() {
@@ -542,6 +643,7 @@ async fn probe_hidpp20(
             .map(|index| crate::thumbwheel::Thumbwheel::new(Arc::clone(channel), slot, index));
         capabilities_incomplete = probe_extra_capabilities(
             &device,
+            kind,
             caps,
             &mut divertable_cids,
             probe_haptic_controls,
@@ -555,11 +657,6 @@ async fn probe_hidpp20(
         resolve_battery_capability(channel, slot, battery_probe).await;
     capabilities_incomplete |= battery_capability_unknown;
     let (model_info, identity_incomplete) = read_device_model_info(&device, slot).await;
-
-    // `0x0005` reports the device's own marketing type and name. The type is
-    // the authoritative kind signal; the marketing name matters especially on
-    // Windows Bluetooth, where the OS HID collection is often just `"Mouse"`.
-    let (kind, marketing_name) = read_marketing_identity(&device, slot).await;
     let physical_layout = read_physical_keyboard_layout(&device, slot).await;
 
     (
@@ -579,6 +676,7 @@ async fn probe_hidpp20(
             refresh: Refresh::Answered,
             divertable_cids,
             physical_layout,
+            hidpp10_capabilities: None,
         },
         battery_probe,
         event_features,
@@ -657,14 +755,12 @@ async fn read_device_model_info(device: &Device, slot: u8) -> (Option<DeviceMode
 async fn probe_hidpp10(
     channel: &HidppChannel,
     slot: u8,
+    wpid: Option<u16>,
     _registers: &ReceiverRegisterPhase,
 ) -> (ProbedFeatures, Option<BatteryProbe>, EventFeatureIndices) {
     match find_battery_register(channel, slot).await {
         Ok(battery) => (
-            ProbedFeatures {
-                protocol: ProbedProtocol::Hidpp10,
-                ..ProbedFeatures::default()
-            },
+            hidpp10_features_for_wpid(wpid),
             battery,
             EventFeatureIndices::default(),
         ),
@@ -778,6 +874,28 @@ async fn resolve_legacy_mileage(
     }
 }
 
+/// Whether `0x6501` descriptors advertise a touchpad or touch-mouse (`T620`,
+/// `T630`, `T400`) surface gesture table while strictly keeping lone mouse
+/// thumbwheel gesture `46` (`MX Master 2S`) at `false`.
+pub(super) fn gestures2_indicates_touch_surface(
+    descriptors: &[hidpp::feature::gestures2::GestureDescriptor],
+    kind: Option<DeviceKind>,
+) -> bool {
+    use hidpp::feature::gestures2::THUMBWHEEL_GESTURE_ID;
+
+    let is_mouse = matches!(kind, Some(DeviceKind::Mouse) | None);
+    descriptors.iter().any(|desc| {
+        desc.is_touchpad_gesture()
+            || (is_mouse
+                && desc.gesture_id != THUMBWHEEL_GESTURE_ID
+                && is_touch_mouse_surface_gesture(desc.gesture_id))
+    })
+}
+
+const fn is_touch_mouse_surface_gesture(gesture_id: u8) -> bool {
+    matches!(gesture_id, 1..=45 | 47..=99)
+}
+
 /// Fill in the capabilities the feature table alone can't answer, each of which
 /// costs its own round-trips.
 ///
@@ -786,6 +904,7 @@ async fn resolve_legacy_mileage(
 /// "no" is not an error: only an unanswered read is.
 async fn probe_extra_capabilities(
     device: &Device,
+    kind: Option<DeviceKind>,
     caps: &mut Capabilities,
     divertable_cids: &mut Vec<u16>,
     probe_haptic_controls: bool,
@@ -794,6 +913,11 @@ async fn probe_extra_capabilities(
     if let Some(feature) = device.get_feature::<HiResWheelFeature>() {
         caps.scroll_inversion = feature
             .get_wheel_capabilities()
+            .await
+            .is_ok_and(|wheel| wheel.has_invert);
+    } else if let Some(feature) = device.get_feature::<HighResScrollingFeature>() {
+        caps.scroll_inversion = feature
+            .get_wheel_capability()
             .await
             .is_ok_and(|wheel| wheel.has_invert);
     }
@@ -805,13 +929,22 @@ async fn probe_extra_capabilities(
         }
     }
     // Older MX mice (notably MX Master 2S) expose the horizontal wheel as
-    // Gestures2 gesture id 46 instead of the newer dedicated 0x2150
-    // Thumbwheel feature. Inspect the descriptor table so a generic 0x6501
-    // touch device does not become a false-positive thumbwheel device.
-    if !caps.thumbwheel
+    // Gestures2 gesture id 46 instead of `0x2150`, while integrated touchpad
+    // keyboards (`K400 Plus`, `K830`), standalone touchpads (`T650`), and
+    // touch-surface mice (`T620`, `T630`, `T400`) expose surface scroll/swipe
+    // descriptors in `0x6501` beyond lone gesture `46`.
+    if (!caps.thumbwheel || !caps.touchpad)
         && let Some(feature) = device.get_feature::<Gestures2Feature>()
+        && let Ok(descriptors) = feature.descriptors().await
     {
-        caps.thumbwheel = feature.has_thumbwheel().await.unwrap_or(false);
+        if !caps.thumbwheel {
+            caps.thumbwheel = descriptors
+                .iter()
+                .any(|d| d.gesture_id == hidpp::feature::gestures2::THUMBWHEEL_GESTURE_ID);
+        }
+        if !caps.touchpad {
+            caps.touchpad = gestures2_indicates_touch_surface(&descriptors, kind);
+        }
     }
     // Logi Options+ writes a keyboard's platform only when `0x4531` lets
     // software set it, so a keyboard that does not is offered no setting.
@@ -836,46 +969,85 @@ async fn probe_extra_capabilities(
             Err(()) => force_sensing_read = Err(()),
         }
     }
-    if let Some(feature) = device.get_feature::<ReprogControlsFeature>() {
-        let count = feature.get_count().await.map_err(|_| ())?;
-        let mut haptic_panel = false;
-        let mut dpi_gestures = false;
-        let mut virtual_thumbwheel = false;
-        let mut button_analytics = false;
-        let mut discovered_cids = Vec::new();
-        for index in 0..count {
-            let info = feature.get_cid_info(index).await.map_err(|_| ())?;
-            if info.flags.is_divertable()
-                && !crate::session::keyboard::is_reserved_keyboard_control(info.cid.0)
-            {
-                discovered_cids.push(info.cid.0);
-            }
-            haptic_panel |= probe_haptic_controls
-                && info.cid == control_ids::HAPTIC_PANEL
-                && info.flags.is_divertable();
-            dpi_gestures |= DPI_MODE_SHIFT_CIDS.contains(&info.cid.0)
-                && info.flags.is_divertable()
-                && info.flags.supports_raw_xy();
-            // The same Back/Forward families arming diverts.
-            virtual_thumbwheel |= (BACK_CIDS.contains(&info.cid.0)
-                || FORWARD_CIDS.contains(&info.cid.0))
-                && info.flags.is_divertable()
-                && info.flags.supports_raw_wheel();
-            button_analytics |= info.flags.is_mouse()
-                && info.flags.supports_analytics_key_events()
-                && openlogi_core::hid::TelemetrySwitch::from_cid(info.cid.0).is_some();
-        }
-        discovered_cids.sort_unstable();
-        discovered_cids.dedup();
-        // Publish only a complete control walk. A lost reply must retain the
-        // cache's last-good capabilities and schedule repair, not hide support.
-        caps.haptic_panel = haptic_panel;
-        caps.dpi_gestures = dpi_gestures;
-        caps.virtual_thumbwheel = virtual_thumbwheel;
-        caps.button_analytics = button_analytics;
-        *divertable_cids = discovered_cids;
-    }
+    probe_reprog_capabilities(device, caps, divertable_cids, probe_haptic_controls).await?;
     thumbwheel_tap_read.and(force_sensing_read)
+}
+
+async fn probe_reprog_capabilities(
+    device: &Device,
+    caps: &mut Capabilities,
+    divertable_cids: &mut Vec<u16>,
+    probe_haptic_controls: bool,
+) -> Result<(), ()> {
+    let rows = if let Some(feature) = device.get_feature::<ReprogControlsFeature>() {
+        let count = feature.get_count().await.map_err(|_| ())?;
+        let mut rows = Vec::with_capacity(usize::from(count));
+        for index in 0..count {
+            rows.push(feature.get_cid_info(index).await.map_err(|_| ())?);
+        }
+        Some(rows)
+    } else if let Some(feature) = device.get_feature::<ReprogControlsV3Feature>() {
+        let count = feature.get_count().await.map_err(|_| ())?;
+        let mut rows = Vec::with_capacity(usize::from(count));
+        for index in 0..count {
+            rows.push(feature.get_cid_info(index).await.map_err(|_| ())?);
+        }
+        Some(rows)
+    } else if let Some(feature) = device.get_feature::<ReprogControlsV2Feature>() {
+        let count = feature.get_count().await.map_err(|_| ())?;
+        let mut rows = Vec::with_capacity(usize::from(count));
+        for index in 0..count {
+            rows.push(feature.get_cid_info(index).await.map_err(|_| ())?);
+        }
+        Some(rows)
+    } else {
+        None
+    };
+
+    if let Some(rows) = rows {
+        apply_probed_cid_rows(&rows, caps, divertable_cids, probe_haptic_controls);
+    }
+    Ok(())
+}
+
+fn apply_probed_cid_rows(
+    rows: &[CidInfo],
+    caps: &mut Capabilities,
+    divertable_cids: &mut Vec<u16>,
+    probe_haptic_controls: bool,
+) {
+    let mut haptic_panel = false;
+    let mut dpi_gestures = false;
+    let mut virtual_thumbwheel = false;
+    let mut button_analytics = false;
+    let mut discovered_cids = Vec::new();
+    for info in rows {
+        if info.flags.is_divertable()
+            && !crate::session::keyboard::is_reserved_keyboard_control(info.cid.0)
+        {
+            discovered_cids.push(info.cid.0);
+        }
+        haptic_panel |= probe_haptic_controls
+            && info.cid == control_ids::HAPTIC_PANEL
+            && info.flags.is_divertable();
+        dpi_gestures |= DPI_MODE_SHIFT_CIDS.contains(&info.cid.0)
+            && info.flags.is_divertable()
+            && info.flags.supports_raw_xy();
+        virtual_thumbwheel |= (BACK_CIDS.contains(&info.cid.0)
+            || FORWARD_CIDS.contains(&info.cid.0))
+            && info.flags.is_divertable()
+            && info.flags.supports_raw_wheel();
+        button_analytics |= info.flags.is_mouse()
+            && info.flags.supports_analytics_key_events()
+            && openlogi_core::hid::TelemetrySwitch::from_cid(info.cid.0).is_some();
+    }
+    discovered_cids.sort_unstable();
+    discovered_cids.dedup();
+    caps.haptic_panel = haptic_panel;
+    caps.dpi_gestures = dpi_gestures;
+    caps.virtual_thumbwheel = virtual_thumbwheel;
+    caps.button_analytics = button_analytics;
+    *divertable_cids = discovered_cids;
 }
 
 /// Whether a `0x2150 Thumbwheel` reports a capacitive single-tap sensor
@@ -1890,9 +2062,7 @@ mod tests {
         assert!(!busy.capabilities().unwrap().thumbwheel_tap);
     }
 
-    async fn keyboard_layout_probe(
-        answer: Result<u8, u8>,
-    ) -> (ProbedFeatures, Vec<Vec<u8>>) {
+    async fn keyboard_layout_probe(answer: Result<u8, u8>) -> (ProbedFeatures, Vec<Vec<u8>>) {
         let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
             let mut response = vec![0; 20];
             response[..4].copy_from_slice(&request[..4]);
@@ -1932,7 +2102,11 @@ mod tests {
         assert_eq!(german.physical_layout, Some(PhysicalKeyboardLayout::German));
         assert_eq!(calls.len(), 1, "must issue strictly one 0x4540 request");
         assert_eq!(calls[0][3] >> 4, 0, "must call read-only function_id 0");
-        assert_eq!(&calls[0][4..7], &[0, 0, 0], "getKeyboardLayout takes [0, 0, 0]");
+        assert_eq!(
+            &calls[0][4..7],
+            &[0, 0, 0],
+            "getKeyboardLayout takes [0, 0, 0]"
+        );
 
         let (unspecified, zero_calls) = keyboard_layout_probe(Ok(0x00)).await;
         assert!(unspecified.completed());
@@ -1942,9 +2116,114 @@ mod tests {
         assert_eq!(&zero_calls[0][4..7], &[0, 0, 0]);
 
         let (errored, err_calls) = keyboard_layout_probe(Err(0x07)).await;
-        assert!(errored.completed(), "0x4540 failure must never fail discovery");
+        assert!(
+            errored.completed(),
+            "0x4540 failure must never fail discovery"
+        );
         assert!(!errored.capabilities_incomplete());
         assert_eq!(errored.physical_layout, None);
         assert_eq!(err_calls.len(), 1);
+    }
+
+    #[test]
+    fn solar_dashboard_4301_is_selected_when_1004_and_1000_are_absent() {
+        assert_eq!(
+            battery_feature_index([0x0001, 0x4301, 0x1001]),
+            Some(BatteryProbe::Solar(2))
+        );
+        assert_eq!(
+            battery_feature_index([0x0001, 0x4301, 0x1000]),
+            Some(legacy(3))
+        );
+    }
+
+    #[tokio::test]
+    async fn solar_battery_probe_maps_charge_and_lux_charging_threshold() {
+        use std::sync::{Arc, OnceLock};
+        use tokio::sync::mpsc;
+
+        for (charge, lux, expected_pct, expected_status) in [
+            (85_u8, 150_u16, 85_u8, BatteryStatus::Charging),
+            (40_u8, 45_u16, 40_u8, BatteryStatus::Discharging),
+        ] {
+            let tx_slot: Arc<OnceLock<mpsc::UnboundedSender<Vec<u8>>>> = Arc::new(OnceLock::new());
+            let tx_c = Arc::clone(&tx_slot);
+            let (raw, _) = ScriptedRawHidChannel::with_dynamic_responder(move |req| {
+                if req[2] == 4
+                    && (req[3] >> 4) == 0
+                    && let Some(tx) = tx_c.get()
+                {
+                    let [hi, lo] = lux.to_be_bytes();
+                    let _ = tx.send(vec![0x10, req[1], 4, 0x10, charge, hi, lo]);
+                }
+                Some(vec![0x10, req[1], req[2], req[3], 0, 0, 0])
+            });
+            let _ = tx_slot.set(raw.incoming_sender());
+            let channel = scripted_channel(raw).await;
+            let BatteryRead::Reading(info) =
+                read_battery(&channel, 1, BatteryProbe::Solar(4), None).await
+            else {
+                panic!("expected solar battery reading");
+            };
+            assert_eq!(info.percentage, Some(expected_pct));
+            assert_eq!(info.status, expected_status);
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_1b03_reprog_controls_populate_divertable_cids() {
+        let probe = control_probe(
+            vec![0x0001, 0x1b03],
+            vec![(0x00c3, 0x0120), (0x00ed, 0x0120)],
+            None,
+        )
+        .await;
+        let caps = probe.capabilities().expect("capabilities");
+        assert!(caps.buttons);
+        assert!(caps.dpi_gestures);
+        assert_eq!(probe.divertable_cids, vec![0x00c3, 0x00ed]);
+    }
+
+    #[test]
+    fn touch_mouse_6501_surface_gestures_enable_touchpad_while_mx_master_2s_46_stays_false() {
+        use hidpp::feature::gestures2::{
+            GestureDescriptor, SCROLL_1_FINGER_GESTURE_ID, SCROLL_2_FINGER_VERTICAL_GESTURE_ID,
+            TAP_1_FINGER_GESTURE_ID, THUMBWHEEL_GESTURE_ID,
+        };
+        use openlogi_core::device::DeviceKind;
+
+        let desc = |gesture_id: u8| GestureDescriptor {
+            gesture_id,
+            enable_index: Some(0),
+            diversion_index: Some(0),
+            default_enabled: true,
+        };
+
+        // MX Master 2S exposes lone gesture 46 under 0x6501 -> touchpad MUST remain false.
+        assert!(!super::gestures2_indicates_touch_surface(
+            &[desc(THUMBWHEEL_GESTURE_ID)],
+            Some(DeviceKind::Mouse),
+        ));
+        assert!(!super::gestures2_indicates_touch_surface(
+            &[],
+            Some(DeviceKind::Mouse),
+        ));
+
+        // T620 / T630 / T400 touch mice expose surface scroll/swipe/tap descriptors -> touchpad = true.
+        assert!(super::gestures2_indicates_touch_surface(
+            &[desc(SCROLL_1_FINGER_GESTURE_ID), desc(41)],
+            Some(DeviceKind::Mouse),
+        ));
+        assert!(super::gestures2_indicates_touch_surface(
+            &[desc(31), desc(32)],
+            Some(DeviceKind::Mouse),
+        ));
+        assert!(super::gestures2_indicates_touch_surface(
+            &[
+                desc(TAP_1_FINGER_GESTURE_ID),
+                desc(SCROLL_2_FINGER_VERTICAL_GESTURE_ID),
+            ],
+            Some(DeviceKind::Mouse),
+        ));
     }
 }

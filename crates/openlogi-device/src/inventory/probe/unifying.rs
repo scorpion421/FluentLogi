@@ -359,6 +359,7 @@ pub(in crate::inventory) async fn probe_unifying_slot(
             channel,
             ProbeTarget {
                 index: slot,
+                wpid: Some(event.wpid),
                 registers: Some(registers),
             },
             Some(id.clone()),
@@ -387,7 +388,14 @@ pub(in crate::inventory) async fn probe_unifying_slot(
     // device never does; never put it in front of the feature probe, where one
     // missing receiver ACK can otherwise starve a healthy Lightspeed mouse
     // forever.
-    let codename = if let Some(name) = probe.marketing_name.clone() {
+    let codename = if probe.is_hidpp10() {
+        let receiver_name = if event.online {
+            read_codename(channel, slot, SEND_RESPONSE_TIMEOUT).await
+        } else {
+            read_codename(channel, slot, RECEIVER_OPERATION_TIMEOUT).await
+        };
+        receiver_name.or_else(|| probe.marketing_name.clone())
+    } else if let Some(name) = probe.marketing_name.clone() {
         Some(name)
     } else if !event.online {
         read_codename(channel, slot, RECEIVER_OPERATION_TIMEOUT).await

@@ -68,7 +68,11 @@ use super::features::{BatteryProbe, ProbedFeatures};
 /// `ProbedFeatures::divertable_cids` for dynamic `0x1b04` key discovery.
 /// v24 adds `ProbedFeatures::physical_layout` for read-only HID++ `0x4540`
 /// factory keyboard layout discovery.
-const SCHEMA_VERSION: u32 = 24;
+/// v25 adds `Capabilities::{crown, touchpad}` for HID++ `0x4600 Crown` and
+/// `0x6501` / `0x6100 Touchpad` discovery.
+/// v26 adds `Capabilities::{solar_dashboard, button_swap}`, `BatteryProbe::Solar`,
+/// legacy `ReprogControls` event indexing, and optional `HID++ 1.0` capabilities.
+const SCHEMA_VERSION: u32 = 26;
 
 impl ProbeCacheError {
     /// Report why a store could not keep a snapshot.
@@ -268,6 +272,7 @@ mod tests {
             backlight: Some(16),
             lock_key_state: Some(17),
             hires_wheel: Some(19),
+            reprog_controls: None,
         };
         let mut cache = HashMap::new();
         cache.insert(

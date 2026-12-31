@@ -60,7 +60,9 @@ pub(crate) async fn bootstrap(config: Config) -> Option<Core> {
     #[cfg(target_os = "macos")]
     seed_permission_facts(&observable);
     let initial_hotkey = config.app_settings.smooth_scroll_hotkey.clone();
+    let initial_ring_hotkey = config.action_ring.shortcut.clone();
     let mut orch = Orchestrator::new(config, Arc::clone(&observable));
+    let initial_smart_hotkeys = orch.active_smart_action_hotkeys();
     let telemetry_store = match openlogi_core::paths::data_dir() {
         Ok(dir) => HardwareTelemetryStore::open(dir.join(TELEMETRY_FILE_NAME)),
         Err(error) => {
@@ -78,12 +80,23 @@ pub(crate) async fn bootstrap(config: Config) -> Option<Core> {
     let inputs = InputServices::start(&shared)?;
     #[cfg(target_os = "windows")]
     {
-        crate::hotkey_windows::spawn(inputs.trigger_tx.clone(), initial_hotkey);
+        crate::hotkey_windows::spawn(
+            inputs.trigger_tx.clone(),
+            initial_hotkey,
+            initial_ring_hotkey,
+        );
+        crate::hotkey_windows::set_smart_action_hotkeys(initial_smart_hotkeys);
         crate::resume_windows::set_trigger_sender(inputs.trigger_tx.clone());
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = initial_hotkey;
-    let backlight_overlay = BacklightOverlayManager::default();
+    let _ = (initial_hotkey, initial_ring_hotkey, initial_smart_hotkeys);
+    {
+        let lock_key_tx = inputs.trigger_tx.clone();
+        openlogi_hook::set_lock_key_observer_sink(Some(Arc::new(move |key, engaged| {
+            let _ = lock_key_tx.send(ActionRequest::OsLockKeyObserved { key, engaged });
+        })));
+    }
+    let backlight_overlay = observable.backlight_overlay().clone();
 
     // Shared between the hook callback (which mirrors events into it) and
     // the IPC server (which the GUI polls); the GUI's first poll starts the
@@ -138,6 +151,7 @@ fn spawn_ipc_server(
         event_monitor,
         Arc::clone(&inputs.ring),
         inputs.dispatcher.clone(),
+        inputs.trigger_tx.clone(),
         backlight_overlay,
     );
     tokio::spawn(server::run(server.clone()));
@@ -161,11 +175,12 @@ impl InputServices {
         let ring = Arc::new(ActionRingManager::default());
         let (sender, triggers) = tokio::sync::mpsc::unbounded_channel();
         let trigger_tx = sender.clone();
-        let action_runtime = match ActionRuntime::new(
+        let action_runtime = match ActionRuntime::with_media_hold_to_seek(
             shared.dpi_cycle.clone(),
             shared.pointer_speeds(),
             shared.device_access(),
             sender,
+            Arc::clone(&shared.media_hold_to_seek),
         ) {
             Ok(runtime) => runtime,
             Err(e) => {
@@ -199,27 +214,38 @@ impl InputServices {
     }
 }
 
-/// Graceful-shutdown handles for the three firmware-owning HID++ managers.
+/// Graceful-shutdown handles for the firmware-owning HID++ managers.
 pub(crate) struct HidppWatcherHandles {
     gesture: WatcherHandle,
     host_switch: WatcherHandle,
     keyboard: WatcherHandle,
     key_display: WatcherHandle,
+    crown_touchpad: WatcherHandle,
+    hidpp10: WatcherHandle,
 }
 
 impl HidppWatcherHandles {
     /// Stop all managers concurrently and confirm firmware teardown. The
     /// lifecycle retains this future and owns the terminal-exit deadline.
     pub(crate) async fn stop_and_wait(self) -> bool {
-        let (gesture, host_switch, keyboard, key_display) = tokio::join!(
+        let (gesture, host_switch, keyboard, key_display, crown_touchpad, hidpp10) = tokio::join!(
             self.gesture.stop_and_wait("gesture"),
             self.host_switch.stop_and_wait("host-switch"),
             self.keyboard.stop_and_wait("keyboard"),
             self.key_display.stop_and_wait("key-display"),
+            self.crown_touchpad.stop_and_wait("crown-touchpad"),
+            self.hidpp10.stop_and_wait("hidpp10"),
         );
-        [gesture, host_switch, keyboard, key_display]
-            .into_iter()
-            .all(StopOutcome::is_stopped)
+        [
+            gesture,
+            host_switch,
+            keyboard,
+            key_display,
+            crown_touchpad,
+            hidpp10,
+        ]
+        .into_iter()
+        .all(StopOutcome::is_stopped)
     }
 }
 
@@ -255,11 +281,24 @@ pub(crate) fn spawn_hidpp_watchers(
     // Fn-lock: the keypad is the keyboard plane's device.
     let key_display =
         watchers::key_display::spawn(&shared.key_display_specs, shared.keyboard_access());
+    let crown_touchpad = watchers::crown_touchpad::spawn(
+        &shared.crown_touchpad_specs,
+        shared.device_access(),
+        inputs.trigger_tx.clone(),
+    );
+    let hidpp10 = watchers::hidpp10::spawn(
+        &shared.hidpp10_specs,
+        shared.device_access(),
+        inputs.dispatcher.clone(),
+        shared.hook_maps.clone(),
+    );
     HidppWatcherHandles {
         gesture,
         host_switch,
         keyboard,
         key_display,
+        crown_touchpad,
+        hidpp10,
     }
 }
 

@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use openlogi_hid::thumbwheel::WheelResolution;
 
 use super::wheel::{ScrollScale, WheelOutput, WheelRotation};
@@ -353,6 +355,644 @@ async fn standard_verdict_emits_discrete_whole_notches_bypassing_scroll_engine()
             ScrollDelta::wheel_ticks(0.0, -expected_sign),
         ]
     );
+
+    scroll.shutdown();
+    actions.shutdown();
+}
+
+#[test]
+fn shift_gestures_dispatch_4way_swipes_when_shifted_and_single_binding_when_unshifted() {
+    use std::collections::BTreeMap;
+    use std::sync::mpsc;
+
+    use crate::hardware::DeviceAccess;
+    use crate::receiver_access::ReceiverAccess;
+    use crate::runtime::button::{ButtonRuntimeEvent, ButtonRuntimeOwner};
+    use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
+    use crate::runtime::{ActionDispatcher, ActionExecutor};
+    use openlogi_core::binding::GestureDirection;
+    use openlogi_core::config::VerticalScrollSensitivity;
+    use openlogi_hid::CaptureChannelSlot;
+
+    let (events_tx, events_rx) = mpsc::channel();
+    let mut button_owner = ButtonRuntimeOwner::spawn(move |ev| {
+        let _ = events_tx.send(ev);
+    })
+    .unwrap();
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let (ring_tx, _ring_rx) = tokio::sync::mpsc::unbounded_channel();
+    let access = DeviceAccess {
+        channel: CaptureChannelSlot::default(),
+        registry: openlogi_hid::ChannelRegistry::default(),
+        receiver_access: ReceiverAccess::default(),
+        device_io,
+        transport_turns: crate::hardware::TransportTurns::default(),
+    };
+    let actions = ActionDispatcher {
+        executor: ActionExecutor {
+            dpi_cycle: std::sync::Arc::default(),
+            pointer_speeds: std::sync::Arc::default(),
+            access,
+            requests: ring_tx,
+        },
+        buttons: button_owner.input(),
+    };
+    let mut scroll = ScrollRuntime::spawn(std::sync::Arc::new(ScrollPreferences::new(
+        false,
+        VerticalScrollSensitivity::default(),
+    )))
+    .unwrap();
+    let mut dispatcher = InputDispatcher::new(GestureOutputs::new(
+        actions,
+        scroll.input(),
+        std::sync::Arc::default(),
+    ));
+
+    // Configure GestureButton with a single unshifted binding (Copy) and a 4-way
+    // DuoLink shift_gestures map on MX-Shift.
+    let mut cfg = openlogi_core::config::Config::default();
+    cfg.set_gesture_mode("mouse-a", ButtonId::GestureButton, false);
+    cfg.set_binding(
+        "mouse-a",
+        ButtonId::GestureButton,
+        Binding::Single(Action::Copy),
+    );
+    cfg.set_gshift_gesture_binding(
+        "mouse-a",
+        ButtonId::GestureButton,
+        BTreeMap::from([
+            (GestureDirection::Click, Action::Paste),
+            (GestureDirection::Left, Action::NextDesktop),
+            (GestureDirection::Right, Action::PreviousDesktop),
+        ]),
+    );
+    let plan = crate::capture_plan::plan_for_device(
+        &cfg,
+        crate::capture_plan::PlanDevice {
+            physical_key: openlogi_core::device_order::PhysicalDeviceKey::parse(
+                "receiver:cafe:slot:1",
+            )
+            .expect("physical key"),
+            config_key: "mouse-a",
+            route: openlogi_hid::DeviceRoute::Bolt {
+                receiver_uid: "cafe".into(),
+                slot: 1,
+            },
+            layout: None,
+        },
+        None,
+        0,
+        true,
+    )
+    .dispatch;
+
+    let session = HidppSessionId::with_epoch("mouse-a", 1);
+
+    // 1. Unshifted press: dispatches single binding (Copy) and ignores raw-XY Click on release.
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::ButtonDown(ButtonId::GestureButton),
+    );
+    assert!(!dispatcher.holds_gesture_press(&session, ButtonId::GestureButton));
+    let started = events_rx
+        .recv_timeout(std::time::Duration::from_secs(1))
+        .expect("unshifted button down");
+    let ButtonRuntimeEvent::Started(active) = started else {
+        panic!("expected Started event");
+    };
+    assert_eq!(active.start_action(), Some(&Action::Copy));
+
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::Gesture(ButtonId::GestureButton, GestureDirection::Click),
+    );
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::ButtonUp(ButtonId::GestureButton),
+    );
+    let ended = events_rx
+        .recv_timeout(std::time::Duration::from_secs(1))
+        .expect("unshifted button up");
+    assert!(matches!(ended, ButtonRuntimeEvent::Ended { .. }));
+
+    // 2. Shifted press: holds gesture even if shift releases before Gesture(Left) arrives.
+    dispatcher.shift_held.press(&session, ButtonId::G9);
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::ButtonDown(ButtonId::GestureButton),
+    );
+    assert!(dispatcher.holds_gesture_press(&session, ButtonId::GestureButton));
+    let started_shift = events_rx
+        .recv_timeout(std::time::Duration::from_secs(1))
+        .expect("shifted gesture down");
+    let ButtonRuntimeEvent::Started(active_shift) = started_shift else {
+        panic!("expected Started event");
+    };
+    assert_eq!(active_shift.start_action(), None);
+
+    // Release local shift before swipe completes: started_shifted keeps resolving shift_gestures.
+    dispatcher.shift_held.release(&session, ButtonId::G9);
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::Gesture(ButtonId::GestureButton, GestureDirection::Left),
+    );
+    let gestured = events_rx
+        .recv_timeout(std::time::Duration::from_secs(1))
+        .expect("shifted swipe action");
+    assert!(matches!(
+        gestured,
+        ButtonRuntimeEvent::Triggered {
+            action: Action::NextDesktop,
+            ..
+        }
+    ));
+
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::ButtonUp(ButtonId::GestureButton),
+    );
+    let _ = events_rx.recv_timeout(std::time::Duration::from_secs(1));
+
+    scroll.shutdown();
+    assert!(button_owner.shutdown());
+}
+
+#[tokio::test(start_paused = true)]
+async fn thumbwheel_double_tap_uses_0ms_fast_path_when_unbound_and_260ms_disambiguator_when_bound() {
+    use std::sync::mpsc;
+
+    use crate::hardware::DeviceAccess;
+    use crate::receiver_access::ReceiverAccess;
+    use crate::runtime::button::{ButtonRuntimeEvent, ButtonRuntimeOwner};
+    use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
+    use crate::runtime::{ActionDispatcher, ActionExecutor};
+    use openlogi_core::config::VerticalScrollSensitivity;
+    use openlogi_hid::CaptureChannelSlot;
+
+    let (events_tx, events_rx) = mpsc::channel();
+    let mut button_owner = ButtonRuntimeOwner::spawn(move |ev| {
+        let _ = events_tx.send(ev);
+    })
+    .unwrap();
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let (ring_tx, _ring_rx) = tokio::sync::mpsc::unbounded_channel();
+    let access = DeviceAccess {
+        channel: CaptureChannelSlot::default(),
+        registry: openlogi_hid::ChannelRegistry::default(),
+        receiver_access: ReceiverAccess::default(),
+        device_io,
+        transport_turns: crate::hardware::TransportTurns::default(),
+    };
+    let actions = ActionDispatcher {
+        executor: ActionExecutor {
+            dpi_cycle: std::sync::Arc::default(),
+            pointer_speeds: std::sync::Arc::default(),
+            access,
+            requests: ring_tx,
+        },
+        buttons: button_owner.input(),
+    };
+    let mut scroll = ScrollRuntime::spawn(std::sync::Arc::new(ScrollPreferences::new(
+        false,
+        VerticalScrollSensitivity::default(),
+    )))
+    .unwrap();
+    let mut dispatcher = InputDispatcher::new(GestureOutputs::new(
+        actions,
+        scroll.input(),
+        std::sync::Arc::default(),
+    ));
+
+    let make_plan = |cfg: &openlogi_core::config::Config| {
+        crate::capture_plan::plan_for_device(
+            cfg,
+            crate::capture_plan::PlanDevice {
+                physical_key: openlogi_core::device_order::PhysicalDeviceKey::parse(
+                    "receiver:cafe:slot:1",
+                )
+                .expect("physical key"),
+                config_key: "mx-3s",
+                route: openlogi_hid::DeviceRoute::Bolt {
+                    receiver_uid: "cafe".into(),
+                    slot: 1,
+                },
+                layout: None,
+            },
+            None,
+            0,
+            true,
+        )
+        .dispatch
+    };
+
+    let session = HidppSessionId::with_epoch("mx-3s", 1);
+
+    // 1. Fast path (0 ms latency): ThumbwheelDoubleTap is unbound -> single tap fires immediately!
+    let mut fast_cfg = openlogi_core::config::Config::default();
+    fast_cfg.set_binding("mx-3s", ButtonId::Thumbwheel, Binding::Single(Action::Copy));
+    let fast_plan = make_plan(&fast_cfg);
+
+    dispatcher.dispatch(
+        &session,
+        &fast_plan,
+        CapturedInput::ButtonPulse(ButtonId::Thumbwheel),
+    );
+    assert!(dispatcher.next_thumbwheel_tap_deadline().is_none());
+    let ButtonRuntimeEvent::Started(fast_press) = events_rx
+        .recv_timeout(std::time::Duration::from_secs(1))
+        .expect("immediate single tap")
+    else {
+        panic!("expected Started");
+    };
+    assert_eq!(fast_press.start_action(), Some(&Action::Copy));
+    let _ = events_rx.recv_timeout(std::time::Duration::from_secs(1));
+
+    // 2. Bound ThumbwheelDoubleTap: arms 260 ms window, cancels on rotation, fires double-tap
+    // on second tap within 260 ms, and fires single-tap after 260 ms expiry.
+    let mut dt_cfg = fast_cfg;
+    dt_cfg.set_binding(
+        "mx-3s",
+        ButtonId::ThumbwheelDoubleTap,
+        Binding::Single(Action::Paste),
+    );
+    let dt_plan = make_plan(&dt_cfg);
+
+    // 2a. Tap followed by rotation cancels the pending tap immediately.
+    dispatcher.dispatch(
+        &session,
+        &dt_plan,
+        CapturedInput::ButtonPulse(ButtonId::Thumbwheel),
+    );
+    assert!(dispatcher.next_thumbwheel_tap_deadline().is_some());
+    assert!(events_rx.try_recv().is_err());
+    dispatcher.dispatch(
+        &session,
+        &dt_plan,
+        CapturedInput::Scroll {
+            increments: 1,
+            resolution: WheelResolution::UNKNOWN,
+        },
+    );
+    assert!(dispatcher.next_thumbwheel_tap_deadline().is_none());
+    tokio::time::advance(THUMBWHEEL_DOUBLE_TAP_WINDOW + std::time::Duration::from_millis(20)).await;
+    dispatcher.flush_due_thumbwheel_taps(tokio::time::Instant::now());
+    assert!(events_rx.try_recv().is_err());
+
+    // 2b. Two taps within 260 ms dispatch ThumbwheelDoubleTap (Paste) immediately.
+    dispatcher.dispatch(
+        &session,
+        &dt_plan,
+        CapturedInput::ButtonPulse(ButtonId::Thumbwheel),
+    );
+    tokio::time::advance(std::time::Duration::from_millis(110)).await;
+    dispatcher.dispatch(
+        &session,
+        &dt_plan,
+        CapturedInput::ButtonPulse(ButtonId::Thumbwheel),
+    );
+    assert!(dispatcher.next_thumbwheel_tap_deadline().is_none());
+    let ButtonRuntimeEvent::Started(double_press) = events_rx
+        .recv_timeout(std::time::Duration::from_secs(1))
+        .expect("double tap")
+    else {
+        panic!("expected Started");
+    };
+    assert_eq!(double_press.start_action(), Some(&Action::Paste));
+    let _ = events_rx.recv_timeout(std::time::Duration::from_secs(1));
+
+    // 2c. Single tap expiring at 260 ms dispatches Thumbwheel (Copy).
+    dispatcher.dispatch(
+        &session,
+        &dt_plan,
+        CapturedInput::ButtonPulse(ButtonId::Thumbwheel),
+    );
+    assert!(dispatcher.next_thumbwheel_tap_deadline().is_some());
+    tokio::time::advance(THUMBWHEEL_DOUBLE_TAP_WINDOW).await;
+    dispatcher.flush_due_thumbwheel_taps(tokio::time::Instant::now());
+    assert!(dispatcher.next_thumbwheel_tap_deadline().is_none());
+    let ButtonRuntimeEvent::Started(single_press) = events_rx
+        .recv_timeout(std::time::Duration::from_secs(1))
+        .expect("expired single tap")
+    else {
+        panic!("expected Started");
+    };
+    assert_eq!(single_press.start_action(), Some(&Action::Copy));
+    let _ = events_rx.recv_timeout(std::time::Duration::from_secs(1));
+
+    scroll.shutdown();
+    assert!(button_owner.shutdown());
+}
+
+#[tokio::test]
+async fn invert_thumbwheel_reverses_thumbwheel_scroll_direction() {
+    use std::sync::{Arc, Mutex};
+
+    use crate::hardware::DeviceAccess;
+    use crate::receiver_access::ReceiverAccess;
+    use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
+    use openlogi_core::config::VerticalScrollSensitivity;
+    use openlogi_hid::CaptureChannelSlot;
+
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let (ring, _ring_rx) = tokio::sync::mpsc::unbounded_channel();
+    let access = DeviceAccess {
+        channel: CaptureChannelSlot::default(),
+        registry: openlogi_hid::ChannelRegistry::default(),
+        receiver_access: ReceiverAccess::default(),
+        device_io,
+        transport_turns: crate::hardware::TransportTurns::default(),
+    };
+    let mut actions =
+        crate::runtime::ActionRuntime::new(Arc::default(), Arc::default(), access, ring).unwrap();
+    let mut scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
+        false,
+        VerticalScrollSensitivity::default(),
+    )))
+    .unwrap();
+
+    let emitted = Arc::new(Mutex::new(Vec::new()));
+    let emitted_sink = Arc::clone(&emitted);
+    let outputs = GestureOutputs::new(actions.dispatcher(), scroll.input(), Arc::default())
+        .with_standard_wheel_probes(
+            Arc::new(move |delta| emitted_sink.lock().unwrap().push(delta)),
+            Arc::default(),
+        );
+    let mut dispatcher = InputDispatcher::new(outputs);
+
+    let mut normal_plan = standard_wheel_dispatch_plan();
+    normal_plan.smooth_thumbwheel_verdict = openlogi_core::app::SmoothVerdict::Standard120;
+    normal_plan.invert_thumbwheel = false;
+
+    let mut inverted_plan = normal_plan.clone();
+    inverted_plan.invert_thumbwheel = true;
+
+    let session_a = HidppSessionId::with_epoch("mouse-a", 1);
+    let session_b = HidppSessionId::with_epoch("mouse-a", 2);
+
+    dispatcher.dispatch(
+        &session_a,
+        &normal_plan,
+        CapturedInput::Scroll {
+            increments: 4,
+            resolution: WheelResolution::UNKNOWN,
+        },
+    );
+    let normal_x = emitted.lock().unwrap()[0].x();
+    emitted.lock().unwrap().clear();
+
+    dispatcher.dispatch(
+        &session_b,
+        &inverted_plan,
+        CapturedInput::Scroll {
+            increments: 4,
+            resolution: WheelResolution::UNKNOWN,
+        },
+    );
+    let inverted_x = emitted.lock().unwrap()[0].x();
+
+    assert!(normal_x != 0.0);
+    assert!((normal_x + inverted_x).abs() < f64::EPSILON);
+
+    scroll.shutdown();
+    actions.shutdown();
+}
+
+#[test]
+fn regression_2c_raw_xy_feeds_interactive_dpi_motion_when_button_has_shift_gestures() {
+    use std::collections::BTreeMap;
+
+    use crate::hardware::DeviceAccess;
+    use crate::receiver_access::ReceiverAccess;
+    use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
+    use crate::runtime::{ActionRequest, ActionRuntime, interactive_dpi_bridge};
+    use openlogi_core::binding::GestureDirection;
+    use openlogi_core::config::VerticalScrollSensitivity;
+    use openlogi_hid::CaptureChannelSlot;
+
+    interactive_dpi_bridge().cancel();
+
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let (req_tx, mut req_rx) = tokio::sync::mpsc::unbounded_channel();
+    let access = DeviceAccess {
+        channel: CaptureChannelSlot::default(),
+        registry: openlogi_hid::ChannelRegistry::default(),
+        receiver_access: ReceiverAccess::default(),
+        device_io,
+        transport_turns: crate::hardware::TransportTurns::default(),
+    };
+    let mut actions =
+        ActionRuntime::new(std::sync::Arc::default(), std::sync::Arc::default(), access, req_tx)
+            .unwrap();
+    let mut scroll = ScrollRuntime::spawn(std::sync::Arc::new(ScrollPreferences::new(
+        false,
+        VerticalScrollSensitivity::default(),
+    )))
+    .unwrap();
+    let mut dispatcher = InputDispatcher::new(GestureOutputs::new(
+        actions.dispatcher(),
+        scroll.input(),
+        std::sync::Arc::default(),
+    ));
+
+    let mut cfg = openlogi_core::config::Config::default();
+    cfg.set_gesture_mode("mx-3s", ButtonId::GestureButton, false);
+    cfg.set_binding(
+        "mx-3s",
+        ButtonId::GestureButton,
+        Binding::Single(Action::InteractiveDpiControl),
+    );
+    cfg.set_gshift_gesture_binding(
+        "mx-3s",
+        ButtonId::GestureButton,
+        BTreeMap::from([(GestureDirection::Left, Action::NextDesktop)]),
+    );
+    let plan = crate::capture_plan::plan_for_device(
+        &cfg,
+        crate::capture_plan::PlanDevice {
+            physical_key: openlogi_core::device_order::PhysicalDeviceKey::parse(
+                "receiver:cafe:slot:1",
+            )
+            .expect("physical key"),
+            config_key: "mx-3s",
+            route: openlogi_hid::DeviceRoute::Bolt {
+                receiver_uid: "cafe".into(),
+                slot: 1,
+            },
+            layout: None,
+        },
+        None,
+        0,
+        true,
+    )
+    .dispatch;
+
+    let session = HidppSessionId::with_epoch("mx-3s", 42);
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::ButtonDown(ButtonId::GestureButton),
+    );
+
+    // Wait for ButtonRuntimeOwner worker thread to process Started -> interactive_dpi_bridge().begin.
+    let begin = std::iter::repeat_with(|| {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        req_rx.try_recv().ok()
+    })
+    .take(40)
+    .flatten()
+    .next()
+    .expect("InteractiveDpiBegin emitted");
+    assert!(matches!(begin, ActionRequest::InteractiveDpiBegin { .. }));
+    assert!(interactive_dpi_bridge().is_active());
+
+    // RawXy from firmware (because shift_gestures armed RawXy diversion) feeds InteractiveDpiMotion!
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::RawXy {
+            button: ButtonId::GestureButton,
+            dx: 36,
+            dy: 2,
+        },
+    );
+    assert!(interactive_dpi_bridge().is_cursor_frozen());
+    assert_eq!(
+        req_rx.try_recv().expect("InteractiveDpiMotion"),
+        ActionRequest::InteractiveDpiMotion { delta_x: 36 }
+    );
+
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::ButtonUp(ButtonId::GestureButton),
+    );
+    interactive_dpi_bridge().cancel();
+    scroll.shutdown();
+    actions.shutdown();
+}
+
+#[test]
+fn shifted_main_wheel_accumulates_notches_resets_on_reversal_and_dispatches_action() {
+    use std::sync::{Arc, Mutex};
+
+    use crate::hardware::DeviceAccess;
+    use crate::receiver_access::ReceiverAccess;
+    use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
+    use crate::runtime::{ActionRequest, ActionRuntime};
+    use openlogi_core::config::VerticalScrollSensitivity;
+    use openlogi_hid::CaptureChannelSlot;
+
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let (req_tx, mut req_rx) = tokio::sync::mpsc::unbounded_channel();
+    let access = DeviceAccess {
+        channel: CaptureChannelSlot::default(),
+        registry: openlogi_hid::ChannelRegistry::default(),
+        receiver_access: ReceiverAccess::default(),
+        device_io,
+        transport_turns: crate::hardware::TransportTurns::default(),
+    };
+    let mut actions =
+        ActionRuntime::new(Arc::default(), Arc::default(), access, req_tx).unwrap();
+    let mut scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
+        false,
+        VerticalScrollSensitivity::default(),
+    )))
+    .unwrap();
+    let wheel_ticks = Arc::new(Mutex::new(Vec::new()));
+    let wheel_sink = Arc::clone(&wheel_ticks);
+    let outputs = GestureOutputs::new(actions.dispatcher(), scroll.input(), Arc::default())
+        .with_standard_wheel_probes(
+            Arc::new(move |d| wheel_sink.lock().unwrap().push(d)),
+            Arc::default(),
+        );
+    let mut dispatcher = InputDispatcher::new(outputs);
+
+    let mut cfg = openlogi_core::config::Config::default();
+    cfg.set_gshift_binding(
+        "mx-3s",
+        ButtonId::MainWheelUp,
+        Some(Action::BacklightLevelUp),
+    );
+    cfg.set_gshift_binding(
+        "mx-3s",
+        ButtonId::MainWheelDown,
+        Some(Action::BacklightLevelDown),
+    );
+    let mut plan = crate::capture_plan::plan_for_device(
+        &cfg,
+        crate::capture_plan::PlanDevice {
+            physical_key: openlogi_core::device_order::PhysicalDeviceKey::parse(
+                "receiver:cafe:slot:1",
+            )
+            .expect("physical key"),
+            config_key: "mx-3s",
+            route: openlogi_hid::DeviceRoute::Bolt {
+                receiver_uid: "cafe".into(),
+                slot: 1,
+            },
+            layout: None,
+        },
+        None,
+        0,
+        true,
+    )
+    .dispatch;
+    plan.smooth_wheel_verdict = openlogi_core::app::SmoothVerdict::Standard120;
+
+    let session = HidppSessionId::with_epoch("mx-3s", 77);
+    let res = per_notch(8);
+    dispatcher.shift_held.press(&session, ButtonId::G9);
+
+    // Sub-notch +5 + +4 = 9 -> 1 MainWheelUp notch (+1 remainder), zero scroll output.
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::MainWheel {
+            delta: 5,
+            per_notch: res,
+        },
+    );
+    assert!(req_rx.try_recv().is_err());
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::MainWheel {
+            delta: 4,
+            per_notch: res,
+        },
+    );
+    assert_eq!(
+        req_rx.try_recv().expect("MainWheelUp action"),
+        ActionRequest::BacklightLevelStep {
+            device_key: Some("mx-3s".into()),
+            up: true,
+        }
+    );
+    assert!(wheel_ticks.lock().unwrap().is_empty());
+
+    // Reversal (-8) discards +1 remainder and fires MainWheelDown immediately.
+    dispatcher.dispatch(
+        &session,
+        &plan,
+        CapturedInput::MainWheel {
+            delta: -8,
+            per_notch: res,
+        },
+    );
+    assert_eq!(
+        req_rx.try_recv().expect("MainWheelDown action"),
+        ActionRequest::BacklightLevelStep {
+            device_key: Some("mx-3s".into()),
+            up: false,
+        }
+    );
+    assert!(wheel_ticks.lock().unwrap().is_empty());
 
     scroll.shutdown();
     actions.shutdown();

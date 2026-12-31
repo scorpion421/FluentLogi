@@ -4,6 +4,7 @@
 //! Ring slot editor so every binding surface edits multi-step workflows with
 //! the same step types, validation, reordering, and inline editing UX.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
@@ -18,13 +19,166 @@ use gpui_kit::component::{
     input::InputState,
     v_flex,
 };
-use openlogi_core::binding::{ApplicationTarget, KeyCombo, MouseButton, WorkflowStep};
+use openlogi_core::binding::{Action, ApplicationTarget, KeyCombo, MouseButton, WorkflowStep};
+use openlogi_core::config::{
+    DeviceWorkflowOp, SequenceEvent, SequenceTiming, WheelMode, WindowManagementOp,
+};
 
+use crate::features::binding_editor::{OpenTargetState, open_target_fields};
+use crate::ui::action::localized_action_label;
 use crate::ui::components::{Pill, control_button, control_input};
 use crate::ui::theme::{self, FocusRingStyle as _, Palette, PressableStyle as _, Typography as _};
 
 /// Quick-pick delay intervals in milliseconds.
 pub(crate) const DELAY_PRESETS_MS: [u64; 8] = [25, 50, 100, 250, 500, 1000, 2000, 5000];
+
+/// Curated atomic system actions available inside `WorkflowStep::SystemAction`.
+pub(crate) const SYSTEM_STEP_ACTIONS: [Action; 12] = [
+    Action::ToggleMicMute,
+    Action::MuteMic,
+    Action::UnmuteMic,
+    Action::PlayPause,
+    Action::NextTrack,
+    Action::PrevTrack,
+    Action::VolumeUp,
+    Action::VolumeDown,
+    Action::MuteVolume,
+    Action::CaptureRegion,
+    Action::Screenshot,
+    Action::LockScreen,
+];
+
+/// Localized label for a [`WindowManagementOp`] pill.
+pub(crate) fn window_op_label(op: WindowManagementOp) -> SharedString {
+    match op {
+        WindowManagementOp::BringToForegroundOrLaunch => {
+            tr!("smart_actions.win_op_focus_or_launch")
+        }
+        WindowManagementOp::Minimize => tr!("smart_actions.win_op_minimize"),
+        WindowManagementOp::Maximize => tr!("smart_actions.win_op_maximize"),
+        WindowManagementOp::Close => tr!("smart_actions.win_op_close"),
+        WindowManagementOp::SnapLeft => tr!("smart_actions.win_op_snap_left"),
+        WindowManagementOp::SnapRight => tr!("smart_actions.win_op_snap_right"),
+        WindowManagementOp::MoveNextMonitor => tr!("smart_actions.win_op_next_monitor"),
+    }
+}
+
+/// Curated native Logitech hardware operations available inside `WorkflowStep::DeviceControl`.
+pub(crate) fn device_workflow_choices() -> Vec<(&'static str, SharedString, DeviceWorkflowOp)> {
+    vec![
+        (
+            "set-dpi",
+            tr!("smart_actions.dev_op_set_dpi"),
+            DeviceWorkflowOp::SetDpi { dpi: 1600 },
+        ),
+        (
+            "cycle-dpi",
+            tr!("smart_actions.dev_op_cycle_dpi"),
+            DeviceWorkflowOp::CycleDpiPresets,
+        ),
+        (
+            "ss-ratchet",
+            tr!("smart_actions.dev_op_smartshift_ratchet"),
+            DeviceWorkflowOp::SetSmartShiftMode {
+                mode: WheelMode::Ratchet,
+            },
+        ),
+        (
+            "ss-free",
+            tr!("smart_actions.dev_op_smartshift_free"),
+            DeviceWorkflowOp::SetSmartShiftMode {
+                mode: WheelMode::Free,
+            },
+        ),
+        (
+            "ss-toggle",
+            tr!("smart_actions.dev_op_toggle_smartshift"),
+            DeviceWorkflowOp::ToggleSmartShift,
+        ),
+        (
+            "sm-on",
+            tr!("smart_actions.dev_op_smooth_on"),
+            DeviceWorkflowOp::SetSmoothScrolling { enabled: true },
+        ),
+        (
+            "sm-off",
+            tr!("smart_actions.dev_op_smooth_off"),
+            DeviceWorkflowOp::SetSmoothScrolling { enabled: false },
+        ),
+        (
+            "sm-toggle",
+            tr!("smart_actions.dev_op_toggle_smooth"),
+            DeviceWorkflowOp::ToggleSmoothScrolling,
+        ),
+        (
+            "bl-level",
+            tr!("smart_actions.dev_op_backlight_level"),
+            DeviceWorkflowOp::SetBacklightLevel { level: 3 },
+        ),
+        (
+            "bl-cycle",
+            tr!("smart_actions.dev_op_cycle_backlight"),
+            DeviceWorkflowOp::CycleBacklightEffect,
+        ),
+        (
+            "haptic",
+            tr!("smart_actions.dev_op_haptic"),
+            DeviceWorkflowOp::PlayHapticWaveform { waveform: 1 },
+        ),
+        (
+            "easy-switch",
+            tr!("smart_actions.dev_op_easy_switch"),
+            DeviceWorkflowOp::SwitchEasySwitchChannel { channel: 1 },
+        ),
+        (
+            "flow-peer",
+            tr!("smart_actions.dev_op_flow_peer"),
+            DeviceWorkflowOp::FlowSwitchPeer {
+                peer: String::new(),
+            },
+        ),
+    ]
+}
+
+/// Whether two [`DeviceWorkflowOp`] values correspond to the same pill choice.
+#[must_use]
+pub(crate) fn device_op_matches(a: &DeviceWorkflowOp, b: &DeviceWorkflowOp) -> bool {
+    std::mem::discriminant(a) == std::mem::discriminant(b)
+        && match (a, b) {
+            (
+                DeviceWorkflowOp::SetSmartShiftMode { mode: left },
+                DeviceWorkflowOp::SetSmartShiftMode { mode: right },
+            ) => left == right,
+            (
+                DeviceWorkflowOp::SetSmoothScrolling { enabled: left },
+                DeviceWorkflowOp::SetSmoothScrolling { enabled: right },
+            ) => left == right,
+            _ => true,
+        }
+}
+
+/// Whether `op` expects a text parameter in the payload input box.
+#[must_use]
+pub(crate) const fn device_op_needs_param(op: &DeviceWorkflowOp) -> bool {
+    matches!(
+        op,
+        DeviceWorkflowOp::SetDpi { .. }
+            | DeviceWorkflowOp::SetBacklightLevel { .. }
+            | DeviceWorkflowOp::SwitchEasySwitchChannel { .. }
+            | DeviceWorkflowOp::FlowSwitchPeer { .. }
+    )
+}
+
+/// Default text seed placed into the payload input when selecting `op`.
+#[must_use]
+pub(crate) fn device_op_seed(op: &DeviceWorkflowOp) -> String {
+    match op {
+        DeviceWorkflowOp::SetDpi { dpi } => dpi.to_string(),
+        DeviceWorkflowOp::SetBacklightLevel { level } => level.to_string(),
+        DeviceWorkflowOp::SwitchEasySwitchChannel { channel } => channel.to_string(),
+        _ => String::new(),
+    }
+}
 
 /// Upper bound for a single workflow pause step (60 seconds).
 const MAX_DELAY_MS: u64 = 60_000;
@@ -38,16 +192,25 @@ pub(crate) enum WorkflowStepKind {
     ClickMouse,
     Delay,
     OpenApplication,
+    OpenUrl,
+    WindowManagement,
+    SystemAction,
+    DeviceControl,
     RunShellCommand,
+    InputSequence,
 }
 
 impl WorkflowStepKind {
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::PressKey,
         Self::TypeText,
         Self::ClickMouse,
         Self::Delay,
         Self::OpenApplication,
+        Self::OpenUrl,
+        Self::WindowManagement,
+        Self::SystemAction,
+        Self::DeviceControl,
         Self::RunShellCommand,
     ];
 
@@ -58,17 +221,27 @@ impl WorkflowStepKind {
             Self::ClickMouse => tr!("actions.click_mouse"),
             Self::Delay => tr!("actions.workflow_step_delay"),
             Self::OpenApplication => tr!("actions.workflow_step_open_app"),
+            Self::OpenUrl => tr!("actions.workflow_step_open_url"),
+            Self::WindowManagement => tr!("actions.workflow_step_window"),
+            Self::SystemAction => tr!("actions.workflow_step_system"),
+            Self::DeviceControl => tr!("actions.workflow_step_device"),
             Self::RunShellCommand => tr!("actions.workflow_step_shell"),
+            Self::InputSequence => tr!("actions.workflow_step_input_sequence"),
         }
     }
 
     pub(crate) fn placeholder(self) -> SharedString {
         match self {
-            Self::PressKey => tr!("action_ring.shortcut_e_g_cmd_plus_shift_plus_p"),
+            Self::PressKey => crate::features::binding_editor::shortcut_placeholder(),
             Self::TypeText => tr!("actions.type_text_placeholder"),
-            Self::ClickMouse => SharedString::new_static(""),
+            Self::ClickMouse | Self::SystemAction | Self::InputSequence => {
+                SharedString::new_static("")
+            }
             Self::Delay => SharedString::new_static("100"),
-            Self::OpenApplication => tr!("action_ring.application_folder_path_or_url"),
+            Self::OpenApplication => tr!("action_ring.open_target_file_placeholder"),
+            Self::OpenUrl => SharedString::new_static("https://example.com"),
+            Self::WindowManagement => tr!("smart_actions.app_placeholder"),
+            Self::DeviceControl => SharedString::new_static("1600"),
             Self::RunShellCommand => SharedString::new_static("echo hello"),
         }
     }
@@ -80,6 +253,11 @@ impl WorkflowStepKind {
             WorkflowStep::ClickMouse(_) => Self::ClickMouse,
             WorkflowStep::Delay { .. } => Self::Delay,
             WorkflowStep::OpenApplication(_) => Self::OpenApplication,
+            WorkflowStep::OpenUrl(_) => Self::OpenUrl,
+            WorkflowStep::WindowManagement { .. } => Self::WindowManagement,
+            WorkflowStep::SystemAction(_) => Self::SystemAction,
+            WorkflowStep::DeviceControl { .. } => Self::DeviceControl,
+            WorkflowStep::InputSequence { .. } => Self::InputSequence,
             WorkflowStep::RunShellCommand(_) | WorkflowStep::RunAppleScript(_) => {
                 Self::RunShellCommand
             }
@@ -107,15 +285,31 @@ pub(crate) fn mouse_button_short_label(button: MouseButton) -> SharedString {
     }
 }
 
+/// Interior-mutable pill selections updated directly by `render_workflow_editor`
+/// so every host view (Actions Ring, Mouse, Keyboard) supports configuring
+/// `WindowManagement`, `SystemAction`, and `DeviceControl` steps without extra
+/// host callbacks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct InlineStepSelection {
+    window_op: Option<WindowManagementOp>,
+    system_action: Option<Action>,
+    device_op: Option<DeviceWorkflowOp>,
+}
+
 /// Transient draft state for composing or editing one workflow step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WorkflowDraft {
     pub kind: WorkflowStepKind,
     pub mouse_button: MouseButton,
     pub delay_ms: u64,
+    pub window_op: WindowManagementOp,
+    pub system_action: Action,
+    pub device_op: DeviceWorkflowOp,
+    pub preserved_sequence: Option<(Vec<SequenceEvent>, SequenceTiming)>,
     pub editing_index: Option<usize>,
     pub invalid: bool,
     pub is_applescript: bool,
+    inline: Rc<RefCell<InlineStepSelection>>,
 }
 
 impl Default for WorkflowDraft {
@@ -124,14 +318,42 @@ impl Default for WorkflowDraft {
             kind: WorkflowStepKind::PressKey,
             mouse_button: MouseButton::Left,
             delay_ms: 100,
+            window_op: WindowManagementOp::BringToForegroundOrLaunch,
+            system_action: Action::ToggleMicMute,
+            device_op: DeviceWorkflowOp::ToggleSmartShift,
+            preserved_sequence: None,
             editing_index: None,
             invalid: false,
             is_applescript: false,
+            inline: Rc::new(RefCell::new(InlineStepSelection::default())),
         }
     }
 }
 
 impl WorkflowDraft {
+    #[must_use]
+    pub(crate) fn effective_window_op(&self) -> WindowManagementOp {
+        self.inline.borrow().window_op.unwrap_or(self.window_op)
+    }
+
+    #[must_use]
+    pub(crate) fn effective_system_action(&self) -> Action {
+        self.inline
+            .borrow()
+            .system_action
+            .clone()
+            .unwrap_or_else(|| self.system_action.clone())
+    }
+
+    #[must_use]
+    pub(crate) fn effective_device_op(&self) -> DeviceWorkflowOp {
+        self.inline
+            .borrow()
+            .device_op
+            .clone()
+            .unwrap_or_else(|| self.device_op.clone())
+    }
+
     /// Load `step` at `idx` for inline editing and return the string that
     /// should seed the shared payload `InputState`.
     pub(crate) fn load_step(&mut self, idx: usize, step: &WorkflowStep) -> String {
@@ -139,11 +361,14 @@ impl WorkflowDraft {
         self.invalid = false;
         self.is_applescript = matches!(step, WorkflowStep::RunAppleScript(_));
         self.kind = WorkflowStepKind::from_step(step);
+        self.preserved_sequence = None;
+        *self.inline.borrow_mut() = InlineStepSelection::default();
         match step {
             WorkflowStep::PressKey(combo) => combo.rendered_label(),
             WorkflowStep::TypeText(text)
             | WorkflowStep::RunShellCommand(text)
-            | WorkflowStep::RunAppleScript(text) => text.clone(),
+            | WorkflowStep::RunAppleScript(text)
+            | WorkflowStep::OpenUrl(text) => text.clone(),
             WorkflowStep::ClickMouse(button) => {
                 self.mouse_button = *button;
                 String::new()
@@ -153,6 +378,31 @@ impl WorkflowDraft {
                 millis.to_string()
             }
             WorkflowStep::OpenApplication(target) => target.path().to_owned(),
+            WorkflowStep::WindowManagement {
+                target_app,
+                operation,
+            } => {
+                self.window_op = *operation;
+                target_app.clone().unwrap_or_default()
+            }
+            WorkflowStep::SystemAction(action) => {
+                self.system_action = (**action).clone();
+                String::new()
+            }
+            WorkflowStep::DeviceControl { operation, .. } => {
+                self.device_op = operation.clone();
+                match operation {
+                    DeviceWorkflowOp::SetDpi { dpi } => dpi.to_string(),
+                    DeviceWorkflowOp::SetBacklightLevel { level } => level.to_string(),
+                    DeviceWorkflowOp::SwitchEasySwitchChannel { channel } => channel.to_string(),
+                    DeviceWorkflowOp::FlowSwitchPeer { peer } => peer.clone(),
+                    _ => String::new(),
+                }
+            }
+            WorkflowStep::InputSequence { events, timing } => {
+                self.preserved_sequence = Some((events.clone(), *timing));
+                String::new()
+            }
         }
     }
 
@@ -161,9 +411,14 @@ impl WorkflowDraft {
         self.editing_index = None;
         self.invalid = false;
         self.is_applescript = false;
+        self.preserved_sequence = None;
     }
 
     /// Parse the current draft + `raw_input` into a validated [`WorkflowStep`].
+    #[expect(
+        clippy::too_many_lines,
+        reason = "parses and validates user input across all nine WorkflowStepKind variants"
+    )]
     #[must_use]
     pub(crate) fn build_step(&self, raw_input: &str) -> Option<WorkflowStep> {
         match self.kind {
@@ -190,6 +445,77 @@ impl WorkflowDraft {
             WorkflowStepKind::OpenApplication => ApplicationTarget::new(raw_input.to_owned(), "")
                 .ok()
                 .map(WorkflowStep::OpenApplication),
+            WorkflowStepKind::OpenUrl => {
+                let url = raw_input.trim();
+                let valid = url.starts_with("https://")
+                    || url.starts_with("http://")
+                    || url.starts_with("mailto:");
+                (valid && url.len() > 7).then(|| WorkflowStep::OpenUrl(url.to_owned()))
+            }
+            WorkflowStepKind::WindowManagement => {
+                let app = raw_input.trim();
+                Some(WorkflowStep::WindowManagement {
+                    target_app: (!app.is_empty()).then(|| app.to_owned()),
+                    operation: self.effective_window_op(),
+                })
+            }
+            WorkflowStepKind::SystemAction => Some(WorkflowStep::SystemAction(Box::new(
+                self.effective_system_action(),
+            ))),
+            WorkflowStepKind::DeviceControl => {
+                let trimmed = raw_input.trim();
+                let active_op = self.effective_device_op();
+                let operation = match &active_op {
+                    DeviceWorkflowOp::SetDpi { dpi } => {
+                        let parsed = if trimmed.is_empty() {
+                            *dpi
+                        } else {
+                            trimmed.parse::<u16>().ok()?
+                        };
+                        (200..=32_000).contains(&parsed).then_some(())?;
+                        DeviceWorkflowOp::SetDpi { dpi: parsed }
+                    }
+                    DeviceWorkflowOp::SetBacklightLevel { level } => {
+                        let parsed = if trimmed.is_empty() {
+                            *level
+                        } else {
+                            trimmed.parse::<u8>().ok()?
+                        };
+                        DeviceWorkflowOp::SetBacklightLevel {
+                            level: parsed.min(16),
+                        }
+                    }
+                    DeviceWorkflowOp::SwitchEasySwitchChannel { channel } => {
+                        let parsed = if trimmed.is_empty() {
+                            *channel
+                        } else {
+                            trimmed.parse::<u8>().ok()?
+                        };
+                        (1..=3).contains(&parsed).then_some(())?;
+                        DeviceWorkflowOp::SwitchEasySwitchChannel { channel: parsed }
+                    }
+                    DeviceWorkflowOp::FlowSwitchPeer { peer } => {
+                        let next_peer = if trimmed.is_empty() {
+                            peer.trim()
+                        } else {
+                            trimmed
+                        };
+                        (!next_peer.is_empty()).then_some(())?;
+                        DeviceWorkflowOp::FlowSwitchPeer {
+                            peer: next_peer.to_owned(),
+                        }
+                    }
+                    other => other.clone(),
+                };
+                Some(WorkflowStep::DeviceControl {
+                    device_key: None,
+                    operation,
+                })
+            }
+            WorkflowStepKind::InputSequence => {
+                let (events, timing) = self.preserved_sequence.clone()?;
+                (!events.is_empty()).then_some(WorkflowStep::InputSequence { events, timing })
+            }
             WorkflowStepKind::RunShellCommand => (!raw_input.trim().is_empty()).then(|| {
                 if self.is_applescript {
                     WorkflowStep::RunAppleScript(raw_input.to_owned())
@@ -322,6 +648,48 @@ pub(crate) fn step_presentation(step: &WorkflowStep) -> (SharedString, &'static 
                 script.clone()
             },
         ),
+        WorkflowStep::InputSequence { events, timing } => {
+            let mode = match timing {
+                SequenceTiming::Recorded => "recorded",
+                SequenceTiming::FixedDelay { .. } => "fixed",
+                SequenceTiming::Instant => "instant",
+            };
+            (
+                tr!("actions.workflow_step_input_sequence"),
+                "action-icons/keyboard.svg",
+                format!("{} events ({mode})", events.len()),
+            )
+        }
+        WorkflowStep::OpenUrl(url) => (
+            tr!("actions.workflow_step_open_url"),
+            "action-icons/globe.svg",
+            url.clone(),
+        ),
+        WorkflowStep::WindowManagement {
+            target_app,
+            operation,
+        } => {
+            let op_label = operation.label();
+            let summary = match target_app {
+                Some(app) if !app.trim().is_empty() => format!("{op_label} ({app})"),
+                _ => op_label.to_owned(),
+            };
+            (
+                tr!("actions.workflow_step_window"),
+                "action-icons/monitor.svg",
+                summary,
+            )
+        }
+        WorkflowStep::SystemAction(action) => (
+            tr!("actions.workflow_step_system"),
+            crate::features::binding_editor::action_icon_path(action),
+            crate::ui::action::localized_action_label(action).to_string(),
+        ),
+        WorkflowStep::DeviceControl { operation, .. } => (
+            tr!("actions.workflow_step_device"),
+            "action-icons/gauge.svg",
+            operation.summary(),
+        ),
     }
 }
 
@@ -332,6 +700,7 @@ pub(crate) type WorkflowMouseAction = Rc<dyn Fn(MouseButton, &mut Window, &mut A
 pub(crate) type WorkflowDelayAction = Rc<dyn Fn(u64, &mut Window, &mut App)>;
 
 /// Event callbacks wired by each host view (Keyboard, Mouse, Actions Ring).
+#[derive(Clone)]
 #[expect(
     clippy::struct_field_names,
     reason = "callback struct uses conventional on_* event handler names"
@@ -360,6 +729,7 @@ pub(crate) fn render_workflow_editor(
     steps: &[WorkflowStep],
     draft: &WorkflowDraft,
     input: &Entity<InputState>,
+    open_target: Option<&Entity<OpenTargetState>>,
     callbacks: WorkflowEditorCallbacks,
     pal: Palette,
 ) -> gpui::Div {
@@ -519,14 +889,115 @@ pub(crate) fn render_workflow_editor(
                     .child(control_input(input).cleanable(true)),
             )
             .into_any_element(),
+        WorkflowStepKind::OpenApplication => open_target.map_or_else(
+            || {
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .debug_selector(move || format!("{id_prefix}-step-input"))
+                    .child(control_input(input).cleanable(true))
+                    .into_any_element()
+            },
+            |target| open_target_fields(id_prefix, target, pal).into_any_element(),
+        ),
+        WorkflowStepKind::WindowManagement => {
+            let active_op = draft.effective_window_op();
+            v_flex()
+                .w_full()
+                .gap_1p5()
+                .child(h_flex().w_full().flex_wrap().gap_1().children(
+                    WindowManagementOp::ALL.into_iter().map(|op| {
+                        let inline = draft.inline.clone();
+                        Pill::new(
+                            SharedString::from(format!("{id_prefix}-winop-{op:?}")),
+                            window_op_label(op),
+                        )
+                        .selected(active_op == op)
+                        .on_click(move |_, window, _| {
+                            inline.borrow_mut().window_op = Some(op);
+                            window.refresh();
+                        })
+                    }),
+                ))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .debug_selector(move || format!("{id_prefix}-step-input"))
+                        .child(control_input(input).cleanable(true)),
+                )
+                .into_any_element()
+        }
+        WorkflowStepKind::SystemAction => {
+            let active_action = draft.effective_system_action();
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .gap_1()
+                .children(SYSTEM_STEP_ACTIONS.iter().enumerate().map(|(ix, act)| {
+                    let inline = draft.inline.clone();
+                    let chosen = act.clone();
+                    Pill::new(
+                        SharedString::from(format!("{id_prefix}-sysact-{ix}")),
+                        localized_action_label(act),
+                    )
+                    .selected(active_action == *act)
+                    .on_click(move |_, window, _| {
+                        inline.borrow_mut().system_action = Some(chosen.clone());
+                        window.refresh();
+                    })
+                }))
+                .into_any_element()
+        }
+        WorkflowStepKind::DeviceControl => {
+            let active_op = draft.effective_device_op();
+            let needs_param = device_op_needs_param(&active_op);
+            v_flex()
+                .w_full()
+                .gap_1p5()
+                .child(h_flex().w_full().flex_wrap().gap_1().children(
+                    device_workflow_choices().into_iter().map(|(slug, label, op)| {
+                        let inline = draft.inline.clone();
+                        let input_for_seed = input.clone();
+                        let seed = device_op_seed(&op);
+                        let selected = device_op_matches(&active_op, &op);
+                        Pill::new(SharedString::from(format!("{id_prefix}-devop-{slug}")), label)
+                            .selected(selected)
+                            .on_click(move |_, window, cx| {
+                                inline.borrow_mut().device_op = Some(op.clone());
+                                let seed_val = seed.clone();
+                                input_for_seed.update(cx, |inp, cx| {
+                                    inp.set_value(seed_val, window, cx);
+                                });
+                                window.refresh();
+                            })
+                    }),
+                ))
+                .when(needs_param, |col| {
+                    col.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .debug_selector(move || format!("{id_prefix}-step-input"))
+                            .child(control_input(input).cleanable(true)),
+                    )
+                })
+                .into_any_element()
+        }
         WorkflowStepKind::PressKey
         | WorkflowStepKind::TypeText
-        | WorkflowStepKind::OpenApplication
+        | WorkflowStepKind::OpenUrl
         | WorkflowStepKind::RunShellCommand => div()
             .w_full()
             .min_w_0()
             .debug_selector(move || format!("{id_prefix}-step-input"))
             .child(control_input(input).cleanable(true))
+            .into_any_element(),
+        WorkflowStepKind::InputSequence => div()
+            .w_full()
+            .text_caption()
+            .text_color(pal.text_muted)
+            .child(tr!("actions.workflow_step_input_sequence"))
             .into_any_element(),
     };
 
@@ -615,6 +1086,28 @@ pub(crate) fn render_workflow_editor(
                             .ghost()
                             .label(tr!("common.cancel"))
                             .on_click(move |_, window, cx| (cancel)(window, cx)),
+                    )
+                })
+                .when(step_count > 0, |row| {
+                    let promote_steps = steps.to_vec();
+                    row.child(
+                        control_button(SharedString::from(format!(
+                            "{id_prefix}-wf-save-to-library"
+                        )))
+                        .debug_selector(move || format!("{id_prefix}-wf-save-to-library"))
+                        .outline()
+                        .label(tr!("actions.save_to_smart_actions"))
+                        .on_click(move |_, _, cx| {
+                            let steps_copy = promote_steps.clone();
+                            crate::state::AppState::apply(cx, |state| {
+                                state
+                                    .commit_save_workflow_as_smart_action(
+                                        "Saved workflow",
+                                        steps_copy,
+                                    )
+                                    .1
+                            });
+                        }),
                     )
                 })
                 .child(

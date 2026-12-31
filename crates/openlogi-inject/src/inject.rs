@@ -19,26 +19,15 @@ use openlogi_core::binding::{
 use openlogi_core::binding::{KeyboardUsage, Modifiers};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use openlogi_core::binding::{Script, WorkflowStep};
+use openlogi_core::config::{SequenceEvent, SequenceModifier, SequenceTiming, WindowManagementOp};
 use openlogi_core::scroll::ScrollDelta;
 
-#[cfg(target_os = "macos")]
-mod macos;
-#[cfg(target_os = "macos")]
-pub use macos::{VirtualKeyboard, is_virtual_keyboard_product, zoom_gesture_engaged};
-
-#[cfg(any(target_os = "macos", test))]
-mod space_switch;
-
-#[cfg(target_os = "linux")]
-mod linux;
+mod pan;
+pub use pan::{SPACE_DRAG_DEADZONE_PX, SpaceDragEvent, SpaceDragSession, TouchPanSession};
 
 #[cfg(target_os = "windows")]
 mod windows;
 
-#[cfg(target_os = "linux")]
-use linux as platform;
-#[cfg(target_os = "macos")]
-use macos as platform;
 #[cfg(target_os = "windows")]
 use windows as platform;
 
@@ -383,39 +372,302 @@ fn finish(command: &mut std::process::Command) -> std::io::Result<std::process::
     command.stdin(Stdio::null()).stdout(Stdio::null()).status()
 }
 
+/// Held input edge tracked by [`ActiveSequenceGuard`] during [`WorkflowStep::InputSequence`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SequenceHeldEdge {
+    /// Pressed ordinary keyboard HID usage.
+    Key(KeyboardUsage),
+    /// Pressed physical modifier (`0xE0..=0xE7`).
+    Modifier(SequenceModifier),
+    /// Pressed mouse button.
+    Mouse(MouseButton),
+}
+
+/// RAII guard guaranteeing that every `KeyDown`, `ModifierDown`, and `MouseDown`
+/// emitted by an [`WorkflowStep::InputSequence`] receives a matching `Up` edge in
+/// reverse (`LIFO`) order on cancellation, panic, or unbalanced completion.
+pub struct ActiveSequenceGuard<F: FnMut(SequenceHeldEdge, bool)> {
+    pressed: Vec<SequenceHeldEdge>,
+    emit: F,
+}
+
+impl<F: FnMut(SequenceHeldEdge, bool)> ActiveSequenceGuard<F> {
+    /// Create an empty guard around `emit(edge, is_down)`.
+    pub fn new(emit: F) -> Self {
+        Self {
+            pressed: Vec::new(),
+            emit,
+        }
+    }
+
+    /// Press `edge` if not already held by this sequence, recording it for automatic release.
+    pub fn press(&mut self, edge: SequenceHeldEdge) {
+        if !self.pressed.contains(&edge) {
+            self.pressed.push(edge);
+        }
+        (self.emit)(edge, true);
+    }
+
+    /// Release `edge` explicitly and remove it from the pending cleanup stack.
+    pub fn release(&mut self, edge: SequenceHeldEdge) {
+        if let Some(pos) = self.pressed.iter().rposition(|held| *held == edge) {
+            self.pressed.remove(pos);
+        }
+        (self.emit)(edge, false);
+    }
+}
+
+impl<F: FnMut(SequenceHeldEdge, bool)> Drop for ActiveSequenceGuard<F> {
+    fn drop(&mut self) {
+        while let Some(edge) = self.pressed.pop() {
+            (self.emit)(edge, false);
+        }
+    }
+}
+
+fn emit_os_sequence_edge(edge: SequenceHeldEdge, down: bool) {
+    cfg_select! {
+        target_os = "windows" => {
+            match edge {
+                SequenceHeldEdge::Key(usage) => windows::post_sequence_key_edge(usage, down),
+                SequenceHeldEdge::Modifier(modifier) => {
+                    windows::post_sequence_modifier_edge(modifier, down);
+                }
+                SequenceHeldEdge::Mouse(button) => windows::post_sequence_mouse_edge(button, down),
+            }
+        }
+        _ => {
+            match (edge, down) {
+                (SequenceHeldEdge::Mouse(button), false) => {
+                    let _ = button;
+                }
+                (SequenceHeldEdge::Mouse(button), true) => {
+                    click_mouse(button);
+                }
+                (SequenceHeldEdge::Key(usage), true) => {
+                    if let Ok(combo) = KeyCombo::new(Modifiers::empty(), usage) {
+                        execute(&Action::CustomShortcut(combo));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn sleep_cancellable(millis: u64, cancelled: &std::sync::atomic::AtomicBool) -> bool {
+    let mut remaining = millis;
+    while remaining > 0 {
+        if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return false;
+        }
+        let slice = remaining.min(20);
+        std::thread::sleep(std::time::Duration::from_millis(slice));
+        remaining = remaining.saturating_sub(slice);
+    }
+    !cancelled.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Replay `events` under `timing` using `emit` and `cancelled`, releasing any
+/// still-held edges immediately in LIFO order if `cancelled` becomes `true`.
+pub fn replay_input_sequence_with<F: FnMut(SequenceHeldEdge, bool)>(
+    events: &[SequenceEvent],
+    timing: SequenceTiming,
+    cancelled: &std::sync::atomic::AtomicBool,
+    emit: F,
+) {
+    let mut guard = ActiveSequenceGuard::new(emit);
+    let mut emitted_any_edge = false;
+    for event in events {
+        if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            break;
+        }
+        if let SequenceTiming::FixedDelay { millis } = timing
+            && emitted_any_edge
+            && !matches!(event, SequenceEvent::WaitMs(_))
+            && !sleep_cancellable(u64::from(millis), cancelled)
+        {
+            break;
+        }
+        match *event {
+            SequenceEvent::KeyDown(usage) => {
+                guard.press(SequenceHeldEdge::Key(usage));
+                emitted_any_edge = true;
+            }
+            SequenceEvent::KeyUp(usage) => {
+                guard.release(SequenceHeldEdge::Key(usage));
+                emitted_any_edge = true;
+            }
+            SequenceEvent::ModifierDown(modifier) => {
+                guard.press(SequenceHeldEdge::Modifier(modifier));
+                emitted_any_edge = true;
+            }
+            SequenceEvent::ModifierUp(modifier) => {
+                guard.release(SequenceHeldEdge::Modifier(modifier));
+                emitted_any_edge = true;
+            }
+            SequenceEvent::MouseDown(button) => {
+                guard.press(SequenceHeldEdge::Mouse(button));
+                emitted_any_edge = true;
+            }
+            SequenceEvent::MouseUp(button) => {
+                guard.release(SequenceHeldEdge::Mouse(button));
+                emitted_any_edge = true;
+            }
+            SequenceEvent::WaitMs(ms) => {
+                if matches!(timing, SequenceTiming::Recorded)
+                    && !sleep_cancellable(u64::from(ms), cancelled)
+                {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn open_validated_url(url: &str) {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("mailto:"))
+    {
+        tracing::warn!(
+            url = trimmed,
+            "refusing to open non-http/mailto URL in workflow"
+        );
+        return;
+    }
+    if let Err(error) = opener::open(trimmed) {
+        tracing::warn!(%error, url = trimmed, "could not open configured workflow URL");
+    }
+}
+
+fn dispatch_window_management(target_app: Option<&str>, operation: WindowManagementOp) {
+    cfg_select! {
+        target_os = "windows" => {
+            windows::manage_window(target_app, operation);
+        }
+        _ => {
+            match operation {
+                WindowManagementOp::BringToForegroundOrLaunch => {
+                    if let Some(app) = target_app
+                        && !app.trim().is_empty()
+                        && let Ok(target) = ApplicationTarget::new(app.trim(), app.trim())
+                    {
+                        open_application_target(&target);
+                    }
+                }
+                WindowManagementOp::Minimize => execute(&Action::MinimizeWindow),
+                WindowManagementOp::Maximize => execute(&Action::MaximizeWindow),
+                WindowManagementOp::Close => execute(&Action::CloseWindow),
+                WindowManagementOp::SnapLeft
+                | WindowManagementOp::SnapRight
+                | WindowManagementOp::MoveNextMonitor => {
+                    tracing::debug!(?operation, "window snap operation unsupported on this OS");
+                }
+            }
+        }
+    }
+}
+
+/// Execute one [`WorkflowStep`] synchronously on the calling worker thread,
+/// checking `cancelled` before starting and during delays/sequences.
+pub fn execute_workflow_step_cancellable(
+    step: &WorkflowStep,
+    cancelled: &std::sync::atomic::AtomicBool,
+) {
+    if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    match step {
+        WorkflowStep::TypeText(text) => {
+            cfg_select! {
+                any(target_os = "linux", target_os = "macos", target_os = "windows") => {
+                    platform::type_text(text);
+                }
+                _ => {
+                    let _ = text;
+                }
+            }
+        }
+        WorkflowStep::PressKey(combo) => {
+            cfg_select! {
+                any(target_os = "linux", target_os = "macos", target_os = "windows") => {
+                    platform::press_combo(combo);
+                }
+                _ => {
+                    let _ = combo;
+                }
+            }
+        }
+        WorkflowStep::Delay { millis } => {
+            let _ = sleep_cancellable(*millis, cancelled);
+        }
+        WorkflowStep::RunAppleScript(src) => {
+            cfg_select! {
+                any(target_os = "linux", target_os = "macos", target_os = "windows") => {
+                    platform::run_apple_script(src);
+                }
+                _ => {
+                    let _ = src;
+                }
+            }
+        }
+        WorkflowStep::RunShellCommand(cmd) => {
+            cfg_select! {
+                any(target_os = "linux", target_os = "macos", target_os = "windows") => {
+                    platform::run_shell_command(cmd);
+                }
+                _ => {
+                    let _ = cmd;
+                }
+            }
+        }
+        WorkflowStep::ClickMouse(button) => {
+            cfg_select! {
+                any(target_os = "linux", target_os = "macos", target_os = "windows") => {
+                    platform::click_button(*button);
+                }
+                _ => {
+                    let _ = button;
+                }
+            }
+        }
+        WorkflowStep::OpenApplication(target) => open_application_target(target),
+        WorkflowStep::InputSequence { events, timing } => {
+            replay_input_sequence_with(events, *timing, cancelled, emit_os_sequence_edge);
+        }
+        WorkflowStep::OpenUrl(url) => open_validated_url(url),
+        WorkflowStep::WindowManagement {
+            target_app,
+            operation,
+        } => dispatch_window_management(target_app.as_deref(), *operation),
+        WorkflowStep::SystemAction(action) => execute(action),
+        WorkflowStep::DeviceControl { .. } => {
+            tracing::debug!("DeviceControl step skipped in standalone OS injector");
+        }
+    }
+}
+
 /// Run workflow steps in order on the current (worker) thread, so a `Delay`
 /// never stalls the event tap. Each step is one call into the platform
 /// backend; a backend that cannot perform a step logs and moves on.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn run_workflow(steps: &[WorkflowStep]) {
+    let never = std::sync::atomic::AtomicBool::new(false);
     for step in steps {
-        match step {
-            WorkflowStep::TypeText(text) => platform::type_text(text),
-            WorkflowStep::PressKey(combo) => platform::press_combo(combo),
-            WorkflowStep::Delay { millis } => {
-                std::thread::sleep(std::time::Duration::from_millis(*millis));
-            }
-            WorkflowStep::RunAppleScript(src) => platform::run_apple_script(src),
-            WorkflowStep::RunShellCommand(cmd) => platform::run_shell_command(cmd),
-            WorkflowStep::ClickMouse(button) => platform::click_button(*button),
-            WorkflowStep::OpenApplication(target) => open_application_target(target),
-        }
+        execute_workflow_step_cancellable(step, &never);
     }
 }
 
 fn open_application_target(target: &ApplicationTarget) {
     let expanded = shellexpand::tilde(target.path());
-    // On Linux an executable path or a bare command name has to be spawned;
-    // `xdg-open` would only try to open it. Everything the desktop can
-    // genuinely open falls through to the opener below.
-    #[cfg(target_os = "linux")]
-    if linux::launch_program(expanded.as_ref()) {
-        return;
-    }
-    if let Err(error) = opener::open(expanded.as_ref()) {
+    let clean = openlogi_core::binding::strip_windows_verbatim_prefix(expanded.as_ref());
+    if let Err(error) = opener::open(clean.as_ref()) {
         tracing::warn!(
             %error,
-            path = target.path(),
+            path = clean.as_ref(),
             "could not open configured application, folder, or URL"
         );
     }
@@ -480,9 +732,20 @@ fn open_application_target(target: &ApplicationTarget) {
 /// bind a button to any action in the GUI and confirm the expected system event
 /// fires when the button is pressed (or use the `inject_action` example).
 pub fn execute(action: &Action) {
-    if let Action::OpenApplication(target) = action {
-        open_application_target(target);
-        return;
+    match action {
+        Action::OpenApplication(target) => {
+            open_application_target(target);
+            return;
+        }
+        Action::RotateLeft => {
+            post_rotate_step(false);
+            return;
+        }
+        Action::RotateRight => {
+            post_rotate_step(true);
+            return;
+        }
+        _ => {}
     }
 
     cfg_select! {
@@ -996,6 +1259,74 @@ pub fn is_input_desktop_accessible() -> bool {
     #[cfg(not(target_os = "windows"))]
     {
         true
+    }
+}
+
+/// Return whether either `Shift` key is currently held down.
+#[must_use]
+pub fn is_shift_pressed() -> bool {
+    cfg_select! {
+        target_os = "windows" => {
+            windows::is_shift_pressed()
+        }
+        _ => {
+            false
+        }
+    }
+}
+
+/// Move the OS cursor by relative `(dx, dy)` pixels (`SendInput` `MOUSEEVENTF_MOVE` on Windows).
+pub fn move_cursor_relative(dx: i32, dy: i32) {
+    if dx == 0 && dy == 0 {
+        return;
+    }
+    cfg_select! {
+        target_os = "windows" => {
+            windows::move_cursor_relative(dx, dy);
+        }
+        _ => {
+            let _ = (dx, dy);
+        }
+    }
+}
+
+/// Synthesise one discrete rotation step (`clockwise = true` for [`Action::RotateRight`],
+/// `false` for [`Action::RotateLeft`]).
+pub fn post_rotate_step(clockwise: bool) {
+    cfg_select! {
+        target_os = "windows" => {
+            windows::post_rotate_step(clockwise);
+        }
+        target_os = "linux" => {
+            let chord = if clockwise { "Ctrl+Shift+=" } else { "Ctrl+Shift+-" };
+            linux::press_combo(&parse_shortcut(chord));
+        }
+        target_os = "macos" => {
+            let chord = if clockwise { "Cmd+R" } else { "Cmd+L" };
+            macos::press_combo(&parse_shortcut(chord));
+        }
+        _ => {
+            let _ = clockwise;
+        }
+    }
+}
+
+/// Synthesise simultaneous vertical (`-dy`) and horizontal (`dx`) high-resolution
+/// 2D wheel panning in a single OS batch.
+pub fn post_pan_2d(dx: i32, dy: i32) {
+    if dx == 0 && dy == 0 {
+        return;
+    }
+    cfg_select! {
+        target_os = "windows" => {
+            windows::post_pan_2d(dx, dy);
+        }
+        _ => {
+            post_scroll(ScrollDelta::wheel_ticks(
+                f64::from(dx) * 4.0 / 120.0,
+                f64::from(dy.saturating_neg()) * 4.0 / 120.0,
+            ));
+        }
     }
 }
 
@@ -2120,6 +2451,65 @@ mod tests {
             vec![
                 super::MouseEdge::Down(MouseButton::Left),
                 super::MouseEdge::Up(MouseButton::Left),
+            ]
+        );
+    }
+
+    #[test]
+    fn active_sequence_guard_releases_unbalanced_or_cancelled_edges_in_lifo_order() {
+        use openlogi_core::binding::KeyboardUsage;
+        use openlogi_core::config::{SequenceEvent, SequenceModifier, SequenceTiming};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let key_c = KeyboardUsage::try_new(0x06).expect("valid C usage");
+        let events = [
+            SequenceEvent::ModifierDown(SequenceModifier::LeftCtrl),
+            SequenceEvent::ModifierDown(SequenceModifier::LeftShift),
+            SequenceEvent::KeyDown(key_c),
+            SequenceEvent::MouseDown(MouseButton::Left),
+            SequenceEvent::WaitMs(5_000),
+            SequenceEvent::MouseUp(MouseButton::Left),
+        ];
+
+        let cancelled = AtomicBool::new(false);
+        let mut recorded = Vec::new();
+        super::replay_input_sequence_with(
+            &events,
+            SequenceTiming::Recorded,
+            &cancelled,
+            |edge, down| {
+                recorded.push((edge, down));
+                if matches!(edge, super::SequenceHeldEdge::Mouse(MouseButton::Left)) && down {
+                    // Simulate emergency panic / release cancellation right before WaitMs(5_000).
+                    cancelled.store(true, Ordering::Release);
+                }
+            },
+        );
+
+        assert_eq!(
+            recorded,
+            vec![
+                (
+                    super::SequenceHeldEdge::Modifier(SequenceModifier::LeftCtrl),
+                    true
+                ),
+                (
+                    super::SequenceHeldEdge::Modifier(SequenceModifier::LeftShift),
+                    true
+                ),
+                (super::SequenceHeldEdge::Key(key_c), true),
+                (super::SequenceHeldEdge::Mouse(MouseButton::Left), true),
+                // Guard drop releases all 4 held edges in strict reverse LIFO order:
+                (super::SequenceHeldEdge::Mouse(MouseButton::Left), false),
+                (super::SequenceHeldEdge::Key(key_c), false),
+                (
+                    super::SequenceHeldEdge::Modifier(SequenceModifier::LeftShift),
+                    false
+                ),
+                (
+                    super::SequenceHeldEdge::Modifier(SequenceModifier::LeftCtrl),
+                    false
+                ),
             ]
         );
     }

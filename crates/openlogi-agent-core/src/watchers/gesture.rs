@@ -152,6 +152,10 @@ impl GestureOutputs {
         openlogi_inject::post_scroll(delta);
     }
 
+    pub(super) fn is_ring_showing(&self) -> bool {
+        self.scroll.is_ring_showing()
+    }
+
     fn post_scroll(&self, session: &HidppSessionId, delta: ScrollDelta) {
         if !self.scroll.try_hidpp_scroll(session, delta) {
             // HID++ diversion consumed the physical input already, so direct
@@ -394,21 +398,25 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
         gesture_bindings,
         side_gesture_bindings,
         thumbwheel_sensitivity,
+        invert_thumbwheel,
         invert_wheel,
         momentum,
         smooth_wheel_verdict: _,
         smooth_thumbwheel_verdict: _,
         pointer: _,
         shift_bindings,
+        shift_gestures,
     } = a;
     *config_key == b.config_key
         && *bindings == b.bindings
         && *gesture_bindings == b.gesture_bindings
         && *side_gesture_bindings == b.side_gesture_bindings
         && *thumbwheel_sensitivity == b.thumbwheel_sensitivity
+        && *invert_thumbwheel == b.invert_thumbwheel
         && *invert_wheel == b.invert_wheel
         && *momentum == b.momentum
         && *shift_bindings == b.shift_bindings
+        && *shift_gestures == b.shift_gestures
 }
 
 fn reconcile_session(
@@ -574,7 +582,17 @@ impl GestureManagerState {
     }
 
     fn deadline(&self, requests: ReceiverRequestState, device_io_allowed: bool) -> Option<Instant> {
-        next_deadline(requests, device_io_allowed, &self.slots)
+        if !device_io_allowed {
+            return None;
+        }
+        let recovery = next_deadline(requests, device_io_allowed, &self.slots);
+        let tap = self.input_dispatcher.next_thumbwheel_tap_deadline();
+        match (recovery, tap) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
     }
 
     fn expedite_pending_restores(&mut self) {
@@ -609,9 +627,11 @@ impl GestureManagerState {
         // restoration writes during a DarkWake; retries and successors wait
         // for the full wake instead.
         if !device_io_allowed {
+            self.input_dispatcher.clear_pending_thumbwheel_taps();
             return;
         }
         let now = Instant::now();
+        self.input_dispatcher.flush_due_thumbwheel_taps(now);
         let wanted = if requests.any() {
             &[][..]
         } else {
@@ -647,7 +667,7 @@ impl GestureManagerState {
         });
 
         // Firmware ownership outlives the desired plan. Keep the strong lease
-        // through successor spawning so restore→rearm is uninterrupted.
+        // through successor spawning so restore->rearm is uninterrupted.
         let due_restore = self.slots.values().any(|slot| {
             slot.recovery()
                 .and_then(|recovery| recovery.pending_restore.as_ref())
@@ -751,13 +771,23 @@ impl GestureManagerState {
                 else {
                     return false;
                 };
+                let owes_firmware_restore = slot
+                    .recovery()
+                    .is_some_and(|recovery| recovery.pending_restore.is_some());
                 let recovery_finished = slot.recovery().is_some_and(CaptureRecovery::is_empty);
                 self.input_dispatcher.cancel_session(&dispatch_session);
                 if unexpected && device_io_allowed {
-                    warn!(
-                        key = key.as_str(),
-                        "capture session ended unexpectedly, delaying re-arm"
-                    );
+                    if owes_firmware_restore {
+                        warn!(
+                            key = key.as_str(),
+                            "capture session ended with pending firmware restore, delaying re-arm"
+                        );
+                    } else {
+                        debug!(
+                            key = key.as_str(),
+                            "capture session stopped after route withdrawal or standby, delaying re-arm"
+                        );
+                    }
                 }
                 if recovery_finished {
                     self.slots.remove(key);

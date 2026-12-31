@@ -28,8 +28,7 @@ use openlogi_core::binding::Action;
 use openlogi_core::brand::{self, DeeplinkCommand};
 use openlogi_core::config::{
     Appearance, Config, ConfigEdit, FlowPeerName, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift,
-    SmoothWheelMode, TrayLeftClickAction, TrayMenuItemKind, TrayTooltipConfig,
-    TrayTooltipItemKind,
+    SmoothWheelMode, TrayLeftClickAction, TrayMenuItemKind, TrayTooltipConfig, TrayTooltipItemKind,
 };
 use openlogi_core::device::DeviceKind;
 use openlogi_core::diagnostics::ConnectionKind;
@@ -41,7 +40,10 @@ use openlogi_ipc::{
 };
 use tracing::{debug, info, warn};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::HBRUSH;
+use windows_sys::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
+    DeleteObject, GetDC, GetDIBits, GetObjectW, HBRUSH, ReleaseDC,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
@@ -49,13 +51,14 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, AppendMenuW, CW_USEDEFAULT, CreateIconFromResourceEx,
-    CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DispatchMessageW,
-    EnumWindows, GetCursorPos, GetMessageW, GetWindowThreadProcessId, HICON, HMENU,
-    IDI_APPLICATION, IsIconic, IsWindowVisible, LR_DEFAULTCOLOR, LoadIconW, MF_CHECKED, MF_GRAYED,
-    MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, RegisterClassW, RegisterWindowMessageW,
-    SW_RESTORE, SetForegroundWindow, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL,
-    WM_RBUTTONUP, WM_SETTINGCHANGE, WNDCLASSW, WS_OVERLAPPED,
+    CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
+    DispatchMessageW, EnumWindows, GetCursorPos, GetIconInfo, GetMessageW,
+    GetWindowThreadProcessId, HICON, HMENU, ICONINFO, IDI_APPLICATION, IsIconic, IsWindowVisible,
+    LR_DEFAULTCOLOR, LoadIconW, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG,
+    PostMessageW, RegisterClassW, RegisterWindowMessageW, SW_RESTORE, SetForegroundWindow,
+    ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
+    WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    WNDCLASSW, WS_OVERLAPPED,
 };
 
 use crate::server::AgentServer;
@@ -99,6 +102,8 @@ const WM_SET_VISIBLE: u32 = WM_APP + 2;
 const WM_QUIT_SUITE: u32 = WM_APP + 3;
 /// Live mouseover tooltip refresh posted when device, battery, or tray config changes.
 const WM_UPDATE_TOOLTIP: u32 = WM_APP + 4;
+/// Live tray icon refresh posted when the optional green update-available badge flips.
+const WM_UPDATE_ICON: u32 = WM_APP + 5;
 /// Base menu command id assigned to clickable leaf entries in `TrackPopupMenu`.
 const ID_FIRST_ACTION: usize = 100;
 /// Fallback DPI preset stops offered when the user has not saved custom stops.
@@ -117,6 +122,8 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
 /// Whether the notification-area icon should currently be shown.
 static TRAY_VISIBLE: AtomicBool = AtomicBool::new(false);
+/// Last rendered green update-badge state on the live Win32 tray icon.
+static TRAY_BADGE_RENDERED: AtomicBool = AtomicBool::new(false);
 /// Monotonic session counter for Fluent 2 tray flyout invocations.
 static NEXT_FLYOUT_SESSION: AtomicU64 = AtomicU64::new(1);
 /// Cached system microphone mute state (`0` = unknown/none, `1` = active, `2` = muted)
@@ -222,7 +229,7 @@ pub(crate) fn set_config(config: Arc<Config>) {
     *config_store()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = config;
-    request_tooltip_refresh();
+    request_icon_and_tooltip_refresh();
 }
 
 /// Connect the armed [`Backend`] so tray clicks build live device and quick
@@ -235,10 +242,47 @@ pub(crate) fn set_backend(backend: Backend) {
         let config = current_config();
         let tray = TrayMenu::new(&snapshot, &config);
         refresh_devices(backend, &tray.devices);
-        request_tooltip_refresh();
+        request_icon_and_tooltip_refresh();
         if first_arm {
             spawn_tooltip_watcher(backend.clone());
         }
+    }
+}
+
+/// Whether the live tray icon should draw the subtle top-right green update badge.
+#[must_use]
+pub(crate) fn should_show_update_badge(snapshot: Option<&AgentSnapshot>, config: &Config) -> bool {
+    config.app_settings.show_tray_update_badge
+        && snapshot.is_some_and(|snap| snap.status.available_update.is_some())
+}
+
+fn desired_update_badge() -> bool {
+    let snapshot = BACKEND.get().map(|backend| backend.observable.snapshot());
+    let config = current_config();
+    should_show_update_badge(snapshot.as_ref(), &config)
+}
+
+/// Refresh both the notification-area icon badge (if its visibility flipped)
+/// and the hover tooltip text without blocking the caller.
+pub(crate) fn request_icon_and_tooltip_refresh() {
+    request_icon_refresh_if_needed();
+    request_tooltip_refresh();
+}
+
+fn request_icon_refresh_if_needed() {
+    if !TRAY_VISIBLE.load(Ordering::Acquire) {
+        return;
+    }
+    let raw = TRAY_HWND.load(Ordering::Acquire);
+    if raw == 0 {
+        return;
+    }
+    if TRAY_BADGE_RENDERED.load(Ordering::Acquire) == desired_update_badge() {
+        return;
+    }
+    // SAFETY: `raw` is the live hidden tray HWND created on the tray thread.
+    unsafe {
+        PostMessageW(raw as HWND, WM_UPDATE_ICON, 0, 0);
     }
 }
 
@@ -323,7 +367,7 @@ fn spawn_tooltip_watcher(backend: Backend) {
                 refresh_devices(&backend, &changed_rows);
             }
             seen_revisions = current_revisions;
-            request_tooltip_refresh();
+            request_icon_and_tooltip_refresh();
         }
     });
 }
@@ -359,6 +403,7 @@ pub(crate) enum TrayAction {
     DeviceChange(RoutedDevice, Change),
     ToggleSmoothScroll,
     ToggleMomentumScroll,
+    ShowActionsRing,
     DispatchAction(Action),
     WakeFlowPeer(FlowPeerName),
     OpenFlowReceiveFolder,
@@ -488,6 +533,12 @@ pub(crate) fn build_tooltip_text(
             mic_muted,
             &mut lines,
         );
+    }
+
+    if should_show_update_badge(snapshot, config)
+        && let Some(version) = snapshot.and_then(|snap| snap.status.available_update.as_deref())
+    {
+        lines.push(t!("tray.tooltip_update_available", version => version).into_owned());
     }
 
     if lines.is_empty() {
@@ -789,6 +840,20 @@ pub(crate) fn build_flyout_menu(
         nodes.push(TrayFlyoutNode::Separator);
     }
 
+    let has_custom_install_slot = config
+        .app_settings
+        .tray_menu
+        .items
+        .iter()
+        .any(|entry| matches!(entry.item, TrayMenuItemKind::InstallUpdate));
+    if !has_custom_install_slot
+        && config.app_settings.show_tray_update_menu_item
+        && let Some(version) = snapshot.and_then(|snap| snap.status.available_update.as_deref())
+    {
+        nodes.push(build_install_update_item(version, &mut actions));
+        nodes.push(TrayFlyoutNode::Separator);
+    }
+
     for entry in &config.app_settings.tray_menu.items {
         if !entry.enabled {
             continue;
@@ -874,6 +939,14 @@ fn append_configured_item(
         TrayMenuItemKind::MicMuteToggle => {
             nodes.push(build_mic_mute_item(actions));
         }
+        TrayMenuItemKind::InstallUpdate => {
+            if config.app_settings.show_tray_update_menu_item
+                && let Some(version) =
+                    snapshot.and_then(|snap| snap.status.available_update.as_deref())
+            {
+                nodes.push(build_install_update_item(version, actions));
+            }
+        }
         other => append_navigation_or_custom_item(other, nodes, actions),
     }
 }
@@ -888,6 +961,11 @@ fn append_navigation_or_custom_item(
             t!("tray.item_cycle_dpi").into_owned(),
             TrayFlyoutIcon::Dpi,
             TrayAction::DispatchAction(Action::CycleDpiPresets),
+        )),
+        TrayMenuItemKind::ShowActionsRing => Some((
+            t!("tray.item_show_actions_ring").into_owned(),
+            TrayFlyoutIcon::TrayMenu,
+            TrayAction::ShowActionsRing,
         )),
         TrayMenuItemKind::ToggleSmartShift => Some((
             t!("tray.item_toggle_smartshift").into_owned(),
@@ -1013,7 +1091,25 @@ fn append_custom_or_structural_item(
         | TrayMenuItemKind::CustomizeTrayMenu
         | TrayMenuItemKind::CheckForUpdates
         | TrayMenuItemKind::ReloadConfig
-        | TrayMenuItemKind::MicMuteToggle => {}
+        | TrayMenuItemKind::MicMuteToggle
+        | TrayMenuItemKind::ShowActionsRing
+        | TrayMenuItemKind::InstallUpdate => {}
+    }
+}
+
+fn build_install_update_item(version: &str, actions: &mut Vec<TrayAction>) -> TrayFlyoutNode {
+    TrayFlyoutNode::Item {
+        title: t!("tray.item_install_update_version", version => version).into_owned(),
+        subtitle: Some(t!("tray.item_install_update_subtitle").into_owned()),
+        badge: Some(t!("tray.item_install_update_badge").into_owned()),
+        icon: Some(TrayFlyoutIcon::UpdateAvailable),
+        checked: false,
+        enabled: true,
+        destructive: false,
+        action_id: Some(push_action(
+            actions,
+            TrayAction::OpenGui(DeeplinkCommand::InstallUpdate),
+        )),
     }
 }
 
@@ -1119,9 +1215,10 @@ fn build_flow_submenu(
 ) -> TrayFlyoutNode {
     let flow_on = snapshot.map_or(config.flow.enabled, |snap| snap.flow.enabled);
     let badge = if flow_on {
-        model
-            .and_then(|m| m.flow.as_ref())
-            .map_or_else(|| t!("tray.state_on").into_owned(), crate::tray_model::FlowRow::detail)
+        model.and_then(|m| m.flow.as_ref()).map_or_else(
+            || t!("tray.state_on").into_owned(),
+            crate::tray_model::FlowRow::detail,
+        )
     } else {
         t!("tray.state_off").into_owned()
     };
@@ -1580,7 +1677,7 @@ unsafe extern "system" fn wnd_proc(
             quit_agent_only(hwnd);
             0
         }
-        WM_SETTINGCHANGE => {
+        WM_UPDATE_ICON | WM_SETTINGCHANGE => {
             if TRAY_VISIBLE.load(Ordering::Acquire) {
                 // SAFETY: `hwnd` is live on the owning tray thread.
                 unsafe {
@@ -1616,6 +1713,9 @@ unsafe fn handle_left_click(hwnd: HWND) {
         TrayLeftClickAction::OpenTrayMenu => unsafe { show_menu(hwnd) },
         TrayLeftClickAction::ToggleSmoothScrolling => {
             execute_tray_action_headless(TrayAction::ToggleSmoothScroll);
+        }
+        TrayLeftClickAction::ShowActionsRing => {
+            execute_tray_action_headless(TrayAction::ShowActionsRing);
         }
         TrayLeftClickAction::OpenSettings => open_gui_command(&DeeplinkCommand::OpenSettings),
     }
@@ -1727,14 +1827,21 @@ unsafe fn remove_tray_icon(hwnd: HWND) {
     }
 }
 
+unsafe fn tray_icon() -> (HICON, bool) {
+    let show_badge = desired_update_badge();
+    TRAY_BADGE_RENDERED.store(show_badge, Ordering::Release);
+    // SAFETY: delegates to `tray_icon_for_state` which produces a valid HICON.
+    unsafe { tray_icon_for_state(taskbar_is_light(), show_badge) }
+}
+
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the PNG is embedded at build time and is a few kilobytes"
 )]
-unsafe fn tray_icon() -> (HICON, bool) {
+unsafe fn tray_icon_for_state(light_taskbar: bool, show_badge: bool) -> (HICON, bool) {
     const BLACK: &[u8] = include_bytes!("../assets/tray-icon@2x.png");
     const WHITE: &[u8] = include_bytes!("../assets/tray-icon-white@2x.png");
-    let png: &[u8] = if taskbar_is_light() { BLACK } else { WHITE };
+    let png: &[u8] = if light_taskbar { BLACK } else { WHITE };
     // SAFETY: buffer is a valid embedded PNG; Win32 copies it into a fresh HICON.
     let icon = unsafe {
         CreateIconFromResourceEx(
@@ -1750,12 +1857,308 @@ unsafe fn tray_icon() -> (HICON, bool) {
     if icon.is_null() {
         warn!("tray icon PNG rejected - falling back to the stock icon");
         // SAFETY: loading a shared stock system icon (must not be destroyed).
-        (
+        return (
             unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) },
             false,
-        )
+        );
+    }
+    if !show_badge {
+        return (icon, true);
+    }
+    // SAFETY: `icon` is a valid owned HICON returned by `CreateIconFromResourceEx`.
+    if let Some(badged) = unsafe { overlay_update_badge_on_icon(icon, light_taskbar) } {
+        // SAFETY: `badged` is an independent HICON; release the base HICON now.
+        unsafe {
+            DestroyIcon(icon);
+        }
+        (badged, true)
     } else {
         (icon, true)
+    }
+}
+
+unsafe fn overlay_update_badge_on_icon(base_icon: HICON, light_taskbar: bool) -> Option<HICON> {
+    // SAFETY: `base_icon` is a valid HICON owned by the caller.
+    let (mut pixels, width, height) = unsafe { read_icon_top_down_bgra(base_icon)? };
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "read_icon_top_down_bgra validates strictly positive 1..=256 dimensions"
+    )]
+    paint_update_badge_bgra(&mut pixels, width as u32, height as u32, light_taskbar);
+    // SAFETY: `pixels` holds `width * height * 4` top-down BGRA bytes.
+    unsafe { create_icon_from_top_down_bgra(&pixels, width, height) }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "embedded tray icon dimensions and Win32 BITMAP struct size fit within i32/u32"
+)]
+unsafe fn read_icon_top_down_bgra(base_icon: HICON) -> Option<(Vec<u8>, i32, i32)> {
+    let mut icon_info = ICONINFO {
+        fIcon: 0,
+        xHotspot: 0,
+        yHotspot: 0,
+        hbmMask: std::ptr::null_mut(),
+        hbmColor: std::ptr::null_mut(),
+    };
+    // SAFETY: `base_icon` is valid; `GetIconInfo` allocates fresh `hbmMask` and `hbmColor` copies.
+    if unsafe { GetIconInfo(base_icon, &raw mut icon_info) } == 0 {
+        return None;
+    }
+    let cleanup_info_bitmaps = |info: &ICONINFO| {
+        // SAFETY: `GetIconInfo` transfers ownership of any non-null bitmap handles to the caller.
+        unsafe {
+            if !info.hbmColor.is_null() {
+                DeleteObject(info.hbmColor);
+            }
+            if !info.hbmMask.is_null() {
+                DeleteObject(info.hbmMask);
+            }
+        }
+    };
+    if icon_info.hbmColor.is_null() {
+        cleanup_info_bitmaps(&icon_info);
+        return None;
+    }
+
+    let mut bm = BITMAP {
+        bmType: 0,
+        bmWidth: 0,
+        bmHeight: 0,
+        bmWidthBytes: 0,
+        bmPlanes: 0,
+        bmBitsPixel: 0,
+        bmBits: std::ptr::null_mut(),
+    };
+    // SAFETY: `icon_info.hbmColor` is a valid GDI bitmap handle.
+    let got_obj = unsafe {
+        GetObjectW(
+            icon_info.hbmColor,
+            std::mem::size_of::<BITMAP>() as i32,
+            (&raw mut bm).cast(),
+        )
+    };
+    if got_obj == 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0 || bm.bmWidth > 256 || bm.bmHeight > 256
+    {
+        cleanup_info_bitmaps(&icon_info);
+        return None;
+    }
+
+    let width = bm.bmWidth as u32;
+    let height = bm.bmHeight as u32;
+    let mut bmi = top_down_bgra_bmi(bm.bmWidth, bm.bmHeight);
+    let mut pixels = vec![0_u8; (width * height * 4) as usize];
+    // SAFETY: `GetDC(null)` borrows the screen DC and is paired with `ReleaseDC` below.
+    let hdc = unsafe { GetDC(std::ptr::null_mut()) };
+    if hdc.is_null() {
+        cleanup_info_bitmaps(&icon_info);
+        return None;
+    }
+    // SAFETY: `pixels` holds `width * height * 4` bytes matching `bmi`'s 32-bpp top-down layout.
+    let lines = unsafe {
+        GetDIBits(
+            hdc,
+            icon_info.hbmColor,
+            0,
+            height,
+            pixels.as_mut_ptr().cast(),
+            &raw mut bmi,
+            DIB_RGB_COLORS,
+        )
+    };
+    cleanup_info_bitmaps(&icon_info);
+    // SAFETY: `hdc` was obtained from `GetDC(null)`.
+    unsafe {
+        ReleaseDC(std::ptr::null_mut(), hdc);
+    }
+    (lines != 0).then_some((pixels, bm.bmWidth, bm.bmHeight))
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "validated 1..=256 px dimensions"
+)]
+fn top_down_bgra_bmi(width: i32, height: i32) -> BITMAPINFO {
+    BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            // Negative height selects top-down row order (`y = 0` is the top edge).
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            biSizeImage: (width as u32) * (height as u32) * 4,
+            biXPelsPerMeter: 0,
+            biYPelsPerMeter: 0,
+            biClrUsed: 0,
+            biClrImportant: 0,
+        },
+        bmiColors: [windows_sys::Win32::Graphics::Gdi::RGBQUAD {
+            rgbBlue: 0,
+            rgbGreen: 0,
+            rgbRed: 0,
+            rgbReserved: 0,
+        }],
+    }
+}
+
+#[expect(
+    clippy::cast_sign_loss,
+    reason = "validated 1..=256 px positive dimensions"
+)]
+unsafe fn create_icon_from_top_down_bgra(
+    pixels: &[u8],
+    width: i32,
+    height: i32,
+) -> Option<HICON> {
+    let bmi = top_down_bgra_bmi(width, height);
+    // SAFETY: `GetDC(null)` borrows the screen DC and is paired with `ReleaseDC` below.
+    let hdc = unsafe { GetDC(std::ptr::null_mut()) };
+    if hdc.is_null() {
+        return None;
+    }
+    let mut dib_bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: `CreateDIBSection` allocates a 32-bpp top-down bitmap whose pixel buffer is `dib_bits`.
+    let hbm_color = unsafe {
+        CreateDIBSection(
+            hdc,
+            &raw const bmi,
+            DIB_RGB_COLORS,
+            &raw mut dib_bits,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    // SAFETY: `hdc` is no longer needed once `CreateDIBSection` returns.
+    unsafe {
+        ReleaseDC(std::ptr::null_mut(), hdc);
+    }
+    if hbm_color.is_null() || dib_bits.is_null() {
+        if !hbm_color.is_null() {
+            // SAFETY: freeing owned `HBITMAP`.
+            unsafe {
+                DeleteObject(hbm_color);
+            }
+        }
+        return None;
+    }
+
+    // SAFETY: `dib_bits` points to `width * height * 4` writable bytes allocated by `CreateDIBSection`.
+    unsafe {
+        std::ptr::copy_nonoverlapping(pixels.as_ptr(), dib_bits.cast::<u8>(), pixels.len());
+    }
+
+    // 1-bpp AND mask aligned to 16-bit WORD rows, filled with 0 so Win32 composites
+    // strictly from the 32-bit alpha channel.
+    let mask_stride_bytes = (width as u32).div_ceil(16) * 2;
+    let mask_zeros = vec![0_u8; (mask_stride_bytes * (height as u32)) as usize];
+    // SAFETY: `mask_zeros` satisfies Win32 `CreateBitmap` WORD-aligned stride for `width x height`.
+    let hbm_mask = unsafe { CreateBitmap(width, height, 1, 1, mask_zeros.as_ptr().cast()) };
+    if hbm_mask.is_null() {
+        // SAFETY: freeing owned `hbm_color`.
+        unsafe {
+            DeleteObject(hbm_color);
+        }
+        return None;
+    }
+
+    let new_info = ICONINFO {
+        fIcon: 1,
+        xHotspot: 0,
+        yHotspot: 0,
+        hbmMask: hbm_mask,
+        hbmColor: hbm_color,
+    };
+    // SAFETY: `new_info` references two valid owned bitmaps; `CreateIconIndirect` copies them.
+    let badged_icon = unsafe { CreateIconIndirect(&raw const new_info) };
+    // SAFETY: `CreateIconIndirect` copied both bitmaps, so our temporary GDI handles must be deleted.
+    unsafe {
+        DeleteObject(hbm_color);
+        DeleteObject(hbm_mask);
+    }
+    (!badged_icon.is_null()).then_some(badged_icon)
+}
+
+/// Composite an anti-aliased top-right green status dot with a transparent
+/// cutout halo onto a top-down 32-bpp `BGRA` icon buffer.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "subpixel circle rasterization over bounded 16..256 px icon coordinates"
+)]
+pub(crate) fn paint_update_badge_bgra(
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    light_taskbar: bool,
+) {
+    if width == 0 || height == 0 || pixels.len() < (width * height * 4) as usize {
+        return;
+    }
+    let min_dim = width.min(height) as f32;
+    let cx = (width as f32 * 0.75)
+        .round()
+        .clamp(0.0, (width - 1) as f32)
+        + 0.5;
+    let cy = (height as f32 * 0.22)
+        .round()
+        .clamp(0.0, (height - 1) as f32)
+        + 0.5;
+    let r_dot = (min_dim * 0.155).max(2.5);
+    let r_halo = r_dot + (min_dim * 0.075).max(1.25);
+
+    // Accessible Fluent 2 emerald green (`#107C41` > 4.3:1 on light taskbars,
+    // `#2ECC71` on dark taskbars).
+    let (dot_r, dot_g, dot_b): (f32, f32, f32) = if light_taskbar {
+        (16.0, 124.0, 65.0)
+    } else {
+        (46.0, 204.0, 113.0)
+    };
+
+    let x_min = ((cx - r_halo - 1.5).floor().max(0.0)) as u32;
+    let x_max = ((cx + r_halo + 1.5).ceil().min(width as f32)) as u32;
+    let y_min = ((cy - r_halo - 1.5).floor().max(0.0)) as u32;
+    let y_max = ((cy + r_halo + 1.5).ceil().min(height as f32)) as u32;
+
+    for y in y_min..y_max {
+        for x in x_min..x_max {
+            let dx = (x as f32 + 0.5) - cx;
+            let dy = (y as f32 + 0.5) - cy;
+            let dist = dx.hypot(dy);
+            if dist >= r_halo + 0.5 {
+                continue;
+            }
+
+            let idx = ((y * width + x) * 4) as usize;
+            let keep_base = (dist - (r_halo - 0.5)).clamp(0.0, 1.0);
+            let base_b = f32::from(pixels[idx]);
+            let base_g = f32::from(pixels[idx + 1]);
+            let base_r = f32::from(pixels[idx + 2]);
+            let base_a = (f32::from(pixels[idx + 3]) / 255.0) * keep_base;
+
+            let dot_cov = (r_dot + 0.5 - dist).clamp(0.0, 1.0);
+            let out_a = dot_cov + base_a * (1.0 - dot_cov);
+            if out_a <= 1e-4 {
+                pixels[idx] = 0;
+                pixels[idx + 1] = 0;
+                pixels[idx + 2] = 0;
+                pixels[idx + 3] = 0;
+            } else {
+                let inv_a = 1.0 / out_a;
+                let out_r = (dot_r * dot_cov + base_r * base_a * (1.0 - dot_cov)) * inv_a;
+                let out_g = (dot_g * dot_cov + base_g * base_a * (1.0 - dot_cov)) * inv_a;
+                let out_b = (dot_b * dot_cov + base_b * base_a * (1.0 - dot_cov)) * inv_a;
+                pixels[idx] = out_b.round().clamp(0.0, 255.0) as u8;
+                pixels[idx + 1] = out_g.round().clamp(0.0, 255.0) as u8;
+                pixels[idx + 2] = out_r.round().clamp(0.0, 255.0) as u8;
+                pixels[idx + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
     }
 }
 
@@ -2050,6 +2453,16 @@ fn execute_tray_action_headless(action: TrayAction) {
             }
         }
         TrayAction::ToggleMomentumScroll => dispatch_momentum_toggle(),
+        TrayAction::ShowActionsRing => {
+            if let Some(backend) = BACKEND.get() {
+                let server = backend.server.clone();
+                backend.runtime.spawn(async move {
+                    let _ = server.open_action_ring_direct(None).await;
+                });
+            } else {
+                warn!("tray Show Actions Ring ignored - backend not armed yet");
+            }
+        }
         TrayAction::DispatchAction(act) => {
             if let Some(backend) = BACKEND.get() {
                 backend.dispatcher.dispatch(&act, None);
@@ -2071,9 +2484,7 @@ fn execute_tray_action_headless(action: TrayAction) {
         TrayAction::OpenFlowReceiveFolder => {
             let custom = current_config().flow.receive_directory.clone();
             let open_dir = move || {
-                if let Ok(dir) =
-                    openlogi_core::paths::resolve_flow_receive_dir(custom.as_deref())
-                {
+                if let Ok(dir) = openlogi_core::paths::resolve_flow_receive_dir(custom.as_deref()) {
                     let _ = std::fs::create_dir_all(&dir);
                     if let Err(error) = opener::open(&dir) {
                         warn!(path = %dir.display(), %error, "tray could not open Flow receive folder");
@@ -2367,6 +2778,11 @@ async fn apply_device_change(
     }
 }
 
+/// Open or focus the `FluentLogi` settings window (`Action::OpenFluentLogi`).
+pub(crate) fn open_fluentlogi() {
+    open_gui_command(&DeeplinkCommand::Show);
+}
+
 /// Focus the running GUI (delivering any non-`Show` deeplink route), or launch
 /// the sibling GUI binary with the deeplink URL argument when no GUI is running.
 fn open_gui_command(command: &DeeplinkCommand) {
@@ -2383,7 +2799,20 @@ fn open_gui_command(command: &DeeplinkCommand) {
         let _ = std::fs::write(dir.join(PENDING_DEEPLINK_FILE), url);
     }
     if !focus_window_of(&pids) {
-        warn!("GUI process is running but no window was found to focus");
+        // When the user clicks the tray icon again right after launching
+        // `FluentLogi.exe` (~20-150 ms startup window), the process already
+        // exists in `sysinfo` before GPUI finishes `CreateWindowExW`. Retry
+        // briefly off the tray message-pump thread so the window focuses as
+        // soon as it becomes visible without stalling tray responsiveness.
+        std::thread::spawn(move || {
+            for _ in 0..10 {
+                std::thread::sleep(Duration::from_millis(45));
+                if focus_window_of(&pids) {
+                    return;
+                }
+            }
+            debug!("GUI process is running without a visible top-level window yet");
+        });
     }
 }
 
@@ -2591,6 +3020,7 @@ mod tests {
                 secure_input: SecureInput::Off,
                 virtual_keyboard: VirtualKeyboardStatus::Active,
                 panic_safe_mode: false,
+                available_update: None,
             },
             inventory: Vec::new(),
             standalone: Vec::new(),
@@ -3017,7 +3447,9 @@ mod tests {
 
     #[test]
     fn flow_status_tray_item_builds_submenu_with_toggle_switch_wol_and_folder() {
-        use openlogi_core::config::{FlowConfig, FlowConfigParts, FlowPeer, FlowPeerName, FlowPublicKey};
+        use openlogi_core::config::{
+            FlowConfig, FlowConfigParts, FlowPeer, FlowPeerName, FlowPublicKey,
+        };
         use openlogi_ipc::{FlowLinkState, FlowPeerStatus, FlowStatus};
 
         rust_i18n::set_locale("en");
@@ -3076,12 +3508,121 @@ mod tests {
         };
         assert_eq!(badge.as_deref(), Some("KVM -> Work PC"));
         assert!(actions.contains(&TrayAction::DispatchAction(Action::FlowToggle)));
-        assert!(actions.contains(&TrayAction::DispatchAction(Action::FlowSwitchPeer(
-            "Work PC".to_owned()
-        ))));
+        assert!(
+            actions.contains(&TrayAction::DispatchAction(Action::FlowSwitchPeer(
+                "Work PC".to_owned()
+            )))
+        );
         assert!(actions.contains(&TrayAction::WakeFlowPeer(lab_name)));
         assert!(actions.contains(&TrayAction::OpenFlowReceiveFolder));
         assert!(actions.contains(&TrayAction::OpenGui(DeeplinkCommand::OpenFlow)));
         assert!(items.len() >= 6);
+    }
+
+    #[test]
+    fn update_badge_rasterizer_carves_transparent_halo_and_draws_green_dot() {
+        // Fill a 32x32 opaque white icon buffer so any missing halo cutout is caught.
+        let mut pixels = vec![255_u8; 32 * 32 * 4];
+        super::paint_update_badge_bgra(&mut pixels, 32, 32, false);
+
+        // Center of badge `(24, 7)` must be opaque `#2ECC71` (`B=113, G=204, R=46, A=255`).
+        let center = (7 * 32 + 24) * 4;
+        assert_eq!(
+            &pixels[center..center + 4],
+            &[113, 204, 46, 255],
+            "top-right dot center must be crisp emerald green"
+        );
+
+        // Halo moat pixel `(18, 7)` (`dist = 6.0`, inside the `2.4 px` moat
+        // between `r_dot = 4.96` and `r_halo = 7.36`) must be fully cleared.
+        let halo = (7 * 32 + 18) * 4;
+        assert!(
+            pixels[halo + 3] < 64,
+            "cutout halo ring must separate the green dot from white icon pixels (got alpha {})",
+            pixels[halo + 3]
+        );
+        // Adjacent halo pixel `(17, 7)` (`dist = 7.0`) must also be mostly cleared
+        // so >= 1.1 px of transparent moat survives 2x downsampling at 100% DPI.
+        let outer_halo = (7 * 32 + 17) * 4;
+        assert!(
+            pixels[outer_halo + 3] < 96,
+            "widened halo moat must clear at dist=7.0 (got alpha {})",
+            pixels[outer_halo + 3]
+        );
+
+        // Bottom-left icon body `(6, 24)` must remain completely untouched.
+        let body = (24 * 32 + 6) * 4;
+        assert_eq!(&pixels[body..body + 4], &[255, 255, 255, 255]);
+
+        // Light taskbar uses Fluent 2 `#107C41` (`B=65, G=124, R=16, A=255`).
+        let mut light_pixels = vec![255_u8; 32 * 32 * 4];
+        super::paint_update_badge_bgra(&mut light_pixels, 32, 32, true);
+        assert_eq!(
+            &light_pixels[center..center + 4],
+            &[65, 124, 16, 255],
+            "light taskbar dot must use high-contrast Fluent 2 #107C41"
+        );
+    }
+
+    #[test]
+    fn win32_tray_icon_for_state_builds_valid_badged_hicon() {
+        // SAFETY: `tray_icon_for_state` creates an owned Win32 HICON from the embedded PNG.
+        unsafe {
+            let (icon, owned) = super::tray_icon_for_state(false, true);
+            assert!(!icon.is_null(), "badged tray HICON must succeed");
+            assert!(owned, "badged tray HICON must be owned");
+            let mut info = super::ICONINFO {
+                fIcon: 0,
+                xHotspot: 0,
+                yHotspot: 0,
+                hbmMask: std::ptr::null_mut(),
+                hbmColor: std::ptr::null_mut(),
+            };
+            assert_ne!(super::GetIconInfo(icon, &raw mut info), 0);
+            assert!(!info.hbmColor.is_null());
+            super::DeleteObject(info.hbmColor);
+            if !info.hbmMask.is_null() {
+                super::DeleteObject(info.hbmMask);
+            }
+            super::DestroyIcon(icon);
+        }
+    }
+
+    #[test]
+    fn tray_flyout_and_tooltip_surface_available_update_respecting_opt_in_toggles() {
+        let mut snapshot = bolt_mouse_snapshot(true, None);
+        let mut config = Config::default();
+
+        // When no update is available, zero install-update items appear.
+        let (_, actions_clean) = build_flyout_menu(Some(&snapshot), &config, &HashMap::new());
+        assert!(!actions_clean.contains(&TrayAction::OpenGui(DeeplinkCommand::InstallUpdate)));
+
+        // When an update is discovered, the contextual entry and tooltip line appear.
+        snapshot.status.available_update = Some("0.16.0-beta.2".to_owned());
+        let (nodes, actions) = build_flyout_menu(Some(&snapshot), &config, &HashMap::new());
+        assert!(actions.contains(&TrayAction::OpenGui(DeeplinkCommand::InstallUpdate)));
+        assert!(matches!(
+            &nodes[0],
+            TrayFlyoutNode::Item {
+                badge: Some(_),
+                icon: Some(TrayFlyoutIcon::UpdateAvailable),
+                ..
+            }
+        ));
+
+        let tip = build_tooltip_text(Some(&snapshot), &config, &HashMap::new(), None);
+        assert!(tip.contains("0.16.0-beta.2"), "tooltip was: {tip}");
+
+        // Turning off `show_tray_update_menu_item` hides the flyout action while keeping the badge.
+        config.app_settings.show_tray_update_menu_item = false;
+        let (_, actions_hidden) = build_flyout_menu(Some(&snapshot), &config, &HashMap::new());
+        assert!(!actions_hidden.contains(&TrayAction::OpenGui(DeeplinkCommand::InstallUpdate)));
+        assert!(super::should_show_update_badge(Some(&snapshot), &config));
+
+        // Turning off `show_tray_update_badge` disables both the green dot and the tooltip line.
+        config.app_settings.show_tray_update_badge = false;
+        assert!(!super::should_show_update_badge(Some(&snapshot), &config));
+        let tip_no_badge = build_tooltip_text(Some(&snapshot), &config, &HashMap::new(), None);
+        assert!(!tip_no_badge.contains("0.16.0-beta.2"));
     }
 }

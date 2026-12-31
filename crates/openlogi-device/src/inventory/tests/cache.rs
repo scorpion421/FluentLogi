@@ -35,7 +35,7 @@ fn cache_dirty_tracks_only_persistable_keys() {
     assert!(!e.cache.contains_key(&unifying), "entry should be evicted");
     assert!(!e.cache_dirty, "non-persistable eviction dirtied the cache");
 
-    // A Bolt probe is what the file stores — that one dirties it.
+    // A Bolt probe is what the file stores - that one dirties it.
     let bolt = CacheKey::Bolt {
         unit_id: [1, 2, 3, 4],
     };
@@ -226,7 +226,7 @@ impl crate::backend::HidBackend for SlowOpenBackend {
 /// Uses paused virtual time instead of a wall-clock ceiling: `SlowOpenBackend`
 /// sleeps via `tokio::time::sleep`, so with time paused a serialized open
 /// would need the runtime to auto-advance past three delays before this task
-/// can resume, while a concurrent one only needs one — proving the property
+/// can resume, while a concurrent one only needs one - proving the property
 /// directly rather than measuring scheduler latency, which a loaded CI
 /// runner can blow through even when every open genuinely ran concurrently.
 #[tokio::test(start_paused = true)]
@@ -254,7 +254,7 @@ async fn opening_multiple_nodes_does_not_serialize_a_slow_connection_handshake()
     );
     assert!(
         elapsed < DELAY * 2,
-        "opening three {DELAY:?}-latency nodes advanced virtual time by {elapsed:?} — they were serialized"
+        "opening three {DELAY:?}-latency nodes advanced virtual time by {elapsed:?} - they were serialized"
     );
 }
 
@@ -262,7 +262,7 @@ async fn opening_multiple_nodes_does_not_serialize_a_slow_connection_handshake()
 /// duplicate hotplug event, a receiver re-listing a slot). The cache stays
 /// empty for every occurrence of a not-yet-cached node until the concurrent
 /// opens finish, so without deduplicating `to_open` the duplicate would be
-/// opened a second time and end up live through two channels — the exact
+/// opened a second time and end up live through two channels - the exact
 /// split-delivery state `ChannelCache` exists to prevent.
 #[tokio::test]
 async fn a_duplicate_candidate_opens_only_one_channel() {
@@ -465,5 +465,117 @@ async fn a_direct_hidpp10_answer_keeps_the_channel() {
     assert!(
         !enumerator.cache.contains_key(&CacheKey::Direct(node)),
         "a rejected node is not cached"
+    );
+}
+
+#[tokio::test]
+async fn consecutive_recovery_cache_hits_extend_freshness_without_rewalking_features() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use crate::inventory::cache::{ProbeTarget, probe_or_reuse};
+    use crate::inventory::features::BatteryProbe;
+
+    static FEATURE_SET_QUERIES: AtomicUsize = AtomicUsize::new(0);
+    fn battery_only_responder(request: &[u8]) -> Option<Vec<u8>> {
+        if let Some(reply) = ping_reply(request) {
+            return Some(reply);
+        }
+        // Feature index 0x01 (`IFeatureSet`) or 0x00 (`IRoot`) would indicate a full walk.
+        if request.len() >= 4 && (request[2] == 0x00 || request[2] == 0x01) {
+            FEATURE_SET_QUERIES.fetch_add(1, Ordering::SeqCst);
+            return Some(feature_error(request, 0x01));
+        }
+        // Unified battery (`0x1004` at runtime feature index `0x07`), function `0x01` (`getStatus`).
+        if request.len() >= 4 && request[2] == 0x07 {
+            let mut reply = vec![0x11, request[1], 0x07, request[3], 85, 0x04, 0x00];
+            reply.resize(20, 0);
+            return Some(reply);
+        }
+        None
+    }
+    FEATURE_SET_QUERIES.store(0, Ordering::SeqCst);
+
+    let (raw, _handle) = ScriptedRawHidChannel::with_responder(battery_only_responder);
+    let channel = scripted_channel(raw).await;
+    let start = Instant::now();
+    let key = CacheKey::Bolt {
+        unit_id: [0x12, 0x34, 0x56, 0x78],
+    };
+    let mut current = cache_entry();
+    current.battery = Some(BatteryProbe::Unified {
+        index: 0x07,
+        state_of_charge: true,
+    });
+    current.probed_at = start;
+
+    // Simulate four consecutive 29-second recovery ticks (up to t = 116s, well past
+    // the initial 30-second window) plus a 10-minute sleeping interval followed by wake.
+    for step in 1..=4_u32 {
+        let now = start + Duration::from_secs(29 * u64::from(step));
+        let (_probed, outcome) = probe_or_reuse(
+            &channel,
+            ProbeTarget {
+                index: 1,
+                wpid: None,
+                registers: None,
+            },
+            Some(key.clone()),
+            Some(&current),
+            true,
+            now,
+            None,
+        )
+        .await;
+        match outcome {
+            CacheOutcome::Update(_, updated) => {
+                assert_eq!(updated.probed_at, now);
+                current = updated;
+            }
+            _ => panic!("expected cache hit Update on tick {step}"),
+        }
+    }
+
+    // Device sleeps across 20 ticks (`online == false`), then wakes on tick 21.
+    let mut clock = current.probed_at;
+    for _ in 0..20 {
+        clock += Duration::from_secs(29);
+        let (_probed, outcome) = probe_or_reuse(
+            &channel,
+            ProbeTarget {
+                index: 1,
+                wpid: None,
+                registers: None,
+            },
+            Some(key.clone()),
+            Some(&current),
+            false,
+            clock,
+            None,
+        )
+        .await;
+        if let CacheOutcome::Update(_, updated) = outcome {
+            current = updated;
+        }
+    }
+    clock += Duration::from_secs(5);
+    let (woken, outcome) = probe_or_reuse(
+        &channel,
+        ProbeTarget {
+            index: 1,
+            wpid: None,
+            registers: None,
+        },
+        Some(key),
+        Some(&current),
+        true,
+        clock,
+        None,
+    )
+    .await;
+    assert!(matches!(outcome, CacheOutcome::Update(_, _)));
+    assert_eq!(woken.battery.and_then(|b| b.percentage), Some(85));
+    assert_eq!(
+        FEATURE_SET_QUERIES.load(Ordering::SeqCst),
+        0,
+        "cached Bolt slots must never re-walk IRoot/IFeatureSet across 29s recovery ticks or sleep/wake"
     );
 }

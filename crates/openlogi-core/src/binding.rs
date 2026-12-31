@@ -29,12 +29,18 @@ mod value;
 #[cfg(test)]
 mod tests;
 
-pub use action::{Action, HeldKeys, ModifiedClick, WorkflowStep};
+pub use action::{Action, ClickCount, HeldKeys, ModifiedClick, WorkflowStep};
 pub use action_ring::{
-    ActionRingConfig, ActionRingEntry, ActionRingIcon, ActionRingLayout, ActionRingSize,
-    ActionRingSlot, RingAction, RingActionError,
+    ActionRingActivationMode, ActionRingConfig, ActionRingEntry, ActionRingIcon, ActionRingLayout,
+    ActionRingSize, ActionRingSlot, DEFAULT_FOLDER_DWELL_MS, DEFAULT_HOLD_THRESHOLD_MS,
+    DEFAULT_RING_OPACITY_PERCENT, DEFAULT_RING_TIMEOUT_SECONDS, MAX_FOLDER_DWELL_MS,
+    MAX_HOLD_THRESHOLD_MS, MAX_RING_OPACITY_PERCENT, MAX_RING_TIMEOUT_SECONDS, MAX_SUB_RING_DEPTH,
+    MIN_FOLDER_DWELL_MS, MIN_HOLD_THRESHOLD_MS, MIN_RING_OPACITY_PERCENT, MIN_RING_TIMEOUT_SECONDS,
+    RingAction, RingActionError, RingAdjustSpec, RingSlotAccent,
 };
-pub use application_target::{ApplicationTarget, ApplicationTargetError};
+pub use application_target::{
+    ApplicationTarget, ApplicationTargetError, strip_windows_verbatim_prefix,
+};
 pub use button::{ButtonId, GridKey, GridSlot, KeypadPage, ParseButtonIdError};
 pub use category::Category;
 pub use control::{Cid, KNOWN_CONTROLS, KnownControl, UNKNOWN_CONTROL_TRANSLATION_KEY};

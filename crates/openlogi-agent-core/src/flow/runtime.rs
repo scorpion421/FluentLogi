@@ -357,14 +357,15 @@ impl FlowRuntime {
             },
         );
 
-        let sessions = Arc::new(SessionManager::start(
-            Arc::clone(&endpoint),
-            config.peers().iter().zip(&peer_keys).map(|(peer, key)| {
-                peer_config(peer, *key, browser.as_ref(), udp_source.as_ref())
-            }),
-            Arc::new(WholeState(state_rx.clone())),
-            SessionPolicy::default(),
-        )?);
+        let sessions =
+            Arc::new(SessionManager::start(
+                Arc::clone(&endpoint),
+                config.peers().iter().zip(&peer_keys).map(|(peer, key)| {
+                    peer_config(peer, *key, browser.as_ref(), udp_source.as_ref())
+                }),
+                Arc::new(WholeState(state_rx.clone())),
+                SessionPolicy::default(),
+            )?);
 
         actor.attach(Arc::clone(&sessions));
         let mut tasks = spawn_links(&sessions, writers, &events_tx, &state_rx, &stop_rx);

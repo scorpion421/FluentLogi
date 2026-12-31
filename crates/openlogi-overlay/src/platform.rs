@@ -1,19 +1,26 @@
 //! Native window policy for the standalone overlay: the Actions Ring and its
 //! notices.
 
-#[cfg(not(target_os = "windows"))]
-mod placement;
 // Keep Windows geometry tests runnable on the host; only native.rs needs Win32.
 #[cfg(any(target_os = "windows", test))]
 mod windows;
 
-#[cfg(not(target_os = "windows"))]
-pub(crate) use placement::{NoticePlacement, RingPlacement, TrayPlacement};
+#[cfg(all(target_os = "windows", not(test)))]
+pub(crate) use windows::RingClickAwayDetector;
 #[cfg(target_os = "windows")]
-pub(crate) use windows::{NoticePlacement, RingPlacement, TrayPlacement};
-
-#[cfg(target_os = "linux")]
-use std::sync::atomic::{AtomicBool, Ordering};
+pub(crate) use windows::{
+    FlowEdgePlacement, NoticePlacement, OverlayHighContrast, RingPlacement, TrayPlacement,
+    query_high_contrast, system_accent_color,
+};
+#[cfg(all(not(target_os = "windows"), test))]
+pub(crate) use windows::OverlayHighContrast;
+#[cfg(not(target_os = "windows"))]
+#[must_use]
+pub(crate) const fn query_high_contrast() -> Option<OverlayHighContrast> {
+    None
+}
+#[cfg(test)]
+pub(crate) use windows::flow_edge_flash_bounds;
 
 use tracing::{debug, warn};
 

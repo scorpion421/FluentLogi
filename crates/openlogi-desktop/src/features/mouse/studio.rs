@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use gpui::{
     App, Bounds, Context, Entity, FontWeight, InteractiveElement as _, KeyDownEvent, Modifiers,
     MouseButton, ParentElement as _, PathPromptOptions, Pixels, Point, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px, rgb,
+    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
     Disableable as _, IconName, Selectable as _,
@@ -31,7 +31,7 @@ use crate::ui::components::{Pill, Toggle, control_button};
 use crate::ui::layout_studio::{
     StudioHistory, StudioOverlayState, StudioSnapConfig, snap_anchor_point, snap_rail_offset,
 };
-use crate::ui::theme::{self, ACCENT_BLUE, Palette, Typography as _};
+use crate::ui::theme::{self, Palette, Typography as _};
 
 /// Cached stage geometry captured from the most recent frame so window-absolute
 /// pointer coordinates map accurately into normalized mouse-render fractions.
@@ -451,7 +451,7 @@ pub(super) fn mouse_studio_toolbar(
         .child(
             div()
                 .text_caption()
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(if studio_active {
                     pal.text_primary
                 } else {
@@ -634,7 +634,12 @@ pub(super) fn mouse_studio_toolbar(
                     ),
             )
             .when_some(studio.status_notice.clone(), |bar, notice| {
-                bar.child(div().text_caption().text_color(pal.accent).child(notice))
+                bar.child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_accent)
+                        .child(notice),
+                )
             }),
     )
 }
@@ -709,7 +714,7 @@ pub(super) fn mouse_studio_inspector(
                                     div()
                                         .truncate()
                                         .text_body()
-                                        .font_weight(FontWeight::MEDIUM)
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_primary)
                                         .child(tr!(control.translation_key())),
                                 )
@@ -734,6 +739,7 @@ pub(super) fn mouse_studio_inspector(
                                             tr!("developer.place_marker")
                                         })
                                         .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
                                             v_place.update(cx, |v, cx| {
                                                 v.arm_studio_place(control, cx);
                                             });
@@ -747,6 +753,7 @@ pub(super) fn mouse_studio_inspector(
                                             .icon(IconName::Undo)
                                             .tooltip(tr!("developer.reset_marker"))
                                             .on_click(move |_, _, cx| {
+                                                cx.stop_propagation();
                                                 v_reset.update(cx, |v, cx| {
                                                     v.reset_studio_control(control, cx);
                                                 });
@@ -765,6 +772,7 @@ pub(super) fn mouse_studio_inspector(
                                 Pill::new(("mouse-side-auto", idx), tr!("developer.side_auto"))
                                     .selected(active_side.is_none())
                                     .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
                                         v_auto.update(cx, |v, cx| {
                                             v.set_studio_control_side(control, None, cx);
                                         });
@@ -774,6 +782,7 @@ pub(super) fn mouse_studio_inspector(
                                 Pill::new(("mouse-side-left", idx), tr!("developer.side_left"))
                                     .selected(active_side == Some(CustomMouseSide::Left))
                                     .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
                                         v_left.update(cx, |v, cx| {
                                             v.set_studio_control_side(
                                                 control,
@@ -787,6 +796,7 @@ pub(super) fn mouse_studio_inspector(
                                 Pill::new(("mouse-side-right", idx), tr!("developer.side_right"))
                                     .selected(active_side == Some(CustomMouseSide::Right))
                                     .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
                                         v_right.update(cx, |v, cx| {
                                             v.set_studio_control_side(
                                                 control,
@@ -992,6 +1002,7 @@ pub(super) fn elbow_handles_layer(
     mouse_left: f32,
     mouse_w: f32,
     card_edge_inset: f32,
+    pal: Palette,
     view: &Entity<MouseModelView>,
 ) -> gpui::Div {
     let mut handles = Vec::new();
@@ -1018,13 +1029,15 @@ pub(super) fn elbow_handles_layer(
             div()
                 .id(("mouse-studio-elbow", idx))
                 .absolute()
-                .left(px(mouse_left + tx - 6.0))
-                .top(px(ty - 6.0))
-                .w(px(12.0))
-                .h(px(12.0))
+                .left(px(mouse_left + tx - 8.0))
+                .top(px(ty - 8.0))
+                .w(px(16.0))
+                .h(px(16.0))
+                .rounded_full()
                 .flex()
                 .items_center()
                 .justify_center()
+                .hover(move |style| style.bg(theme::accent_tint_hover_for(pal.accent)))
                 .cursor_pointer()
                 .child(
                     div()
@@ -1032,14 +1045,20 @@ pub(super) fn elbow_handles_layer(
                         .h(px(8.0))
                         .rounded_full()
                         .border_1()
-                        .border_color(rgb(ACCENT_BLUE))
-                        .bg(rgb(0x001e_293b)),
+                        .border_color(pal.accent)
+                        .bg(pal.panel),
                 )
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    if v_down.read(cx).is_studio_place_armed() {
+                        return;
+                    }
                     cx.stop_propagation();
                     v_down.update(cx, |v, cx| v.start_studio_elbow_drag(control, cx));
                 })
                 .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                    if v_reset.read(cx).is_studio_place_armed() {
+                        return;
+                    }
                     cx.stop_propagation();
                     v_reset.update(cx, |v, cx| v.reset_studio_elbow(control, cx));
                 }),

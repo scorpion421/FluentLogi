@@ -8,7 +8,6 @@ repository.workspace = true
 authors.workspace = true
 description = "GPUI-based desktop UI for FluentLogi."
 default-run = "fluentlogi-desktop"
-# Distributed as a bundled app; Kit stays Git-pinned to embed its full themes.
 publish = false
 
 [[bin]]
@@ -22,6 +21,7 @@ openlogi-ui = { path = "../openlogi-ui" }
 openlogi-camera = { path = "../openlogi-camera" }
 openlogi-hook = { path = "../openlogi-hook" }
 openlogi-assets = { path = "../openlogi-assets" }
+openlogi-device-registry = { path = "../openlogi-device-registry" }
 openlogi-ipc = { path = "../openlogi-ipc" }
 tarpc = { workspace = true }
 gpui-kit = { workspace = true }
@@ -36,44 +36,18 @@ toml = { workspace = true }
 atomic-write-file = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png", "webp"] }
 rust-i18n = "4"
-# The raw, un-negotiated system locale for the diagnostics report; locale
-# *negotiation* lives in openlogi-ui.
 sys-locale = "0.3.2"
 gpui-updater = { package = "gpui-updater-pre", version = "0.2" }
-# Drives updates through the Sparkle.framework `xtask macos package` embeds in
-# the release bundle. Sparkle is loaded at run time, so this builds - and is
-# inert - on every platform and in an unbundled `cargo run`.
-gpui-updater-sparkle = "0.2"
-# Spawns the agent under its own macOS TCC identity (see ipc_client::spawn_agent).
-disclaim = "0.1"
 url = "2.5.8"
 walkdir = "2.5.0"
 opener = { workspace = true }
 derive_more = { version = "2.1.1", default-features = false, features = ["display", "from"] }
 crc32fast = "1"
 flate2 = "1"
-# The user-picked app icon (Settings -> Appearance). Cross-platform: every
-# call is inert off macOS, which is the only OS that can change an installed
-# app's icon after the fact.
-appicon = { git = "https://github.com/AprilNEA/appicon", tag = "v0.1.1" }
 
 [build-dependencies]
 embed-resource = "3.0.9"
 serde_json.workspace = true
-
-[target.'cfg(not(target_os = "windows"))'.dependencies]
-openlogi-permissions = { path = "../openlogi-permissions" }
-
-# Window chrome, host OS string, and installed-app icon lookup only - the
-# menu-bar status item lives in the agent, not here.
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = { workspace = true }
-objc2-app-kit = { workspace = true, features = ["NSApplication", "NSAppearance"] }
-objc2-foundation = { workspace = true, features = ["NSProcessInfo", "NSString", "NSError"] }
-objc2-service-management = { workspace = true, features = ["std", "SMAppService", "SMErrors", "objc2", "objc2-foundation"] }
-# The panel floated over System Settings that the user drags the agent's
-# bundle from: the pane's `+` picker cannot browse into the app bundle.
-gpui-tcc = { git = "https://github.com/AprilNEA/gpui-tcc", tag = "v0.1.1" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 raw-window-handle = "0.6"
@@ -105,22 +79,3 @@ tokio = { workspace = true, features = ["test-util"] }
 sha2 = { workspace = true }
 base64 = "0.22"
 ed25519-compact = "2"
-
-[package.metadata.bundle]
-name = "FluentLogi"
-identifier = "dev.fluentlogi.app"
-# No `version` override - cargo-bundle falls back to the crate version, which
-# is workspace-unified. A literal here goes stale the moment release-plz bumps.
-category = "public.app-category.utilities"
-short_description = "Lightweight local-first companion for Logitech HID++ peripherals."
-long_description = """\
-FluentLogi talks to Logitech HID++ mice and keyboards directly - no \
-cloud account, no telemetry, no auto-update poller. Plain TOML config, \
-single binary; device renders are fetched on demand on first launch.
-"""
-icon = ["icon/AppIcon.icns"]
-resources = ["assets/**/*"]
-# No macOS keys: cargo-bundle 0.11 reads them only as flat `osx_*` keys and
-# 0.12 only from a `[package.metadata.bundle.osx]` table, rejecting the other
-# spelling. `xtask macos package` stamps the minimum macOS version and the
-# `fluentlogi://` URL type itself (`support::info_plist`).

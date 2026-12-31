@@ -1,6 +1,6 @@
 //! The action vocabulary a button can bind to, plus workflow steps.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::application_target::ApplicationTarget;
 use super::category::Category;
@@ -8,30 +8,144 @@ use super::effect::MouseButton;
 use super::key_combo::KeyCombo;
 use super::modifiers::BareModifiers;
 
+/// Number of mouse button clicks synthesized while holding modifiers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ClickCount {
+    /// One click (default).
+    #[default]
+    Single,
+    /// Two clicks (`Double Click`).
+    Double,
+    /// Three clicks (`Triple Click`).
+    Triple,
+}
+
+impl ClickCount {
+    /// All click counts in UI picker order.
+    pub const ALL: [Self; 3] = [Self::Single, Self::Double, Self::Triple];
+
+    /// Whether this count is [`Self::Single`].
+    #[must_use]
+    pub const fn is_single(self) -> bool {
+        matches!(self, Self::Single)
+    }
+
+    /// Numeric click count (`1`, `2`, or `3`).
+    #[must_use]
+    pub const fn taps(self) -> u8 {
+        match self {
+            Self::Single => 1,
+            Self::Double => 2,
+            Self::Triple => 3,
+        }
+    }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if requires a reference predicate"
+)]
+const fn is_single_click(count: &ClickCount) -> bool {
+    count.is_single()
+}
+
 /// A mouse button click paired with one or more held keyboard modifiers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ModifiedClick {
     /// Non-empty set of keyboard modifiers held around the click.
     pub modifiers: BareModifiers,
     /// Physical mouse button to click.
     pub button: MouseButton,
+    /// Number of clicks synthesized while holding `modifiers`.
+    pub count: ClickCount,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ModifiedClickHuman {
+    modifiers: BareModifiers,
+    button: MouseButton,
+    #[serde(default, skip_serializing_if = "is_single_click")]
+    count: ClickCount,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ModifiedClickWire {
+    modifiers: BareModifiers,
+    button: MouseButton,
+    count: ClickCount,
+}
+
+impl Serialize for ModifiedClick {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            ModifiedClickHuman {
+                modifiers: self.modifiers,
+                button: self.button,
+                count: self.count,
+            }
+            .serialize(serializer)
+        } else {
+            ModifiedClickWire {
+                modifiers: self.modifiers,
+                button: self.button,
+                count: self.count,
+            }
+            .serialize(serializer)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ModifiedClick {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if deserializer.is_human_readable() {
+            let human = ModifiedClickHuman::deserialize(deserializer)?;
+            Ok(Self {
+                modifiers: human.modifiers,
+                button: human.button,
+                count: human.count,
+            })
+        } else {
+            let wire = ModifiedClickWire::deserialize(deserializer)?;
+            Ok(Self {
+                modifiers: wire.modifiers,
+                button: wire.button,
+                count: wire.count,
+            })
+        }
+    }
 }
 
 impl ModifiedClick {
-    /// Construct a modified click from `modifiers` and `button`.
+    /// Construct a single modified click from `modifiers` and `button`.
     #[must_use]
     pub const fn new(modifiers: BareModifiers, button: MouseButton) -> Self {
-        Self { modifiers, button }
+        Self {
+            modifiers,
+            button,
+            count: ClickCount::Single,
+        }
     }
 
-    /// Canonical English display label (for example, `"Ctrl+Left Click"`).
+    /// Construct a modified click with an explicit [`ClickCount`].
+    #[must_use]
+    pub const fn with_count(modifiers: BareModifiers, button: MouseButton, count: ClickCount) -> Self {
+        Self {
+            modifiers,
+            button,
+            count,
+        }
+    }
+
+    /// Canonical English display label (for example, `"Ctrl+Left Click"` or `"Ctrl+Double Left Click"`).
     #[must_use]
     pub fn rendered_label(self) -> String {
-        format!(
-            "{}+{}",
-            self.modifiers.rendered_label(),
-            self.button.click_label()
-        )
+        let mods = self.modifiers.rendered_label();
+        let btn = self.button.click_label();
+        match self.count {
+            ClickCount::Single => format!("{mods}+{btn}"),
+            ClickCount::Double => format!("{mods}+Double {btn}"),
+            ClickCount::Triple => format!("{mods}+Triple {btn}"),
+        }
     }
 }
 
@@ -366,6 +480,53 @@ pub enum Action {
     FlowNextPeer,
     /// Switch devices and focus directly to the named Flow computer.
     FlowSwitchPeer(String),
+    /// Return from a nested Actions Ring sub-ring directly to the root Main Ring.
+    OpenMainRing,
+    /// Run a named reusable Smart Action from [`crate::config::Config::smart_actions`].
+    RunSmartAction(String),
+    /// Quick-click toggles between two saved DPI slots; holding and dragging
+    /// horizontally scrubs live sensor DPI with a floating OSD slider.
+    InteractiveDpiControl,
+    /// Step through the active `0x4600 Crown` rotary `tool_cycle` and flash
+    /// the Crown touch preview HUD.
+    CycleCrownTool,
+    /// Launch or focus the FluentLogi desktop settings window.
+    OpenFluentLogi,
+    /// Open the keyboard context menu (`VK_APPS` / HID usage `0x65`).
+    ContextMenu,
+    /// Stop media playback (`VK_MEDIA_STOP`).
+    MediaStop,
+    /// Open the system default email client (`VK_LAUNCH_MAIL`).
+    OpenDefaultMail,
+    /// Open the system default media player (`VK_LAUNCH_MEDIA_SELECT`).
+    OpenMediaPlayer,
+    /// Minimize all open desktop windows (`Win+M`).
+    MinimizeAllWindows,
+    /// Sign out of the current desktop session (guarded against accidental clicks).
+    SignOut,
+    /// Hibernate the computer to disk.
+    Hibernate,
+    /// Shut down the computer cleanly (guarded against accidental clicks).
+    ShutDown,
+    /// Continuous 2D free-angle wheel pan while held.
+    Pan2D,
+    /// Continuous Windows Touch Injection (`0x1002a`) pan while held.
+    PanTouch,
+    /// Creative Hand-tool (`0x10087`) `Space + Left Drag` pan while held.
+    PanSpaceDrag,
+    /// Counter-clockwise or left rotation step.
+    RotateLeft,
+    /// Clockwise or right rotation step.
+    RotateRight,
+    /// Dual-axis (`0x10029`) vertical zoom and horizontal rotate while held.
+    ZoomRotate2D,
+    /// Media playback seek fast-forward.
+    MediaFastForward,
+    /// Media playback seek rewind.
+    MediaRewind,
+    /// 3D IMU gyro (`0x1a01`) presenter air-mouse pointer control while held.
+    /// Appended last - variant order is wire format.
+    PresenterAirMouse,
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -409,6 +570,32 @@ pub enum WorkflowStep {
     ClickMouse(MouseButton),
     /// Open an application, folder, filesystem path, or URL.
     OpenApplication(ApplicationTarget),
+    /// Replay a recorded key/mouse down-up timeline with configurable timing.
+    /// Appended last - variant order is wire format.
+    InputSequence {
+        /// Ordered down/up edges and recorded pauses.
+        events: Vec<crate::smart_actions::SequenceEvent>,
+        /// How pauses between events are replayed.
+        timing: crate::smart_actions::SequenceTiming,
+    },
+    /// Open a validated `https://`, `http://`, or `mailto:` URL in the system handler.
+    OpenUrl(String),
+    /// Focus, launch, snap, minimize, maximize, or close an application window.
+    WindowManagement {
+        /// Optional application selector (`exe:<name>` or `app:<alias>`); `None` targets the active window.
+        target_app: Option<String>,
+        /// Window operation to perform.
+        operation: crate::smart_actions::WindowManagementOp,
+    },
+    /// Execute a built-in system, media, microphone, or capture action inside a Smart Action.
+    SystemAction(Box<Action>),
+    /// Execute a native Logitech hardware or Flow operation inside a Smart Action.
+    DeviceControl {
+        /// Optional target device config key (`None` targets the firing or active device).
+        device_key: Option<String>,
+        /// Hardware or Flow operation to execute.
+        operation: crate::smart_actions::DeviceWorkflowOp,
+    },
 }
 
 /// X-macro table of every payload-free [`Action`] variant.
@@ -431,13 +618,14 @@ macro_rules! for_each_unit_action {
     ($callback:ident) => {
         $callback! {
             // Mouse
-            LeftClick "Left Click" "actions.left_click" Mouse Pointer,
-            RightClick "Right Click" "actions.right_click" Mouse Pointer,
+            LeftClick "Left Click" "actions.left_click" Mouse MouseLeft,
+            RightClick "Right Click" "actions.right_click" Mouse MouseRight,
             MiddleClick "Middle Click" "actions.middle_click" Mouse Mouse,
             MouseBack "Back (Button 4)" "actions.back_button_4" Mouse MouseBack,
             MouseForward "Forward (Button 5)" "actions.forward_button_5" Mouse MouseForward,
             DoubleClick "Double Click" "actions.double_click" Mouse Pointer,
             TripleClick "Triple Click" "actions.triple_click" Mouse Pointer,
+            PresenterAirMouse "Air Mouse Pointer (3D Gyro)" "actions.presenter_air_mouse" Mouse Pointer,
             GShift "MX-Shift / G-Shift (Hold)" "actions.g_shift_hold" Mouse Layers not_pickable,
             // Editing
             Copy "Copy" "common.copy" Editing Copy,
@@ -453,6 +641,10 @@ macro_rules! for_each_unit_action {
             ZoomReset "Reset Zoom" "actions.zoom_reset" Editing Search,
             BrushSizeUp "Increase Brush Size" "actions.brush_size_up" Editing Palette,
             BrushSizeDown "Decrease Brush Size" "actions.brush_size_down" Editing Palette,
+            RotateLeft "Rotate Left" "actions.rotate_left" Editing Undo,
+            RotateRight "Rotate Right" "actions.rotate_right" Editing Redo,
+            ZoomRotate2D "Zoom & Rotate (2D)" "actions.zoom_rotate_2d" Editing Search,
+            PanSpaceDrag "Hand Tool Pan (Space + Drag)" "actions.pan_space_drag" Editing Palette,
             // Browser
             BrowserBack "Browser Back" "actions.browser_back" Browser ArrowLeft,
             BrowserForward "Browser Forward" "actions.browser_forward" Browser ArrowRight,
@@ -475,13 +667,22 @@ macro_rules! for_each_unit_action {
             SnapWindowLeft "Snap Window Left" "actions.snap_window_left" Navigation PreviousDesktop,
             SnapWindowRight "Snap Window Right" "actions.snap_window_right" Navigation NextDesktop,
             MoveWindowNextMonitor "Move Window to Next Monitor" "actions.move_window_next_monitor" Navigation Monitor,
+            MinimizeAllWindows "Minimize All Windows" "actions.minimize_all_windows" Navigation Monitor,
             SwitchApplications "Switch Applications" "actions.switch_applications" Navigation Applications,
             // System
             None "Do Nothing" "pointer.do_nothing" System Ban,
+            OpenFluentLogi "Open FluentLogi" "actions.open_fluentlogi" System Settings,
+            ContextMenu "Context Menu" "actions.context_menu" System Applications,
+            OpenDefaultMail "Open Default Email" "actions.open_default_mail" System Folder,
+            OpenMediaPlayer "Open Media Player" "actions.open_media_player" System Play,
+            CycleCrownTool "Cycle Crown Tool" "actions.cycle_crown_tool" System Refresh,
             LockScreen "Lock Screen" "actions.lock_screen" System Lock,
             Screenshot "Screenshot" "actions.screenshot" System Camera,
             CaptureRegion "Capture Region" "actions.capture_region" System Camera,
             Sleep "Sleep" "actions.sleep" System Monitor,
+            SignOut "Sign Out" "actions.sign_out" System Lock,
+            Hibernate "Hibernate" "actions.hibernate" System Monitor,
+            ShutDown "Shut Down" "actions.shut_down" System Ban,
             BrightnessUp "Brightness Up" "actions.brightness_up" System Monitor,
             BrightnessDown "Brightness Down" "actions.brightness_down" System Monitor,
             CycleBacklightEffect "Cycle Backlight Effect" "actions.cycle_backlight_effect" System Star,
@@ -496,7 +697,8 @@ macro_rules! for_each_unit_action {
             OpenCalculator "Open Calculator" "actions.open_calculator" System Applications,
             OpenFileExplorer "Open File Explorer" "actions.open_file_explorer" System Folder,
             OpenWindowsSettings "Open System Settings" "actions.open_system_settings" System Settings,
-            ShowActionsRing "Actions Ring" "action_ring.actions_ring" System Grid,
+            ShowActionsRing "Actions Ring" "action_ring.actions_ring" System ActionsRing,
+            OpenMainRing "Back to main ring" "action_ring.back_to_main_ring" System ActionsRing not_pickable,
             PreviousKeypadPage "Previous Keypad Page" "actions.previous_keypad_page" System PreviousTab,
             NextKeypadPage "Next Keypad Page" "actions.next_keypad_page" System NextTab,
             EasySwitchChannel1 "Easy-Switch Channel 1" "actions.easy_switch_channel_1" System Channel1,
@@ -506,8 +708,11 @@ macro_rules! for_each_unit_action {
             FlowNextPeer "Flow: Next Computer" "actions.flow_next_peer" System NextDesktop,
             // Media
             PlayPause "Play / Pause" "actions.play_pause" Media Play,
+            MediaStop "Stop Media" "actions.media_stop" Media Ban,
             NextTrack "Next Track" "actions.next_track" Media NextTrack,
             PrevTrack "Previous Track" "actions.previous_track" Media PreviousTrack,
+            MediaFastForward "Fast Forward" "actions.media_fast_forward" Media NextTrack,
+            MediaRewind "Rewind" "actions.media_rewind" Media PreviousTrack,
             VolumeUp "Volume Up" "actions.volume_up" Media Volume,
             VolumeDown "Volume Down" "actions.volume_down" Media VolumeDown,
             MuteVolume "Mute" "actions.mute" Media Mute,
@@ -516,6 +721,7 @@ macro_rules! for_each_unit_action {
             UnmuteMic "Unmute Microphone" "actions.unmute_mic" Media Volume,
             // DPI
             CycleDpiPresets "Cycle DPI Presets" "pointer.cycle_dpi_presets" Dpi Gauge,
+            InteractiveDpiControl "Interactive Pointer Speed" "pointer.interactive_dpi_control" Dpi Gauge,
             NextDpiPreset "Next DPI Preset" "pointer.next_dpi_preset" Dpi ArrowUp,
             PreviousDpiPreset "Previous DPI Preset" "pointer.previous_dpi_preset" Dpi ArrowDown,
             DpiShift "DPI Shift (Hold)" "pointer.dpi_shift" Dpi Gauge not_pickable,
@@ -526,6 +732,8 @@ macro_rules! for_each_unit_action {
             ScrollDown "Scroll Down" "actions.scroll_down" Scroll ArrowDown,
             HorizontalScrollLeft "Scroll Left" "actions.scroll_left" Scroll ScrollLeft,
             HorizontalScrollRight "Scroll Right" "actions.scroll_right" Scroll ScrollRight,
+            Pan2D "Pan (2D Wheel)" "actions.pan_2d" Scroll Grid,
+            PanTouch "Touch Pan (2D)" "actions.pan_touch" Scroll Grid,
             ToggleSmoothScroll "Toggle Smooth Scrolling" "pointer.toggle_smooth_scrolling" Scroll Refresh,
         }
     };
@@ -566,6 +774,7 @@ macro_rules! derive_action_core {
                     Action::ModifiedClick(spec) => spec.rendered_label(),
                     Action::OpenSubRing(id) => format!("Sub-Ring: {id}"),
                     Action::FlowSwitchPeer(peer) => format!("Flow: Switch to {peer}"),
+                    Action::RunSmartAction(id) => format!("Smart Action: {id}"),
                 }
             }
 
@@ -590,7 +799,8 @@ macro_rules! derive_action_core {
                     | Action::HoldModifier(_)
                     | Action::ModifiedClick(_)
                     | Action::OpenSubRing(_)
-                    | Action::FlowSwitchPeer(_) => None,
+                    | Action::FlowSwitchPeer(_)
+                    | Action::RunSmartAction(_) => None,
                 }
             }
 
@@ -619,6 +829,7 @@ macro_rules! derive_action_core {
                     | Action::RunAppleScript(_)
                     | Action::RunShellCommand(_)
                     | Action::Workflow(_)
+                    | Action::RunSmartAction(_)
                     | Action::HoldShortcut(_)
                     | Action::TapKeyHoldingModifiers(_)
                     | Action::HoldModifier(_) => Category::Editing,
@@ -677,7 +888,7 @@ impl Action {
     }
 
     /// Every action [`Self::needs_firing_device`] holds for.
-    pub const NEEDS_FIRING_DEVICE: [Self; 7] = [
+    pub const NEEDS_FIRING_DEVICE: [Self; 8] = [
         Self::EasySwitchChannel1,
         Self::EasySwitchChannel2,
         Self::EasySwitchChannel3,
@@ -685,7 +896,24 @@ impl Action {
         Self::BacklightLevelUp,
         Self::BacklightLevelDown,
         Self::ToggleFnLock,
+        Self::CycleCrownTool,
     ];
+
+    /// Whether executing this power action requires double-press or confirmation
+    /// protection against accidental mouse clicks (`SignOut` and `ShutDown`).
+    #[must_use]
+    pub const fn requires_power_confirmation(&self) -> bool {
+        matches!(self, Self::SignOut | Self::ShutDown)
+    }
+
+    /// Whether this action locks, suspends, logs off, or powers down the host session.
+    #[must_use]
+    pub const fn is_destructive_power_action(&self) -> bool {
+        matches!(
+            self,
+            Self::SignOut | Self::Hibernate | Self::ShutDown | Self::Sleep | Self::LockScreen
+        )
+    }
 
     /// Raw-XY step distance (in device travel units) for continuous proportional
     /// gesture scrubbing, or `None` when the action uses discrete swipe steps.
@@ -702,6 +930,7 @@ impl Action {
             | Self::HorizontalScrollRight
             | Self::BrushSizeUp
             | Self::BrushSizeDown => Some(45),
+            Self::RotateLeft | Self::RotateRight => Some(60),
             Self::ZoomIn
             | Self::ZoomOut
             | Self::PrevTab
@@ -734,6 +963,29 @@ impl Action {
             Self::HoldModifier(mods) => Some(*mods),
             _ => None,
         }
+    }
+
+    /// Whether holding this action drives continuous 2D cursor, wheel, or touch
+    /// motion (`Pan2D`, `PanTouch`, `PanSpaceDrag`, or `ZoomRotate2D`).
+    #[must_use]
+    pub const fn is_continuous_2d_hold(&self) -> bool {
+        matches!(
+            self,
+            Self::Pan2D | Self::PanTouch | Self::PanSpaceDrag | Self::ZoomRotate2D
+        )
+    }
+
+    /// Whether holding this action drives the `0x1a01` 3D IMU gyro air-mouse pointer.
+    #[must_use]
+    pub const fn is_presenter_air_mouse(&self) -> bool {
+        matches!(self, Self::PresenterAirMouse)
+    }
+
+    /// Whether holding this media track action (`NextTrack` / `PrevTrack`) can
+    /// transition into hold-to-seek (`MediaFastForward` / `MediaRewind`).
+    #[must_use]
+    pub const fn is_hold_seek_media_track(&self) -> bool {
+        matches!(self, Self::NextTrack | Self::PrevTrack)
     }
 
     /// Whether the action lasts as long as its press. Only a source that

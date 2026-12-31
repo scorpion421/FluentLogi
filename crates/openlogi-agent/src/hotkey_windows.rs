@@ -7,6 +7,7 @@
 
 #![expect(unsafe_code, reason = "Win32 RegisterHotKey and message-only HWND FFI")]
 
+use std::collections::BTreeMap;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -31,6 +32,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const HOTKEY_ID: i32 = 1;
+const ACTIONS_RING_HOTKEY_ID: i32 = 2;
+const SMART_ACTION_HOTKEY_BASE_ID: i32 = 1000;
 const WM_SYNC_HOTKEY: u32 = WM_APP + 1;
 const RESUME_TIMER_ID: usize = 1;
 const PANIC_TIMER_ID: usize = 2;
@@ -43,14 +46,27 @@ static HOTKEY_HWND: AtomicIsize = AtomicIsize::new(0);
 static RECORDING_SUSPENDED: AtomicBool = AtomicBool::new(false);
 static PANIC_CHORD_ARMED: AtomicBool = AtomicBool::new(false);
 static DESIRED_HOTKEY: OnceLock<Mutex<Option<KeyCombo>>> = OnceLock::new();
+static DESIRED_RING_HOTKEY: OnceLock<Mutex<Option<KeyCombo>>> = OnceLock::new();
+static RING_HOTKEY_CONFLICT: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+static DESIRED_SMART_HOTKEYS: OnceLock<Mutex<Vec<(String, KeyCombo)>>> = OnceLock::new();
+static REGISTERED_SMART_HOTKEYS: OnceLock<Mutex<Vec<(i32, String)>>> = OnceLock::new();
+static SMART_HOTKEY_CONFLICTS: OnceLock<Mutex<BTreeMap<String, String>>> = OnceLock::new();
 static TRIGGER_TX: OnceLock<mpsc::UnboundedSender<ActionRequest>> = OnceLock::new();
 
-/// Start the global smooth-scrolling hotkey watcher thread with `initial`.
-pub(crate) fn spawn(triggers: mpsc::UnboundedSender<ActionRequest>, initial: Option<KeyCombo>) {
+/// Start the global smooth-scrolling and Actions Ring hotkey watcher thread.
+pub(crate) fn spawn(
+    triggers: mpsc::UnboundedSender<ActionRequest>,
+    initial: Option<KeyCombo>,
+    initial_ring: Option<KeyCombo>,
+) {
     let _ = TRIGGER_TX.set(triggers);
     let desired = DESIRED_HOTKEY.get_or_init(|| Mutex::new(None));
     if let Ok(mut guard) = desired.lock() {
         *guard = initial;
+    }
+    let desired_ring = DESIRED_RING_HOTKEY.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = desired_ring.lock() {
+        *guard = initial_ring;
     }
     let result = std::thread::Builder::new()
         .name("openlogi-global-hotkey".into())
@@ -68,6 +84,49 @@ pub(crate) fn set_hotkey(hotkey: Option<KeyCombo>) {
     }
     RECORDING_SUSPENDED.store(false, Ordering::Release);
     post_sync_hotkey();
+}
+
+/// Update (or clear) the registered global Actions Ring hotkey live.
+pub(crate) fn set_actions_ring_hotkey(hotkey: Option<KeyCombo>) {
+    let desired = DESIRED_RING_HOTKEY.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = desired.lock() {
+        *guard = hotkey;
+    }
+    RECORDING_SUSPENDED.store(false, Ordering::Release);
+    post_sync_hotkey();
+}
+
+/// Update (or clear) the registered buttonless Smart Action global hotkeys live.
+pub(crate) fn set_smart_action_hotkeys(bindings: Vec<(String, KeyCombo)>) {
+    let desired = DESIRED_SMART_HOTKEYS.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(mut guard) = desired.lock() {
+        *guard = bindings;
+    }
+    RECORDING_SUSPENDED.store(false, Ordering::Release);
+    post_sync_hotkey();
+}
+
+/// Latest `RegisterHotKey` conflicts keyed by Smart Action ID.
+pub(crate) fn smart_action_hotkey_conflicts() -> BTreeMap<String, String> {
+    SMART_HOTKEY_CONFLICTS
+        .get()
+        .and_then(|mutex| mutex.lock().ok().map(|guard| guard.clone()))
+        .unwrap_or_default()
+}
+
+/// Latest `RegisterHotKey` conflict reported for the global Actions Ring shortcut,
+/// or `None` when no shortcut is configured or registration succeeded.
+pub(crate) fn actions_ring_hotkey_conflict() -> Option<String> {
+    RING_HOTKEY_CONFLICT
+        .get()
+        .and_then(|mutex| mutex.lock().ok().and_then(|guard| guard.clone()))
+}
+
+fn set_ring_hotkey_conflict(conflict: Option<String>) {
+    let cell = RING_HOTKEY_CONFLICT.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = cell.lock() {
+        *guard = conflict;
+    }
 }
 
 /// Temporarily suspend or resume global smooth-scrolling hotkey interception
@@ -157,7 +216,9 @@ fn run_hotkey_loop() {
         let _ = KillTimer(hwnd, RESUME_TIMER_ID);
         let _ = KillTimer(hwnd, PANIC_TIMER_ID);
         let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
+        let _ = UnregisterHotKey(hwnd, ACTIONS_RING_HOTKEY_ID);
     }
+    unregister_all_smart_hotkeys(hwnd);
     PANIC_CHORD_ARMED.store(false, Ordering::Release);
     HOTKEY_HWND.store(0, Ordering::Release);
 }
@@ -204,6 +265,32 @@ unsafe extern "system" fn wnd_proc(
             if let Some(tx) = TRIGGER_TX.get() {
                 debug!("global smooth-scrolling hotkey pressed");
                 let _ = tx.send(ActionRequest::ToggleSmoothScroll);
+            }
+            0
+        }
+        WM_HOTKEY if wparam == ACTIONS_RING_HOTKEY_ID as usize => {
+            if let Some(tx) = TRIGGER_TX.get() {
+                debug!("global Actions Ring hotkey pressed");
+                let _ = tx.send(ActionRequest::ShowActionsRing { device_key: None });
+            }
+            0
+        }
+        WM_HOTKEY if wparam >= SMART_ACTION_HOTKEY_BASE_ID as usize => {
+            if let Ok(hotkey_id) = i32::try_from(wparam)
+                && let Some(action_id) = REGISTERED_SMART_HOTKEYS.get().and_then(|m| {
+                    m.lock().ok().and_then(|list| {
+                        list.iter()
+                            .find(|(id, _)| *id == hotkey_id)
+                            .map(|(_, action_id)| action_id.clone())
+                    })
+                })
+                && let Some(tx) = TRIGGER_TX.get()
+            {
+                debug!(smart_action = %action_id, "global Smart Action hotkey pressed");
+                let _ = tx.send(ActionRequest::RunSmartAction {
+                    id: action_id,
+                    device_key: None,
+                });
             }
             0
         }
@@ -278,13 +365,32 @@ fn update_panic_chord_timer(hwnd: HWND) {
     }
 }
 
+fn unregister_all_smart_hotkeys(hwnd: HWND) {
+    if let Some(cell) = REGISTERED_SMART_HOTKEYS.get()
+        && let Ok(mut list) = cell.lock()
+    {
+        for (hk_id, _) in list.drain(..) {
+            // SAFETY: `hwnd` belongs to the calling hotkey thread.
+            unsafe {
+                let _ = UnregisterHotKey(hwnd, hk_id);
+            }
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "single Win32 HWND_MESSAGE registration reconciler for smooth scroll, Actions Ring, and dynamic Smart Action hotkeys"
+)]
 fn sync_registered_hotkey(hwnd: HWND) {
-    // SAFETY: Always clear any prior registration and failsafe resume timer
+    // SAFETY: Always clear any prior registrations and failsafe resume timer
     // on `hwnd`, which belongs to this thread.
     unsafe {
         let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
+        let _ = UnregisterHotKey(hwnd, ACTIONS_RING_HOTKEY_ID);
         let _ = KillTimer(hwnd, RESUME_TIMER_ID);
     }
+    unregister_all_smart_hotkeys(hwnd);
     if RECORDING_SUSPENDED.load(Ordering::Acquire) {
         // SAFETY: `hwnd` belongs to the calling thread; the 30s timer restores
         // global hotkey registration if the GUI exits mid-recording.
@@ -292,32 +398,123 @@ fn sync_registered_hotkey(hwnd: HWND) {
         if timer == 0 {
             warn!("could not arm failsafe resume timer for suspended global hotkey");
         } else {
-            debug!("suspended global smooth-scrolling hotkey while recording shortcut");
+            debug!("suspended global hotkeys while recording shortcut");
         }
         return;
     }
+
     let combo = DESIRED_HOTKEY
         .get()
         .and_then(|mutex| mutex.lock().ok().and_then(|guard| guard.clone()));
-    let Some(combo) = combo else {
-        debug!("global smooth-scrolling hotkey cleared");
-        return;
-    };
-    let Some((modifiers, vk)) = combo_to_win32_hotkey(&combo) else {
-        warn!(hotkey = %combo.rendered_label(), "global smooth-scrolling hotkey cannot map to a Win32 virtual key");
-        return;
-    };
-    // SAFETY: `hwnd` belongs to the calling thread and `(modifiers, vk)` are
-    // validated Win32 hotkey constants.
-    let ok = unsafe { RegisterHotKey(hwnd, HOTKEY_ID, modifiers, vk) };
-    if ok != 0 {
-        info!(hotkey = %combo.rendered_label(), vk, "registered global smooth-scrolling hotkey");
+    if let Some(combo) = combo {
+        if let Some((modifiers, vk)) = combo_to_win32_hotkey(&combo) {
+            // SAFETY: `hwnd` belongs to the calling thread and `(modifiers, vk)` are
+            // validated Win32 hotkey constants.
+            let ok = unsafe { RegisterHotKey(hwnd, HOTKEY_ID, modifiers, vk) };
+            if ok != 0 {
+                info!(hotkey = %combo.rendered_label(), vk, "registered global smooth-scrolling hotkey");
+            } else {
+                warn!(
+                    hotkey = %combo.rendered_label(),
+                    vk,
+                    "Windows refused RegisterHotKey for smooth scrolling (shortcut may already be claimed)"
+                );
+            }
+        } else {
+            warn!(hotkey = %combo.rendered_label(), "global smooth-scrolling hotkey cannot map to a Win32 virtual key");
+        }
     } else {
-        warn!(
-            hotkey = %combo.rendered_label(),
-            vk,
-            "Windows refused RegisterHotKey (shortcut may already be claimed by another application)"
-        );
+        debug!("global smooth-scrolling hotkey cleared");
+    }
+
+    let ring_combo = DESIRED_RING_HOTKEY
+        .get()
+        .and_then(|mutex| mutex.lock().ok().and_then(|guard| guard.clone()));
+    if let Some(ring_combo) = ring_combo {
+        if let Some((modifiers, vk)) = combo_to_win32_hotkey(&ring_combo) {
+            // SAFETY: `hwnd` belongs to the calling thread and `(modifiers, vk)` are
+            // validated Win32 hotkey constants.
+            let ok = unsafe { RegisterHotKey(hwnd, ACTIONS_RING_HOTKEY_ID, modifiers, vk) };
+            if ok != 0 {
+                set_ring_hotkey_conflict(None);
+                info!(hotkey = %ring_combo.rendered_label(), vk, "registered global Actions Ring hotkey");
+            } else {
+                let label = ring_combo.rendered_label();
+                warn!(
+                    hotkey = %label,
+                    vk,
+                    "Windows refused RegisterHotKey for Actions Ring (shortcut may already be claimed)"
+                );
+                set_ring_hotkey_conflict(Some(format!(
+                    "{label} is already claimed by Windows or another application."
+                )));
+            }
+        } else {
+            let label = ring_combo.rendered_label();
+            warn!(hotkey = %label, "global Actions Ring hotkey cannot map to a Win32 virtual key");
+            set_ring_hotkey_conflict(Some(format!(
+                "{label} cannot be registered as a global Windows shortcut."
+            )));
+        }
+    } else {
+        set_ring_hotkey_conflict(None);
+        debug!("global Actions Ring hotkey cleared");
+    }
+
+    let desired_smart = DESIRED_SMART_HOTKEYS
+        .get()
+        .and_then(|m| m.lock().ok().map(|g| g.clone()))
+        .unwrap_or_default();
+    let mut registered_list = Vec::new();
+    let mut conflicts = BTreeMap::new();
+    for (idx, (action_id, smart_combo)) in desired_smart.into_iter().enumerate() {
+        let Ok(offset) = i32::try_from(idx) else {
+            break;
+        };
+        let hk_id = SMART_ACTION_HOTKEY_BASE_ID.saturating_add(offset);
+        let Some((modifiers, vk)) = combo_to_win32_hotkey(&smart_combo) else {
+            let label = smart_combo.rendered_label();
+            conflicts.insert(
+                action_id,
+                format!("{label} cannot be registered as a global Windows shortcut."),
+            );
+            continue;
+        };
+        // SAFETY: `hwnd` belongs to the calling thread and `(modifiers, vk)` are validated.
+        let ok = unsafe { RegisterHotKey(hwnd, hk_id, modifiers, vk) };
+        if ok != 0 {
+            info!(
+                smart_action = %action_id,
+                hotkey = %smart_combo.rendered_label(),
+                vk,
+                "registered global Smart Action hotkey"
+            );
+            registered_list.push((hk_id, action_id));
+        } else {
+            let label = smart_combo.rendered_label();
+            warn!(
+                smart_action = %action_id,
+                hotkey = %label,
+                vk,
+                "Windows refused RegisterHotKey for Smart Action"
+            );
+            conflicts.insert(
+                action_id,
+                format!("{label} is already claimed by Windows or another application."),
+            );
+        }
+    }
+    if let Ok(mut reg_guard) = REGISTERED_SMART_HOTKEYS
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+    {
+        *reg_guard = registered_list;
+    }
+    if let Ok(mut conf_guard) = SMART_HOTKEY_CONFLICTS
+        .get_or_init(|| Mutex::new(BTreeMap::new()))
+        .lock()
+    {
+        *conf_guard = conflicts;
     }
 }
 
@@ -460,6 +657,11 @@ mod tests {
 
         let chord: KeyCombo = "Ctrl+Alt+S".parse().expect("valid chord");
         set_hotkey(Some(chord));
+        assert!(!RECORDING_SUSPENDED.load(Ordering::Acquire));
+
+        set_recording_suspended(true);
+        let ring_chord: KeyCombo = "Ctrl+Alt+Space".parse().expect("valid ring chord");
+        set_actions_ring_hotkey(Some(ring_chord));
         assert!(!RECORDING_SUSPENDED.load(Ordering::Acquire));
     }
 

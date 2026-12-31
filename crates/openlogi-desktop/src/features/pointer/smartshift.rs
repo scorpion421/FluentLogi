@@ -1,7 +1,7 @@
 //! SmartShift wheel controls for the pointer-detail column.
 //!
 //! Three controls over the HID++ `0x2111` config: a wheel-mode segmented
-//! control (free-spin ↔ ratchet), an auto-disengage **sensitivity** slider,
+//! control (free-spin <-> ratchet), an auto-disengage **sensitivity** slider,
 //! and a **permanent ratchet** toggle. The latter two only apply in ratchet
 //! mode, so they grey out under free-spin.
 //!
@@ -13,8 +13,8 @@
 //! events make a device active; this view only consumes the resulting cache.
 
 use gpui::{
-    AnyElement, App, Context, IntoElement, ParentElement, Render, SharedString, Styled,
-    Subscription, Window, div, prelude::FluentBuilder as _,
+    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, Styled, Subscription, Window, div, prelude::FluentBuilder as _,
 };
 use gpui_kit::component::{Disableable as _, Selectable as _, h_flex, slider::Slider, v_flex};
 use openlogi_core::config::{
@@ -25,8 +25,7 @@ use openlogi_core::hid::{
 };
 
 use crate::state::{
-    AppState, DeviceKey, DeviceRecord, SmartShiftLoad, SmartShiftWriteStatus, StateEvent,
-    StateEvents,
+    AppState, DeviceKey, SmartShiftLoad, SmartShiftWriteStatus, StateEvent,
 };
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::components::{Pill, Toggle, toggle_row};
@@ -37,7 +36,7 @@ use crate::ui::theme::{self, Palette, Typography as _};
 
 /// Friendly slider range for the `autoDisengage` threshold. The wire field is
 /// `0x01`-`0xFE` (0.25 turn/s steps); the slider exposes the usable band
-/// [`SMARTSHIFT_MIN_AUTO_DISENGAGE`]-`50` (≈2-12.5 turn/s, default ~16).
+/// [`SMARTSHIFT_MIN_AUTO_DISENGAGE`]-`50` (~2-12.5 turn/s, default ~16).
 /// Thresholds below the floor free-spin on everyday scrolling (#317), so the
 /// floor and default are shared with the `openlogi-core` config contract. A device
 /// reporting a value outside the band is normalised for display by
@@ -59,7 +58,7 @@ pub struct SmartShiftPanel {
     /// device supports tunable torque.
     torque: CommitSlider<TunableTorque>,
     /// The per-device thumb-wheel sensitivity slider (device override; devices
-    /// without one follow the app-wide default from Settings → General).
+    /// without one follow the app-wide default from Settings -> General).
     wheel_sensitivity: CommitSlider<ThumbwheelSensitivity>,
     _state_obs: Subscription,
 }
@@ -109,12 +108,7 @@ impl SmartShiftPanel {
             cx,
             |_, sensitivity, cx| {
                 AppState::apply(cx, |state| {
-                    state
-                        .current_record()
-                        .map(DeviceRecord::device_key)
-                        .map_or_else(StateEvents::none, |key| {
-                            state.commit_device_thumbwheel_sensitivity(&key, sensitivity)
-                        })
+                    state.commit_current_thumbwheel_sensitivity(sensitivity)
                 });
             },
         );
@@ -124,6 +118,8 @@ impl SmartShiftPanel {
                 StateEvent::SmartShiftChanged(_)
                     | StateEvent::BindingsChanged(_)
                     | StateEvent::DeviceConfigChanged(_)
+                    | StateEvent::InventoryChanged
+                    | StateEvent::DeviceSelected(_)
             )
         });
         Self {
@@ -153,7 +149,7 @@ impl SmartShiftPanel {
             .map_or_else(|| self.threshold.seated(), clamp_threshold);
         // Re-seat the thumb on an external change (device re-read / mode switch),
         // never mid-drag, so what it is seated on keeps tracking the real value
-        // and a permanent→off toggle can restore it.
+        // and a permanent->off toggle can restore it.
         if !permanent {
             self.threshold.sync(committed, window, cx);
         }
@@ -208,7 +204,6 @@ impl SmartShiftPanel {
         .disabled(!sensitivity_enabled);
 
         let torque_row = self.torque_row(status, ratchet, window, cx);
-        let wheel_row = self.wheel_sensitivity_row(window, cx);
         let permanent_row = permanent_row(permanent, ratchet, restore_threshold, status, pal);
 
         v_flex()
@@ -218,7 +213,6 @@ impl SmartShiftPanel {
             .child(sensitivity_row)
             .children(torque_row)
             .child(permanent_row)
-            .child(wheel_row)
     }
 }
 
@@ -251,17 +245,12 @@ impl SmartShiftPanel {
         )
     }
 
-    /// The per-device thumb-wheel sensitivity row: label, live value, slider.
-    /// Reads the selected device's effective value and re-seats the thumb on a
-    /// device switch / external config change, never mid-drag.
+    /// The thumb-wheel sensitivity row: label, live value, slider.
+    /// Reads the active editing scope's effective value (`Default` or open app
+    /// profile) and re-seats the thumb on a device/profile switch, never mid-drag.
     fn wheel_sensitivity_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SliderRow {
         let committed = AppState::try_read(cx)
-            .and_then(|state| {
-                state
-                    .current_record()
-                    .map(|r| state.device_thumbwheel_sensitivity(&r.config_key))
-            })
-            .unwrap_or(ThumbwheelSensitivity::DEFAULT);
+            .map_or(ThumbwheelSensitivity::DEFAULT, AppState::current_editing_thumbwheel_sensitivity);
         self.wheel_sensitivity.sync(committed, window, cx);
         let display = self.wheel_sensitivity.shown(committed);
         SliderRow::new(
@@ -271,6 +260,45 @@ impl SmartShiftPanel {
         .value(
             display.to_string(),
             [ThumbwheelSensitivity::MAX.to_string()],
+        )
+    }
+
+    fn thumbwheel_sensitivity_section(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let supported = AppState::try_read(cx).is_some_and(|s| {
+            s.current_thumbwheel_supported()
+                || s.editing_app_thumbwheel_sensitivity_override().is_some()
+        });
+        if !supported {
+            return None;
+        }
+        let wheel_row = self.wheel_sensitivity_row(window, cx);
+        let wheel_override_reset = AppState::try_read(cx)
+            .is_some_and(|s| {
+                s.editing_app().is_some()
+                    && s.editing_app_thumbwheel_sensitivity_override().is_some()
+            })
+            .then(|| {
+                h_flex().w_full().justify_end().child(
+                    Pill::new(
+                        "thumbwheel-sens-use-default-profile",
+                        tr!("profiles.use_the_default_profile"),
+                    )
+                    .on_click(|_, _, cx| {
+                        AppState::apply(cx, AppState::clear_app_thumbwheel_sensitivity);
+                    }),
+                )
+            });
+        Some(
+            v_flex()
+                .debug_selector(|| "pointer-thumbwheel-sensitivity-section".into())
+                .w_full()
+                .gap_3()
+                .child(wheel_row)
+                .children(wheel_override_reset),
         )
     }
 }
@@ -370,12 +398,14 @@ impl Render for SmartShiftPanel {
         let feedback = show_write_status
             .then(|| smartshift_write_feedback(write_status, key, pal))
             .flatten();
+        let wheel_section = self.thumbwheel_sensitivity_section(window, cx);
         v_flex()
             .gap_3()
             .w_full()
             .children(override_banner)
             .child(content)
             .children(feedback)
+            .children(wheel_section)
     }
 }
 
@@ -512,5 +542,68 @@ mod tests {
         assert_eq!(TunableTorque::from_rounded(0.0), TunableTorque::MIN);
         assert_eq!(TunableTorque::from_rounded(50.4), TunableTorque::DEFAULT);
         assert_eq!(TunableTorque::from_rounded(150.0), TunableTorque::MAX);
+    }
+
+    #[gpui::test]
+    fn thumbwheel_sensitivity_renders_without_smartshift_ready_and_hides_when_unsupported(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::services::assets::AssetResolver;
+        use crate::state::tests::direct_inventory;
+        use crate::state::{AppState, Sources};
+        use gpui::AppContext as _;
+        use openlogi_core::config::Config;
+
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        cx.update(gpui_kit::init);
+
+        // 1. Mouse with physical thumbwheel, before SmartShiftLoad::Ready resolves:
+        //    thumbwheel sensitivity section STILL renders!
+        let mut with_thumbwheel = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+        if let Some(caps) = with_thumbwheel.paired[0].capabilities.as_mut() {
+            caps.thumbwheel = true;
+            caps.hires_wheel = false;
+        }
+        cx.update(|cx| {
+            let resolver = AssetResolver::new();
+            let (commands, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let state = cx.new(|_| {
+                AppState::new(Sources {
+                    inventories: &[with_thumbwheel],
+                    ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+                })
+            });
+            AppState::set_global(state, cx);
+        });
+        let (panel, vcx) = cx.add_window_view(|_, cx| super::SmartShiftPanel::new(cx));
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            vcx.debug_bounds("pointer-thumbwheel-sensitivity-section")
+                .is_some(),
+            "thumbwheel sensitivity must render even when SmartShift is not Ready"
+        );
+
+        // 2. Mouse without physical or virtual thumbwheel: section hides cleanly.
+        let mut without_thumbwheel = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+        if let Some(caps) = without_thumbwheel.paired[0].capabilities.as_mut() {
+            caps.thumbwheel = false;
+            caps.virtual_thumbwheel = false;
+        }
+        vcx.update(|_, cx| {
+            let resolver = AssetResolver::new();
+            AppState::apply(cx, |s| {
+                s.refresh_inventories(&[without_thumbwheel], &[], &resolver, &[])
+            });
+        });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            vcx.debug_bounds("pointer-thumbwheel-sensitivity-section")
+                .is_none(),
+            "thumbwheel sensitivity must hide on mice without physical or virtual thumbwheel"
+        );
+
+        drop(panel);
+        vcx.update(|window, _| window.remove_window());
+        vcx.run_until_parked();
     }
 }

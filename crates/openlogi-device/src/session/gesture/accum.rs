@@ -290,6 +290,13 @@ impl CaptureAccum {
         // Commit the instant a clean direction emerges (mid-swipe, repeatable per hold);
         // proportional step bindings emit multiple ticks per delta for smooth scrubbing.
         let held_button = *button;
+        if dx != 0 || dy != 0 {
+            let _ = sink.send(CapturedInput::RawXy {
+                button: held_button,
+                dx,
+                dy,
+            });
+        }
         if let Some((direction, count)) =
             swipe.accumulate_proportional(i32::from(dx), i32::from(dy), |dir| {
                 gesture_steps.get(&(held_button, dir)).copied()

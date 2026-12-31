@@ -239,8 +239,11 @@ fn emit_settled_events(
         events.into_iter().partition(|event| match event {
             ButtonRuntimeEvent::Triggered { press, .. }
             | ButtonRuntimeEvent::Ended { press, .. } => {
-                matches!(press.behavior, PressBehavior::LongPressFired)
-                    && due_presses.contains(press.token())
+                matches!(
+                    press.behavior,
+                    PressBehavior::LongPressFired
+                        | PressBehavior::MediaHoldSeek { seeking: true, .. }
+                ) && due_presses.contains(press.token())
             }
             ButtonRuntimeEvent::Started(_) => false,
         });
@@ -292,7 +295,7 @@ pub(super) fn process_input(
         }
         ButtonInput::Up { key, released_at } => {
             if let Some(mut press) = state.release(&key) {
-                if let Some(action) = press.fire_long(released_at) {
+                if let Some(action) = press.fire_overdue_on_release(released_at) {
                     emit(ButtonRuntimeEvent::Triggered {
                         press: press.clone(),
                         action,

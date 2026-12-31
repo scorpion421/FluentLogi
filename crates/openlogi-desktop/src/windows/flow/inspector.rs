@@ -99,7 +99,7 @@ fn fluent_card(title: SharedString, pal: Palette) -> gpui::Div {
         .rounded(pal.card_radius)
         .border_1()
         .border_color(pal.border)
-        .bg(pal.muted.opacity(0.3))
+        .bg(pal.control)
         .child(div().text_subheading().child(title))
 }
 
@@ -186,9 +186,7 @@ fn edge_guards_card(
                         .icon(IconName::Close)
                         .debug_selector(move || selector.clone())
                         .on_click(move |_, _, cx| {
-                            AppState::apply(cx, |state| {
-                                state.commit_flow_remove_excluded_app(idx)
-                            });
+                            AppState::apply(cx, |state| state.commit_flow_remove_excluded_app(idx));
                         }),
                 )
         })
@@ -231,7 +229,20 @@ fn edge_guards_card(
             false,
             pal,
             |enabled, cx| {
-                AppState::apply(cx, |state| state.commit_flow_fullscreen_suppression(enabled));
+                AppState::apply(cx, |state| {
+                    state.commit_flow_fullscreen_suppression(enabled)
+                });
+            },
+        ))
+        .child(setting_toggle_row(
+            "flow-edge-highlight",
+            tr!("classic_secrets.flow_edge_highlight_title"),
+            Some(tr!("classic_secrets.flow_edge_highlight_description")),
+            cfg.edge_highlight,
+            false,
+            pal,
+            |enabled, cx| {
+                AppState::apply(cx, |state| state.commit_flow_edge_highlight(enabled));
             },
         ))
         .child(
@@ -548,9 +559,7 @@ fn network_reset_card(
                                     .debug_selector(|| "flow-reset-keep-peers".into())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.reset_armed = false;
-                                        AppState::apply(cx, |state| {
-                                            state.commit_flow_reset(false)
-                                        });
+                                        AppState::apply(cx, |state| state.commit_flow_reset(false));
                                         cx.notify();
                                     })),
                             )
@@ -610,9 +619,8 @@ fn peer_section(
         meta_parts.push(os.to_owned());
     }
     if peer.displays.len() >= 2 {
-        meta_parts.push(
-            tr!("flow.displays_count", count => peer.displays.len().to_string()).to_string(),
-        );
+        meta_parts
+            .push(tr!("flow.displays_count", count => peer.displays.len().to_string()).to_string());
     }
     let meta_line = (!meta_parts.is_empty()).then(|| SharedString::from(meta_parts.join(" · ")));
 
@@ -647,9 +655,9 @@ fn peer_section(
                                     .px_1p5()
                                     .rounded(pal.control_radius)
                                     .border_1()
-                                    .border_color(theme::accent())
-                                    .bg(theme::accent_tint())
-                                    .text_color(theme::accent())
+                                    .border_color(pal.accent)
+                                    .bg(theme::accent_tint_for(pal.accent))
+                                    .text_color(pal.text_accent)
                                     .child(tr!("flow.kvm_badge")),
                             )
                         })
@@ -671,9 +679,7 @@ fn peer_section(
                                 .debug_selector(|| "flow-peer-switch-now".into())
                                 .on_click(move |_, _, cx| {
                                     let target = peer_for_switch.clone();
-                                    AppState::apply(cx, |state| {
-                                        state.switch_flow_to_peer(&target)
-                                    });
+                                    AppState::apply(cx, |state| state.switch_flow_to_peer(&target));
                                 }),
                         )
                         .child(

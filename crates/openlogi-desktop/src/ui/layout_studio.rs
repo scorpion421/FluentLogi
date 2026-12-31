@@ -2,9 +2,9 @@
 //! undo/redo history for the Mouse (`Buttons`) and Keyboard (`Keys`) Visual
 //! Hardware Layout Studio.
 
-use gpui::{Bounds, PathBuilder, Pixels, Point, Window, hsla, point, px, rgb};
+use gpui::{Bounds, PathBuilder, Pixels, Point, Window, point, px};
 
-use crate::ui::theme::ACCENT_BLUE;
+use crate::ui::theme::Palette;
 
 /// Magnetic alignment threshold in logical pixels.
 pub(crate) const SMART_GUIDE_THRESHOLD_PX: f32 = 4.0;
@@ -227,12 +227,17 @@ pub(crate) fn paint_studio_overlays(
     img_w: f32,
     img_h: f32,
     overlay: &StudioOverlayState,
+    pal: Palette,
     window: &mut Window,
 ) {
     let img_screen = canvas_bounds.origin + image_origin_local;
 
     if overlay.show_grid && img_w > 8.0 && img_h > 8.0 {
-        let grid_color = hsla(0., 0., 0.65, 0.16);
+        let grid_color = if pal.is_high_contrast {
+            pal.text_muted
+        } else {
+            pal.text_muted.opacity(0.28)
+        };
         for step in 1_u8..20_u8 {
             let frac = f32::from(step) * 0.05;
             let x = img_screen.x + px(frac * img_w);
@@ -253,7 +258,11 @@ pub(crate) fn paint_studio_overlays(
         }
     }
 
-    let guide_color = gpui::Hsla::from(rgb(ACCENT_BLUE)).opacity(0.85);
+    let guide_color = if pal.is_high_contrast {
+        pal.accent
+    } else {
+        pal.accent.opacity(0.88)
+    };
     if let Some(gx) = overlay.guide_x {
         let x = img_screen.x + px(gx * img_w);
         let mut line = PathBuilder::stroke(px(1.0));
@@ -286,7 +295,7 @@ pub(crate) fn paint_studio_overlays(
             }
         }
         if let Ok(built) = path.build() {
-            window.paint_path(built, rgb(ACCENT_BLUE));
+            window.paint_path(built, pal.accent);
         }
     }
 }

@@ -71,9 +71,12 @@ pub struct DispatchPlan {
     /// On Windows the OS hook remains a passive fallback; these maps also
     /// remain available while an old diversion is draining.
     pub side_gesture_bindings: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
-    /// This device's effective thumb-wheel sensitivity (device override or the
-    /// app-wide default).
+    /// This device's effective thumb-wheel sensitivity (per-app override,
+    /// device override, or the app-wide default).
     pub thumbwheel_sensitivity: ThumbwheelSensitivity,
+    /// Whether this device's horizontal thumb wheel is inverted in the active
+    /// scope (device or per-application override).
+    pub invert_thumbwheel: bool,
     /// Whether this device's wheel scrolls inverted, so the scrolling the
     /// agent posts for it - a wheel-hold button's horizontal scroll, and the
     /// diverted smooth wheel, whose native invert bit has no effect - follows
@@ -97,6 +100,8 @@ pub struct DispatchPlan {
     pub(crate) pointer: Option<PointerSelection>,
     /// Bindings used while G-Shift is held.
     pub shift_bindings: BTreeMap<ButtonId, Binding>,
+    /// 4-way movement and click gesture maps used while `DuoLink` / `MX-Shift` is held.
+    pub shift_gestures: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
 }
 
 impl DispatchPlan {
@@ -106,8 +111,9 @@ impl DispatchPlan {
     pub fn gesture_steps(&self) -> BTreeMap<(ButtonId, GestureDirection), i32> {
         let mut steps = BTreeMap::new();
         for (&button, dirs) in self
-            .gesture_bindings
+            .shift_gestures
             .iter()
+            .chain(self.gesture_bindings.iter())
             .chain(self.side_gesture_bindings.iter())
         {
             for (&dir, action) in dirs {
@@ -134,10 +140,11 @@ impl DeviceCapturePlan {
     pub fn with_onboard(mut self, config: &Config, layout: Option<&GamingLayout>) -> Self {
         let key = &self.dispatch.config_key;
         let shift = config.uses_gshift(key);
-        // Spy reports carry no motion, so gesture buttons stay with the OS hook.
-        let gestures = config.stored_bindings(key);
-        let keeps_gestures =
-            |button: ButtonId| matches!(gestures.get(&button), Some(Binding::Gesture(_)));
+        // Spy reports carry no motion, so gesture buttons (including active
+        // per-app gesture overrides) stay with the OS hook.
+        let keeps_gestures = |button: ButtonId| {
+            matches!(self.dispatch.bindings.get(&button), Some(Binding::Gesture(_)))
+        };
         let may_capture = |button: ButtonId| {
             config.app_settings.capture_mouse_events || !button.is_os_hook_button()
         };
@@ -366,7 +373,8 @@ pub(crate) fn hardware_remaps_for(
             .per_app_bindings
             .values()
             .any(|overrides| overrides.contains_key(&button));
-        let has_gshift = device_cfg.gshift_bindings.contains_key(&button);
+        let has_gshift = device_cfg.gshift_bindings.contains_key(&button)
+            || device_cfg.gshift_gesture_bindings.contains_key(&button);
         if has_per_app || has_gshift {
             continue;
         }
@@ -459,6 +467,7 @@ pub fn plan_for_device(
     let mut bindings = button_bindings_for(config, Some(config_key), app, layout);
     let mut hardware_remaps = hardware_remaps_for(config, config_key);
     let mut shift_bindings = shift_bindings_for(config, config_key);
+    let shift_gestures = config.gshift_gesture_bindings(config_key).clone();
     // Enforce Last-Left-Click-Standing for pointing-device profiles so even a
     // hand-edited config.toml cannot leave the mouse without LeftClick.
     let hw_buttons: BTreeMap<ButtonId, ButtonId> = hardware_remaps
@@ -499,6 +508,7 @@ pub fn plan_for_device(
     let divert_gesture_buttons = diverted_gesture_buttons(
         &side_gesture_bindings,
         &gesture_bindings,
+        &shift_gestures,
         os_mouse_hook_available,
     );
     // Wheel-hold turns the main wheel into a virtual thumb wheel, which works
@@ -526,7 +536,9 @@ pub fn plan_for_device(
     // owns a gesturing source's CID).
     let plain_sources = GESTURE_SOURCE_BUTTONS
         .into_iter()
-        .filter(|(_, button)| !gesture_bindings.contains_key(button));
+        .filter(|(_, button)| {
+            !gesture_bindings.contains_key(button) && !shift_gestures.contains_key(button)
+        });
     let divert_buttons: Vec<(u16, ButtonId)> = DIVERTABLE_STANDARD_BUTTONS
         .into_iter()
         .chain(plain_sources)
@@ -539,6 +551,7 @@ pub fn plan_for_device(
         .filter(|(_, button)| !hardware_remaps.contains_key(button))
         .filter(|(_, button)| !oshook.contains_key(button))
         .filter(|entry| !divert_wheel_buttons.contains(entry))
+        .filter(|entry| !divert_gesture_buttons.contains(entry))
         .filter(|(_, button)| {
             bindings.get(button).is_some_and(|binding| {
                 // Both decide on release whether the click runs, which only
@@ -559,6 +572,7 @@ pub fn plan_for_device(
         .collect();
     let thumbwheel_bindings_nondefault = [
         ButtonId::Thumbwheel,
+        ButtonId::ThumbwheelDoubleTap,
         ButtonId::ThumbwheelScrollUp,
         ButtonId::ThumbwheelScrollDown,
     ]
@@ -567,8 +581,23 @@ pub fn plan_for_device(
         bindings
             .get(button)
             .is_some_and(|binding| binding.click_action() != default_binding(*button))
+            || shift_bindings
+                .get(button)
+                .is_some_and(|binding| binding.click_action() != Action::None)
     });
-    let thumbwheel_sensitivity = config.thumbwheel_sensitivity(config_key);
+    let device_cfg = config.devices.get(config_key);
+    let thumbwheel_sensitivity = device_cfg.map_or(
+        config.app_settings.thumbwheel_sensitivity,
+        |d| {
+            d.effective_thumbwheel_sensitivity_for_app(
+                &config.apps,
+                config.app_settings.thumbwheel_sensitivity,
+                app,
+            )
+        },
+    );
+    let invert_thumbwheel =
+        device_cfg.is_some_and(|d| d.effective_invert_thumbwheel_for_app(&config.apps, app));
     let smooth_policy = config.effective_device_smooth_policy(config_key);
     let smooth_wheel_verdict = smooth_policy.allows_smooth(app);
     let smooth_thumbwheel_enabled = config
@@ -590,11 +619,14 @@ pub fn plan_for_device(
             route,
             spec: CaptureSpec {
                 capture_thumbwheel: thumbwheel_sensitivity != ThumbwheelSensitivity::DEFAULT
+                    || invert_thumbwheel
                     || thumbwheel_bindings_nondefault
                     || smooth_thumbwheel_capture,
                 divert_gesture_sources: GESTURE_SOURCE_BUTTONS
                     .into_iter()
-                    .filter(|(_, button)| gesture_bindings.contains_key(button))
+                    .filter(|(_, button)| {
+                        gesture_bindings.contains_key(button) || shift_gestures.contains_key(button)
+                    })
                     .map(|(cid, _)| cid)
                     .collect(),
                 divert_gesture_buttons,
@@ -616,12 +648,14 @@ pub fn plan_for_device(
             gesture_bindings,
             side_gesture_bindings,
             thumbwheel_sensitivity,
+            invert_thumbwheel,
             invert_wheel: false,
             momentum: config.momentum_scrolling(config_key),
             smooth_wheel_verdict,
             smooth_thumbwheel_verdict,
             pointer: None,
             shift_bindings,
+            shift_gestures,
         },
     }
 }
@@ -629,6 +663,7 @@ pub fn plan_for_device(
 fn diverted_gesture_buttons(
     side_gesture_bindings: &BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     gesture_bindings: &BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
+    shift_gestures: &BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     os_mouse_hook_available: bool,
 ) -> Vec<(u16, ButtonId)> {
     let mut buttons = Vec::new();
@@ -639,12 +674,25 @@ fn diverted_gesture_buttons(
                 .filter(|(_, button)| side_gesture_bindings.contains_key(button)),
         );
     }
-    if gesture_bindings.contains_key(&ButtonId::DpiToggle) {
+    if gesture_bindings.contains_key(&ButtonId::DpiToggle)
+        || shift_gestures.contains_key(&ButtonId::DpiToggle)
+    {
         buttons.extend(
             DPI_MODE_SHIFT_CIDS
                 .into_iter()
                 .map(|cid| (cid, ButtonId::DpiToggle)),
         );
+    }
+    for (cid, tilt_button) in [
+        (0x005b_u16, ButtonId::WheelTiltLeft),
+        (0x005d_u16, ButtonId::WheelTiltRight),
+    ] {
+        if (gesture_bindings.contains_key(&tilt_button)
+            || shift_gestures.contains_key(&tilt_button))
+            && !buttons.contains(&(cid, tilt_button))
+        {
+            buttons.push((cid, tilt_button));
+        }
     }
     buttons
 }
@@ -1550,5 +1598,99 @@ mod tests {
         } else {
             assert!(plan.dispatch.side_gesture_bindings.is_empty());
         }
+    }
+
+    #[test]
+    fn shift_gestures_divert_hidpp_sources_keep_os_hook_buttons_native_and_block_hw_remap() {
+        let mut cfg = Config::default();
+        cfg.devices
+            .entry("2b042".into())
+            .or_default()
+            .hardware_remap = true;
+        cfg.set_binding(
+            "2b042",
+            ButtonId::Back,
+            Binding::Single(Action::MiddleClick),
+        );
+        let shift_back = BTreeMap::from([
+            (GestureDirection::Click, Action::None),
+            (GestureDirection::Up, Action::MissionControl),
+            (GestureDirection::Down, Action::ShowDesktop),
+            (GestureDirection::Left, Action::NextDesktop),
+            (GestureDirection::Right, Action::PreviousDesktop),
+        ]);
+        let shift_gesture_btn = BTreeMap::from([
+            (GestureDirection::Up, Action::VolumeUp),
+            (GestureDirection::Down, Action::VolumeDown),
+        ]);
+        let shift_dpi = BTreeMap::from([(GestureDirection::Left, Action::PrevTrack)]);
+
+        cfg.set_gshift_gesture_binding("2b042", ButtonId::Back, shift_back.clone());
+        cfg.set_gshift_gesture_binding(
+            "2b042",
+            ButtonId::GestureButton,
+            shift_gesture_btn.clone(),
+        );
+        cfg.set_gshift_gesture_binding("2b042", ButtonId::DpiToggle, shift_dpi.clone());
+
+        let plan = plan_for_device(&cfg, "2b042", route(), None, 0, true);
+
+        // DispatchPlan carries shift_gestures and exports any continuous steps.
+        assert_eq!(
+            plan.dispatch.shift_gestures.get(&ButtonId::Back),
+            Some(&shift_back)
+        );
+        assert_eq!(
+            plan.dispatch.shift_gestures.get(&ButtonId::GestureButton),
+            Some(&shift_gesture_btn)
+        );
+        assert!(
+            plan.dispatch
+                .gesture_steps()
+                .contains_key(&(ButtonId::GestureButton, GestureDirection::Up))
+        );
+
+        // Hardware 0x1b04 remap skips Back because gshift_gesture_bindings owns it on MX-Shift.
+        assert!(!plan.target.spec.hardware_remaps.contains_key(&ButtonId::Back));
+
+        // HID++-only sources (GestureButton, DpiToggle) are raw-XY diverted for shift_gestures,
+        // while OS-hook buttons (Back) stay out of divert_gesture_buttons so normal clicks stay native.
+        assert!(
+            plan.target
+                .spec
+                .divert_gesture_sources
+                .contains(&GESTURE_BUTTON_CID)
+        );
+        assert!(
+            plan.target
+                .spec
+                .divert_gesture_sources
+                .contains(&MULTIPLATFORM_GESTURE_BUTTON_CID)
+        );
+        assert!(
+            !plan
+                .target
+                .spec
+                .divert_buttons
+                .iter()
+                .any(|&(_, b)| b == ButtonId::GestureButton),
+            "raw-XY-diverted gesture source must not also appear in plain divert_buttons"
+        );
+        assert!(
+            plan.target
+                .spec
+                .divert_gesture_buttons
+                .iter()
+                .any(|&(_, b)| b == ButtonId::DpiToggle)
+        );
+        assert!(
+            !plan
+                .target
+                .spec
+                .divert_gesture_buttons
+                .iter()
+                .any(|&(_, b)| b == ButtonId::Back),
+            "Back bound only in shift_gestures must remain handled by HookMaps"
+        );
     }
 }

@@ -9,7 +9,7 @@ use super::visual::LightView;
 use crate::ui::theme::{self, Palette, Typography as _};
 use gpui::{
     BoxShadow, Context, Hsla, IntoElement, ParentElement, Render, Styled, Subscription, Window,
-    div, hsla, point, prelude::FluentBuilder as _, px, rgb,
+    div, hsla, point, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{Icon, IconName, Selectable as _, h_flex, slider::Slider, v_flex};
 use openlogi_core::{
@@ -341,18 +341,18 @@ fn camera_automation(current: LightSettings, pal: Palette) -> impl IntoElement {
 fn light_status(view: LightView, pal: Palette) -> impl IntoElement {
     let LightView { online, enabled } = view;
     let (label, color) = if !online {
-        (tr!("device.offline"), theme::STATUS_OFFLINE)
+        (tr!("device.offline"), pal.text_muted)
     } else if enabled {
-        (tr!("common.on"), theme::STATUS_CONNECTED)
+        (tr!("common.on"), pal.status_success)
     } else {
-        (tr!("common.off"), theme::STATUS_OFFLINE)
+        (tr!("common.off"), pal.text_muted)
     };
     h_flex()
         .gap_1p5()
         .items_center()
         .text_caption()
         .text_color(pal.text_muted)
-        .child(div().size_1p5().rounded_full().bg(rgb(color)))
+        .child(div().size_1p5().rounded_full().bg(color))
         .child(label)
 }
 
@@ -404,12 +404,9 @@ fn light_command_status(status: LightCommandStatus, pal: Palette) -> impl IntoEl
         ),
         LightCommandStatus::Failed(error) => (
             format!("{}: {error}", tr!("common.unavailable")),
-            Hsla::from(rgb(theme::STATUS_OFFLINE)),
+            pal.text_danger,
         ),
-        LightCommandStatus::Offline => (
-            tr!("device.offline").to_string(),
-            Hsla::from(rgb(theme::STATUS_OFFLINE)),
-        ),
+        LightCommandStatus::Offline => (tr!("device.offline").to_string(), pal.text_muted),
     };
     h_flex()
         .gap_1p5()

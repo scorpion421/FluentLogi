@@ -1,3 +1,5 @@
+use hidpp::channel::ChannelError;
+use hidpp::protocol::v10::{ErrorType as Hidpp10ErrorType, Hidpp10Error};
 use hidpp::protocol::v20::{ErrorType, Hidpp20Error};
 
 // WriteError, HidppOperation, and HidppFeatureErrorKind are pure IPC wire
@@ -38,7 +40,45 @@ pub(crate) fn classify_hidpp_error(
             operation,
             feature_hex,
         },
+        Hidpp20Error::Channel(ChannelError::Timeout) => WriteError::RequestTimedOut { operation },
         Hidpp20Error::Channel(error) => WriteError::Hidpp(format!("{error:?}")),
         _ => WriteError::Hidpp(format!("{error:?}")),
+    }
+}
+
+pub(crate) fn classify_hidpp10_error(
+    error: Hidpp10Error,
+    operation: HidppOperation,
+    feature_hex: u16,
+    index: u8,
+) -> WriteError {
+    match error {
+        Hidpp10Error::RegisterAccess(
+            Hidpp10ErrorType::InvalidAddress
+            | Hidpp10ErrorType::InvalidSubId
+            | Hidpp10ErrorType::RequestUnavailable,
+        ) => WriteError::FeatureUnsupported { feature_hex },
+        Hidpp10Error::RegisterAccess(
+            Hidpp10ErrorType::UnknownDevice | Hidpp10ErrorType::ResourceError,
+        ) => WriteError::DeviceUnreachable { index },
+        Hidpp10Error::RegisterAccess(Hidpp10ErrorType::Busy) => WriteError::HidppFeature {
+            operation,
+            feature_hex,
+            kind: HidppFeatureErrorKind::Busy,
+        },
+        Hidpp10Error::RegisterAccess(
+            Hidpp10ErrorType::InvalidValue | Hidpp10ErrorType::InvalidParamValue,
+        ) => WriteError::HidppFeature {
+            operation,
+            feature_hex,
+            kind: HidppFeatureErrorKind::InvalidArgument,
+        },
+        Hidpp10Error::UnsupportedResponse => WriteError::UnsupportedResponse {
+            operation,
+            feature_hex,
+        },
+        Hidpp10Error::Channel(ChannelError::Timeout) => WriteError::RequestTimedOut { operation },
+        Hidpp10Error::Channel(other) => WriteError::Hidpp(format!("{other:?}")),
+        other => WriteError::Hidpp(format!("{other:?}")),
     }
 }

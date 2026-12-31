@@ -1,18 +1,18 @@
 //! The running agent as the CLI sees it.
 //!
 //! Two decisions every subcommand that talks to the agent must make the same
-//! way: what kind of client the CLI is — one a dormant agent serves without
-//! arming its input stack — and how long any one call may take once
+//! way: what kind of client the CLI is - one a dormant agent serves without
+//! arming its input stack - and how long any one call may take once
 //! connected. The handshake's own timeout is `openlogi_ipc::client`'s.
 
 use std::future::Future;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use openlogi_ipc::client::{self, ConnectError};
 use openlogi_ipc::{AgentClient, AgentSnapshot, ClientKind};
 use tarpc::client::RpcError;
-use tarpc::context;
+use tarpc::context::{self, Context};
 
 /// How long the agent may take to answer one call once connected: an agent
 /// mid-enumeration, or reading a setting off a device, answers slower than the
@@ -29,13 +29,29 @@ pub(crate) enum CallFailure {
     Disconnected,
 }
 
+/// Build a tarpc request context with an explicit deadline matching `timeout`.
+pub(crate) fn context_with_timeout(timeout: Duration) -> Context {
+    let mut ctx = context::current();
+    ctx.deadline = Instant::now() + timeout;
+    ctx
+}
+
 /// Make one call to the agent, bounded by [`CALL_TIMEOUT`]. Every RPC the CLI
 /// issues goes through here, so none of them can wait on a wedged agent
 /// forever and none of them picks a budget of its own.
-pub(crate) async fn call<T>(
+pub(crate) fn call<T>(
+    request: impl Future<Output = Result<T, RpcError>>,
+) -> impl Future<Output = Result<T, CallFailure>> {
+    call_with_timeout(CALL_TIMEOUT, request)
+}
+
+/// Make one call to the agent with an explicit timeout budget (for slower
+/// operations such as LVFS metadata fetches or firmware inspection).
+pub(crate) async fn call_with_timeout<T>(
+    timeout: Duration,
     request: impl Future<Output = Result<T, RpcError>>,
 ) -> Result<T, CallFailure> {
-    match tokio::time::timeout(CALL_TIMEOUT, request).await {
+    match tokio::time::timeout(timeout, request).await {
         Ok(Ok(answer)) => Ok(answer),
         Ok(Err(_)) => Err(CallFailure::Disconnected),
         Err(_) => Err(CallFailure::TimedOut),

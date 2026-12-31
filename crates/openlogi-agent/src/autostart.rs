@@ -1,7 +1,7 @@
 //! Autostart reconciliation for the background agent.
 //!
 //! Implements `launch_at_login` by keeping a platform-specific autostart
-//! descriptor in sync whenever the setting changes. One module per OS —
+//! descriptor in sync whenever the setting changes. One module per OS -
 //! [`reconcile`] dispatches to the platform's file, which owns its mechanism,
 //! its logging, and its tests:
 //!
@@ -13,11 +13,11 @@
 //! - **Linux** ([`linux`]): a systemd **user** unit, written/removed and
 //!   `systemctl --user` enabled/disabled. `Restart=on-failure` mirrors the
 //!   macOS service's `KeepAlive = {SuccessfulExit: false}` semantics.
-//! - **Windows** ([`windows`]): an `HKCU\…\Run` registry value — login launch
+//! - **Windows** ([`windows`]): an `HKCU\…\Run` registry value - login launch
 //!   only, no crash respawn.
 //!
-//! Every arm is idempotent — it writes only when the content differs and
-//! removes only what exists — and failures are logged, never propagated:
+//! Every arm is idempotent - it writes only when the content differs and
+//! removes only what exists - and failures are logged, never propagated:
 //! startup must not abort because an autostart directory is read-only or
 //! systemd is unavailable.
 //!
@@ -31,10 +31,6 @@
 
 use std::sync::Mutex;
 
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(target_os = "macos")]
-mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
@@ -59,13 +55,9 @@ fn serialized<T>(f: impl FnOnce() -> T) -> T {
 
 /// The per-platform dispatch, called with the lock held.
 fn reconcile_unlocked(enabled: bool) {
-    #[cfg(target_os = "macos")]
-    macos::reconcile(enabled);
-    #[cfg(target_os = "linux")]
-    linux::reconcile(enabled);
     #[cfg(target_os = "windows")]
     windows::reconcile(enabled);
-    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    #[cfg(not(target_os = "windows"))]
     {
         if enabled {
             tracing::debug!("launch_at_login set but no autostart backend on this platform");

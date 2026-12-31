@@ -1,4 +1,4 @@
-//! The Settings window - a standalone OS window (⌘, / menu bar / the right
+//! The Settings window - a standalone OS window (Cmd+, / menu bar / the right
 //! panel's Configuration card) exposing the app-wide preferences in
 //! [`openlogi_core::config::AppSettings`].
 //!
@@ -6,7 +6,7 @@
 //! left sidebar share the same behaviour as the rest of that component set.
 
 // Shared imports for the whole Settings module, re-exported so each page
-// submodule can pull them in with `use super::{…}`. Traits are imported by name
+// submodule can pull them in with `use super::{...}`. Traits are imported by name
 // (not `as _`) so the re-export carries their methods to the submodules; the
 // `.on_click` / track-focus methods need them on every platform.
 pub(super) use std::rc::Rc;
@@ -32,8 +32,8 @@ pub(super) use gpui_kit::component::{
 pub(super) use gpui_updater::{UpdateStatus, Updater};
 pub(super) use openlogi_core::brand::{HELP_URL, RELEASES_URL, REPO_URL};
 pub(super) use openlogi_core::config::{
-    Appearance, AssetSourcePreference, HudOverlaySettings, ThumbwheelSensitivity, UiScale,
-    VerticalScrollSensitivity,
+    Appearance, AssetSourcePreference, BatteryAlertSettings, HudOverlaySettings, LogLevel,
+    ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity,
 };
 
 use crate::features::pointer::momentum::{MomentumPanel, MomentumScope};
@@ -43,34 +43,20 @@ pub(super) use crate::services::assets::sync::{AssetCommand, AssetControl};
 pub(super) use crate::state::{AppState, RemovalOrigin, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 pub(super) use crate::ui::theme::{self, Palette};
-#[cfg(target_os = "macos")]
-pub(super) use openlogi_permissions::Permission;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(super) use openlogi_permissions::PermissionStatus;
 
 use crate::windows::{self, AuxWindow};
 
 mod about;
 mod appearance;
 mod assets;
+mod backup_migration;
 mod developer;
-// Event-tap enumeration is a macOS (`CGEventTap`) concept; the Diagnostics page
-// that surfaces it is macOS-only.
-#[cfg(target_os = "macos")]
-mod diagnostics;
 mod general;
 mod hud_popups;
 mod kit;
 mod language;
-// Windows needs no privacy grants - the WH_MOUSE_LL hook and raw HID access
-// work without one - so there the page would render empty; register it only
-// where it has content. `SettingsPage::index` tracks the shift.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-mod permissions;
 mod receivers;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod tray_menu;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod tray_tooltip;
 mod updates;
 
@@ -83,12 +69,7 @@ pub enum SettingsPage {
     #[default]
     General,
     Popups,
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     TrayMenu,
-    Updates,
-    /// Where Linux shows input-device access, which the agent needs to run.
-    #[cfg(target_os = "linux")]
-    Permissions,
     Receivers,
     #[cfg_attr(
         not(test),
@@ -99,22 +80,16 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    /// Sidebar index - must track the `.page(...)` order in `render`.
+    /// Sidebar index - must track the `.page(...)` order in `build_settings_shell`.
     fn index(self) -> usize {
-        let tray_offset = usize::from(cfg!(any(target_os = "macos", target_os = "windows")));
-        let permissions_offset = usize::from(cfg!(any(target_os = "macos", target_os = "linux")));
         match self {
             Self::General => 0,
             Self::Popups => 1,
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
             Self::TrayMenu => 2,
-            Self::Updates => 2 + tray_offset,
-            #[cfg(target_os = "linux")]
-            Self::Permissions => 3 + tray_offset,
-            // Appearance and Assets sit between Updates/Permissions and Receivers.
-            Self::Receivers => 5 + tray_offset + permissions_offset,
-            Self::Developer => 6 + tray_offset + permissions_offset,
-            Self::About => 7 + tray_offset + permissions_offset,
+            // Appearance (3) and Assets (4) sit between TrayMenu and Receivers.
+            Self::Receivers => 5,
+            Self::Developer => 6,
+            Self::About => 7,
         }
     }
 }
@@ -212,6 +187,7 @@ pub struct SettingsView {
     initial_page: SettingsPage,
     language_select: Entity<SelectState<Vec<language::LanguageOption>>>,
     asset_source_select: Entity<SelectState<Vec<assets::AssetSourceOption>>>,
+    log_level_select: Entity<SelectState<Vec<developer::LogLevelOption>>>,
     thumbwheel_sensitivity: CommitSlider<ThumbwheelSensitivity>,
     vertical_scroll_sensitivity: CommitSlider<VerticalScrollSensitivity>,
     /// Floating status popup opacity (`30..=100%`), edge distance (`16..=120 px`),
@@ -221,10 +197,14 @@ pub struct SettingsView {
     hud_margin: CommitSlider<u16>,
     hud_duration_tenths: CommitSlider<u8>,
     hud_duration_input: Entity<InputState>,
+    battery_low_slider: CommitSlider<u8>,
+    battery_critical_slider: CommitSlider<u8>,
     /// The General page's momentum-scrolling card: the app-wide default.
     momentum_panel: Entity<MomentumPanel>,
     /// The General page's selective per-application smooth-scrolling editor.
     smooth_policy_panel: Entity<SmoothPolicyEditor>,
+    /// The General page's offline full-system backup and Logi Options+ importer.
+    backup_migration_panel: Entity<backup_migration::SystemBackupMigrationEditor>,
     /// The Popups page's Advanced Mode custom popup rules editor.
     custom_popup_editor: Entity<hud_popups::CustomPopupRulesEditor>,
     /// The Tray menu page's interactive mouseover tooltip customizer.
@@ -241,6 +221,12 @@ pub struct SettingsView {
     profile_io_overwrite: bool,
     /// Latest inline confirmation or error for templates or profile export/import.
     profile_banner: Option<ProfileBanner>,
+    /// Installed applications matched to starter templates by the latest scan.
+    scanned_starter_apps: Option<Vec<openlogi_core::app_discovery::DetectedInstalledApp>>,
+    /// Profile keys (`app_key`) checked in the Starter templates scanner panel.
+    selected_starter_apps: std::collections::BTreeSet<String>,
+    /// Target persistent device key against which `selected_starter_apps` was seeded.
+    starter_target_device_key: Option<String>,
     /// Cached summary list of customized hardware packs under `data/custom_hardware`.
     developer_entries: Vec<crate::services::custom_hardware::CustomHardwareSummary>,
     /// Latest inline confirmation or error on the Developer settings page.
@@ -262,26 +248,11 @@ pub struct SettingsView {
     /// re-walking the cache on every render. A snapshot - reopen to refresh
     /// after a Clear.
     asset_cache_desc: SharedString,
-    /// Snapshot of the agent service's registration status, taken when the
-    /// window opens, regains focus, and after every settings change (the status
-    /// read is an XPC round-trip, so it must not run per frame). Drives the
-    /// General page's "switched off in System Settings" notice while keeping
-    /// the render path on this intentional cache.
-    registration_status: crate::platform::registration::ServiceStatus,
     /// Snapshot of whether the Windows elevated `ONLOGON` scheduled task is
     /// registered; updated on open, window activation, and toggle completion so
     /// per-frame renders never shell out to `schtasks.exe`.
     #[cfg(target_os = "windows")]
     elevated_autostart: ElevatedAutostartState,
-    /// The Permissions page's "Grant access…" run, which installs the udev
-    /// rules through pkexec.
-    #[cfg(target_os = "linux")]
-    input_access_grant: permissions::InputAccessGrant,
-    /// Drives the debug live event monitor: polls the agent on a timer while the
-    /// Settings window is open. Dropping it with the view stops polling, which
-    /// lets the agent's idle janitor turn monitoring back off.
-    #[cfg(all(target_os = "macos", debug_assertions))]
-    _monitor_task: gpui::Task<()>,
 }
 
 impl SettingsView {
@@ -339,6 +310,7 @@ impl SettingsView {
         let theme_search = Self::build_theme_search(window, cx);
         let language_select = Self::build_language_select(window, cx);
         let asset_source_select = Self::build_asset_source_select(window, cx);
+        let log_level_select = Self::build_log_level_select(window, cx);
 
         let thumbwheel_sensitivity = Self::thumbwheel_sensitivity_slider(cx);
         let vertical_scroll_sensitivity = Self::vertical_scroll_sensitivity_slider(cx);
@@ -346,9 +318,13 @@ impl SettingsView {
         let hud_margin = Self::hud_margin_slider(cx);
         let hud_duration_tenths = Self::hud_duration_slider(cx);
         let hud_duration_input = Self::build_hud_duration_input(window, cx);
+        let battery_low_slider = Self::battery_low_slider(cx);
+        let battery_critical_slider = Self::battery_critical_slider(cx);
         let momentum_panel = cx.new(|cx| MomentumPanel::new(MomentumScope::General, cx));
         let smooth_policy_panel =
             cx.new(|cx| SmoothPolicyEditor::new(SmoothPolicyScope::General, icons, window, cx));
+        let backup_migration_panel =
+            cx.new(|cx| backup_migration::SystemBackupMigrationEditor::new(window, cx));
         let custom_popup_editor = cx.new(|cx| hud_popups::CustomPopupRulesEditor::new(window, cx));
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let tray_tooltip_editor = cx.new(|cx| tray_tooltip::TrayTooltipEditor::new(window, cx));
@@ -386,14 +362,18 @@ impl SettingsView {
             initial_page,
             language_select,
             asset_source_select,
+            log_level_select,
             thumbwheel_sensitivity,
             vertical_scroll_sensitivity,
             hud_opacity,
             hud_margin,
             hud_duration_tenths,
             hud_duration_input,
+            battery_low_slider,
+            battery_critical_slider,
             momentum_panel,
             smooth_policy_panel,
+            backup_migration_panel,
             custom_popup_editor,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             tray_tooltip_editor,
@@ -403,6 +383,9 @@ impl SettingsView {
             profile_io_json: false,
             profile_io_overwrite: false,
             profile_banner: None,
+            scanned_starter_apps: None,
+            selected_starter_apps: std::collections::BTreeSet::new(),
+            starter_target_device_key: None,
             developer_entries: developer::load_entries(),
             developer_banner: None,
             updater,
@@ -410,15 +393,10 @@ impl SettingsView {
             copied: false,
             copied_gen: 0,
             asset_cache_desc: assets::cache_size_description(),
-            registration_status: crate::platform::registration::status(),
             #[cfg(target_os = "windows")]
             elevated_autostart: ElevatedAutostartState::from_bool(
                 crate::platform::windows_fluent::is_elevated_autostart_enabled(),
             ),
-            #[cfg(target_os = "linux")]
-            input_access_grant: permissions::InputAccessGrant::default(),
-            #[cfg(all(target_os = "macos", debug_assertions))]
-            _monitor_task: monitor_task,
         }
     }
 
@@ -463,6 +441,20 @@ impl SettingsView {
         asset_source_select
     }
 
+    fn build_log_level_select(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SelectState<Vec<developer::LogLevelOption>>> {
+        let current_level =
+            AppState::try_read(cx).map_or_else(LogLevel::default, |s| s.app_settings().log_level);
+        let options = developer::log_level_options();
+        let selected = developer::selected_log_level_index(current_level, &options);
+        let log_level_select = cx.new(|cx| SelectState::new(options, Some(selected), window, cx));
+        cx.subscribe_in(&log_level_select, window, Self::on_log_level_select)
+            .detach();
+        log_level_select
+    }
+
     #[cfg(all(target_os = "macos", debug_assertions))]
     fn spawn_event_monitor(cx: &mut Context<Self>) -> gpui::Task<()> {
         cx.spawn(async move |_view, cx| {
@@ -489,12 +481,6 @@ impl SettingsView {
     }
 
     fn refresh_registration_status(&mut self, cx: &mut Context<Self>) {
-        let mut changed = false;
-        let status = crate::platform::registration::status();
-        if self.registration_status != status {
-            self.registration_status = status;
-            changed = true;
-        }
         #[cfg(target_os = "windows")]
         if !self.elevated_autostart.is_busy() {
             let task_state = ElevatedAutostartState::from_bool(
@@ -502,11 +488,8 @@ impl SettingsView {
             );
             if self.elevated_autostart != task_state {
                 self.elevated_autostart = task_state;
-                changed = true;
+                cx.notify();
             }
-        }
-        if changed {
-            cx.notify();
         }
     }
 
@@ -559,13 +542,26 @@ impl SettingsView {
                     // state (it interpolates an IO-derived size); rebuild it
                     // in the new locale.
                     this.asset_cache_desc = assets::cache_size_description();
+                    this.refresh_log_level_select(window, cx);
+                }
+                if matches!(
+                    event,
+                    StateEvent::InventoryChanged
+                        | StateEvent::DeviceSelected(_)
+                        | StateEvent::SettingsChanged
+                        | StateEvent::BindingsChanged(_)
+                ) {
+                    this.sync_starter_target_device(cx);
                 }
                 if matches!(
                     event,
                     StateEvent::AgentChanged
                         | StateEvent::DiagnosticsChanged
                         | StateEvent::InventoryChanged
+                        | StateEvent::DeviceSelected(_)
+                        | StateEvent::BindingsChanged(_)
                         | StateEvent::CameraPermissionChanged
+                        | StateEvent::FirmwareChanged
                         | StateEvent::SettingsChanged
                         | StateEvent::LanguageChanged
                 ) {
@@ -573,6 +569,7 @@ impl SettingsView {
                     // registration ensure, so re-read the status snapshot.
                     if matches!(event, StateEvent::SettingsChanged) {
                         this.refresh_registration_status(cx);
+                        this.sync_log_level_selection(window, cx);
                     }
                     cx.notify();
                 }
@@ -659,6 +656,7 @@ impl SettingsView {
             select.set_items(options, window, cx);
             select.set_selected_index(Some(selected), window, cx);
         });
+        self.refresh_log_level_select(window, cx);
         self.asset_cache_desc = assets::cache_size_description();
         cx.notify();
         cx.defer(|cx| {
@@ -755,8 +753,11 @@ impl SettingsView {
                         });
                     hud.duration_ms = ms;
                     AppState::apply(cx, |state| state.commit_hud_overlay(hud));
-                    this.hud_duration_tenths
-                        .seat(hud_popups::duration_ms_to_tenths(ms), window, cx);
+                    this.hud_duration_tenths.seat(
+                        hud_popups::duration_ms_to_tenths(ms),
+                        window,
+                        cx,
+                    );
                     input.update(cx, |state, cx| {
                         state.set_value(ms.to_string(), window, cx);
                     });
@@ -792,6 +793,46 @@ impl SettingsView {
         }
     }
 
+    fn on_log_level_select(
+        &mut self,
+        _: &Entity<SelectState<Vec<developer::LogLevelOption>>>,
+        event: &SelectEvent<Vec<developer::LogLevelOption>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let SelectEvent::Confirm(_) = event;
+        let level = self
+            .log_level_select
+            .read(cx)
+            .selected_value()
+            .copied()
+            .unwrap_or_default();
+        AppState::apply(cx, |state| state.commit_log_level(level));
+    }
+
+    fn refresh_log_level_select(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let current_level =
+            AppState::try_read(cx).map_or_else(LogLevel::default, |s| s.app_settings().log_level);
+        let options = developer::log_level_options();
+        let selected = developer::selected_log_level_index(current_level, &options);
+        self.log_level_select.update(cx, |select, cx| {
+            select.set_items(options, window, cx);
+            select.set_selected_index(Some(selected), window, cx);
+        });
+    }
+
+    fn sync_log_level_selection(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let current_level =
+            AppState::try_read(cx).map_or_else(LogLevel::default, |s| s.app_settings().log_level);
+        if self.log_level_select.read(cx).selected_value().copied() != Some(current_level) {
+            let options = developer::log_level_options();
+            let selected = developer::selected_log_level_index(current_level, &options);
+            self.log_level_select.update(cx, |select, cx| {
+                select.set_selected_index(Some(selected), window, cx);
+            });
+        }
+    }
+
     pub(super) fn apply_starter_template(
         &mut self,
         template_id: &'static str,
@@ -820,6 +861,108 @@ impl SettingsView {
                     device => device_name
                 ),
             ),
+            Some(Err(error)) => (tr!("profiles.starter_templates"), SharedString::from(error)),
+            None => (
+                tr!("profiles.starter_templates"),
+                tr!("presets.state_not_ready"),
+            ),
+        };
+        self.profile_banner = Some(ProfileBanner {
+            target: ProfileBannerTarget::Templates,
+            title,
+            message,
+        });
+        cx.notify();
+    }
+
+    fn sync_starter_target_device(&mut self, cx: &mut Context<Self>) {
+        let Some(detected) = self.scanned_starter_apps.as_ref() else {
+            return;
+        };
+        let current_target = AppState::try_read(cx)
+            .and_then(|state| state.target_profile_device().map(|(key, _)| key));
+        if self.starter_target_device_key == current_target {
+            return;
+        }
+        self.selected_starter_apps.clear();
+        for app in detected {
+            let already_configured = AppState::try_read(cx)
+                .is_some_and(|state| state.is_starter_app_configured(&app.app_key));
+            if !already_configured {
+                self.selected_starter_apps.insert(app.app_key.clone());
+            }
+        }
+        self.starter_target_device_key = current_target;
+    }
+
+    pub(super) fn scan_installed_starter_apps(&mut self, cx: &mut Context<Self>) {
+        let detected = openlogi_core::app_discovery::scan_installed_starter_apps();
+        self.starter_target_device_key = AppState::try_read(cx)
+            .and_then(|state| state.target_profile_device().map(|(key, _)| key));
+        self.selected_starter_apps.clear();
+        for app in &detected {
+            let already_configured = AppState::try_read(cx)
+                .is_some_and(|state| state.is_starter_app_configured(&app.app_key));
+            if !already_configured {
+                self.selected_starter_apps.insert(app.app_key.clone());
+            }
+        }
+        self.scanned_starter_apps = Some(detected);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_detected_starter_app(&mut self, app_key: &str, cx: &mut Context<Self>) {
+        if !self.selected_starter_apps.remove(app_key) {
+            self.selected_starter_apps.insert(app_key.to_owned());
+        }
+        cx.notify();
+    }
+
+    pub(super) fn apply_selected_starter_apps(&mut self, cx: &mut Context<Self>) {
+        let chosen: Vec<openlogi_core::app_discovery::DetectedInstalledApp> = self
+            .scanned_starter_apps
+            .as_ref()
+            .map(|detected| {
+                detected
+                    .iter()
+                    .filter(|app| self.selected_starter_apps.contains(&app.app_key))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        if chosen.is_empty() {
+            return;
+        }
+        let applied_names = chosen
+            .iter()
+            .map(|app| app.display_name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut outcome: Option<Result<String, String>> = None;
+        AppState::apply(cx, |state| {
+            match state.commit_apply_detected_starter_apps(&chosen) {
+                Ok((device_name, _, events)) => {
+                    outcome = Some(Ok(device_name));
+                    events
+                }
+                Err(error) => {
+                    outcome = Some(Err(error));
+                    crate::state::StateEvents::none()
+                }
+            }
+        });
+        let (title, message) = match outcome {
+            Some(Ok(device_name)) => {
+                self.selected_starter_apps.clear();
+                (
+                    tr!("profiles.starter_templates"),
+                    tr!(
+                        "presets.template_applied",
+                        template => applied_names,
+                        device => device_name
+                    ),
+                )
+            }
             Some(Err(error)) => (tr!("profiles.starter_templates"), SharedString::from(error)),
             None => (
                 tr!("profiles.starter_templates"),
@@ -1091,10 +1234,11 @@ impl SettingsView {
         // these independently owned sliders so neither can keep presenting the
         // rejected value after that rollback.
         if let Some(settings) = AppState::try_read(cx).map(AppState::app_settings) {
-            let (vertical_scroll, thumbwheel, hud) = (
+            let (vertical_scroll, thumbwheel, hud, bat) = (
                 settings.vertical_scroll_sensitivity,
                 settings.thumbwheel_sensitivity,
                 settings.hud_overlay.resolved(),
+                settings.battery_alerts.resolved(),
             );
             let duration_tenths = hud_popups::duration_ms_to_tenths(hud.duration_ms);
             self.vertical_scroll_sensitivity
@@ -1103,17 +1247,75 @@ impl SettingsView {
             self.hud_opacity.sync(hud.opacity_percent, window, cx);
             self.hud_margin.sync(hud.margin_px, window, cx);
             self.hud_duration_tenths.sync(duration_tenths, window, cx);
+            self.battery_low_slider
+                .sync(bat.low_threshold_percent, window, cx);
+            self.battery_critical_slider
+                .sync(bat.critical_threshold_percent, window, cx);
         }
+    }
+
+    fn battery_low_slider(cx: &mut Context<Self>) -> CommitSlider<u8> {
+        let current =
+            AppState::try_read(cx).map_or(BatteryAlertSettings::DEFAULT_LOW_PERCENT, |state| {
+                state
+                    .app_settings()
+                    .battery_alerts
+                    .resolved()
+                    .low_threshold_percent
+            });
+        CommitSlider::new(
+            SliderRange::new(
+                BatteryAlertSettings::MIN_LOW_PERCENT,
+                BatteryAlertSettings::MAX_LOW_PERCENT,
+            ),
+            current,
+            cx,
+            |_, low_pct, cx| {
+                let mut alerts = AppState::try_read(cx)
+                    .map_or_else(BatteryAlertSettings::default, |s| {
+                        s.app_settings().battery_alerts.resolved()
+                    });
+                alerts.low_threshold_percent = low_pct;
+                AppState::apply(cx, |state| state.commit_battery_alerts(alerts));
+            },
+        )
+    }
+
+    fn battery_critical_slider(cx: &mut Context<Self>) -> CommitSlider<u8> {
+        let current = AppState::try_read(cx).map_or(
+            BatteryAlertSettings::DEFAULT_CRITICAL_PERCENT,
+            |state| {
+                state
+                    .app_settings()
+                    .battery_alerts
+                    .resolved()
+                    .critical_threshold_percent
+            },
+        );
+        CommitSlider::new(
+            SliderRange::new(
+                BatteryAlertSettings::MIN_CRITICAL_PERCENT,
+                BatteryAlertSettings::MAX_CRITICAL_PERCENT,
+            ),
+            current,
+            cx,
+            |_, crit_pct, cx| {
+                let mut alerts = AppState::try_read(cx)
+                    .map_or_else(BatteryAlertSettings::default, |s| {
+                        s.app_settings().battery_alerts.resolved()
+                    });
+                alerts.critical_threshold_percent = crit_pct;
+                AppState::apply(cx, |state| state.commit_battery_alerts(alerts));
+            },
+        )
     }
 
     fn build_settings_shell(&self, window: &Window, cx: &Context<Self>) -> Settings {
         let view = cx.entity();
         let receivers =
             AppState::try_read(cx).map_or_else(Vec::new, |state| state.receivers().to_vec());
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let has_camera = AppState::try_read(cx).is_some_and(AppState::has_camera);
 
-        let settings = Settings::new(("settings", self.nav_generation))
+        Settings::new(("settings", self.nav_generation))
             .with_group_variant(GroupBoxVariant::Fill)
             .sidebar_width((window.rem_size() * 14.25).clamp(px(228.), px(250.)))
             .default_selected_index(SelectIndex {
@@ -1133,8 +1335,10 @@ impl SettingsView {
                     json_format: self.profile_io_json,
                     overwrite: self.profile_io_overwrite,
                     banner: self.profile_banner.clone(),
+                    scanned_starter_apps: self.scanned_starter_apps.clone(),
+                    selected_starter_apps: self.selected_starter_apps.clone(),
+                    backup_migration: self.backup_migration_panel.clone(),
                 },
-                self.registration_status,
                 #[cfg(target_os = "windows")]
                 self.elevated_autostart,
             ))
@@ -1145,17 +1349,14 @@ impl SettingsView {
                     margin: self.hud_margin.slider().clone(),
                     duration_tenths: self.hud_duration_tenths.slider().clone(),
                     duration_input: self.hud_duration_input.clone(),
+                    battery_low: self.battery_low_slider.slider().clone(),
+                    battery_critical: self.battery_critical_slider.slider().clone(),
                 },
-            ));
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
-        let settings = settings.page(tray_menu::tray_menu_page(
-            self.tray_tooltip_editor.clone(),
-            self.tray_menu_editor.clone(),
-        ));
-        let settings = settings.page(updates::updates_page(self.updater.clone()));
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let settings = settings.page(permissions::permissions_page(view.clone(), has_camera));
-        let settings = settings
+            ))
+            .page(tray_menu::tray_menu_page(
+                self.tray_tooltip_editor.clone(),
+                self.tray_menu_editor.clone(),
+            ))
             .page(appearance::appearance_page(
                 view.clone(),
                 self.theme_filter,
@@ -1170,14 +1371,12 @@ impl SettingsView {
             .page(receivers::receivers_page(&receivers))
             .page(developer::developer_page(
                 &view,
+                self.log_level_select.clone(),
                 &self.developer_entries,
                 self.developer_banner.clone(),
                 cx,
             ))
-            .page(about::about_page(view, self.copied));
-        #[cfg(target_os = "macos")]
-        let settings = settings.page(diagnostics::diagnostics_page());
-        settings
+            .page(about::about_page(view, self.updater.clone(), self.copied))
     }
 }
 
@@ -1537,17 +1736,17 @@ mod tests {
         let (appearance_nav_sel, theme_nav_sel, lang_sel, theme_sel) = if cfg!(target_os = "macos")
         {
             (
-                "settings-nav-page-5",
-                "settings-nav-group-5-1",
-                "settings-group-5-0",
-                "settings-group-5-1",
-            )
-        } else {
-            (
                 "settings-nav-page-4",
                 "settings-nav-group-4-1",
                 "settings-group-4-0",
                 "settings-group-4-1",
+            )
+        } else {
+            (
+                "settings-nav-page-3",
+                "settings-nav-group-3-1",
+                "settings-group-3-0",
+                "settings-group-3-1",
             )
         };
         let appearance_nav = visual
@@ -1738,6 +1937,103 @@ mod tests {
                     .developer_mode
             );
         });
+        rust_i18n::set_locale("en");
+    }
+
+    #[gpui::test]
+    fn settings_sidebar_places_developer_and_about_at_end_with_separators_and_unified_updates(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{AppContext as _, px, size};
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::theme::register_builtin_themes(cx);
+            let (commands, _) = tokio::sync::mpsc::unbounded_channel();
+            let state = cx.new(|_| {
+                AppState::new(Sources::in_memory(
+                    Config::ephemeral(),
+                    &AssetResolver::new(),
+                    commands,
+                ))
+            });
+            AppState::set_global(state, cx);
+        });
+
+        let handle = cx.open_window(size(px(960.), px(720.)), |window, cx| {
+            let settings = cx.new(|cx| SettingsView::new(SettingsPage::About, window, cx));
+            gpui_kit::component::Root::new(settings, window, cx)
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+
+        let dev_ix = SettingsPage::Developer.index();
+        let about_ix = SettingsPage::About.index();
+        assert_eq!(about_ix, dev_ix + 1);
+
+        let (last_regular_sel, dev_sel, about_sel, about_sub_sel, past_end_sel) =
+            if cfg!(target_os = "macos") {
+                (
+                    "settings-nav-page-7",
+                    "settings-nav-page-8",
+                    "settings-nav-page-9",
+                    "settings-nav-group-9-0",
+                    "settings-nav-page-10",
+                )
+            } else {
+                (
+                    "settings-nav-page-5",
+                    "settings-nav-page-6",
+                    "settings-nav-page-7",
+                    "settings-nav-group-7-0",
+                    "settings-nav-page-8",
+                )
+            };
+
+        let last_regular_bounds = visual
+            .debug_bounds(last_regular_sel)
+            .expect("last standard sidebar item before Developer must render");
+        let sep_before_dev = visual
+            .debug_bounds("settings-nav-separator-0")
+            .expect("separator before Developer must render");
+        let dev_bounds = visual
+            .debug_bounds(dev_sel)
+            .expect("Developer sidebar item must render");
+        let sep_before_about = visual
+            .debug_bounds("settings-nav-separator-1")
+            .expect("separator before About must render");
+        let about_bounds = visual
+            .debug_bounds(about_sel)
+            .expect("About sidebar item must render");
+
+        assert!(
+            last_regular_bounds.bottom() <= sep_before_dev.top()
+                && sep_before_dev.bottom() <= dev_bounds.top()
+                && dev_bounds.bottom() <= sep_before_about.top()
+                && sep_before_about.bottom() <= about_bounds.top(),
+            "sidebar order must end with [other entries] -> separator -> Developer -> separator -> About"
+        );
+        assert!(
+            visual.debug_bounds("settings-nav-separator-2").is_none(),
+            "no extra third separator may render"
+        );
+        assert!(
+            visual.debug_bounds(about_sub_sel).is_none(),
+            "About must not render any sidebar sub-entries"
+        );
+        assert!(
+            visual.debug_bounds(past_end_sel).is_none(),
+            "About must always be the final sidebar entry"
+        );
+
+        // Unified About page must expose both About actions and Updates controls.
+        assert!(visual.debug_bounds("update-hero-action").is_some());
+        assert!(visual.debug_bounds("update-hero-message").is_some());
+        assert!(visual.debug_bounds("update-channel-stable").is_some());
+        assert!(visual.debug_bounds("update-channel-beta").is_some());
+        assert!(visual.debug_bounds("about-copy-diagnostics").is_some());
         rust_i18n::set_locale("en");
     }
 }

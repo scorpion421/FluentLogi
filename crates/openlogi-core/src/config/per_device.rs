@@ -15,7 +15,7 @@ use super::{
 };
 use crate::binding::{
     Action, ActionRingConfig, ActionRingIcon, ActionRingSize, ActionRingSlot, Binding, ButtonId,
-    GKeyProfile, GamingLayout, KeypadPage, RingAction, default_binding_on,
+    GKeyProfile, GamingLayout, GestureDirection, KeypadPage, RingAction, default_binding_on,
 };
 use crate::hid::{Dpi, PointerSpeed, ReportRate};
 
@@ -43,68 +43,131 @@ impl Config {
             .insert(button, binding);
     }
 
-    /// Actions Ring settings for `device_key`, falling back to defaults when
-    /// the device has no saved ring configuration.
+    /// Whether `device_key` uses a custom device-specific Actions Ring override
+    /// rather than the shared cross-device [`Self::action_ring`].
     #[must_use]
-    pub fn action_ring(&self, device_key: &str) -> ActionRingConfig {
+    pub fn uses_custom_action_ring(&self, device_key: &str) -> bool {
         self.devices
             .get(device_key)
-            .map_or_else(Default::default, |device| device.action_ring.clone())
+            .is_some_and(DeviceConfig::has_custom_action_ring)
     }
 
-    /// Enable or disable `device_key`'s Actions Ring.
+    /// Enable or disable a custom device-specific Actions Ring override for
+    /// `device_key`.
+    ///
+    /// Enabling seeds the device's override from the current shared ring (when
+    /// the device has no custom ring yet) without copying the global shortcut;
+    /// disabling returns the device to the shared ring and clears its dormant
+    /// override table.
+    pub fn set_use_custom_action_ring(&mut self, device_key: &str, use_custom: bool) {
+        let shared = self.action_ring.clone();
+        let device = self.devices.entry(device_key.to_string()).or_default();
+        if use_custom {
+            if device.action_ring.is_default() {
+                let mut seeded = shared;
+                seeded.shortcut = None;
+                device.action_ring = seeded;
+            }
+            device.use_custom_action_ring = true;
+        } else {
+            device.use_custom_action_ring = false;
+            device.action_ring = ActionRingConfig::default();
+        }
+    }
+
+    /// Copy the shared Actions Ring layouts and appearance into `device_key`'s
+    /// custom override and activate `use_custom_action_ring = true`.
+    pub fn copy_shared_ring_to_device(&mut self, device_key: &str) {
+        let mut seeded = self.action_ring.clone();
+        seeded.shortcut = None;
+        let device = self.devices.entry(device_key.to_string()).or_default();
+        device.action_ring = seeded;
+        device.use_custom_action_ring = true;
+    }
+
+    /// Promote `device_key`'s custom Actions Ring into the shared cross-device
+    /// [`Self::action_ring`] (preserving the existing global shortcut) and
+    /// switch `device_key` back to shared mode.
+    pub fn promote_device_ring_to_shared(&mut self, device_key: &str) {
+        let existing_shortcut = self.action_ring.shortcut.clone();
+        if let Some(device) = self.devices.get_mut(device_key)
+            && device.has_custom_action_ring()
+        {
+            let mut promoted = std::mem::take(&mut device.action_ring);
+            promoted.shortcut = existing_shortcut;
+            self.action_ring = promoted;
+            device.use_custom_action_ring = false;
+        }
+    }
+
+    /// Effective Actions Ring configuration for an optional triggering device:
+    /// returns `device_key`'s custom override when enabled, otherwise the
+    /// shared cross-device [`Self::action_ring`].
+    #[must_use]
+    pub fn effective_action_ring(&self, device_key: Option<&str>) -> ActionRingConfig {
+        if let Some(key) = device_key
+            && let Some(device) = self.devices.get(key)
+            && device.has_custom_action_ring()
+        {
+            return device.action_ring.clone();
+        }
+        self.action_ring.clone()
+    }
+
+    /// Mutable reference to the active Actions Ring targeted by `device_key`
+    /// (`device.action_ring` when `device_key` uses a custom override, else the
+    /// shared cross-device [`Self::action_ring`]).
+    pub fn target_action_ring_mut(&mut self, device_key: Option<&str>) -> &mut ActionRingConfig {
+        if let Some(key) = device_key
+            && self.uses_custom_action_ring(key)
+        {
+            return &mut self.devices.entry(key.to_string()).or_default().action_ring;
+        }
+        &mut self.action_ring
+    }
+
+    /// Effective Actions Ring settings for `device_key`, resolving to the
+    /// shared cross-device ring unless `device_key` opts into a custom override.
+    #[must_use]
+    pub fn action_ring(&self, device_key: &str) -> ActionRingConfig {
+        self.effective_action_ring(Some(device_key))
+    }
+
+    /// Enable or disable the Actions Ring active for `device_key`.
     pub fn set_action_ring_enabled(&mut self, device_key: &str, enabled: bool) {
-        self.devices
-            .entry(device_key.to_string())
-            .or_default()
-            .action_ring
-            .enabled = enabled;
+        self.target_action_ring_mut(Some(device_key)).enabled = enabled;
     }
 
-    /// Enable or disable ring hover and activation haptics.
+    /// Enable or disable ring hover and activation haptics for `device_key`'s active ring.
     pub fn set_action_ring_haptics(&mut self, device_key: &str, enabled: bool) {
-        self.devices
-            .entry(device_key.to_string())
-            .or_default()
-            .action_ring
-            .haptics = enabled;
+        self.target_action_ring_mut(Some(device_key)).haptics = enabled;
     }
 
-    /// Set how large `device_key`'s Actions Ring is drawn.
+    /// Set how large `device_key`'s active Actions Ring is drawn.
     pub fn set_action_ring_size(&mut self, device_key: &str, size: ActionRingSize) {
-        self.devices
-            .entry(device_key.to_string())
-            .or_default()
-            .action_ring
-            .size = size;
+        self.target_action_ring_mut(Some(device_key)).size = size;
     }
 
-    /// Replace or clear one slot in the default Actions Ring layout.
+    /// Replace or clear one slot in `device_key`'s active default Actions Ring layout.
     pub fn set_action_ring_slot(
         &mut self,
         device_key: &str,
         slot: ActionRingSlot,
         action: Option<RingAction>,
     ) {
-        self.devices
-            .entry(device_key.to_string())
-            .or_default()
-            .action_ring
+        self.target_action_ring_mut(Some(device_key))
             .default
             .set_action(slot, action);
     }
 
-    /// Set or restore the action-derived icon for one default ring slot.
+    /// Set or restore the action-derived icon for one default ring slot on `device_key`'s active ring.
     pub fn set_action_ring_icon(
         &mut self,
         device_key: &str,
         slot: ActionRingSlot,
         icon: Option<ActionRingIcon>,
     ) {
-        self.devices
-            .entry(device_key.to_string())
-            .or_default()
-            .action_ring
+        self.target_action_ring_mut(Some(device_key))
             .default
             .set_icon(slot, icon);
     }
@@ -440,6 +503,26 @@ impl Config {
             .pointer_speed = Some(speed);
     }
 
+    /// Two saved `0x2205` pointer-speed preset slots for `device_key`, if configured.
+    #[must_use]
+    pub fn pointer_speed_presets(&self, device_key: &str) -> Option<[PointerSpeed; 2]> {
+        self.devices
+            .get(device_key)
+            .and_then(|d| d.pointer_speed_presets)
+    }
+
+    /// Set or clear the two `0x2205` pointer-speed preset slots for `device_key`.
+    pub fn set_pointer_speed_presets(
+        &mut self,
+        device_key: &str,
+        presets: Option<[PointerSpeed; 2]>,
+    ) {
+        self.devices
+            .entry(device_key.to_string())
+            .or_default()
+            .pointer_speed_presets = presets;
+    }
+
     /// The persisted press force for `device_key`'s force-sensing button, or
     /// `None` when the user never chose one (the device keeps its own force).
     #[must_use]
@@ -541,17 +624,176 @@ impl Config {
         };
     }
 
-    /// Whether `device_key` uses G-Shift.
+    /// Whether `device_key` swaps primary left and right mouse clicks.
+    #[must_use]
+    pub fn swap_left_right(&self, device_key: &str) -> bool {
+        self.devices
+            .get(device_key)
+            .is_some_and(|d| d.swap_left_right)
+    }
+
+    /// Enable or disable primary left/right click swapping for `device_key`.
+    pub fn set_swap_left_right(&mut self, device_key: &str, swap: bool) {
+        self.devices
+            .entry(device_key.to_string())
+            .or_default()
+            .swap_left_right = swap;
+    }
+
+    /// Whether holding `device_key`'s keyboard `Fn` key activates the
+    /// cross-device `MX-Shift` / `DuoLink` layer.
+    #[must_use]
+    pub fn fn_triggers_mx_shift(&self, device_key: &str) -> bool {
+        self.devices
+            .get(device_key)
+            .is_some_and(|d| d.fn_triggers_mx_shift)
+    }
+
+    /// Enable or disable keyboard `Fn` triggering `MX-Shift` / `DuoLink` for `device_key`.
+    pub fn set_fn_triggers_mx_shift(&mut self, device_key: &str, enabled: bool) {
+        self.devices
+            .entry(device_key.to_string())
+            .or_default()
+            .fn_triggers_mx_shift = enabled;
+    }
+
+    /// The `G-Shift` / `MX-Shift` 4-way and 5-way gesture direction maps configured
+    /// for `device_key` (empty when none are stored).
+    #[must_use]
+    pub fn gshift_gesture_bindings(
+        &self,
+        device_key: &str,
+    ) -> &BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> {
+        static EMPTY: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> = BTreeMap::new();
+        self.devices
+            .get(device_key)
+            .map_or(&EMPTY, |d| &d.gshift_gesture_bindings)
+    }
+
+    /// Set the G-Shift / MX-Shift gesture direction map for `button` on
+    /// `device_key`. Passing an empty `directions` map removes `button` from
+    /// `gshift_gesture_bindings`.
+    pub fn set_gshift_gesture_binding(
+        &mut self,
+        device_key: &str,
+        button: ButtonId,
+        directions: BTreeMap<GestureDirection, Action>,
+    ) {
+        if directions.is_empty() {
+            self.clear_gshift_gesture_binding(device_key, button);
+        } else {
+            self.devices
+                .entry(device_key.to_string())
+                .or_default()
+                .gshift_gesture_bindings
+                .insert(button, directions);
+        }
+    }
+
+    /// Clear any G-Shift / MX-Shift gesture direction map stored for `button`
+    /// on `device_key`.
+    pub fn clear_gshift_gesture_binding(&mut self, device_key: &str, button: ButtonId) {
+        if let Some(device) = self.devices.get_mut(device_key) {
+            device.gshift_gesture_bindings.remove(&button);
+        }
+    }
+
+    /// Set or clear a single `direction` inside `button`'s G-Shift / MX-Shift
+    /// gesture direction map on `device_key`.
+    pub fn set_gshift_gesture_direction(
+        &mut self,
+        device_key: &str,
+        button: ButtonId,
+        direction: GestureDirection,
+        action: Option<Action>,
+    ) {
+        match action {
+            Some(act) => {
+                self.devices
+                    .entry(device_key.to_string())
+                    .or_default()
+                    .gshift_gesture_bindings
+                    .entry(button)
+                    .or_default()
+                    .insert(direction, act);
+            }
+            None => {
+                if let Some(device) = self.devices.get_mut(device_key) {
+                    let remove_button = if let Some(map) =
+                        device.gshift_gesture_bindings.get_mut(&button)
+                    {
+                        map.remove(&direction);
+                        map.is_empty()
+                    } else {
+                        false
+                    };
+                    if remove_button {
+                        device.gshift_gesture_bindings.remove(&button);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Free-hand 4-direction `DuoLink` `Fn` motion gestures configured for `device_key`.
+    #[must_use]
+    pub fn fn_freehand_gestures(&self, device_key: &str) -> &BTreeMap<GestureDirection, Action> {
+        static EMPTY: BTreeMap<GestureDirection, Action> = BTreeMap::new();
+        self.devices
+            .get(device_key)
+            .map_or(&EMPTY, |d| &d.fn_freehand_gestures)
+    }
+
+    /// Replace the free-hand 4-direction `DuoLink` `Fn` motion gesture map on `device_key`.
+    pub fn set_fn_freehand_gestures(
+        &mut self,
+        device_key: &str,
+        gestures: BTreeMap<GestureDirection, Action>,
+    ) {
+        self.devices
+            .entry(device_key.to_string())
+            .or_default()
+            .fn_freehand_gestures = gestures;
+    }
+
+    /// Set or clear a single `direction` inside `device_key`'s free-hand `DuoLink`
+    /// `Fn` motion gesture map.
+    pub fn set_fn_freehand_gesture_direction(
+        &mut self,
+        device_key: &str,
+        direction: GestureDirection,
+        action: Option<Action>,
+    ) {
+        let map = &mut self
+            .devices
+            .entry(device_key.to_string())
+            .or_default()
+            .fn_freehand_gestures;
+        match action {
+            Some(act) => {
+                map.insert(direction, act);
+            }
+            None => {
+                map.remove(&direction);
+            }
+        }
+    }
+
+    /// Whether `device_key` uses G-Shift / MX-Shift.
     #[must_use]
     pub fn uses_gshift(&self, device_key: &str) -> bool {
         self.devices.get(device_key).is_some_and(|device| {
-            !device.gshift_bindings.is_empty()
+            device.fn_triggers_mx_shift
+                || !device.gshift_bindings.is_empty()
+                || !device.gshift_gesture_bindings.is_empty()
+                || !device.fn_freehand_gestures.is_empty()
+                || !device.per_app_fn_freehand_gestures.is_empty()
                 || device.bindings.values().any(Binding::is_gshift)
                 || device
                     .per_app_bindings
                     .values()
                     .flat_map(BTreeMap::values)
-                    .any(|action| *action == Action::GShift)
+                    .any(Binding::is_gshift)
         })
     }
 
@@ -582,7 +824,7 @@ impl Config {
                 .per_app_bindings
                 .values()
                 .flatten()
-                .any(|(b, action)| customized(b, &Binding::Single(action.clone())));
+                .any(|(b, binding)| customized(b, binding));
         needs_host.then_some(OnboardMemory::Off)
     }
 
@@ -611,6 +853,22 @@ impl Config {
             .entry(device_key.to_string())
             .or_default()
             .invert_scroll = invert;
+    }
+
+    /// Whether `device_key`'s horizontal thumbwheel direction is inverted.
+    #[must_use]
+    pub fn invert_thumbwheel(&self, device_key: &str) -> bool {
+        self.devices
+            .get(device_key)
+            .is_some_and(|d| d.invert_thumbwheel)
+    }
+
+    /// Set whether `device_key`'s horizontal thumbwheel direction is inverted.
+    pub fn set_invert_thumbwheel(&mut self, device_key: &str, invert: bool) {
+        self.devices
+            .entry(device_key.to_string())
+            .or_default()
+            .invert_thumbwheel = invert;
     }
 
     /// The configured wheel resolution for `device_key`, or `None` when
@@ -668,6 +926,10 @@ impl Config {
         let kept = |button: &ButtonId| button.grid_slot().is_none_or(|slot| slot.page <= last);
         device.bindings.retain(|button, _| kept(button));
         device.disabled_gestures.retain(|button, _| kept(button));
+        device.gshift_bindings.retain(|button, _| kept(button));
+        device
+            .gshift_gesture_bindings
+            .retain(|button, _| kept(button));
         for overlay in device.per_app_bindings.values_mut() {
             overlay.retain(|button, _| kept(button));
         }
@@ -690,7 +952,9 @@ impl Config {
                 .per_app_bindings
                 .values()
                 .flatten()
-                .any(|(button, action)| on_page(button) && *action != Action::None)
+                .any(|(button, binding)| {
+                    on_page(button) && *binding != Binding::Single(Action::None)
+                })
     }
 
     /// The effective thumb-wheel sensitivity for `device_key`: the device's

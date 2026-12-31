@@ -5,7 +5,8 @@ use super::*;
 #[test]
 fn canonical_configuration_example_parses() {
     let body = include_str!("../../../../../docs/config.example.toml");
-    let config: Config = toml::from_str(body).expect("documented config must parse");
+    let config = Config::parse_from_str(std::path::Path::new("config.example.toml"), body)
+        .expect("documented config must parse");
     assert_eq!(config.schema_version, SCHEMA_VERSION);
     let bindings = config.stored_bindings("receiver:aabbccdd:slot:1");
     let Some(Binding::LongPress(long_press)) = bindings.get(&ButtonId::DpiToggle) else {

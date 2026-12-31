@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use openlogi_core::hid::{
-    BacklightState, DisableKeysState, DpiInfo, EasySwitchHosts, FnLockState, ForceSensingInfo,
-    HardwareTelemetry, OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
+    BacklightState, CrownState, DisableKeysState, DpiInfo, EasySwitchHosts, FnLockState,
+    ForceSensingInfo, HardwareTelemetry, OnboardState, OsLayoutState, PointerSpeed, ReportRateInfo,
+    SidetoneLevel, SmartShiftStatus, SolarDashboardStatus, TouchpadState,
 };
 
 /// State projected from an swr-backed device query: unqueried, in flight,
@@ -72,5 +73,17 @@ pub type DisableKeysLoad = Load<Arc<DisableKeysState>>;
 
 pub type OnboardLoad = Load<Arc<OnboardState>>;
 
+/// Per-device `0x4600 Crown` capability and live mode load state.
+pub type CrownLoad = Load<Arc<CrownState>>;
+
+/// Per-device `0x6501` / `0x6100 Touchpad` capability and enable-flags load state.
+pub type TouchpadLoad = Load<Arc<TouchpadState>>;
+
 /// Per-device local hardware telemetry (`0x2250`, `0x2251`, `0x1b04`) load state.
 pub type TelemetryLoad = Load<Arc<HardwareTelemetry>>;
+
+/// Per-device `0x4301 SolarKeyboardDashboard` ambient-light and charge load state.
+pub type SolarStatusLoad = Load<SolarDashboardStatus>;
+
+/// Per-keyboard `0x4531 MultiPlatform` live OS-layout load state.
+pub type OsLayoutLoad = Load<OsLayoutState>;

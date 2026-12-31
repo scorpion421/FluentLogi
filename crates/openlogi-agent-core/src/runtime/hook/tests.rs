@@ -142,7 +142,7 @@ fn press_transition_truth_table() {
 }
 
 // The mid-swipe gate itself is unit-tested on `SwipeAccumulator` in
-// `openlogi-core`; these cover only what a hold adds on top — tagging a
+// `openlogi-core`; these cover only what a hold adds on top - tagging a
 // commit with the exact press and held button, and matching the release.
 
 #[test]
@@ -847,11 +847,11 @@ fn held_gshift_replaces_a_gesture_button_with_its_shifted_binding() {
     maps.shift_bindings
         .insert(ButtonId::Back, Binding::Single(Action::Copy));
 
-    let (binding, is_gesture) = maps.press_binding(ButtonId::Back);
+    let (binding, is_gesture, _) = maps.press_binding(ButtonId::Back);
     assert!(is_gesture && binding.is_none());
 
     maps.shift_held.insert("g502".into());
-    let (binding, is_gesture) = maps.press_binding(ButtonId::Back);
+    let (binding, is_gesture, _) = maps.press_binding(ButtonId::Back);
     assert!(!is_gesture);
     assert_eq!(binding, Some(Binding::Single(Action::Copy)));
 
@@ -1144,7 +1144,7 @@ fn an_unattributed_press_of_a_button_the_selected_device_diverted_stays_native()
 }
 
 /// Without a diversion on the selected device the unattributed press may be
-/// its own, so the binding still applies — through a release that arrives
+/// its own, so the binding still applies - through a release that arrives
 /// after a session diverted the control mid-press.
 #[cfg(not(target_os = "macos"))]
 #[test]
@@ -1333,5 +1333,437 @@ fn a_re_press_ends_a_lost_hold_before_its_motion_commits_a_phantom_swipe() {
         "no swipe fired"
     );
     assert_eq!(back(false), EventDisposition::Suppress);
+    assert!(owner.shutdown());
+}
+
+#[test]
+fn swap_left_right_swaps_primary_clicks_and_releases_cleanly_on_mid_click_disable() {
+    use super::super::button::ButtonRuntimeEvent;
+
+    let (dispatcher, mut owner, events) = test_dispatcher();
+    let hooks = Arc::new(RwLock::new(HookMaps::default()));
+    let mouse = m650_bluetooth();
+
+    // When swap_left_right is false, LeftClick and RightClick pass straight through.
+    assert_eq!(
+        handle_button(
+            ButtonId::LeftClick,
+            true,
+            Some(&mouse),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None,
+        ),
+        EventDisposition::PassThrough
+    );
+    assert_eq!(
+        handle_button(
+            ButtonId::LeftClick,
+            false,
+            Some(&mouse),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None,
+        ),
+        EventDisposition::PassThrough
+    );
+
+    // Enable host-side swap_left_right: LeftClick dispatches RightClick, RightClick dispatches LeftClick.
+    hooks.write().expect("maps").swap_left_right = true;
+    assert_eq!(
+        handle_button(
+            ButtonId::LeftClick,
+            true,
+            Some(&mouse),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None,
+        ),
+        EventDisposition::Suppress
+    );
+    let ButtonRuntimeEvent::Started(left_press) =
+        events.recv_timeout(Duration::from_secs(1)).expect("left down")
+    else {
+        panic!("expected Started");
+    };
+    assert_eq!(left_press.start_action(), Some(&Action::RightClick));
+
+    // Even if swap_left_right is cleared while LeftClick is held (e.g. panic safe mode),
+    // the physical release still pairs with and ends the suppressed press.
+    hooks.write().expect("maps").swap_left_right = false;
+    assert_eq!(
+        handle_button(
+            ButtonId::LeftClick,
+            false,
+            Some(&mouse),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None,
+        ),
+        EventDisposition::Suppress
+    );
+    assert!(matches!(
+        events.recv_timeout(Duration::from_secs(1)).expect("left up"),
+        ButtonRuntimeEvent::Ended { .. }
+    ));
+    assert!(owner.shutdown());
+}
+
+#[test]
+fn hook_shift_gestures_resolve_swipe_and_click_even_if_shift_releases_mid_hold() {
+    use super::super::button::ButtonRuntimeEvent;
+    use openlogi_core::binding::GESTURE_HOLD_FOR_SWIPE;
+
+    let (dispatcher, mut owner, events) = test_dispatcher();
+    let hooks = Arc::new(RwLock::new(HookMaps {
+        bindings: BTreeMap::from([(ButtonId::Back, Action::MouseBack.into())]),
+        selected_device: Some("mouse".into()),
+        shift_held: BTreeSet::from(["mouse".into()]),
+        shift_gestures: BTreeMap::from([(
+            ButtonId::Back,
+            BTreeMap::from([
+                (GestureDirection::Click, Action::Copy),
+                (GestureDirection::Right, Action::PreviousDesktop),
+            ]),
+        )]),
+        ..HookMaps::default()
+    }));
+    let mouse = m650_bluetooth();
+
+    // Press Back while MX-Shift is held -> admitted as a shifted gesture hold.
+    assert_eq!(
+        handle_button(
+            ButtonId::Back,
+            true,
+            Some(&mouse),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None,
+        ),
+        EventDisposition::Suppress
+    );
+    let ButtonRuntimeEvent::Started(hold) =
+        events.recv_timeout(Duration::from_secs(1)).expect("down")
+    else {
+        panic!("expected Started");
+    };
+    assert_eq!(hold.start_action(), None);
+
+    // Release shift before swipe motion commits: hold.started_shifted still uses shift_gestures.
+    hooks.write().expect("maps").shift_held.clear();
+    thread::sleep(GESTURE_HOLD_FOR_SWIPE);
+    assert_eq!(
+        handle_moved(GESTURE_SWIPE_THRESHOLD + 12, 0, &hooks, &dispatcher),
+        EventDisposition::PassThrough
+    );
+    assert!(matches!(
+        events.recv_timeout(Duration::from_secs(1)).expect("swipe"),
+        ButtonRuntimeEvent::Triggered {
+            action: Action::PreviousDesktop,
+            ..
+        }
+    ));
+    assert_eq!(
+        handle_button(
+            ButtonId::Back,
+            false,
+            Some(&mouse),
+            &[],
+            &hooks,
+            &dispatcher,
+            || None,
+        ),
+        EventDisposition::Suppress
+    );
+    let _ = events.recv_timeout(Duration::from_secs(1));
+    assert!(owner.shutdown());
+}
+
+#[test]
+fn freehand_fn_tracker_locks_cursor_past_18px_and_commits_4way_and_continuous_steps() {
+    let start = Instant::now();
+    let mut tracker = FreehandFnTracker::default();
+
+    // Below 18 px deadzone: cursor passes through and nothing commits.
+    let s1 = tracker.feed(1, 10, 2, start, |_| None);
+    assert_eq!(
+        s1,
+        FreehandFnStep {
+            suppress_cursor: false,
+            committed: None,
+        }
+    );
+
+    // Reaching 18 px deadzone freezes cursor drift before 42 px commit.
+    let s2 = tracker.feed(1, 12, 0, start + Duration::from_millis(8), |_| None);
+    assert_eq!(
+        s2,
+        FreehandFnStep {
+            suppress_cursor: true,
+            committed: None,
+        }
+    );
+
+    // Reaching 42 px commits discrete Right swipe once and suppresses subsequent drag.
+    let s3 = tracker.feed(1, 24, 0, start + Duration::from_millis(16), |_| None);
+    assert_eq!(
+        s3,
+        FreehandFnStep {
+            suppress_cursor: true,
+            committed: Some((GestureDirection::Right, 1)),
+        }
+    );
+    let s4 = tracker.feed(1, 35, 0, start + Duration::from_millis(24), |_| None);
+    assert_eq!(
+        s4,
+        FreehandFnStep {
+            suppress_cursor: true,
+            committed: None,
+        }
+    );
+
+    // New Fn hold epoch with continuous proportional action (e.g. VolumeUp step = 20 px):
+    let step_fn = |dir: GestureDirection| {
+        (dir == GestureDirection::Up)
+            .then(|| Action::VolumeUp.continuous_gesture_step())
+            .flatten()
+    };
+    let expected_step = Action::VolumeUp
+        .continuous_gesture_step()
+        .expect("VolumeUp has continuous step");
+    // Enter deadzone + cross 42 px upward -> initial commit of 1 step.
+    let c1 = tracker.feed(2, 0, -45, start + Duration::from_millis(40), step_fn);
+    assert_eq!(c1.committed, Some((GestureDirection::Up, 1)));
+    // Continue moving upward by 2 * expected_step -> emits 2 proportional repeats.
+    let c2 = tracker.feed(
+        2,
+        0,
+        -(expected_step * 2),
+        start + Duration::from_millis(55),
+        step_fn,
+    );
+    assert_eq!(c2.committed, Some((GestureDirection::Up, 2)));
+}
+
+#[test]
+fn freehand_fn_disarms_immediately_on_any_button_press_or_wheel_scroll() {
+    use crate::runtime::HidppSessionId;
+
+    let shift = crate::runtime::GlobalShiftState::default();
+    let kbd = HidppSessionId::with_epoch("mx-keys", 1);
+    let fn_key = ButtonId::control(0x0154);
+    shift.press(&kbd, fn_key);
+    let epoch_1 = shift.active_epoch().expect("Fn held");
+    assert!(!shift.is_freehand_disarmed());
+
+    // Any button press or wheel scroll disarms freehand for the rest of this Fn hold,
+    // while keeping MX-Shift active for Fn+Click and Fn+Button+Drag gestures!
+    shift.disarm_freehand();
+    assert!(shift.is_active());
+    assert!(shift.is_freehand_disarmed());
+    assert_eq!(shift.active_epoch(), Some(epoch_1));
+
+    // Releasing and pressing Fn again starts a fresh armed epoch.
+    assert!(shift.release(&kbd, fn_key));
+    assert!(!shift.is_active());
+    shift.press(&kbd, fn_key);
+    let epoch_2 = shift.active_epoch().expect("re-held Fn");
+    assert_ne!(epoch_1, epoch_2);
+    assert!(!shift.is_freehand_disarmed());
+}
+
+#[test]
+fn regression_1a_1c_1d_sub_deadzone_move_and_off_thread_fn_release_clear_hook_flags() {
+    use crate::runtime::{HidppSessionId, global_shift};
+
+    global_shift().clear_all();
+    openlogi_hook::set_os_button_gesture_hold(false);
+    openlogi_hook::set_gesture_hold_active(false);
+
+    let (dispatcher, mut owner, _events) = test_dispatcher();
+    let hooks = Arc::new(RwLock::new(HookMaps {
+        selected_device: Some("mx".into()),
+        fn_freehand_gestures: BTreeMap::from([(GestureDirection::Right, Action::NextDesktop)]),
+        ..HookMaps::default()
+    }));
+    let kbd = HidppSessionId::with_epoch("mx-keys", 99);
+    let fn_key = ButtonId::control(0x0154);
+
+    // Bug 1A: sub-18px move (6 px) sets gesture_hold_active = true without cursor lock;
+    // releasing Fn off-thread + next move (or release_freehand_hook_lock_if_idle) clears it!
+    global_shift().press(&kbd, fn_key);
+    assert_eq!(
+        handle_moved(6, 0, &hooks, &dispatcher),
+        EventDisposition::PassThrough
+    );
+    assert!(openlogi_hook::gesture_hold_active());
+    assert!(!openlogi_hook::gesture_cursor_locked());
+
+    // Off-thread keyboard Fn release clears hook flags immediately (Bug 1C) AND
+    // hook thread resets tracker cleanly on next move (Bug 1A).
+    assert!(global_shift().release(&kbd, fn_key));
+    assert!(!openlogi_hook::gesture_hold_active());
+    assert!(!openlogi_hook::gesture_cursor_locked());
+    assert_eq!(
+        handle_moved(4, 0, &hooks, &dispatcher),
+        EventDisposition::PassThrough
+    );
+    assert!(!openlogi_hook::gesture_hold_active());
+
+    // Bug 1C/1D: >= 18px move locks cursor, then off-thread HID++ disarm_freehand()
+    // immediately unlocks cursor without waiting for another move!
+    global_shift().press(&kbd, fn_key);
+    assert_eq!(
+        handle_moved(24, 0, &hooks, &dispatcher),
+        EventDisposition::Suppress
+    );
+    assert!(openlogi_hook::gesture_cursor_locked());
+    global_shift().disarm_freehand();
+    assert!(!openlogi_hook::gesture_cursor_locked());
+    assert!(!openlogi_hook::gesture_hold_active());
+
+    global_shift().clear_all();
+    assert!(owner.shutdown());
+}
+
+#[test]
+fn regression_2b_one_shot_interactive_dpi_control_queues_quick_toggle_from_fkey_and_dispatcher() {
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let (req_tx, mut req_rx) = tokio::sync::mpsc::unbounded_channel();
+    let access = crate::hardware::DeviceAccess {
+        channel: Arc::new(RwLock::new(None)),
+        registry: openlogi_hid::ChannelRegistry::default(),
+        receiver_access: crate::receiver_access::ReceiverAccess::default(),
+        device_io,
+        transport_turns: crate::hardware::TransportTurns::default(),
+    };
+    let mut runtime =
+        crate::runtime::ActionRuntime::new(Arc::default(), Arc::default(), access, req_tx).unwrap();
+    let dispatcher = runtime.dispatcher();
+
+    // 1. Global F-key bound to InteractiveDpiControl is accepted (not blocked by needs_firing_device).
+    let keycode = 0x7a;
+    let bindings = Arc::new(RwLock::new(BTreeMap::from([(
+        KeyTrigger {
+            keycode,
+            modifiers: KeyModifiers::default(),
+        },
+        Action::InteractiveDpiControl,
+    )])));
+    let (actions_tx, actions_rx) = mpsc::sync_channel(2);
+    assert_eq!(
+        handle_key(
+            KeyEvent {
+                keycode,
+                pressed: true,
+                modifiers: KeyModifiers::default(),
+            },
+            &bindings,
+            &actions_tx,
+            &dispatcher,
+            ActionDispatchTarget::capture,
+        ),
+        EventDisposition::Suppress
+    );
+    let (queued_action, _, _) = actions_rx.recv().expect("F-key queued");
+    assert_eq!(queued_action, Action::InteractiveDpiControl);
+
+    // 2. One-shot dispatch (Actions Ring, Crown, Touchpad, Smart Action, F-key worker)
+    // emits ActionRequest::InteractiveDpiQuickToggle.
+    dispatcher.dispatch(&Action::InteractiveDpiControl, Some("mx-3s"));
+    assert_eq!(
+        req_rx.try_recv().expect("QuickToggle request"),
+        crate::runtime::ActionRequest::InteractiveDpiQuickToggle {
+            device_key: Some("mx-3s".into()),
+        }
+    );
+
+    runtime.shutdown();
+}
+
+#[test]
+fn shifted_hook_wheel_suppresses_scroll_and_dispatches_main_wheel_up_down() {
+    use openlogi_core::scroll::ScrollDelta;
+
+    let (dispatcher, mut owner, _events) = test_dispatcher();
+    let hooks = Arc::new(RwLock::new(HookMaps {
+        selected_device: Some("usb-mouse".into()),
+        shift_held: BTreeSet::from(["usb-mouse".into()]),
+        shift_bindings: BTreeMap::from([
+            (ButtonId::MainWheelUp, Binding::Single(Action::VolumeUp)),
+            (ButtonId::MainWheelDown, Binding::Single(Action::VolumeDown)),
+        ]),
+        ..HookMaps::default()
+    }));
+    let mouse = EventDevice {
+        vendor_id: Some(openlogi_hook::LOGITECH_VENDOR_ID),
+        product_name: Some("Logitech USB Mouse".into()),
+        ..EventDevice::default()
+    };
+    let (actions_tx, actions_rx) = mpsc::sync_channel(8);
+
+    // Sub-notch +0.6 + +0.6 = 1.2 -> suppresses both events and queues 1 MainWheelUp action.
+    assert_eq!(
+        try_handle_shifted_hook_wheel(
+            ScrollDelta::wheel_ticks(0.0, 0.6),
+            false,
+            Some(&mouse),
+            &hooks,
+            &dispatcher,
+            Some(&actions_tx),
+        ),
+        Some(EventDisposition::Suppress)
+    );
+    assert!(actions_rx.try_recv().is_err());
+    assert_eq!(
+        try_handle_shifted_hook_wheel(
+            ScrollDelta::wheel_ticks(0.0, 0.6),
+            false,
+            Some(&mouse),
+            &hooks,
+            &dispatcher,
+            Some(&actions_tx),
+        ),
+        Some(EventDisposition::Suppress)
+    );
+    let (act_up, _, ctrl_up) = actions_rx.try_recv().expect("MainWheelUp queued");
+    assert_eq!(act_up, Action::VolumeUp);
+    assert_eq!(ctrl_up, PressControl::Button(ButtonId::MainWheelUp));
+
+    // Reversal (-1.0) resets +0.2 residual and fires 1 MainWheelDown immediately.
+    assert_eq!(
+        try_handle_shifted_hook_wheel(
+            ScrollDelta::wheel_ticks(0.0, -1.0),
+            false,
+            Some(&mouse),
+            &hooks,
+            &dispatcher,
+            Some(&actions_tx),
+        ),
+        Some(EventDisposition::Suppress)
+    );
+    let (act_down, _, ctrl_down) = actions_rx.try_recv().expect("MainWheelDown queued");
+    assert_eq!(act_down, Action::VolumeDown);
+    assert_eq!(ctrl_down, PressControl::Button(ButtonId::MainWheelDown));
+
+    // Releasing shift returns None so normal OS wheel scrolling passes through.
+    hooks.write().expect("maps").shift_held.clear();
+    assert_eq!(
+        try_handle_shifted_hook_wheel(
+            ScrollDelta::wheel_ticks(0.0, 1.0),
+            false,
+            Some(&mouse),
+            &hooks,
+            &dispatcher,
+            Some(&actions_tx),
+        ),
+        None
+    );
+
     assert!(owner.shutdown());
 }

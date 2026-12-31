@@ -483,6 +483,101 @@ impl Agent for TestAgent {
         unreachable!("profile capture must not drive the Actions Ring")
     }
 
+    async fn action_ring_activate_with_options(
+        self,
+        _: TarpcContext,
+        _session_id: u64,
+        _slot: ActionRingSlot,
+        _force_keep_open: bool,
+    ) -> Result<(), ActionRingCommandError> {
+        unreachable!("profile capture must not drive the Actions Ring")
+    }
+
+    async fn action_ring_adjust(
+        self,
+        _: TarpcContext,
+        _session_id: u64,
+        _slot: ActionRingSlot,
+        _steps: i32,
+    ) -> Result<(), ActionRingCommandError> {
+        unreachable!("profile capture must not drive the Actions Ring")
+    }
+
+    async fn action_ring_dwell_sub_ring(
+        self,
+        _: TarpcContext,
+        _session_id: u64,
+        _slot: ActionRingSlot,
+    ) -> Result<bool, ActionRingCommandError> {
+        unreachable!("profile capture must not drive the Actions Ring")
+    }
+
+    async fn action_ring_open(
+        self,
+        _: TarpcContext,
+        _device_key: Option<String>,
+    ) -> Result<bool, String> {
+        unreachable!("profile capture must not drive the Actions Ring")
+    }
+
+    async fn action_ring_dismiss(self, _: TarpcContext) -> bool {
+        unreachable!("profile capture must not drive the Actions Ring")
+    }
+
+    async fn action_ring_hotkey_conflict(self, _: TarpcContext) -> Option<String> {
+        unreachable!("profile capture must not drive the Actions Ring")
+    }
+
+    async fn read_crown(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::CrownState, WriteError> {
+        unreachable!("profile capture is read-only")
+    }
+
+    async fn set_crown_mode(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _mode: openlogi_core::hid::CrownTactileMode,
+    ) -> Result<openlogi_core::hid::CrownState, WriteError> {
+        unreachable!("profile capture is read-only")
+    }
+
+    async fn read_touchpad(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::TouchpadState, WriteError> {
+        unreachable!("profile capture is read-only")
+    }
+
+    async fn set_touchpad(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _config: openlogi_core::hid::TouchpadConfig,
+    ) -> Result<openlogi_core::hid::TouchpadState, WriteError> {
+        unreachable!("profile capture is read-only")
+    }
+
+    async fn run_smart_action(self, _: TarpcContext, _id: String) -> Result<(), String> {
+        unreachable!("profile capture is read-only")
+    }
+
+    async fn stop_smart_actions(self, _: TarpcContext) -> u32 {
+        unreachable!("profile capture is read-only")
+    }
+
+    async fn smart_action_status(self, _: TarpcContext) -> openlogi_ipc::SmartActionRuntimeStatus {
+        unreachable!("profile capture is read-only")
+    }
+
+    async fn preview_battery_notice(self, _: TarpcContext, _critical: bool, _charged: bool) {
+        unreachable!("profile capture is read-only")
+    }
+
     async fn reload_saved_config(
         self,
         _: TarpcContext,
@@ -697,6 +792,115 @@ impl Agent for TestAgent {
     ) -> Result<openlogi_core::hid::PersistentRemapSummary, WriteError> {
         unreachable!("profile capture must never reset persistent remaps")
     }
+
+    async fn read_solar_status(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::SolarDashboardStatus, WriteError> {
+        Ok(openlogi_core::hid::SolarDashboardStatus::new(85, 140))
+    }
+
+    async fn trigger_solar_light_check(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::SolarDashboardStatus, WriteError> {
+        Ok(openlogi_core::hid::SolarDashboardStatus::new(85, 140))
+    }
+
+    async fn read_button_swap(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<bool, WriteError> {
+        Ok(false)
+    }
+
+    async fn set_button_swap(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _swapped: bool,
+    ) -> Result<bool, WriteError> {
+        unreachable!("profile capture must never set button swap")
+    }
+
+    async fn observe_dpi_scrub(
+        self,
+        _: TarpcContext,
+        since: openlogi_ipc::Generation,
+    ) -> openlogi_ipc::DpiScrubObservation {
+        openlogi_ipc::DpiScrubObservation {
+            generation: since.max(1),
+            shown: None,
+            language: None,
+            unit: openlogi_ipc::DpiScrubUnit::Dpi,
+        }
+    }
+
+    async fn observe_crown_hud(
+        self,
+        _: TarpcContext,
+        since: openlogi_ipc::Generation,
+    ) -> openlogi_ipc::CrownHudObservation {
+        openlogi_ipc::CrownHudObservation {
+            generation: since.max(1),
+            shown: None,
+            language: None,
+        }
+    }
+
+    async fn read_os_layout(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::OsLayoutState, WriteError> {
+        Ok(openlogi_core::hid::OsLayoutState {
+            active_platform: openlogi_core::hid::HostOsPlatform::current_host(),
+            matches_host: true,
+            settable: true,
+        })
+    }
+
+    async fn sync_os_layout_to_host(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_core::hid::OsLayoutState, WriteError> {
+        unreachable!("profile capture must never write OS layout")
+    }
+
+    async fn observe_flow_edge_flash(
+        self,
+        _: TarpcContext,
+        _last_revision: Option<u64>,
+    ) -> openlogi_ipc::Observed<openlogi_ipc::FlowEdgeFlashObservation> {
+        openlogi_ipc::Observed::new(1, openlogi_ipc::FlowEdgeFlashObservation { flash: None })
+    }
+
+    async fn crown_plugin_server_status(
+        self,
+        _: TarpcContext,
+    ) -> openlogi_ipc::CrownPluginServerStatus {
+        openlogi_ipc::CrownPluginServerStatus::default()
+    }
+
+    async fn inspect_firmware(
+        self,
+        _: TarpcContext,
+        _device_key: Option<String>,
+    ) -> Result<Vec<openlogi_ipc::FirmwareInventoryReport>, String> {
+        Ok(Vec::new())
+    }
+
+    async fn check_lvfs_updates(
+        self,
+        _: TarpcContext,
+        _device_key: String,
+    ) -> Result<Vec<openlogi_ipc::LvfsUpdateCandidate>, String> {
+        unreachable!("profile capture must never query LVFS")
+    }
 }
 
 /// The client end of an in-process agent, past the handshake `connect_as`
@@ -779,6 +983,7 @@ fn fixture_agent_with(edit: impl FnOnce(&mut DeviceProfile)) -> TestAgent {
             secure_input: openlogi_ipc::SecureInput::Off,
             virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
             panic_safe_mode: false,
+            available_update: None,
         },
         inventory: profile.inventories.clone(),
         standalone: profile.standalone.clone(),

@@ -18,15 +18,16 @@ use super::function_row::{
     EditorOutcome, EditorState, EditorTransition, FunctionRowView, KeyTarget, LongPressArm,
     bound_action, commit_key_action_with_arm,
 };
-use crate::features::binding_editor::{PickFn, application_editor};
+use crate::features::binding_editor::{OpenTargetState, PickFn, open_target_fields};
 use crate::features::workflow_editor::{
-    WorkflowDraft, WorkflowEditorCallbacks, render_workflow_editor,
+    MOUSE_BUTTONS, WorkflowDraft, WorkflowEditorCallbacks, mouse_button_short_label,
+    render_workflow_editor,
 };
 use crate::state::AppState;
-use crate::ui::components::{Pill, control_input};
+use crate::ui::components::{Pill, control_button, control_input};
 use crate::ui::theme::{Palette, Typography as _};
 use gpui::{
-    App, Entity, InteractiveElement as _, IntoElement, ParentElement, Styled, div,
+    Entity, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, div,
     prelude::FluentBuilder as _,
 };
 use gpui_kit::component::{
@@ -37,7 +38,9 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _,
     v_flex,
 };
-use openlogi_core::binding::{Action, BareModifiers, KeyCombo, WorkflowStep};
+use openlogi_core::binding::{
+    Action, BareModifiers, ClickCount, KeyCombo, ModifiedClick, MouseButton, WorkflowStep,
+};
 
 /// Whether a keyboard Custom Shortcut editor binds a tap, a held chord, or
 /// held modifiers paired with a tapped key.
@@ -147,11 +150,96 @@ impl HoldModifierDraft {
     }
 }
 
+/// Draft modifier + mouse button + click count state for `Action::ModifiedClick`
+/// in the keyboard inspector.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent keyboard modifier toggle pills"
+)]
+pub(crate) struct KeyboardModifiedClickDraft {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub win: bool,
+    pub button: MouseButton,
+    pub count: ClickCount,
+}
+
+impl Default for KeyboardModifiedClickDraft {
+    fn default() -> Self {
+        Self {
+            ctrl: true,
+            shift: false,
+            alt: false,
+            win: false,
+            button: MouseButton::Left,
+            count: ClickCount::Single,
+        }
+    }
+}
+
+impl KeyboardModifiedClickDraft {
+    #[must_use]
+    pub(crate) fn from_action(action: Option<&Action>) -> Self {
+        let Some(Action::ModifiedClick(spec)) = action else {
+            return Self::default();
+        };
+        let label = spec.modifiers.rendered_label();
+        let has = |needle: &str| {
+            label
+                .split('+')
+                .any(|part| part.eq_ignore_ascii_case(needle))
+        };
+        Self {
+            ctrl: has("Ctrl") || has("Control"),
+            shift: has("Shift"),
+            alt: has("Alt") || has("Option"),
+            win: has("Win") || has("Cmd") || has("Command") || has("Super"),
+            button: spec.button,
+            count: spec.count,
+        }
+    }
+
+    pub(crate) fn toggle_modifier(&mut self, flag: HoldModifierFlag) {
+        match flag {
+            HoldModifierFlag::Ctrl => self.ctrl = !self.ctrl,
+            HoldModifierFlag::Shift => self.shift = !self.shift,
+            HoldModifierFlag::Alt => self.alt = !self.alt,
+            HoldModifierFlag::Win => self.win = !self.win,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn build(self) -> Option<Action> {
+        let mut tokens = Vec::new();
+        if self.ctrl {
+            tokens.push("Ctrl");
+        }
+        if self.shift {
+            tokens.push("Shift");
+        }
+        if self.alt {
+            tokens.push("Alt");
+        }
+        if self.win {
+            tokens.push("Win");
+        }
+        let modifiers = tokens.join("+").parse::<BareModifiers>().ok()?;
+        Some(Action::ModifiedClick(ModifiedClick::with_count(
+            modifiers,
+            self.button,
+            self.count,
+        )))
+    }
+}
+
 /// Which power-user editor is showing for the selected key.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PowerUserKind {
     CustomShortcut,
     HoldModifier,
+    ModifiedClick,
     OpenApplication,
     TypeText,
     RunAppleScript,
@@ -164,6 +252,7 @@ impl PowerUserKind {
         match self {
             Self::CustomShortcut => "action_ring.custom_shortcut",
             Self::HoldModifier => "actions.hold_modifier",
+            Self::ModifiedClick => "actions.modified_click",
             Self::OpenApplication => "action_ring.open_application_or_folder",
             Self::TypeText => "actions.type_text_heading",
             Self::RunAppleScript => "actions.run_applescript_heading",
@@ -175,12 +264,14 @@ impl PowerUserKind {
 
 pub(crate) fn text_editor_placeholder(kind: PowerUserKind) -> gpui::SharedString {
     match kind {
-        PowerUserKind::CustomShortcut => tr!("action_ring.shortcut_e_g_cmd_plus_shift_plus_p"),
-        PowerUserKind::OpenApplication => tr!("action_ring.application_folder_path_or_url"),
+        PowerUserKind::CustomShortcut => crate::features::binding_editor::shortcut_placeholder(),
+        PowerUserKind::OpenApplication => tr!("action_ring.open_target_file_placeholder"),
         PowerUserKind::TypeText => tr!("actions.type_text_placeholder"),
         PowerUserKind::RunAppleScript => "display dialog \"Hello\"".into(),
         PowerUserKind::RunShellCommand => "echo hello".into(),
-        PowerUserKind::Workflow | PowerUserKind::HoldModifier => "".into(),
+        PowerUserKind::Workflow | PowerUserKind::HoldModifier | PowerUserKind::ModifiedClick => {
+            "".into()
+        }
     }
 }
 
@@ -264,12 +355,7 @@ fn unavailable_editor_shell(
     view: &Entity<FunctionRowView>,
     pal: Palette,
 ) -> gpui::Div {
-    docked_editor_shell(
-        tr!("keyboard.editor_unavailable"),
-        key_name,
-        view,
-        pal,
-    )
+    docked_editor_shell(tr!("keyboard.editor_unavailable"), key_name, view, pal)
 }
 
 /// Render the editor view for `editor`, replacing the inspector's action list.
@@ -288,6 +374,7 @@ pub(super) fn editor_card(
             steps,
             draft,
             input,
+            open_target,
             ..
         } => match input.clone() {
             Some(input_state) => workflow_editor_card(
@@ -296,13 +383,18 @@ pub(super) fn editor_card(
                 steps,
                 draft,
                 &input_state,
+                open_target.as_ref(),
                 long_press_arm,
                 view,
                 pal,
             ),
             None => unavailable_editor_shell(key_name, view, pal),
         },
-        EditorState::Application { input, invalid, .. } => match input.clone() {
+        EditorState::Application {
+            open_target,
+            invalid,
+            ..
+        } => match open_target.clone() {
             Some(state) => application_editor_card(
                 target,
                 key_name,
@@ -341,6 +433,15 @@ pub(super) fn editor_card(
         EditorState::HoldModifier { draft, invalid, .. } => {
             hold_modifier_editor_card(target, key_name, *draft, *invalid, view, pal)
         }
+        EditorState::ModifiedClick { draft, invalid, .. } => modified_click_editor_card(
+            target,
+            key_name,
+            *draft,
+            *invalid,
+            long_press_arm,
+            view,
+            pal,
+        ),
         EditorState::Text { kind, input, .. } => match input.clone() {
             Some(state) => text_editor_card(
                 target,
@@ -433,9 +534,8 @@ fn text_editor_card(
                     .when_some(shortcut_record, |row, (_, record_focus)| {
                         row.child(
                             div().track_focus(&record_focus).child(
-                                Button::new("key-editor-record")
+                                control_button("key-editor-record")
                                     .debug_selector(|| "key-editor-record".into())
-                                    .compact()
                                     .selected(recording)
                                     .label(if recording {
                                         tr!("common.cancel")
@@ -583,12 +683,169 @@ fn hold_modifier_editor_card(
     )
 }
 
-/// The mouse inspector's "Open Application or Folder" editor, committing to
-/// the key on Add, with a Cancel back to the list.
+fn keyboard_click_count_label(count: ClickCount) -> SharedString {
+    match count {
+        ClickCount::Single => tr!("classic_gems.click_count_single"),
+        ClickCount::Double => tr!("classic_gems.click_count_double"),
+        ClickCount::Triple => tr!("classic_gems.click_count_triple"),
+    }
+}
+
+/// Inline builder for `Action::ModifiedClick` (`Ctrl`/`Shift`/`Alt`/`Win` +
+/// `Left`/`Right`/`Middle` + `Single`/`Double`/`Triple` click count).
+#[expect(
+    clippy::too_many_lines,
+    reason = "declarative GPUI layout for modifier, mouse button, and click-count pill groups"
+)]
+fn modified_click_editor_card(
+    target: KeyTarget,
+    key_name: gpui::SharedString,
+    draft: KeyboardModifiedClickDraft,
+    invalid: bool,
+    long_press_arm: Option<LongPressArm>,
+    view: &Entity<FunctionRowView>,
+    pal: Palette,
+) -> gpui::Div {
+    let heading = tr!(PowerUserKind::ModifiedClick.heading_key());
+    let view_cancel = view.clone();
+    let view_save = view.clone();
+    let flags = [
+        (
+            "key-modclick-ctrl",
+            HoldModifierFlag::Ctrl,
+            "Ctrl",
+            draft.ctrl,
+        ),
+        (
+            "key-modclick-shift",
+            HoldModifierFlag::Shift,
+            "Shift",
+            draft.shift,
+        ),
+        ("key-modclick-alt", HoldModifierFlag::Alt, "Alt", draft.alt),
+        ("key-modclick-win", HoldModifierFlag::Win, "Win", draft.win),
+    ];
+
+    docked_editor_shell(heading, key_name, view, pal).child(
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .p_4()
+            .gap_3()
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(flags.into_iter().map(|(id, flag, label, active)| {
+                        let view_flag = view.clone();
+                        Pill::new(id, label)
+                            .selected(active)
+                            .on_click(move |_, _, cx| {
+                                view_flag
+                                    .update(cx, |v, vcx| v.toggle_modified_click_flag(flag, vcx));
+                            })
+                    })),
+            )
+            .child(
+                h_flex().w_full().flex_wrap().gap_2().children(
+                    MOUSE_BUTTONS.into_iter().enumerate().map(|(idx, button)| {
+                        let view_btn = view.clone();
+                        Pill::new(("key-modclick-btn", idx), mouse_button_short_label(button))
+                            .selected(draft.button == button)
+                            .on_click(move |_, _, cx| {
+                                view_btn.update(cx, |v, vcx| {
+                                    v.set_modified_click_button(button, vcx);
+                                });
+                            })
+                    }),
+                ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_caption()
+                            .text_color(pal.text_muted)
+                            .child(tr!("classic_gems.click_count_label")),
+                    )
+                    .children(ClickCount::ALL.into_iter().enumerate().map(|(idx, count)| {
+                        let view_cnt = view.clone();
+                        Pill::new(("key-modclick-count", idx), keyboard_click_count_label(count))
+                            .selected(draft.count == count)
+                            .on_click(move |_, _, cx| {
+                                view_cnt
+                                    .update(cx, |v, vcx| v.set_modified_click_count(count, vcx));
+                            })
+                    })),
+            )
+            .when(invalid, |editor| {
+                editor.child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_danger)
+                        .child(tr!("action_ring.custom_action_invalid_input")),
+                )
+            })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("key-modclick-cancel")
+                            .ghost()
+                            .label(tr!("common.cancel"))
+                            .on_click(move |_e, _window, cx| {
+                                view_cancel.update(cx, |v, vcx| v.close_editor(vcx));
+                            }),
+                    )
+                    .child(
+                        Button::new("key-modclick-save")
+                            .debug_selector(|| "key-modclick-save".into())
+                            .primary()
+                            .label(tr!("common.save"))
+                            .on_click(move |_e, _window, cx| {
+                                let outcome = view_save.update(cx, |v, vcx| {
+                                    let out = v.transition_editor(
+                                        EditorTransition::CommitModifiedClick {
+                                            expected_target: &target,
+                                        },
+                                    );
+                                    vcx.notify();
+                                    out
+                                });
+                                if let EditorOutcome::Commit {
+                                    target: committed,
+                                    action,
+                                } = outcome
+                                {
+                                    AppState::apply(cx, |state| {
+                                        commit_key_action_with_arm(
+                                            state,
+                                            &committed,
+                                            Some(action),
+                                            long_press_arm,
+                                        )
+                                    });
+                                }
+                            }),
+                    ),
+            ),
+    )
+}
+
+/// Separated "Open application or folder" editor (File / Folder / URL
+/// dropdown, native `[...]` picker, and `+ Installed apps`), committing on Add
+/// with side-by-side Cancel / Add footer buttons.
 fn application_editor_card(
     target: KeyTarget,
     key_name: gpui::SharedString,
-    text_state: Entity<InputState>,
+    open_target: Entity<OpenTargetState>,
     invalid: bool,
     long_press_arm: Option<LongPressArm>,
     view: &Entity<FunctionRowView>,
@@ -618,10 +875,8 @@ fn application_editor_card(
         }
     });
     let view_invalid = view.clone();
-    let on_invalid = Rc::new(move |cx: &mut App| {
-        view_invalid.update(cx, |v, vcx| v.mark_editor_invalid(vcx));
-    });
     let view_cancel = view.clone();
+    let commit_state = open_target.clone();
 
     docked_editor_shell(heading, key_name, view, pal).child(
         v_flex()
@@ -630,23 +885,44 @@ fn application_editor_card(
             .overflow_hidden()
             .p_4()
             .gap_3()
-            .child(application_editor(
-                "key-editor",
-                &text_state,
-                invalid,
-                on_invalid,
-                &on_pick,
-                pal,
-            ))
+            .child(open_target_fields("key-editor", &open_target, pal))
+            .when(invalid, |editor| {
+                editor.child(
+                    div()
+                        .debug_selector(|| "key-editor-custom-application-error".into())
+                        .text_caption()
+                        .text_color(pal.text_danger)
+                        .child(tr!("action_ring.custom_action_invalid_input")),
+                )
+            })
             .child(
-                h_flex().justify_end().child(
-                    Button::new("editor-cancel")
-                        .ghost()
-                        .label(tr!("common.cancel"))
-                        .on_click(move |_e, _window, cx| {
-                            view_cancel.update(cx, |v, vcx| v.close_editor(vcx));
-                        }),
-                ),
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("editor-cancel")
+                            .ghost()
+                            .label(tr!("common.cancel"))
+                            .on_click(move |_e, _window, cx| {
+                                view_cancel.update(cx, |v, vcx| v.close_editor(vcx));
+                            }),
+                    )
+                    .child(
+                        Button::new("key-editor-custom-application-add")
+                            .debug_selector(|| "key-editor-custom-application-add".into())
+                            .primary()
+                            .label(tr!("common.add"))
+                            .on_click(move |_e, window, cx| {
+                                match commit_state.read(cx).build_target(cx) {
+                                    Ok(target) => {
+                                        (on_pick)(Action::OpenApplication(target), window, cx);
+                                    }
+                                    Err(()) => {
+                                        view_invalid.update(cx, |v, vcx| v.mark_editor_invalid(vcx));
+                                    }
+                                }
+                            }),
+                    ),
             ),
     )
 }
@@ -821,6 +1097,7 @@ fn workflow_editor_card(
     steps: &[WorkflowStep],
     draft: &WorkflowDraft,
     input: &Entity<InputState>,
+    open_target: Option<&Entity<OpenTargetState>>,
     long_press_arm: Option<LongPressArm>,
     view: &Entity<FunctionRowView>,
     pal: Palette,
@@ -836,7 +1113,13 @@ fn workflow_editor_card(
                 .overflow_y_scrollbar()
                 .p_4()
                 .child(render_workflow_editor(
-                    "key-wf", steps, draft, input, callbacks, pal,
+                    "key-wf",
+                    steps,
+                    draft,
+                    input,
+                    open_target,
+                    callbacks,
+                    pal,
                 )),
         ),
     )
@@ -896,6 +1179,36 @@ mod tests {
                 "display dialog \"Hello\"".into()
             )))
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn keyboard_modified_click_draft_seeds_and_round_trips_click_counts() {
+        let mods: BareModifiers = "Alt+Win".parse().expect("valid modifiers");
+        let action = Action::ModifiedClick(ModifiedClick::with_count(
+            mods,
+            MouseButton::Right,
+            ClickCount::Double,
+        ));
+        let mut draft = KeyboardModifiedClickDraft::from_action(Some(&action));
+        assert!(!draft.ctrl);
+        assert!(!draft.shift);
+        assert!(draft.alt);
+        assert!(draft.win);
+        assert_eq!(draft.button, MouseButton::Right);
+        assert_eq!(draft.count, ClickCount::Double);
+        assert_eq!(draft.build(), Some(action));
+
+        draft.toggle_modifier(HoldModifierFlag::Shift);
+        draft.count = ClickCount::Triple;
+        let Some(Action::ModifiedClick(rebuilt)) = draft.build() else {
+            panic!("expected rebuilt ModifiedClick");
+        };
+        assert_eq!(rebuilt.button, MouseButton::Right);
+        assert_eq!(rebuilt.count, ClickCount::Triple);
+        assert_eq!(
+            PowerUserKind::ModifiedClick.heading_key(),
+            "actions.modified_click"
         );
     }
 }

@@ -713,3 +713,66 @@ dpi = 1600
     assert!(saved.contains("mode = \"selective\""), "{saved}");
     assert!(!saved.contains("smooth_wheel = true"), "{saved}");
 }
+
+#[test]
+fn migrating_v12_promotes_customized_ring_to_shared_and_preserves_distinct_device_overrides() {
+    use crate::binding::{ActionRingSize, ActionRingSlot};
+
+    // Case 1: Single customized device ring promotes cleanly into `[action_ring]`
+    // so both mouse and keyboard share it without duplication.
+    let single_v12 = r#"
+schema_version = 12
+
+[devices."unit:mx3s".action_ring]
+size = "large"
+
+[devices."unit:mx3s".action_ring.default.slots]
+Top = { action = "Screenshot" }
+
+[devices."unit:mxmech"]
+fn_lock = true
+"#;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let single_path = dir.path().join("single.toml");
+    fs::write(&single_path, single_v12).expect("write single v12");
+
+    let single_cfg = Config::load_from_path(&single_path).expect("load single v12");
+    assert_eq!(single_cfg.schema_version, SCHEMA_VERSION);
+    assert_eq!(single_cfg.action_ring.size, ActionRingSize::Large);
+    assert_eq!(
+        single_cfg.action_ring.default.slots[&ActionRingSlot::Top].action(),
+        &Action::Screenshot
+    );
+    assert!(!single_cfg.uses_custom_action_ring("unit:mx3s"));
+    assert!(!single_cfg.uses_custom_action_ring("unit:mxmech"));
+    assert_eq!(
+        single_cfg.action_ring("unit:mxmech").default.slots[&ActionRingSlot::Top].action(),
+        &Action::Screenshot
+    );
+
+    // Case 2: Two devices with different customized rings in v12 promote the
+    // first to `[action_ring]` and retain the second with `use_custom_action_ring = true`.
+    let dual_v12 = r#"
+schema_version = 12
+
+[devices."unit:11111111".action_ring.default.slots]
+Top = { action = "Copy" }
+
+[devices."unit:22222222".action_ring.default.slots]
+Top = { action = "Paste" }
+"#;
+    let dual_path = dir.path().join("dual.toml");
+    fs::write(&dual_path, dual_v12).expect("write dual v12");
+
+    let dual_cfg = Config::load_from_path(&dual_path).expect("load dual v12");
+    assert!(!dual_cfg.uses_custom_action_ring("unit:11111111"));
+    assert!(dual_cfg.uses_custom_action_ring("unit:22222222"));
+    assert_eq!(
+        dual_cfg.action_ring("unit:11111111").default.slots[&ActionRingSlot::Top].action(),
+        &Action::Copy
+    );
+    assert_eq!(
+        dual_cfg.action_ring("unit:22222222").default.slots[&ActionRingSlot::Top].action(),
+        &Action::Paste
+    );
+}

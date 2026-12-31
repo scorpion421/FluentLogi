@@ -17,7 +17,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex, v_flex,
 };
-use openlogi_core::config::{FlowEdge, FlowPeerName};
+use openlogi_core::config::{FlowEdge, FlowPeerName, SELF_CHANNEL};
 use openlogi_ipc::FlowDisplayRect;
 
 use super::{FlowModel, FlowView, PeerModel, link_dot, link_label};
@@ -133,7 +133,9 @@ pub(super) fn canvas(
         .id("flow-arrangement")
         .debug_selector(|| "flow-arrangement".into())
         .flex_1()
+        .min_w_0()
         .min_h_0()
+        .overflow_hidden()
         .items_center()
         .justify_center()
         .gap_4()
@@ -152,14 +154,42 @@ pub(super) fn canvas(
             cx.stop_propagation();
             if event.keystroke.modifiers.shift {
                 AppState::apply(cx, |state| {
-                    let (base_x, base_y, w, h) = state
-                        .flow_config()
+                    let config = state.flow_config();
+                    let (base_x, base_y, w, h) = config
                         .topology()
                         .iter()
                         .find(|node| node.host == peer.as_str())
-                        .map_or((0, 0, 1_920, 1_080), |node| {
-                            (node.x_px, node.y_px, node.width_px, node.height_px)
-                        });
+                        .map_or_else(
+                            || {
+                                let (self_x, self_y, self_w, self_h) = config
+                                    .topology()
+                                    .iter()
+                                    .find(|node| node.host == SELF_CHANNEL)
+                                    .map_or((0, 0, 1_920_u32, 1_080_u32), |node| {
+                                        (
+                                            node.x_px,
+                                            node.y_px,
+                                            node.width_px.max(1),
+                                            node.height_px.max(1),
+                                        )
+                                    });
+                                let sw = i32::try_from(self_w).unwrap_or(1_920);
+                                let sh = i32::try_from(self_h).unwrap_or(1_080);
+                                let active_edge = config
+                                    .effective_layout()
+                                    .into_iter()
+                                    .find(|entry| entry.peer == peer)
+                                    .map_or(edge, |entry| entry.edge);
+                                let (x, y) = match active_edge {
+                                    FlowEdge::Left => (self_x.saturating_sub(sw), self_y),
+                                    FlowEdge::Right => (self_x.saturating_add(sw), self_y),
+                                    FlowEdge::Top => (self_x, self_y.saturating_sub(sh)),
+                                    FlowEdge::Bottom => (self_x, self_y.saturating_add(sh)),
+                                };
+                                (x, y, self_w, self_h)
+                            },
+                            |node| (node.x_px, node.y_px, node.width_px, node.height_px),
+                        );
                     state.commit_flow_topology_placement(
                         &peer,
                         base_x.saturating_add(dx),
@@ -242,7 +272,7 @@ fn edge_bar(edge: FlowEdge, armed: bool, pal: Palette) -> gpui::Div {
         .w(px(w))
         .h(px(h))
         .rounded(pal.control_radius)
-        .bg(if armed { theme::accent() } else { pal.border })
+        .bg(if armed { pal.accent } else { pal.border })
 }
 
 /// A monitor outline: the visual of one computer.
@@ -257,14 +287,14 @@ fn screen(pal: Palette, this: bool, selected: bool, quiet: bool) -> gpui::Div {
         .rounded(pal.card_radius)
         .border_2()
         .border_color(if selected {
-            theme::accent()
+            pal.accent
         } else if quiet {
             pal.border
         } else {
             pal.text_muted.opacity(0.6)
         })
         .bg(if this {
-            theme::accent_tint()
+            theme::accent_tint_for(pal.accent)
         } else if quiet {
             pal.muted
         } else {
@@ -315,9 +345,18 @@ fn display_cluster(displays: &[FlowDisplayRect], pal: Palette, this: bool) -> Op
         let rw = ((rect.width.max(1) as f32) * scale - 1.5).max(8.);
         let rh = ((rect.height.max(1) as f32) * scale - 1.5).max(6.);
         let border = if rect.primary || this {
-            theme::accent().opacity(0.55)
+            if pal.is_high_contrast {
+                pal.accent
+            } else {
+                pal.accent.opacity(0.55)
+            }
         } else {
             pal.border
+        };
+        let fill = if pal.is_high_contrast {
+            pal.panel
+        } else {
+            pal.panel.opacity(0.45)
         };
         layer = layer.child(
             div()
@@ -329,7 +368,7 @@ fn display_cluster(displays: &[FlowDisplayRect], pal: Palette, this: bool) -> Op
                 .rounded(px(2.))
                 .border_1()
                 .border_color(border)
-                .bg(pal.panel.opacity(0.45)),
+                .bg(fill),
         );
     }
     Some(layer)
@@ -338,7 +377,11 @@ fn display_cluster(displays: &[FlowDisplayRect], pal: Palette, this: bool) -> Op
 /// Subtle corner-guard ticks rendered when `[flow].block_corners` protects the
 /// four screen corners from accidental edge handoffs.
 fn corner_deadzone_ticks(pal: Palette) -> gpui::Div {
-    let tick_color = pal.text_muted.opacity(0.55);
+    let tick_color = if pal.is_high_contrast {
+        pal.text_primary
+    } else {
+        pal.text_muted.opacity(0.55)
+    };
     let tick = |left: f32, top: f32| {
         div()
             .absolute()
@@ -368,6 +411,7 @@ fn tile_frame(
     id: SharedString,
     label: SharedString,
     edge: Option<FlowEdge>,
+    selected: bool,
     pal: Palette,
 ) -> BaseButton {
     let (x, y) = origin(edge);
@@ -375,6 +419,7 @@ fn tile_frame(
     BaseButton::new(id)
         .accessibility_label(label)
         .debug_selector(move || selector.clone())
+        .selected(selected)
         .absolute()
         .left(px(x))
         .top(px(y))
@@ -389,6 +434,7 @@ fn tile_frame(
         .gap_1()
         .rounded(pal.control_radius)
         .cursor_pointer()
+        .pressable_fill(selected, pal)
         .focus_visible(move |style| style.focus_ring(pal))
 }
 
@@ -411,14 +457,19 @@ fn this_tile(
             .px_2()
             .truncate()
             .text_caption()
-            .text_color(theme::accent())
+            .text_color(pal.text_accent)
             .child(tr!("flow.this_computer")),
     );
 
-    tile_frame("flow-tile-self".into(), tr!("flow.this_computer"), None, pal)
-        .selected(selected)
-        .on_click(cx.listener(|this, _, _, cx| this.select(FlowHost::This, cx)))
-        .child(monitor)
+    tile_frame(
+        "flow-tile-self".into(),
+        tr!("flow.this_computer"),
+        None,
+        selected,
+        pal,
+    )
+    .on_click(cx.listener(|this, _, _, cx| this.select(FlowHost::This, cx)))
+    .child(monitor)
 }
 
 fn peer_tile(
@@ -459,16 +510,15 @@ fn peer_tile(
                 .py(px(1.))
                 .rounded(pal.control_radius)
                 .border_1()
-                .border_color(theme::accent())
-                .bg(theme::accent_tint())
+                .border_color(pal.accent)
+                .bg(theme::accent_tint_for(pal.accent))
                 .text_caption()
-                .text_color(theme::accent())
+                .text_color(pal.text_accent)
                 .child(tr!("flow.kvm_badge")),
         );
     }
 
-    tile_frame(tile_id(peer, edge), label, Some(edge), pal)
-        .selected(is_selected)
+    tile_frame(tile_id(peer, edge), label, Some(edge), is_selected, pal)
         .on_click(cx.listener(move |this, _, _, cx| this.select(host.clone(), cx)))
         .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
         .child(monitor)
@@ -531,11 +581,7 @@ fn tray_chip(
         .max_w(px(280.))
         .rounded(pal.control_radius)
         .border_1()
-        .border_color(if is_selected {
-            theme::accent()
-        } else {
-            pal.border
-        })
+        .border_color(if is_selected { pal.accent } else { pal.border })
         .bg(pal.panel)
         .cursor_pointer()
         .pressable_fill(false, pal)
@@ -570,9 +616,15 @@ fn drop_slot(edge: FlowEdge, pal: Palette, cx: &Context<FlowView>) -> gpui::Stat
         .h(px(SCREEN_H))
         .rounded(pal.card_radius)
         .border_2()
-        .border_color(theme::accent().opacity(0.35))
-        .drag_over::<DraggedPeer>(|style, _, _, _| {
-            style.bg(theme::accent_tint()).border_color(theme::accent())
+        .border_color(if pal.is_high_contrast {
+            pal.accent
+        } else {
+            pal.accent.opacity(0.35)
+        })
+        .drag_over::<DraggedPeer>(move |style, _, _, _| {
+            style
+                .bg(theme::accent_tint_for(pal.accent))
+                .border_color(pal.accent)
         })
         .on_drop(cx.listener(move |_, dragged: &DraggedPeer, _, cx| {
             let peer = dragged.name.clone();

@@ -18,13 +18,17 @@ use gpui::{
     WindowBackgroundAppearance, WindowHandle, WindowKind, WindowOptions, div,
     prelude::FluentBuilder as _, px, size, svg,
 };
-use openlogi_core::config::HudOverlaySettings;
+use openlogi_core::config::{BatteryAlertSettings, HudOverlaySettings};
+use openlogi_core::device::BatteryAttention;
 use openlogi_ipc::{Notice, NoticeKind};
-use openlogi_ui::action_icons::LOW_BATTERY_ICON;
+use openlogi_ui::action_icons::{LOW_BATTERY_ICON, RING_CANCEL_ICON};
 use tracing::warn;
 
 use crate::fluent;
 use crate::platform::NoticePlacement;
+
+/// Embedded glyph for charge-complete notifications (`action-icons/bolt.svg`).
+pub(crate) const CHARGED_BATTERY_ICON: &str = "action-icons/bolt.svg";
 
 /// The most cards shown at once. Older ones wait out their time unseen rather
 /// than push the stack up the screen.
@@ -34,7 +38,7 @@ pub(crate) const CARD_HEIGHT: f32 = 64.0;
 pub(crate) const CARD_GAP: f32 = 8.0;
 /// Clear space around the stack, so the cards' shadow is not cut off at the
 /// window edge.
-pub(crate) const STACK_INSET: f32 = 12.0;
+pub(crate) const STACK_INSET: f32 = fluent::STACK_INSET;
 /// How far the stack sits above the bottom of the display's usable area by default.
 #[cfg(any(not(target_os = "windows"), test))]
 pub(crate) const BOTTOM_MARGIN: f32 = 48.0;
@@ -43,10 +47,44 @@ pub(crate) const BOTTOM_MARGIN: f32 = 48.0;
 pub(crate) const NOTICE_APP_ID: &str = "openlogi-notice";
 
 /// The battery glyph: amber, the colour of a warning that needs no action yet.
-const WARNING: Hsla = Hsla {
+const WARNING_DARK: Hsla = Hsla {
     h: 38.0 / 360.0,
     s: 0.92,
     l: 0.56,
+    a: 1.0,
+};
+const WARNING_LIGHT: Hsla = Hsla {
+    h: 38.0 / 360.0,
+    s: 0.92,
+    l: 0.42,
+    a: 1.0,
+};
+
+/// Fluent 2 critical crimson accent for critical battery alerts.
+const CRITICAL_DARK: Hsla = Hsla {
+    h: 358.0 / 360.0,
+    s: 0.85,
+    l: 0.60,
+    a: 1.0,
+};
+const CRITICAL_LIGHT: Hsla = Hsla {
+    h: 358.0 / 360.0,
+    s: 0.85,
+    l: 0.46,
+    a: 1.0,
+};
+
+/// Fluent 2 positive emerald accent for charge-complete notifications.
+const CHARGED_DARK: Hsla = Hsla {
+    h: 145.0 / 360.0,
+    s: 0.68,
+    l: 0.50,
+    a: 1.0,
+};
+const CHARGED_LIGHT: Hsla = Hsla {
+    h: 145.0 / 360.0,
+    s: 0.68,
+    l: 0.36,
     a: 1.0,
 };
 
@@ -162,7 +200,15 @@ pub(crate) struct NoticeText {
 }
 
 /// The text of one notice, in the active locale.
+#[cfg(test)]
 pub(crate) fn notice_text(kind: &NoticeKind) -> NoticeText {
+    notice_text_with_settings(kind, crate::hud_config::battery_alerts())
+}
+
+pub(crate) fn notice_text_with_settings(
+    kind: &NoticeKind,
+    alerts: BatteryAlertSettings,
+) -> NoticeText {
     match kind {
         NoticeKind::LowBattery {
             name,
@@ -172,12 +218,75 @@ pub(crate) fn notice_text(kind: &NoticeKind) -> NoticeText {
             let device = name
                 .clone()
                 .unwrap_or_else(|| rust_i18n::t!(kind.translation_key()).into_owned());
+            let title_key =
+                if battery.attention_with_settings(&alerts) == Some(BatteryAttention::Critical) {
+                    "device.critical_battery"
+                } else {
+                    "device.low_battery"
+                };
             NoticeText {
-                title: rust_i18n::t!("device.low_battery").into_owned().into(),
+                title: rust_i18n::t!(title_key).into_owned().into(),
                 device: device.into(),
                 charge: battery
                     .percentage
                     .map(|percentage| format!("{percentage}%").into()),
+            }
+        }
+        NoticeKind::BatteryCharged {
+            name,
+            kind,
+            battery,
+        } => {
+            let device = name
+                .clone()
+                .unwrap_or_else(|| rust_i18n::t!(kind.translation_key()).into_owned());
+            NoticeText {
+                title: rust_i18n::t!("device.battery_charged").into_owned().into(),
+                device: device.into(),
+                charge: battery
+                    .percentage
+                    .map(|percentage| format!("{percentage}%").into()),
+            }
+        }
+    }
+}
+
+/// Select the embedded glyph for `kind` (`battery-low` for low/critical alerts,
+/// `bolt` for charge-complete alerts).
+#[must_use]
+pub(crate) const fn notice_icon(kind: &NoticeKind) -> &'static str {
+    match kind {
+        NoticeKind::LowBattery { .. } => LOW_BATTERY_ICON,
+        NoticeKind::BatteryCharged { .. } => CHARGED_BATTERY_ICON,
+    }
+}
+
+pub(crate) fn notice_accent_color(
+    kind: &NoticeKind,
+    alerts: BatteryAlertSettings,
+    dark: bool,
+) -> Hsla {
+    if let Some(hc) = fluent::high_contrast() {
+        return Hsla {
+            a: 1.0,
+            ..hc.highlight
+        };
+    }
+    match kind {
+        NoticeKind::LowBattery { battery, .. } => {
+            if battery.attention_with_settings(&alerts) == Some(BatteryAttention::Critical) {
+                if dark { CRITICAL_DARK } else { CRITICAL_LIGHT }
+            } else if dark {
+                WARNING_DARK
+            } else {
+                WARNING_LIGHT
+            }
+        }
+        NoticeKind::BatteryCharged { .. } => {
+            if dark {
+                CHARGED_DARK
+            } else {
+                CHARGED_LIGHT
             }
         }
     }
@@ -198,12 +307,14 @@ pub(crate) fn open_window(
     hud: HudOverlaySettings,
 ) -> Option<WindowHandle<NoticeView>> {
     let title = window_title();
+    let dark_mode = crate::hud_config::is_dark_mode();
     let alternatives = attempts.into_iter().map(|options| vec![options]);
     crate::platform::open_first(alternatives.collect(), |options| {
         let view = NoticeView {
             cards: cards.to_vec(),
             shelf: Rc::clone(shelf),
             hud,
+            dark_mode,
         };
         cx.open_window(options, |window, cx| {
             window.set_window_title(&title);
@@ -212,13 +323,56 @@ pub(crate) fn open_window(
     })
 }
 
-/// Show `cards`, replacing any notice window that is open.
+/// Show `cards`, updating an already-open notice window in place to avoid
+/// flickering remaining stacked cards, or closing it when none remain.
 pub(crate) fn present(cx: &mut App, shelf: &Rc<RefCell<NoticeShelf>>, cards: &[Notice]) {
-    close_notice_windows(cx);
     if cards.is_empty() {
+        close_notice_windows(cx);
         return;
     }
     let hud = crate::hud_config::current();
+    let dark_mode = crate::hud_config::is_dark_mode();
+    let title = window_title();
+    let open: Vec<WindowHandle<NoticeView>> = cx
+        .windows()
+        .iter()
+        .filter_map(gpui::AnyWindowHandle::downcast::<NoticeView>)
+        .collect();
+    if !open.is_empty() {
+        for handle in open {
+            let mut layout_changed = false;
+            let _ = handle.update(cx, |view, window, cx| {
+                let prev_count = view.cards.len().clamp(1, MAX_CARDS);
+                let next_count = cards.len().clamp(1, MAX_CARDS);
+                window.set_window_title(&title);
+                view.cards = cards.to_vec();
+                view.dark_mode = dark_mode;
+                if view.hud != hud || prev_count != next_count {
+                    view.hud = hud;
+                    layout_changed = true;
+                }
+                cx.notify();
+            });
+            if layout_changed
+                && !cfg!(test)
+                && let Ok(placement) = NoticePlacement::capture_hud(
+                    cx,
+                    stack_size(cards.len()),
+                    None,
+                    hud,
+                    STACK_INSET,
+                    false,
+                )
+            {
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = placement
+                        .reposition(window)
+                        .map(|()| window.bounds_changed(cx));
+                });
+            }
+        }
+        return;
+    }
     #[cfg_attr(
         windows,
         expect(
@@ -226,14 +380,20 @@ pub(crate) fn present(cx: &mut App, shelf: &Rc<RefCell<NoticeShelf>>, cards: &[N
             reason = "only the macOS and Linux placements drain their openings"
         )
     )]
-    let mut placement =
-        match NoticePlacement::capture_hud(cx, stack_size(cards.len()), None, hud, STACK_INSET) {
-            Ok(placement) => placement,
-            Err(error) => {
-                warn!(%error, "could not locate the notice display");
-                return;
-            }
-        };
+    let mut placement = match NoticePlacement::capture_hud(
+        cx,
+        stack_size(cards.len()),
+        None,
+        hud,
+        STACK_INSET,
+        false,
+    ) {
+        Ok(placement) => placement,
+        Err(error) => {
+            warn!(%error, "could not locate the notice display");
+            return;
+        }
+    };
     let Some(handle) = open_window(cx, placement.openings(), shelf, cards, hud) else {
         return;
     };
@@ -264,96 +424,134 @@ pub(crate) struct NoticeView {
     cards: Vec<Notice>,
     shelf: Rc<RefCell<NoticeShelf>>,
     hud: HudOverlaySettings,
+    dark_mode: bool,
 }
 
 impl NoticeView {
+    fn card_body(
+        id: u64,
+        text: NoticeText,
+        title_color: Hsla,
+        detail_color: Hsla,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(fluent::TITLE_WEIGHT)
+                    .text_color(title_color)
+                    .child(text.title),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(6.0))
+                    .text_xs()
+                    .font_weight(fluent::BODY_WEIGHT)
+                    .text_color(detail_color)
+                    // The name gives way; the charge never does.
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .debug_selector(move || format!("notice-{id}-device"))
+                            .child(text.device),
+                    )
+                    .when_some(text.charge, |line, charge| {
+                        line.child(
+                            div()
+                                .flex_none()
+                                .debug_selector(move || format!("notice-{id}-charge"))
+                                .child(format!("· {charge}")),
+                        )
+                    }),
+            )
+    }
+
     fn card(&self, notice: &Notice) -> impl IntoElement + use<> {
-        let NoticeText {
-            title,
-            device,
-            charge,
-        } = notice_text(&notice.kind);
+        let alerts = crate::hud_config::battery_alerts();
+        let text = notice_text_with_settings(&notice.kind, alerts);
         let id = notice.id;
         let notice_shelf = Rc::clone(&self.shelf);
         let opacity = self.hud.opacity_percent;
-        let card_bg = fluent::surface_dark(opacity);
-        let edge = fluent::border_dark(opacity);
-        let title_color = fluent::text_primary_dark(opacity);
-        let detail_color = fluent::text_secondary_dark(opacity);
-        let warning_color = Hsla {
-            a: fluent::content_alpha(opacity),
-            ..WARNING
+        let dark = self.dark_mode;
+        let card_bg = fluent::surface_for(dark, opacity);
+        let edge = fluent::border_for(dark, opacity);
+        let title_color = fluent::text_primary_for(dark, opacity);
+        let detail_color = fluent::text_secondary_for(dark, opacity);
+        let hover_bg = fluent::row_hover_for(dark);
+        let hc_hover_text = fluent::high_contrast().map(|hc| Hsla {
+            a: 1.0,
+            ..hc.highlight_text
+        });
+        let base_accent = notice_accent_color(&notice.kind, alerts, dark);
+        let glyph_color = Hsla {
+            a: if fluent::high_contrast().is_some() {
+                1.0
+            } else {
+                fluent::content_alpha(opacity)
+            },
+            ..base_accent
         };
+        let glyph_icon = notice_icon(&notice.kind);
         fluent::apply_overlay_font(div())
             .id(("notice", id))
             .debug_selector(move || format!("notice-{id}"))
             .w(px(CARD_WIDTH))
             .h(px(CARD_HEIGHT))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(12.0))
-            .px(px(16.0))
             .rounded(px(fluent::OVERLAY_RADIUS))
             .bg(card_bg)
             .border_1()
             .border_color(edge)
-            .shadow_lg()
+            .shadow(fluent::card_shadow(dark))
             .cursor_pointer()
             .child(
-                svg()
-                    .path(LOW_BATTERY_ICON)
-                    .size(px(24.0))
-                    .flex_none()
-                    .text_color(warning_color),
-            )
-            .child(
                 div()
+                    .size_full()
                     .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(12.0))
+                    .px(px(16.0))
+                    .rounded(px(fluent::OVERLAY_RADIUS))
+                    .hover(move |s| {
+                        let s = s.bg(hover_bg);
+                        if let Some(hc_text) = hc_hover_text {
+                            s.text_color(hc_text)
+                        } else {
+                            s
+                        }
+                    })
                     .child(
-                        div()
-                            .text_sm()
-                            .font_weight(fluent::TITLE_WEIGHT)
-                            .text_color(title_color)
-                            .child(title),
+                        svg()
+                            .path(glyph_icon)
+                            .size(px(24.0))
+                            .flex_none()
+                            .text_color(glyph_color),
                     )
+                    .child(Self::card_body(id, text, title_color, detail_color))
                     .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap(px(6.0))
-                            .text_xs()
-                            .font_weight(fluent::BODY_WEIGHT)
-                            .text_color(detail_color)
-                            // The name gives way; the charge never does.
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .debug_selector(move || format!("notice-{id}-device"))
-                                    .child(device),
-                            )
-                            .when_some(charge, |line, charge| {
-                                line.child(
-                                    div()
-                                        .flex_none()
-                                        .debug_selector(move || format!("notice-{id}-charge"))
-                                        .child(format!("· {charge}")),
-                                )
-                            }),
+                        svg()
+                            .path(RING_CANCEL_ICON)
+                            .size(px(14.0))
+                            .flex_none()
+                            .text_color(detail_color),
                     ),
             )
             .on_click(move |_, window, cx| {
-                // This window is checked out of the app while its handler
-                // runs, so close it here and redraw what is left afterwards.
-                window.remove_window();
+                let remaining = notice_shelf.borrow_mut().dismiss(id);
+                if remaining.is_empty() {
+                    window.remove_window();
+                    return;
+                }
                 let notice_shelf = Rc::clone(&notice_shelf);
                 cx.defer(move |cx| {
-                    let cards = notice_shelf.borrow_mut().dismiss(id);
-                    present(cx, &notice_shelf, &cards);
+                    present(cx, &notice_shelf, &remaining);
                 });
             })
     }

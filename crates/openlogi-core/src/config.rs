@@ -39,6 +39,13 @@ mod wheel_hold;
 #[cfg(feature = "fs")]
 mod tests;
 
+pub use crate::device::{BatteryAlertSettings, BatteryReminderInterval};
+pub use crate::smart_actions::{
+    AppLifecycleEvent, BacklightEffectPreset, DeviceWorkflowOp, SMART_ACTION_BUNDLE_VERSION,
+    SequenceEvent, SequenceModifier, SequenceTiming, SmartAction, SmartActionBundle,
+    SmartActionBundleError, SmartActionCategory, SmartActionRepeatMode, SmartActionTrigger,
+    WindowManagementOp, builtin_smart_action_templates, sanitize_smart_action_id,
+};
 pub use device::{DeviceConfig, DeviceIdentity, DisableKey, LinkConfig, LinkOverrides};
 #[cfg(feature = "fs")]
 pub use edit::{ConfigEdit, DeviceEdit, DeviceEditError, DeviceSetting};
@@ -65,20 +72,22 @@ pub use popup_rules::{
 };
 pub use profile_bundle::{
     DeviceProfileBundle, PROFILE_BUNDLE_VERSION, ProfileBundle, ProfileBundleError,
+    SharedRingBundle,
 };
 pub use revision::ConfigRevision;
 pub use settings::LightSettings;
 pub use settings::{
     AppIcon, AppSettings, Appearance, AssetSourcePreference, CameraControls, CameraStreamMode,
     DeviceViewMode, GKeyOwner, GamingKeyMode, GlideShape, HudDisplayTarget, HudOverlaySettings,
-    HudPosition, Lighting, MomentumParams, MomentumScrolling, MouseProfileTarget, OnboardMemory,
-    SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SMARTSHIFT_MIN_AUTO_DISENGAGE, ScrollResolution, SmartShift,
-    SmoothWheelMode, SmoothWheelPolicy, ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity,
-    WheelMode,
+    HudPosition, Lighting, LogLevel, MomentumParams, MomentumScrolling, MouseProfileTarget,
+    OnboardMemory, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SMARTSHIFT_MIN_AUTO_DISENGAGE,
+    ScrollResolution, SmartShift, SmoothWheelMode, SmoothWheelPolicy, ThumbwheelSensitivity,
+    UiScale, UpdateCheckInterval, VerticalScrollSensitivity, WheelMode,
 };
 pub use starter_templates::{
-    STARTER_TEMPLATES, StarterAppTemplate, apply_starter_template, starter_template_by_id,
-    starter_templates,
+    STARTER_TEMPLATES, StarterAppTemplate, apply_starter_template,
+    apply_starter_template_for_device, apply_starter_template_to_action_ring,
+    starter_template_by_id, starter_template_ring_layout, starter_templates,
 };
 pub use tray_menu::{
     TrayLeftClickAction, TrayMenuConfig, TrayMenuEntry, TrayMenuItemKind, TrayTooltipConfig,
@@ -86,12 +95,55 @@ pub use tray_menu::{
 };
 
 use crate::app::AppAliases;
-use crate::binding::Action;
+use crate::binding::{Action, ActionRingConfig};
 #[cfg(all(test, feature = "fs"))]
 use crate::binding::{Binding, ButtonId, GestureDirection};
 /// The schema version the current build produces. Bumped whenever the
 /// persisted shape or enum vocabulary changes; readers inspect this value
 /// before consuming the rest of the file.
+///
+/// v18 adds configurable periodic background update checking
+/// (`UpdateCheckInterval` and `AppSettings::update_check_interval`), optional
+/// update indicator switches (`show_header_update_button`,
+/// `show_tray_update_badge`, `show_tray_update_menu_item`), and
+/// `TrayMenuItemKind::InstallUpdate`.
+///
+/// v17 adds nine classic continuous/media/presenter `Action` variants
+/// (`Pan2D`, `PanTouch`, `PanSpaceDrag`, `RotateLeft`, `RotateRight`,
+/// `ZoomRotate2D`, `MediaFastForward`, `MediaRewind`, `PresenterAirMouse`),
+/// `MX-Shift` main-wheel rotation targets (`MainWheelUp`, `MainWheelDown`),
+/// diverted tilt-wheel 4-way/5-way gesture bindings (`WheelTiltLeft`,
+/// `WheelTiltRight`), `Capabilities::sensor_3d` (`0x1a01`) and `0x6110`/`0x6120`
+/// touchpad detection, per-tool `Crown` tactile overrides (`tool_tactile_modes`)
+/// and plugin WebSocket opt-in (`enable_plugin_websocket`), 2-slot
+/// `pointer_speed_presets` and `per_app_pointer_speed`,
+/// `AppSettings::media_hold_to_seek`, and `FlowConfig::edge_highlight`.
+///
+/// v16 widens `per_app_bindings` from `Action` to full [`Binding`] shapes
+/// (`Single`, `Gesture`, `LongPress`, `WheelHold`), adds `ThumbwheelDoubleTap`,
+/// `ClickCount` on `ModifiedClick`, 11 classic `Logitech Options` actions
+/// (`InteractiveDpiControl`, `CycleCrownTool`, `OpenFluentLogi`, `ContextMenu`,
+/// `MediaStop`, `OpenDefaultMail`, `OpenMediaPlayer`, `MinimizeAllWindows`,
+/// `SignOut`, `Hibernate`, `ShutDown`), `DuoLink` free-hand `Fn` motion gestures
+/// (`fn_freehand_gestures`, `per_app_fn_freehand_gestures`), per-application
+/// scroll and thumbwheel overrides (`invert_thumbwheel`, `per_app_invert_scroll`,
+/// `per_app_thumbwheel_sensitivity`, `per_app_invert_thumbwheel`), and `Crown`
+/// multi-tool `tool_cycle` + `show_touch_hud`.
+///
+/// v15 adds per-device primary left/right click swapping (`swap_left_right`),
+/// keyboard `Fn` `DuoLink` `MX-Shift` activation (`fn_triggers_mx_shift`), and
+/// `G-Shift` / `MX-Shift` 4-way and 5-way gesture overlays (`gshift_gesture_bindings`).
+///
+/// v14 adds the reusable top-level `smart_actions` library (buttonless global
+/// hotkeys, application lifecycle triggers, live input sequences, repeat modes,
+/// and hardware/window workflow steps), configurable `battery_alerts` thresholds,
+/// and per-device `crown` (`0x4600`) and `touchpad` (`0x6501` / `0x6100`) tables.
+///
+/// v13 adds the top-level shared `[action_ring]` table (including global
+/// keyboard shortcut, 2-way analog slot adjusters, multi-level sub-rings, and
+/// behavior/opacity/timeout settings) plus per-device `use_custom_action_ring`
+/// opt-in overrides. Pre-v13 customized device rings promote automatically into
+/// `[action_ring]` on load without losing multi-device differences.
 ///
 /// v12 adds selective per-application smooth-scrolling policies
 /// ([`SmoothWheelPolicy`] and [`SmoothWheelMode`]) on devices and app settings.
@@ -161,7 +213,7 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// next save; [`Config::load_from_path`] accepts supported versions `1` through
 /// [`SCHEMA_VERSION`] so an invalid or forward file fails loudly instead of
 /// silently losing bindings.
-pub const SCHEMA_VERSION: u32 = 12;
+pub const SCHEMA_VERSION: u32 = 18;
 
 /// Top-level config document.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -182,6 +234,13 @@ pub struct Config {
     /// Cross-machine Flow handoff configuration.
     #[serde(default, skip_serializing_if = "FlowConfig::is_default")]
     pub flow: FlowConfig,
+    /// Shared cross-device Actions Ring settings, global keyboard shortcut,
+    /// sub-rings, and per-application ring layouts.
+    #[serde(default, skip_serializing_if = "ActionRingConfig::is_default")]
+    pub action_ring: ActionRingConfig,
+    /// Reusable named Smart Actions 2.0 library, keyed by stable Smart Action ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub smart_actions: BTreeMap<String, crate::smart_actions::SmartAction>,
     /// When set (see [`Self::ephemeral`]), [`Self::save_atomic`] is a no-op:
     /// this config never writes the on-disk file. Never true for a loaded or
     /// default-constructed config.
@@ -220,6 +279,8 @@ impl Default for Config {
             app_settings: AppSettings::default(),
             selected_device: None,
             flow: FlowConfig::default(),
+            action_ring: ActionRingConfig::default(),
+            smart_actions: BTreeMap::new(),
             devices: BTreeMap::new(),
             ephemeral: false,
             keyboard: KeyboardConfig::default(),

@@ -3,13 +3,14 @@
 
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, Rems, Role, SharedString,
-    StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px, rems,
+    App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Rems, Role,
+    SharedString, StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px,
+    rems,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
     Disableable as _, Icon, IconName, Selectable as _,
-    button::{Button, ButtonGroup},
+    button::{Button, ButtonGroup, ButtonVariants as _},
     description_list::{DescriptionItem, DescriptionList},
     h_flex,
     scroll::ScrollableElement as _,
@@ -18,6 +19,7 @@ use gpui_kit::component::{
 };
 use openlogi_core::config::{OnboardMemory, ScrollResolution};
 use openlogi_core::device::DeviceKind;
+use openlogi_core::hid::SolarLightTier;
 
 use super::widgets::{
     Connectivity, agent_live, back_button, bar_action, connection_summary, kind_label,
@@ -29,6 +31,7 @@ use crate::features::action_ring::ActionRingPanel;
 use crate::features::audio::{AUDIO_ICON, AudioPanel};
 use crate::features::camera::controls::{CameraControlsPanel, CameraPanelPart};
 use crate::features::camera::preview::{CameraPreview, PREVIEW_W};
+use crate::features::crown::CrownPanel;
 use crate::features::keyboard::disable_keys::DisableKeysPanel;
 use crate::features::keyboard::function_row::FunctionRowView;
 use crate::features::lighting::keyboard_rgb::LightingPanel;
@@ -43,11 +46,12 @@ use crate::features::pointer::smartshift::SmartShiftPanel;
 use crate::features::profiles::{
     AppCatalogPicker, ProfileIconCache, action_ring_profile_scope_bar, button_profile_scope_bar,
 };
+use crate::features::touchpad::TouchpadPanel;
 use crate::state::{
     AppState, BindingLayer, DeviceRecord, Load, SmoothWheelMomentumPrompt, StateEvents,
 };
 use crate::ui::battery::BatteryIndicator;
-use crate::ui::components::{PanelCard, Toggle, toggle_row};
+use crate::ui::components::{PanelCard, Pill, Toggle, control_button, toggle_row};
 use crate::ui::section::section_label;
 use crate::ui::theme::{
     self, ContentWidth, DETAIL_RAIL_W, Palette, PressableStyle as _, SCREEN_PAD,
@@ -56,13 +60,16 @@ use crate::ui::theme::{
 
 pub(super) mod backlight;
 mod easy_switch;
+pub(crate) mod firmware;
 mod telemetry;
 
 /// The preview plus the card's padding and its 1 px border. The border stays
 /// one pixel at every interface scale, so keep a little slack for it below 100 %.
 const LIGHT_CONTROLS_W: Rems = rems(25.);
 const LIGHT_CONTROLS_MIN_W: Rems = rems(22.5);
-const POINTER_CARD_MIN_W: Rems = rems(20.75);
+/// Preferred width of a two-column Pointer tab card; clamped by
+/// `min_w_0().max_w_full()` so narrow 720 px windows stack cleanly without overflow.
+const POINTER_CARD_IDEAL_W: Rems = rems(20.75);
 
 /// Compact device identity bar. Section navigation belongs to the workspace
 /// rail below; pairing belongs to the Devices screen, so neither competes with
@@ -112,6 +119,8 @@ pub(super) struct DetailPanels<'a> {
     pub mouse_model: &'a gpui::Entity<MouseModelView>,
     pub action_ring: &'a gpui::Entity<ActionRingPanel>,
     pub keyboard_model: &'a gpui::Entity<FunctionRowView>,
+    pub crown_panel: &'a gpui::Entity<CrownPanel>,
+    pub touchpad_panel: &'a gpui::Entity<TouchpadPanel>,
     pub backlight_panel: &'a gpui::Entity<backlight::BacklightPanel>,
     pub disable_keys_panel: &'a gpui::Entity<DisableKeysPanel>,
     pub dpi_panel: &'a gpui::Entity<DpiPanel>,
@@ -151,6 +160,18 @@ pub(super) fn detail_content(
         DetailTab::Keys => {
             keys_tab(panels.keyboard_model, profile_icons, app_catalog, cx).into_any_element()
         }
+        DetailTab::Crown => tab_body(
+            DetailTab::Crown,
+            ContentWidth::Medium,
+            panels.crown_panel.clone(),
+        )
+        .into_any_element(),
+        DetailTab::Touchpad => tab_body(
+            DetailTab::Touchpad,
+            ContentWidth::Medium,
+            panels.touchpad_panel.clone(),
+        )
+        .into_any_element(),
         DetailTab::Pointer => pointer_tab(
             panels.dpi_panel,
             panels.smartshift_panel,
@@ -171,12 +192,9 @@ pub(super) fn detail_content(
         .into_any_element(),
         DetailTab::Light => light_tab(panels.light_panel, cx).into_any_element(),
         DetailTab::Audio => audio_tab(panels.audio_panel).into_any_element(),
-        DetailTab::Device => device_tab(
-            panels.backlight_panel,
-            panels.disable_keys_panel,
-            cx,
-        )
-        .into_any_element(),
+        DetailTab::Device => {
+            device_tab(panels.backlight_panel, panels.disable_keys_panel, cx).into_any_element()
+        }
     };
     let safe_mode_banner = crate::ui::safety::panic_safe_mode_banner(pal, cx);
     let navigation = detail_navigation(tabs, active, cx);
@@ -277,8 +295,16 @@ fn detail_navigation(
                     this.active_tab = tab;
                     if tab == DetailTab::Pointer {
                         AppState::refresh_onboard(cx);
+                    } else if tab == DetailTab::Crown {
+                        if let Some(state) = AppState::try_read(cx) {
+                            state.refresh_crown_plugin_server_status();
+                        }
                     } else if tab == DetailTab::Device {
-                        AppState::apply(cx, AppState::refresh_current_hardware_telemetry);
+                        AppState::apply(cx, |state| {
+                            state
+                                .refresh_current_hardware_telemetry()
+                                .and(state.refresh_current_solar_status())
+                        });
                     }
                     cx.notify();
                 }))
@@ -288,8 +314,10 @@ fn detail_navigation(
 fn detail_tab_icon(tab: DetailTab) -> &'static str {
     match tab {
         DetailTab::Buttons => "action-icons/mouse-pointer-click.svg",
-        DetailTab::ActionsRing => "action-icons/layout-grid.svg",
+        DetailTab::ActionsRing => openlogi_ui::action_icons::ACTIONS_RING_ICON,
         DetailTab::Keys => "action-icons/keyboard.svg",
+        DetailTab::Crown => openlogi_ui::action_icons::CROWN_ICON,
+        DetailTab::Touchpad => openlogi_ui::action_icons::TOUCHPAD_ICON,
         DetailTab::Pointer => "action-icons/gauge.svg",
         DetailTab::Lighting | DetailTab::Light => "action-icons/palette.svg",
         DetailTab::Camera => "action-icons/camera.svg",
@@ -343,12 +371,16 @@ fn gshift_layer_bar(cx: &mut Context<AppView>) -> Option<impl IntoElement> {
     Some(
         h_flex()
             .w_full()
+            .min_w_0()
+            .flex_wrap()
             .px_5()
             .pt_3()
             .gap_3()
             .items_center()
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .text_caption()
                     .text_color(pal.text_muted)
                     .child(description),
@@ -360,22 +392,24 @@ fn gshift_layer_bar(cx: &mut Context<AppView>) -> Option<impl IntoElement> {
                         Button::new("gshift-layer-normal")
                             .label(tr!("actions.g_shift_normal"))
                             .selected(!gshift)
-                            .selected_segment(!gshift, cx),
+                            .selected_segment(!gshift, cx)
+                            .on_click(|_, _, cx| {
+                                AppState::apply(cx, |state| {
+                                    state.set_binding_layer(BindingLayer::Normal)
+                                });
+                            }),
                     )
                     .child(
                         Button::new("gshift-layer-shift")
                             .label(shift_label)
                             .selected(gshift)
-                            .selected_segment(gshift, cx),
-                    )
-                    .on_click(|indices, _window, cx| {
-                        let layer = if indices.first() == Some(&1) {
-                            BindingLayer::GShift
-                        } else {
-                            BindingLayer::Normal
-                        };
-                        AppState::apply(cx, |state| state.set_binding_layer(layer));
-                    }),
+                            .selected_segment(gshift, cx)
+                            .on_click(|_, _, cx| {
+                                AppState::apply(cx, |state| {
+                                    state.set_binding_layer(BindingLayer::GShift)
+                                });
+                            }),
+                    ),
             ),
     )
 }
@@ -402,6 +436,76 @@ fn tab_body(
         .child(div().w_full().max_w(width.rems()).child(content))
 }
 
+/// Non-blocking Fluent 2 Caution `InfoBar` displayed when an online `0x4531`
+/// multi-platform keyboard is running a non-host OS layout (for example `macOS`
+/// layout on Windows, where `Win` and `Alt` are swapped).
+fn os_layout_mismatch_infobar(pal: Palette, cx: &App) -> Option<gpui::Div> {
+    let state = AppState::try_read(cx)?;
+    let mismatch = state.current_os_layout_mismatch()?;
+    let sync_in_flight = state.current_os_layout_sync_in_flight();
+    let caution = pal.status_warning;
+    let layout_name = mismatch.active_platform.label();
+
+    Some(
+        h_flex()
+            .debug_selector(|| "os-layout-mismatch-infobar".into())
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .p_3()
+            .rounded(pal.card_radius)
+            .border_1()
+            .border_color(pal.border)
+            .bg(pal.panel)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2p5()
+                    .child(
+                        Icon::new(IconName::TriangleAlert)
+                            .size_4()
+                            .flex_none()
+                            .text_color(caution),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_body()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_primary)
+                                    .child(tr!(
+                                        "classic_gems.os_layout_mismatch_title",
+                                        layout => layout_name
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_caption()
+                                    .text_color(pal.text_muted)
+                                    .child(tr!("classic_gems.os_layout_mismatch_description")),
+                            ),
+                    ),
+            )
+            .child(
+                control_button("os-layout-sync-host")
+                    .debug_selector(|| "os-layout-sync-host".into())
+                    .primary()
+                    .disabled(sync_in_flight)
+                    .label(tr!("classic_gems.switch_to_windows_layout"))
+                    .on_click(|_, _, cx| {
+                        AppState::apply(cx, AppState::sync_current_os_layout_to_host);
+                    }),
+            ),
+    )
+}
+
 /// Keys tab: full-bleed Fluent 2 master-detail workspace matching the Buttons
 /// tab, with the profile scope bar above the responsive keyboard canvas and
 /// docked right-hand binding inspector.
@@ -411,8 +515,11 @@ fn keys_tab(
     app_catalog: &gpui::Entity<AppCatalogPicker>,
     cx: &mut Context<AppView>,
 ) -> impl IntoElement {
+    let pal = theme::palette(cx);
     let profiles =
         AppState::try_read(cx).is_some_and(|state| DetailTab::Keys.edits_app_profiles(state));
+    let mismatch_banner = os_layout_mismatch_infobar(pal, cx)
+        .map(|banner| div().w_full().px_5().pt_3().child(banner));
     v_flex()
         .flex_1()
         .w_full()
@@ -421,8 +528,18 @@ fn keys_tab(
         .when(profiles, |tab| {
             tab.children(button_profile_scope_bar(profile_icons, app_catalog, cx))
         })
+        .children(mismatch_banner)
         .children(gshift_layer_bar(cx))
         .child(keyboard_model.clone())
+}
+
+pub(super) fn action_ring_workspace(
+    panel: &gpui::Entity<ActionRingPanel>,
+    profile_icons: &ProfileIconCache,
+    app_catalog: &gpui::Entity<AppCatalogPicker>,
+    cx: &mut Context<AppView>,
+) -> impl IntoElement {
+    action_ring_tab(panel, profile_icons, app_catalog, cx)
 }
 
 fn action_ring_tab(
@@ -441,11 +558,7 @@ fn action_ring_tab(
             app_catalog,
             cx,
         ))
-        .child(tab_body(
-            DetailTab::ActionsRing,
-            ContentWidth::Medium,
-            panel.clone(),
-        ))
+        .child(panel.clone())
 }
 
 /// Pointer tab: the DPI panel, the SmartShift wheel controls, and the
@@ -494,6 +607,7 @@ fn pointer_tab(
                 ))
                 .children(onboard_card(pal, cx).map(pointer_grid_card))
                 .children(hardware_remap_card(pal, cx).map(pointer_grid_card))
+                .children(primary_mouse_button_card(pal, cx).map(pointer_grid_card))
                 .child(div().w_full().child(scrolling_card(pal, cx)))
                 // Full width, so it always starts its own row at the bottom.
                 .child(
@@ -594,7 +708,6 @@ fn onboard_memory_control(
     choices: Vec<(OnboardMemory, String)>,
     cx: &gpui::App,
 ) -> impl IntoElement {
-    let values: Vec<OnboardMemory> = choices.iter().map(|(value, _)| *value).collect();
     ButtonGroup::new("onboard-memory")
         .w_full()
         .outline()
@@ -603,31 +716,86 @@ fn onboard_memory_control(
                 .into_iter()
                 .enumerate()
                 .map(|(index, (value, label))| {
+                    let active = selected == Some(value);
                     Button::new(("onboard-memory", index))
                         .flex_1()
                         .label(label)
-                        .selected(selected == Some(value))
-                        .selected_segment(selected == Some(value), cx)
+                        .selected(active)
+                        .selected_segment(active, cx)
+                        .on_click(move |_, _, cx| {
+                            AppState::apply(cx, |state| state.commit_onboard_memory(value));
+                            AppState::refresh_onboard_later(cx);
+                        })
                 }),
         )
-        .on_click(move |indices, _window, cx| {
-            if let Some(value) = indices.first().and_then(|i| values.get(*i)) {
-                AppState::apply(cx, |state| state.commit_onboard_memory(*value));
-                AppState::refresh_onboard_later(cx);
-            }
-        })
 }
 
 fn pointer_grid_card(card: impl IntoElement) -> impl IntoElement {
-    // At 100%, two cards plus one 16 px gap fit exactly inside the 720 px
-    // window minimum after this tab's 20 px side insets, while still leaving a
-    // usable slider: 332·2 + 16 + 20·2 = 720. In rems, the whole relationship
-    // scales together.
+    // Two columns when the pane has room; `min_w_0().max_w_full()` clamps each
+    // card to a single column inside narrow 720 px windows so cards never
+    // overflow the 292 px content column beside both navigation rails.
     div()
-        .min_w(POINTER_CARD_MIN_W)
-        .flex_1()
+        .w(POINTER_CARD_IDEAL_W)
+        .min_w_0()
+        .max_w_full()
+        .flex_auto()
         .h_full()
         .child(card)
+}
+
+fn primary_mouse_button_card(pal: Palette, cx: &mut Context<AppView>) -> Option<impl IntoElement> {
+    let state = AppState::try_read(cx)?;
+    let record = state.current_record()?;
+    let caps = record.capabilities_or_presumed();
+    if !matches!(record.kind, DeviceKind::Mouse | DeviceKind::Trackball) && !caps.button_swap {
+        return None;
+    }
+    let swapped = state.current_swap_left_right();
+    let available = record.is_persistent() || (record.is_online() && caps.button_swap);
+    Some(
+        PanelCard::new(
+            tr!("pointer.primary_button_title"),
+            Icon::empty().path("action-icons/mouse-pointer-click.svg"),
+            v_flex()
+                .gap_3()
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(tr!("pointer.primary_button_description")),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            Pill::new(
+                                "primary-mouse-button-left",
+                                tr!("pointer.primary_button_left"),
+                            )
+                            .selected(!swapped)
+                            .disabled(!available)
+                            .on_click(|_, _, cx| {
+                                AppState::apply(cx, |state| state.commit_swap_left_right(false));
+                            }),
+                        )
+                        .child(
+                            Pill::new(
+                                "primary-mouse-button-right",
+                                tr!("pointer.primary_button_right"),
+                            )
+                            .selected(swapped)
+                            .disabled(!available)
+                            .on_click(|_, _, cx| {
+                                AppState::apply(cx, |state| state.commit_swap_left_right(true));
+                            }),
+                        ),
+                ),
+        )
+        .fill(),
+    )
 }
 
 /// What the scrolling card shows for the selected device - `Default` is the
@@ -703,42 +871,67 @@ fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
     });
     let smooth_wheel = AppState::try_read(cx).is_some_and(AppState::current_smooth_wheel);
     let smooth_thumbwheel = AppState::try_read(cx).is_some_and(AppState::current_smooth_thumbwheel);
+    let invert_thumbwheel = AppState::try_read(cx).is_some_and(AppState::current_invert_thumbwheel);
     let thumbwheel_supported =
         AppState::try_read(cx).is_some_and(AppState::current_thumbwheel_supported);
     let persistent_device =
         AppState::try_read(cx).is_some_and(AppState::current_device_is_persistent);
+    let editing_app = AppState::try_read(cx).is_some_and(|s| s.editing_app().is_some());
+    let invert_scroll_overridden = AppState::try_read(cx)
+        .and_then(AppState::editing_app_invert_scroll_override)
+        .is_some();
+    let invert_thumbwheel_overridden = AppState::try_read(cx)
+        .and_then(AppState::editing_app_invert_thumbwheel_override)
+        .is_some();
     let inversion_description = inversion_description(inversion_supported, inversion_is_software);
-    let inversion_row = h_flex()
-        .justify_between()
-        .items_center()
-        .gap_4()
+    let inversion_row = v_flex()
+        .gap_2()
         .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
+            h_flex()
+                .justify_between()
+                .items_center()
+                .gap_4()
                 .child(
-                    div()
-                        .text_body()
-                        .text_color(pal.text_primary)
-                        .child(tr!("pointer.invert_scroll_direction")),
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_body()
+                                .text_color(pal.text_primary)
+                                .child(tr!("pointer.invert_scroll_direction")),
+                        )
+                        .child(
+                            div()
+                                .text_caption()
+                                .text_color(pal.text_muted)
+                                .child(inversion_description),
+                        ),
                 )
                 .child(
-                    div()
-                        .text_caption()
-                        .text_color(pal.text_muted)
-                        .child(inversion_description),
+                    Toggle::new("invert-scroll-toggle")
+                        .selected(inverted)
+                        .disabled(!inversion_supported)
+                        .accessibility_label(tr!("pointer.invert_scroll_direction"))
+                        .label((!inversion_supported).then(|| tr!("common.unavailable")))
+                        .on_change(|inverted, _window, cx| {
+                            AppState::apply(cx, |state| state.commit_invert_scroll(*inverted));
+                        }),
                 ),
         )
-        .child(
-            Toggle::new("invert-scroll-toggle")
-                .selected(inverted)
-                .disabled(!inversion_supported)
-                .accessibility_label(tr!("pointer.invert_scroll_direction"))
-                .label((!inversion_supported).then(|| tr!("common.unavailable")))
-                .on_change(|inverted, _window, cx| {
-                    AppState::apply(cx, |state| state.commit_invert_scroll(*inverted));
-                }),
-        );
+        .when(editing_app && invert_scroll_overridden, |col| {
+            col.child(
+                h_flex().w_full().justify_end().child(
+                    Pill::new(
+                        "invert-scroll-use-default-profile",
+                        tr!("profiles.use_the_default_profile"),
+                    )
+                    .on_click(|_, _, cx| {
+                        AppState::apply(cx, AppState::clear_app_invert_scroll);
+                    }),
+                ),
+            )
+        });
     let resolution_description = match hires {
         HiresWheel::Here => match resolution {
             None => tr!("pointer.wheel_resolution_device_default_description"),
@@ -782,6 +975,20 @@ fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
             .child(inversion_row)
             .child(resolution_row)
             .child(smooth_wheel_row(pal, smooth_wheel, hires, cx))
+            .when(
+                thumbwheel_supported || invert_thumbwheel || invert_thumbwheel_overridden,
+                |body| {
+                    body.child(invert_thumbwheel_row(
+                        pal,
+                        invert_thumbwheel,
+                        persistent_device
+                            && (thumbwheel_supported
+                                || invert_thumbwheel
+                                || invert_thumbwheel_overridden),
+                        editing_app && invert_thumbwheel_overridden,
+                    ))
+                },
+            )
             .when(thumbwheel_supported || smooth_thumbwheel, |body| {
                 body.child(smooth_thumbwheel_row(
                     pal,
@@ -791,6 +998,42 @@ fn scrolling_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
             })
             .child(smooth_wheel_settings_hint(pal)),
     )
+}
+
+fn invert_thumbwheel_row(
+    pal: Palette,
+    invert_thumbwheel: bool,
+    available: bool,
+    overridden_in_app: bool,
+) -> impl IntoElement {
+    v_flex()
+        .gap_2()
+        .child(toggle_row(
+            "invert-thumbwheel-row",
+            pal,
+            tr!("pointer.invert_thumbwheel"),
+            tr!("pointer.invert_thumbwheel_description"),
+            Toggle::new("invert-thumbwheel-toggle")
+                .selected(invert_thumbwheel)
+                .disabled(!available)
+                .label((!available).then(|| tr!("common.unavailable")))
+                .on_change(|enabled, _window, cx| {
+                    AppState::apply(cx, |state| state.commit_invert_thumbwheel(*enabled));
+                }),
+        ))
+        .when(overridden_in_app, |col| {
+            col.child(
+                h_flex().w_full().justify_end().child(
+                    Pill::new(
+                        "invert-thumbwheel-use-default-profile",
+                        tr!("profiles.use_the_default_profile"),
+                    )
+                    .on_click(|_, _, cx| {
+                        AppState::apply(cx, AppState::clear_app_invert_thumbwheel);
+                    }),
+                ),
+            )
+        })
 }
 
 fn smooth_thumbwheel_row(
@@ -971,11 +1214,6 @@ fn wheel_resolution_control(
     enabled: bool,
     cx: &gpui::App,
 ) -> impl IntoElement {
-    let values = [
-        None,
-        Some(ScrollResolution::Low),
-        Some(ScrollResolution::High),
-    ];
     ButtonGroup::new("wheel-resolution")
         .w_full()
         .outline()
@@ -984,29 +1222,45 @@ fn wheel_resolution_control(
             Button::new("wheel-resolution-default")
                 .flex_1()
                 .label(tr!("pointer.device_default"))
+                .disabled(!enabled)
                 .selected(selected.is_none())
-                .selected_segment(enabled && selected.is_none(), cx),
+                .selected_segment(enabled && selected.is_none(), cx)
+                .on_click(move |_, _, cx| {
+                    if enabled {
+                        AppState::apply(cx, |state| state.commit_scroll_resolution(None));
+                    }
+                }),
         )
         .child(
             Button::new("wheel-resolution-low")
                 .flex_1()
                 .label(tr!("pointer.standard"))
+                .disabled(!enabled)
                 .selected(selected == Some(ScrollResolution::Low))
-                .selected_segment(enabled && selected == Some(ScrollResolution::Low), cx),
+                .selected_segment(enabled && selected == Some(ScrollResolution::Low), cx)
+                .on_click(move |_, _, cx| {
+                    if enabled {
+                        AppState::apply(cx, |state| {
+                            state.commit_scroll_resolution(Some(ScrollResolution::Low))
+                        });
+                    }
+                }),
         )
         .child(
             Button::new("wheel-resolution-high")
                 .flex_1()
                 .label(tr!("pointer.high_resolution"))
+                .disabled(!enabled)
                 .selected(selected == Some(ScrollResolution::High))
-                .selected_segment(enabled && selected == Some(ScrollResolution::High), cx),
+                .selected_segment(enabled && selected == Some(ScrollResolution::High), cx)
+                .on_click(move |_, _, cx| {
+                    if enabled {
+                        AppState::apply(cx, |state| {
+                            state.commit_scroll_resolution(Some(ScrollResolution::High))
+                        });
+                    }
+                }),
         )
-        .on_click(move |indices, _window, cx| {
-            let Some(value) = indices.first().and_then(|index| values.get(*index)) else {
-                return;
-            };
-            AppState::apply(cx, |state| state.commit_scroll_resolution(*value));
-        })
 }
 
 /// Audio tab: the headset's sidetone in one untitled card - the rail already
@@ -1172,9 +1426,11 @@ fn device_tab(
         v_flex()
             .w_full()
             .gap_3()
+            .children(os_layout_mismatch_infobar(pal, cx))
             .child(device_details_card(pal, cx))
             .when(keyboard, |column| column.child(keyboard_card(pal, cx)))
             .children(show_backlight.then(|| backlight_panel.clone()))
+            .children(solar_dashboard_card(pal, cx))
             .children(telemetry::telemetry_card(
                 telemetry::TelemetryFacts::current(cx),
                 pal,
@@ -1187,6 +1443,7 @@ fn device_tab(
             .children(confirmed_host_slots_card(pal, cx))
             .children(keyboard_report_rate_card(pal, cx))
             .children(persistent_remaps_card(pal, cx))
+            .children(firmware::firmware_card(pal, cx))
             .when(show_switch_together, |column| {
                 column.child(PanelCard::new(
                     tr!("device.switch_together"),
@@ -1206,26 +1463,28 @@ fn device_tab(
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "four independent facts the card renders, not a state machine"
+    reason = "independent facts the keyboard card renders, not a state machine"
 )]
 struct KeyboardFacts {
     fn_lock_supported: bool,
     fn_lock: bool,
     os_layout_supported: bool,
     keep_os_layout: bool,
+    fn_duolink_supported: bool,
+    fn_triggers_mx_shift: bool,
+    persistent: bool,
 }
 
-/// Keyboard card: the Fn-lock and keep-OS-layout toggles. Fn lock is written
-/// to `config.toml` and pushed to the keyboard by the agent; the state shown
-/// is the keyboard's own reading once it lands, so a change made on the
-/// keyboard (Fn+Esc) is visible too. Keep OS layout is an agent setting: the
-/// agent sets the host OS's layout and restores it after a layout shortcut.
+/// Keyboard card: the Fn-lock, keep-OS-layout, and Fn DuoLink MX-Shift toggles.
 fn keyboard_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
     let facts = AppState::try_read(cx).map_or_else(KeyboardFacts::default, |state| KeyboardFacts {
         fn_lock_supported: state.current_fn_lock_supported(),
         fn_lock: state.current_fn_lock_shown(),
         os_layout_supported: state.current_os_layout_supported(),
         keep_os_layout: state.current_keep_os_layout(),
+        fn_duolink_supported: state.current_fn_duolink_supported(),
+        fn_triggers_mx_shift: state.current_fn_triggers_mx_shift(),
+        persistent: state.current_device_is_persistent(),
     });
     let fn_lock_description = if facts.fn_lock_supported {
         tr!("device.fn_lock_description")
@@ -1266,8 +1525,130 @@ fn keyboard_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
     PanelCard::new(
         tr!("device.keys"),
         Icon::empty().path("action-icons/keyboard.svg"),
-        v_flex().gap_4().child(fn_lock_row).child(os_layout_row),
+        v_flex()
+            .gap_4()
+            .child(fn_lock_row)
+            .child(os_layout_row)
+            .when(facts.fn_duolink_supported, |col| {
+                col.child(toggle_row(
+                    "fn-duolink-row",
+                    pal,
+                    tr!("device.fn_duolink_title"),
+                    tr!("device.fn_duolink_description"),
+                    Toggle::new("fn-duolink-toggle")
+                        .selected(facts.fn_triggers_mx_shift)
+                        .disabled(!facts.persistent)
+                        .on_change(|on, _window, cx| {
+                            AppState::apply(cx, |state| state.commit_fn_triggers_mx_shift(*on));
+                        }),
+                ))
+            }),
     )
+}
+
+fn solar_status_readout(
+    status: openlogi_core::hid::SolarDashboardStatus,
+    pal: Palette,
+) -> gpui::AnyElement {
+    let tier_label = match status.tier {
+        SolarLightTier::LowLight => tr!("device.solar_tier_low"),
+        SolarLightTier::GoodIndoor => tr!("device.solar_tier_good"),
+        SolarLightTier::StrongCharging => tr!("device.solar_tier_strong"),
+    };
+    v_flex()
+        .w_full()
+        .gap_1p5()
+        .rounded(pal.control_radius)
+        .border_1()
+        .border_color(pal.border)
+        .bg(pal.control)
+        .px_3()
+        .py_2()
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_body()
+                        .text_color(pal.text_primary)
+                        .child(tr!("device.solar_ambient_lux", lux => status.ambient_lux)),
+                )
+                .child(div().text_caption().text_color(pal.text_muted).child(tier_label)),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(tr!("device.battery")),
+                )
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_primary)
+                        .child(format!("{}%", status.battery_percent)),
+                ),
+        )
+        .into_any_element()
+}
+
+fn solar_dashboard_card(pal: Palette, cx: &gpui::App) -> Option<impl IntoElement> {
+    let state = AppState::try_read(cx)?;
+    let record = state.current_record()?;
+    if !record.capabilities.is_some_and(|c| c.solar_dashboard) {
+        return None;
+    }
+    let online = record.is_online();
+    let checking = state.current_solar_check_in_flight();
+    let status_body = match state.current_solar_status_load() {
+        Load::Ready(status) => solar_status_readout(status, pal),
+        Load::Unknown | Load::Loading => div()
+            .text_caption()
+            .text_color(pal.text_muted)
+            .child(tr!("common.loading"))
+            .into_any_element(),
+        Load::Failed(err) => div()
+            .text_caption()
+            .text_color(pal.text_danger)
+            .child(err)
+            .into_any_element(),
+        Load::Unsupported(_) => return None,
+    };
+    Some(PanelCard::new(
+        tr!("device.solar_card_title"),
+        Icon::new(IconName::Sun),
+        v_flex()
+            .gap_3()
+            .child(
+                div()
+                    .text_caption()
+                    .text_color(pal.text_muted)
+                    .child(tr!("device.solar_card_description")),
+            )
+            .child(status_body)
+            .child(
+                crate::ui::components::control_button("solar-measure-now")
+                    .debug_selector(|| "solar-measure-now".into())
+                    .outline()
+                    .disabled(!online || checking)
+                    .label(if checking {
+                        tr!("device.solar_reading")
+                    } else {
+                        tr!("device.solar_measure_now")
+                    })
+                    .on_click(|_, _, cx| {
+                        AppState::apply(cx, AppState::trigger_current_solar_light_check);
+                    }),
+            ),
+    ))
 }
 
 fn device_details_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
@@ -1354,6 +1735,9 @@ fn configuration_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoEleme
         .children(factory_reset_section)
         .child(
             h_flex()
+                .w_full()
+                .min_w_0()
+                .flex_wrap()
                 .gap_2()
                 .pt_1()
                 .child(sidebar_action(
@@ -1415,7 +1799,8 @@ fn factory_hardware_reset_section(pal: Palette, cx: &gpui::App) -> Option<gpui::
                     .child(tr!("device.factory_hardware_reset_description")),
             )
             .children(
-                report_caption.map(|text| div().text_caption().text_color(pal.accent).child(text)),
+                report_caption
+                    .map(|text| div().text_caption().text_color(pal.text_accent).child(text)),
             )
             .child(crate::ui::safety::panic_chord_hint(pal)),
     )
@@ -1516,19 +1901,22 @@ fn keyboard_report_rate_card(pal: Palette, cx: &gpui::App) -> Option<impl IntoEl
                         .w_full()
                         .outline()
                         .disabled(!online)
-                        .children(rates.iter().enumerate().map(|(index, rate)| {
-                            let selected = *rate == current;
+                        .children(rates.into_iter().enumerate().map(|(index, rate)| {
+                            let selected = rate == current;
                             Button::new(("keyboard-report-rate", index))
                                 .flex_1()
                                 .label(rate.to_string())
+                                .disabled(!online)
                                 .selected(selected)
                                 .selected_segment(online && selected, cx)
-                        }))
-                        .on_click(move |indices, _, cx| {
-                            if let Some(&rate) = indices.first().and_then(|i| rates.get(*i)) {
-                                AppState::apply(cx, |state| state.commit_report_rate(rate));
-                            }
-                        }),
+                                .on_click(move |_, _, cx| {
+                                    if online {
+                                        AppState::apply(cx, |state| {
+                                            state.commit_report_rate(rate)
+                                        });
+                                    }
+                                })
+                        })),
                 )
                 .into_any_element()
         }
@@ -1605,6 +1993,9 @@ fn device_management_row(record: &DeviceRecord) -> impl IntoElement {
     let display_name = record.display_name.clone();
     let removable = record.persistent || record.route.is_some();
     h_flex()
+        .w_full()
+        .min_w_0()
+        .flex_wrap()
         .gap_2()
         .pt_1()
         .child(
@@ -1697,7 +2088,7 @@ fn device_summary(
                         .child(subtitle),
                 ),
         )
-        .child(status_badge(online, pal))
+        .child(div().flex_none().child(status_badge(online, pal)))
 }
 
 fn localized_physical_layout(layout: openlogi_core::hid::PhysicalKeyboardLayout) -> String {

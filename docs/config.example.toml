@@ -1,5 +1,5 @@
 # OpenLogi configuration example. Copy only the sections you need.
-schema_version = 12
+schema_version = 16
 selected_device = "receiver:aabbccdd:slot:1"
 
 [app_settings]
@@ -57,6 +57,9 @@ dpi_presets = [800, 1600, 3200]
 thumbwheel_sensitivity = 20
 invert_scroll = false
 scroll_resolution = "high"
+# Swap primary left and right mouse buttons (hardware swap where supported,
+# otherwise host-hook fallback).
+swap_left_right = false
 # Ease this mouse's main wheel in software (needs Accessibility on macOS).
 smooth_wheel = true
 
@@ -74,9 +77,10 @@ DpiToggle = { short = "ShowDesktop", long = "MissionControl" }
 # On a mouse without a thumb wheel, hold Back and turn the main wheel to scroll
 # sideways; a click that did not turn the wheel still runs `click`:
 # Back = { click = "BrowserBack", wheel = "HorizontalScroll" }
-# The thumb wheel's capacitive tap. Inert unless set here; the wheel also
-# reports taps from incidental thumb contact.
+# The thumb wheel's capacitive single tap and double tap (MX Master 3 / 3S).
+# Inert unless set here; the wheel also reports taps from incidental thumb contact.
 Thumbwheel = "AppExpose"
+# ThumbwheelDoubleTap = "ToggleSmoothScroll"
 
 [devices."receiver:aabbccdd:slot:1".bindings.GestureButton]
 Click = "MissionControl"
@@ -84,6 +88,23 @@ Up = "MissionControl"
 Down = "AppExpose"
 Left = "PreviousDesktop"
 Right = "NextDesktop"
+
+# Secondary MX-Shift / DuoLink four-way movement gestures while holding MX-Shift
+# (or Fn on a paired keyboard with `fn_triggers_mx_shift = true`).
+# [devices."receiver:aabbccdd:slot:1".gshift_gesture_bindings.MiddleClick]
+# Click = "PlayPause"
+# Up = "VolumeUp"
+# Down = "VolumeDown"
+# Left = "PrevTrack"
+# Right = "NextTrack"
+#
+# Buttonless DuoLink free-hand Fn motion gestures (Fn held + move mouse without
+# pressing any mouse button; yields immediately on any physical button press):
+# [devices."receiver:aabbccdd:slot:1".fn_freehand_gestures]
+# Up = "MissionControl"
+# Down = "ShowDesktop"
+# Left = "PreviousDesktop"
+# Right = "NextDesktop"
 
 [devices."receiver:aabbccdd:slot:1".per_app_bindings."com.microsoft.VSCode"]
 Back = "Undo"
@@ -97,14 +118,16 @@ MiddleClick = { CustomShortcut = "F1" }
 Back = "PrevTab"
 Forward = "NextTab"
 
-[devices."receiver:aabbccdd:slot:1".action_ring]
+[action_ring]
 enabled = true
 haptics = true
+shortcut = "Ctrl+Alt+Space"
 
-[devices."receiver:aabbccdd:slot:1".action_ring.default.slots]
+[action_ring.default.slots]
 Top = { action = "Copy", icon = "Keyboard" }
 Right = { action = { OpenApplication = { path = "/Applications/Safari.app", display_name = "Safari" } }, icon = "Applications" }
 Bottom = { action = "ShowDesktop", label = "Desktop" }
+Left = { action = "MuteVolume", adjust = { kind = "system_volume" }, keep_open = true }
 
 [devices."receiver:aabbccdd:slot:1".lighting]
 enabled = true
@@ -125,6 +148,9 @@ glide_ms = 600
 [devices."receiver:aabbccdd:slot:2"]
 host_switch_targets = ["receiver:aabbccdd:slot:1"]
 fn_lock = false
+# Allow holding Fn (when exposed over HID++ 0x1b04) to activate MX-Shift /
+# DuoLink across connected mice.
+fn_triggers_mx_shift = false
 
 # Keyboard keys are named by their HID++ control: a catalog name such as
 # `KeyScreenCapture`, or `control:0x<cid>` for any control `openlogi diag

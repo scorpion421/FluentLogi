@@ -4,10 +4,10 @@
 
 use gpui::{
     App, Context, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, SharedString,
-    Styled, Window, WindowControlArea, div, prelude::FluentBuilder as _, px, rgb,
+    Styled, Window, WindowControlArea, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName,
+    Disableable as _, IconName,
     button::{Button, ButtonVariants as _},
     h_flex,
 };
@@ -59,48 +59,49 @@ pub(super) fn back_button(cx: &mut Context<AppView>) -> impl IntoElement {
         .on_click(move |_, _, cx| view.update(cx, AppView::go_home))
 }
 
-/// Settings button in the Home header: opens the Settings window. The visible
-/// label keeps the action discoverable without requiring hover.
-pub(super) fn settings_button() -> impl IntoElement {
-    control_button("home-settings")
-        .outline()
-        .icon(IconName::Settings)
-        .label(tr!("app.settings"))
-        .tooltip(tr!("app.settings"))
-        .debug_selector(|| "home-settings".into())
-        .on_click(|_, _, cx| crate::windows::settings::open(cx))
-}
-
-/// Opens the Flow window. Its dot repeats Flow's status - green when the
-/// pointer can cross to a peer, amber when something blocks it - and the
-/// tooltip and accessible label say it in words.
-pub(super) fn flow_button() -> impl IntoElement {
-    FlowButton
+/// Subtle Fluent 2 update-available action rendered in the `Devices` header bar
+/// only when an update is available, downloading, or staged and the user has
+/// enabled [`openlogi_core::config::AppSettings::show_header_update_button`].
+pub(super) fn header_update_button() -> impl IntoElement {
+    HeaderUpdateButton
 }
 
 #[derive(IntoElement)]
-struct FlowButton;
+struct HeaderUpdateButton;
 
-impl RenderOnce for FlowButton {
+impl RenderOnce for HeaderUpdateButton {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let readiness = AppState::try_read(cx).map(AppState::flow_readiness);
-        let status = readiness
-            .as_ref()
-            .map_or_else(Default::default, crate::windows::flow::status_label);
-        let color = readiness
-            .as_ref()
-            .and_then(|readiness| crate::windows::flow::health_color(readiness.health));
-        let label = tr!("flow.button_label", status => status.to_string());
-        Button::new("home-flow")
+        use crate::platform::updater::{HeaderUpdateNotice, active_update_notice};
+        use crate::windows::settings::SettingsPage;
+
+        let enabled = AppState::try_read(cx)
+            .is_none_or(|state| state.app_settings().show_header_update_button);
+        if !enabled {
+            return div().into_any_element();
+        }
+        let Some(notice) = active_update_notice(cx) else {
+            return div().into_any_element();
+        };
+        let label = match &notice {
+            HeaderUpdateNotice::Available(version) => {
+                tr!("updates.header_update_available", version => version.clone())
+            }
+            HeaderUpdateNotice::Updating => tr!("updates.installing"),
+            HeaderUpdateNotice::Staged(version) => {
+                tr!("updates.header_restart_to_update", version => version.clone())
+            }
+        };
+        let pal = theme::palette(cx);
+        control_button("header-update-available")
             .outline()
-            .icon(Icon::empty().path("action-icons/arrow-left-right.svg"))
-            .label(tr!("flow.title"))
-            .when_some(color, |button, color| {
-                button.child(div().size(px(8.)).rounded_full().bg(color))
-            })
+            .child(div().size(px(7.)).rounded_full().bg(pal.status_success))
+            .label(label.clone())
             .tooltip(label)
-            .debug_selector(|| "home-flow".into())
-            .on_click(|_, _, cx| crate::windows::flow::open(cx))
+            .debug_selector(|| "header-update-available".into())
+            .on_click(|_, _, cx| {
+                crate::windows::settings::open_at(SettingsPage::About, cx);
+            })
+            .into_any_element()
     }
 }
 
@@ -155,6 +156,36 @@ pub(super) fn settings_header(cx: &mut Context<AppView>) -> impl IntoElement {
                 .truncate()
                 .text_heading()
                 .child(tr!("app.settings")),
+        )
+}
+
+/// Top bar shown when top-level `Route::ActionsRing` is active inside `AppView`.
+pub(super) fn actions_ring_header(cx: &mut Context<AppView>) -> impl IntoElement {
+    let pal = theme::palette(cx);
+    top_bar(pal)
+        .child(bar_action().ml(-px(8.)).child(back_button(cx)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_heading()
+                .child(tr!("action_ring.actions_ring")),
+        )
+}
+
+/// Top bar shown when top-level `Route::SmartActions` is active inside `AppView`.
+pub(super) fn smart_actions_header(cx: &mut Context<AppView>) -> impl IntoElement {
+    let pal = theme::palette(cx);
+    top_bar(pal)
+        .child(bar_action().ml(-px(8.)).child(back_button(cx)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_heading()
+                .child(tr!("smart_actions.title")),
         )
 }
 
@@ -227,6 +258,7 @@ impl RenderOnce for StatusBadge {
         let connectivity =
             Connectivity::new(online, AppState::try_read(cx).is_some_and(agent_live));
         h_flex()
+            .flex_none()
             .gap_1p5()
             .items_center()
             .text_caption()
@@ -244,8 +276,8 @@ pub(super) fn connectivity_dot(connectivity: Connectivity, pal: Palette) -> impl
     match connectivity {
         Connectivity::Connected => dot.border_color(pal.text_muted).bg(pal.text_primary),
         Connectivity::Reconnecting => dot
-            .border_color(rgb(theme::STATUS_CONNECTING))
-            .bg(rgb(theme::STATUS_CONNECTING))
+            .border_color(pal.status_warning)
+            .bg(pal.status_warning)
             .debug_selector(|| "device-reconnecting".into()),
         Connectivity::Offline => dot.border_color(pal.text_muted),
     }

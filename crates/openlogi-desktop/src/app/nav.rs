@@ -24,16 +24,22 @@ use crate::windows::CAPTION_IN_HEADER;
 use crate::windows::settings::SettingsPage;
 
 /// Render the persistent Fluent 2 `NavigationView` left rail (`220px` wide).
+#[expect(
+    clippy::too_many_lines,
+    reason = "single top-level NavigationView rail assembling fixed sections and scrollable device rows"
+)]
 pub(super) fn navigation_rail(
     route: &Route,
     cx: &mut Context<AppView>,
 ) -> impl IntoElement + use<> {
     let pal = theme::palette(cx);
     let devices_active = matches!(route, Route::Home);
+    let actions_ring_active = matches!(route, Route::ActionsRing);
+    let smart_actions_active = matches!(route, Route::SmartActions);
     let receivers_active = matches!(
         route,
         Route::Settings {
-            page: SettingsPage::Receivers,
+            page: SettingsPage::Receivers
         }
     );
     let settings_active = matches!(
@@ -83,7 +89,32 @@ pub(super) fn navigation_rail(
                             .children(device_rows),
                     )
                 })
-                .child(div().my_1().mx_2().h(px(1.)).bg(pal.border))
+                .child(
+                    div()
+                        .my_1()
+                        .mx_2()
+                        .h(px(1.))
+                        .flex_shrink_0()
+                        .bg(pal.border),
+                )
+                .child(nav_item(
+                    "nav-actions-ring",
+                    Icon::empty().path(openlogi_ui::action_icons::ACTIONS_RING_ICON),
+                    tr!("action_ring.actions_ring"),
+                    actions_ring_active,
+                    None,
+                    pal,
+                    cx.listener(|this, _, _, cx| this.open_actions_ring(cx)),
+                ))
+                .child(nav_item(
+                    "nav-smart-actions",
+                    Icon::empty().path(openlogi_ui::action_icons::SMART_ACTIONS_ICON),
+                    tr!("smart_actions.title"),
+                    smart_actions_active,
+                    None,
+                    pal,
+                    cx.listener(|this, _, _, cx| this.open_smart_actions(cx)),
+                ))
                 .child(nav_item(
                     "nav-flow",
                     Icon::empty().path("action-icons/arrow-left-right.svg"),
@@ -104,26 +135,50 @@ pub(super) fn navigation_rail(
                         this.open_settings(SettingsPage::Receivers, cx);
                     }),
                 ))
-                .child(
-                    v_flex()
-                        .mt_auto()
-                        .w_full()
-                        .pt_1()
-                        .gap_1()
-                        .child(div().mx_2().mb_1().h(px(1.)).bg(pal.border))
-                        .child(nav_item(
-                            "nav-settings",
-                            Icon::new(IconName::Settings),
-                            tr!("app.settings"),
-                            settings_active,
-                            None,
-                            pal,
-                            cx.listener(|this, _, _, cx| {
-                                this.open_settings(SettingsPage::General, cx);
-                            }),
-                        )),
-                ),
+                .child(rail_settings_footer(settings_active, pal, cx)),
         )
+}
+
+fn rail_settings_footer(
+    settings_active: bool,
+    pal: Palette,
+    cx: &mut Context<AppView>,
+) -> impl IntoElement + use<> {
+    let show_dot = AppState::try_read(cx)
+        .is_none_or(|state| state.app_settings().show_header_update_button)
+        && crate::platform::updater::active_update_notice(cx).is_some();
+    let update_dot = show_dot.then(|| {
+        div()
+            .debug_selector(|| "nav-settings-update-dot".into())
+            .size(px(7.))
+            .rounded_full()
+            .bg(pal.status_success)
+    });
+    v_flex()
+        .mt_auto()
+        .w_full()
+        .flex_shrink_0()
+        .pt_1()
+        .gap_1()
+        .child(
+            div()
+                .mx_2()
+                .mb_1()
+                .h(px(1.))
+                .flex_shrink_0()
+                .bg(pal.border),
+        )
+        .child(nav_item(
+            "nav-settings",
+            Icon::new(IconName::Settings),
+            tr!("app.settings"),
+            settings_active,
+            update_dot,
+            pal,
+            cx.listener(|this, _, _, cx| {
+                this.open_settings(SettingsPage::General, cx);
+            }),
+        ))
 }
 
 fn rail_brand_header(pal: Palette) -> impl IntoElement {
@@ -188,6 +243,7 @@ fn nav_item(
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .w_full()
         .h(px(CONTROL_H))
+        .flex_shrink_0()
         .px_2()
         .gap_2p5()
         .flex()
@@ -254,6 +310,7 @@ fn device_nav_item(
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .w_full()
         .h(px(CONTROL_H))
+        .flex_shrink_0()
         .px_2()
         .gap_2()
         .flex()
@@ -315,9 +372,8 @@ fn accent_pill(selector: &'static str, active: bool, pal: Palette) -> gpui::Div 
 
 fn device_kind_icon(kind: DeviceKind) -> Icon {
     match kind {
-        DeviceKind::Mouse | DeviceKind::Trackball | DeviceKind::Touchpad => {
-            Icon::empty().path("action-icons/mouse.svg")
-        }
+        DeviceKind::Mouse | DeviceKind::Trackball => Icon::empty().path("action-icons/mouse.svg"),
+        DeviceKind::Touchpad => Icon::empty().path(openlogi_ui::action_icons::TOUCHPAD_ICON),
         DeviceKind::Keyboard | DeviceKind::Numpad => {
             Icon::empty().path("action-icons/keyboard.svg")
         }

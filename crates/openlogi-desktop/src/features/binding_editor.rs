@@ -4,21 +4,28 @@ use std::rc::Rc;
 
 use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, rgb,
-    svg,
+    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, svg,
 };
 use gpui_kit::component::{
-    Icon, IconName, Selectable as _, button::Button, h_flex, input::InputState,
-    scroll::ScrollableElement, v_flex,
+    Icon, IconName, Selectable as _, h_flex, input::InputState, scroll::ScrollableElement, v_flex,
 };
-use openlogi_core::binding::{Action, ApplicationTarget, Category, GestureDirection};
+use openlogi_core::binding::{Action, Category, GestureDirection};
+use openlogi_ui::action_icons::{
+    ACTIONS_RING_ICON, AIR_MOUSE_ICON, CROWN_ICON, MOVE_2D_ICON, SMART_ACTIONS_ICON,
+};
 
+#[cfg(test)]
+pub(crate) use self::open_target::OpenTargetKind;
+pub(crate) use self::open_target::{
+    OpenTargetModeSet, OpenTargetState, application_editor, open_target_fields,
+};
 pub(crate) use self::shortcut_recorder::{Recording, RecordsShortcut, ShortcutRecorder};
 use crate::ui::action::localized_action_label;
-use crate::ui::components::{MenuRow, control_input};
+use crate::ui::components::{MenuRow, control_button, control_input};
 use crate::ui::section::section_label;
-use crate::ui::theme::{ACCENT_BLUE, Palette, Typography as _};
+use crate::ui::theme::{Palette, Typography as _};
 
+mod open_target;
 mod shortcut_recorder;
 
 /// Height cap shared by compact editor scroll harnesses.
@@ -28,12 +35,35 @@ pub(crate) const EDITOR_LIST_MAX_H: f32 = 360.;
 /// Commit callback invoked when an action row is clicked.
 pub(crate) type PickFn = Rc<dyn Fn(Action, &mut Window, &mut App)>;
 
+/// UI picker category for `action`, grouping continuous 2D pan and rotation
+/// actions under Scroll / Navigation while keeping all other categories intact.
+pub(crate) fn ui_action_category(action: &Action) -> Category {
+    match action {
+        Action::Pan2D
+        | Action::PanTouch
+        | Action::PanSpaceDrag
+        | Action::RotateLeft
+        | Action::RotateRight
+        | Action::ZoomRotate2D => Category::Scroll,
+        _ => action.category(),
+    }
+}
+
+/// Whether the currently selected device reports `0x1a01` 3D gyro/air-mouse
+/// support (`Capabilities::sensor_3d`).
+pub(crate) fn current_device_has_sensor_3d(cx: &App) -> bool {
+    crate::state::AppState::try_read(cx)
+        .and_then(crate::state::AppState::current_record)
+        .and_then(|record| record.capabilities)
+        .is_some_and(|caps| caps.sensor_3d)
+}
+
 /// The action catalog grouped by [`Category`], preserving catalog order within
 /// each group and first-seen order across groups.
 pub(crate) fn grouped_catalog() -> Vec<(Category, Vec<Action>)> {
     let mut sections: Vec<(Category, Vec<Action>)> = Vec::new();
     for action in Action::catalog() {
-        let category = action.category();
+        let category = ui_action_category(&action);
         if let Some(section) = sections
             .iter_mut()
             .find(|(existing, _)| *existing == category)
@@ -68,11 +98,11 @@ pub(crate) fn gesture_direction_icon(direction: GestureDirection) -> Icon {
 pub(crate) fn action_icon_path(action: &Action) -> &'static str {
     match action {
         Action::None => "action-icons/ban.svg",
-        Action::LeftClick
-        | Action::RightClick
-        | Action::DoubleClick
-        | Action::TripleClick
-        | Action::ModifiedClick(_) => "action-icons/mouse-pointer-click.svg",
+        Action::LeftClick => "action-icons/mouse-left.svg",
+        Action::RightClick => "action-icons/mouse-right.svg",
+        Action::DoubleClick | Action::TripleClick | Action::ModifiedClick(_) => {
+            "action-icons/mouse-pointer-click.svg"
+        }
         Action::MiddleClick => "action-icons/mouse.svg",
         Action::MouseBack => "action-icons/circle-arrow-left.svg",
         Action::MouseForward => "action-icons/circle-arrow-right.svg",
@@ -81,7 +111,13 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         Action::Cut => "action-icons/scissors.svg",
         Action::Undo => "action-icons/undo-2.svg",
         Action::Redo => "action-icons/redo-2.svg",
-        Action::SelectAll | Action::Workflow(_) => "action-icons/list-checks.svg",
+        Action::SelectAll | Action::ContextMenu | Action::Workflow(_) => {
+            "action-icons/list-checks.svg"
+        }
+        Action::RunSmartAction(_) => SMART_ACTIONS_ICON,
+        Action::CycleCrownTool => CROWN_ICON,
+        Action::Pan2D | Action::PanTouch | Action::PanSpaceDrag => MOVE_2D_ICON,
+        Action::PresenterAirMouse => AIR_MOUSE_ICON,
         Action::Find
         | Action::ZoomIn
         | Action::ZoomOut
@@ -92,18 +128,19 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         Action::BrowserBack => "action-icons/arrow-left.svg",
         Action::BrowserForward => "action-icons/arrow-right.svg",
         Action::NewTab => "action-icons/square-plus.svg",
-        Action::CloseTab | Action::CloseWindow => "action-icons/square-x.svg",
-        Action::ReopenTab => "action-icons/rotate-ccw.svg",
+        Action::CloseTab | Action::CloseWindow | Action::MediaStop => "action-icons/square-x.svg",
+        Action::ReopenTab | Action::RotateLeft => "action-icons/rotate-ccw.svg",
         Action::NextTab | Action::NextKeypadPage => "action-icons/chevron-right.svg",
         Action::PrevTab | Action::PreviousKeypadPage => "action-icons/chevron-left.svg",
-        Action::ReloadPage => "action-icons/rotate-cw.svg",
-        Action::MissionControl | Action::ShowActionsRing | Action::OpenSubRing(_) => {
-            "action-icons/layout-grid.svg"
-        }
+        Action::ReloadPage | Action::RotateRight => "action-icons/rotate-cw.svg",
+        Action::MissionControl => "action-icons/layout-grid.svg",
+        Action::ShowActionsRing | Action::OpenMainRing => ACTIONS_RING_ICON,
+        Action::OpenSubRing(_) | Action::OpenFileExplorer => "action-icons/folder.svg",
         Action::AppExpose | Action::GShift => "action-icons/layers.svg",
         Action::PreviousDesktop | Action::SnapWindowLeft => "action-icons/square-arrow-left.svg",
         Action::NextDesktop | Action::SnapWindowRight => "action-icons/square-arrow-right.svg",
         Action::ShowDesktop
+        | Action::MinimizeAllWindows
         | Action::BrightnessUp
         | Action::BrightnessDown
         | Action::MaximizeWindow
@@ -115,29 +152,33 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         Action::LaunchpadShow
         | Action::SwitchApplications
         | Action::OpenCalculator
+        | Action::OpenDefaultMail
+        | Action::OpenMediaPlayer
         | Action::OpenApplication(_) => "action-icons/grid-3x3.svg",
-        Action::LockScreen => "action-icons/lock.svg",
+        Action::LockScreen | Action::SignOut => "action-icons/lock.svg",
         Action::Screenshot | Action::CaptureRegion => "action-icons/camera.svg",
-        Action::Sleep => "action-icons/moon.svg",
+        Action::Sleep | Action::Hibernate | Action::ShutDown => "action-icons/moon.svg",
         Action::CycleBacklightEffect | Action::BacklightLevelUp | Action::BacklightLevelDown => {
             "action-icons/star.svg"
         }
         Action::EmojiPicker => "action-icons/heart.svg",
         Action::NotificationCenter => "action-icons/bell.svg",
         Action::SwitchInputLanguage => "action-icons/globe.svg",
-        Action::OpenFileExplorer => "action-icons/folder.svg",
-        Action::OpenWindowsSettings => "action-icons/settings.svg",
+        Action::OpenWindowsSettings | Action::OpenFluentLogi => "action-icons/settings.svg",
         Action::PlayPause => "action-icons/play.svg",
-        Action::NextTrack => "action-icons/skip-forward.svg",
-        Action::PrevTrack => "action-icons/skip-back.svg",
+        Action::NextTrack | Action::MediaFastForward => "action-icons/skip-forward.svg",
+        Action::PrevTrack | Action::MediaRewind => "action-icons/skip-back.svg",
         Action::VolumeUp | Action::UnmuteMic | Action::VoiceTyping => "action-icons/volume-2.svg",
         Action::VolumeDown => "action-icons/volume-1.svg",
         Action::MuteVolume | Action::ToggleMicMute | Action::MuteMic => "action-icons/volume-x.svg",
         Action::CycleDpiPresets
         | Action::SetDpiPreset(_)
         | Action::TogglePrecisionMode
-        | Action::DpiShift => "action-icons/gauge.svg",
-        Action::ToggleSmartShift | Action::ToggleSmoothScroll => "action-icons/refresh-cw.svg",
+        | Action::DpiShift
+        | Action::InteractiveDpiControl => "action-icons/gauge.svg",
+        Action::ToggleSmartShift | Action::ToggleSmoothScroll | Action::ZoomRotate2D => {
+            "action-icons/refresh-cw.svg"
+        }
         Action::EasySwitchChannel1 => "action-icons/square-1.svg",
         Action::EasySwitchChannel2 => "action-icons/square-2.svg",
         Action::EasySwitchChannel3 => "action-icons/square-3.svg",
@@ -155,17 +196,92 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
     }
 }
 
+/// Platform-appropriate example shortcut placeholder (`Ctrl+Shift+P` on Windows
+/// and Linux, `Cmd+Shift+P` on macOS) across all 24 localized catalogs.
+pub(crate) fn shortcut_placeholder() -> gpui::SharedString {
+    let raw = tr!("action_ring.shortcut_e_g_cmd_plus_shift_plus_p");
+    if cfg!(target_os = "macos") {
+        raw
+    } else {
+        raw.replace("Cmd+Shift+P", "Ctrl+Shift+P").into()
+    }
+}
+
+/// Optional keyboard shortcut hint strings for built-in catalog actions so users
+/// can search by chord (such as `"Ctrl+C"`, `"Win+E"`, `"Alt+F4"`, or `"F5"`).
+pub(crate) fn action_shortcut_search_hint(action: &Action) -> &'static str {
+    match action {
+        Action::Copy => "ctrl+c cmd+c strg+c",
+        Action::Paste => "ctrl+v cmd+v strg+v",
+        Action::Cut => "ctrl+x cmd+x strg+x",
+        Action::Undo => "ctrl+z cmd+z strg+z",
+        Action::Redo => "ctrl+y ctrl+shift+z cmd+shift+z strg+y",
+        Action::SelectAll => "ctrl+a cmd+a strg+a",
+        Action::Find => "ctrl+f cmd+f strg+f",
+        Action::Save => "ctrl+s cmd+s strg+s",
+        Action::ZoomIn => "ctrl++ ctrl+=",
+        Action::ZoomOut => "ctrl+-",
+        Action::ZoomReset => "ctrl+0",
+        Action::NewTab => "ctrl+t cmd+t strg+t",
+        Action::CloseTab => "ctrl+w cmd+w strg+w",
+        Action::ReopenTab => "ctrl+shift+t cmd+shift+t",
+        Action::NextTab => "ctrl+tab",
+        Action::PrevTab => "ctrl+shift+tab",
+        Action::ReloadPage => "ctrl+r f5",
+        Action::BrowserBack => "alt+left",
+        Action::BrowserForward => "alt+right",
+        Action::MissionControl => "win+tab",
+        Action::PreviousDesktop => "ctrl+win+left",
+        Action::NextDesktop => "ctrl+win+right",
+        Action::ShowDesktop => "win+d",
+        Action::CloseWindow => "alt+f4 cmd+q",
+        Action::MaximizeWindow => "win+up",
+        Action::MinimizeWindow => "win+down",
+        Action::SnapWindowLeft => "win+left",
+        Action::SnapWindowRight => "win+right",
+        Action::MoveWindowNextMonitor => "win+shift+right",
+        Action::SwitchApplications => "alt+tab ctrl+alt+tab",
+        Action::LockScreen => "win+l",
+        Action::Screenshot => "printscreen prtsc",
+        Action::CaptureRegion => "win+shift+s",
+        Action::EmojiPicker => "win+. win+;",
+        Action::VoiceTyping => "win+h",
+        Action::NotificationCenter => "win+n",
+        Action::WindowsSearch => "win+s",
+        Action::SwitchInputLanguage => "win+space alt+shift",
+        Action::OpenFileExplorer => "win+e",
+        Action::OpenWindowsSettings => "win+i",
+        Action::MinimizeAllWindows => "win+m",
+        Action::ContextMenu => "shift+f10",
+        Action::Pan2D => "pan 2d drag scroll move middle drag",
+        Action::PanTouch => "pan touch two finger trackpad surface drag",
+        Action::PanSpaceDrag => "space+drag hand tool canvas pan photoshop figma",
+        Action::RotateLeft => "rotate left counter-clockwise ccw",
+        Action::RotateRight => "rotate right clockwise cw",
+        Action::ZoomRotate2D => "zoom rotate 2d pinch spin gesture",
+        Action::MediaFastForward => "fast forward ffwd scrub seek media",
+        Action::MediaRewind => "rewind rwd scrub seek media",
+        Action::PresenterAirMouse => "air mouse presenter spotlight gyro 3d pointer",
+        _ => "",
+    }
+}
+
 /// Dynamic direct-switch actions (`Action::FlowSwitchPeer`) for every paired
-/// Flow computer in `[flow.peers]`.
+/// Flow computer in `[flow.peers]`, plus every configured library Smart Action
+/// (`Action::RunSmartAction`) in `[smart_actions]`.
 pub(crate) fn paired_flow_peer_actions(cx: &App) -> Vec<Action> {
     crate::state::AppState::try_read(cx)
         .map(|state| {
-            state
+            let mut out: Vec<Action> = state
                 .flow_config()
                 .peers()
                 .iter()
                 .map(|peer| Action::FlowSwitchPeer(peer.name.to_string()))
-                .collect()
+                .collect();
+            for id in state.smart_actions().keys() {
+                out.push(Action::RunSmartAction(id.clone()));
+            }
+            out
         })
         .unwrap_or_default()
 }
@@ -193,10 +309,13 @@ pub(crate) fn action_rows_with(
             offer
                 .extra
                 .iter()
-                .filter(|a| a.category() == category)
+                .filter(|a| ui_action_category(a) == category)
                 .cloned(),
         );
-        actions.retain(|action| !offer.hidden.contains(action));
+        actions.retain(|action| {
+            !offer.hidden.contains(action)
+                || (action.is_presenter_air_mouse() && current == Some(action))
+        });
         let category_label = rust_i18n::t!(category.translation_key());
         let category_matches = category_label.to_lowercase().contains(&query);
         // Number the full catalog before filtering so typing in the search box
@@ -215,6 +334,7 @@ pub(crate) fn action_rows_with(
                         .to_lowercase()
                         .contains(&query)
                     || action.label().to_lowercase().contains(&query)
+                    || action_shortcut_search_hint(action).contains(query.as_str())
             })
             .collect();
         if actions.is_empty() {
@@ -236,6 +356,8 @@ pub(crate) fn action_rows_with(
                         .aria_label(accessible_label)
                         .child(
                             h_flex()
+                                .flex_1()
+                                .min_w_0()
                                 .items_center()
                                 .gap_2()
                                 .child(
@@ -245,7 +367,7 @@ pub(crate) fn action_rows_with(
                                         .flex_none()
                                         .text_color(pal.text_muted),
                                 )
-                                .child(div().child(label)),
+                                .child(div().flex_1().min_w_0().truncate().child(label)),
                         )
                         .when(selected, |row| {
                             row.child(
@@ -253,11 +375,7 @@ pub(crate) fn action_rows_with(
                                     .debug_selector(|| format!("{id_prefix}-{action:?}-check"))
                                     .flex_none()
                                     .size_3()
-                                    .child(
-                                        Icon::new(IconName::Check)
-                                            .size_3()
-                                            .text_color(rgb(ACCENT_BLUE)),
-                                    ),
+                                    .child(Icon::new(IconName::Check).size_3().text_color(pal.accent)),
                             )
                         })
                         .on_click(move |_event, window, cx| (on_pick)(action.clone(), window, cx))
@@ -347,33 +465,6 @@ pub(crate) fn editor_fill_scroll_list(
     )
 }
 
-/// A single-field "Open Application or Folder" editor, matching the Action
-/// Ring editor's `path_editor`. Shared by the mouse inspector and the keyboard
-/// key panel: `on_pick` receives the validated target, `on_invalid` runs when
-/// Add is pressed on a blank path so the owner can set `invalid`.
-pub(crate) fn application_editor(
-    id_prefix: &'static str,
-    input: &Entity<InputState>,
-    invalid: bool,
-    on_invalid: Rc<dyn Fn(&mut App)>,
-    on_pick: &PickFn,
-    pal: Palette,
-) -> impl IntoElement {
-    let on_pick = on_pick.clone();
-    add_field_editor(
-        id_prefix,
-        "application",
-        tr!("action_ring.open_application_or_folder"),
-        input,
-        invalid,
-        move |path, window, cx| match ApplicationTarget::new(path, "") {
-            Ok(target) => (on_pick)(Action::OpenApplication(target), window, cx),
-            Err(_) => (on_invalid)(cx),
-        },
-        pal,
-    )
-}
-
 /// A single-field "Run Shell Command" editor, matching the Action Ring
 /// editor's Power User text field. Shared the same way as
 /// [`application_editor`]: `on_pick` receives the command, `on_invalid` runs
@@ -430,6 +521,7 @@ fn add_field_editor(
         .child(editor_section(heading, pal))
         .child(
             h_flex()
+                .items_center()
                 .gap_2()
                 .child(
                     div()
@@ -439,9 +531,8 @@ fn add_field_editor(
                         .child(control_input(input).cleanable(true)),
                 )
                 .child(
-                    Button::new(format!("{id_prefix}-custom-{field}-add"))
+                    control_button(format!("{id_prefix}-custom-{field}-add"))
                         .debug_selector(move || format!("{id_prefix}-custom-{field}-add"))
-                        .compact()
                         .label(tr!("common.add"))
                         .on_click(move |_, window, cx| {
                             let text = submit_input.read(cx).value().to_string();
@@ -471,6 +562,87 @@ mod tests {
             .flat_map(|(_, actions)| actions)
             .collect::<Vec<_>>();
         assert!(actions.contains(&Action::ShowActionsRing));
+    }
+
+    #[test]
+    fn classic_secrets_actions_have_icons_categories_search_hints_and_sensor_3d_filter() {
+        assert_eq!(
+            action_icon_path(&Action::Pan2D),
+            openlogi_ui::action_icons::MOVE_2D_ICON
+        );
+        assert_eq!(
+            action_icon_path(&Action::PanTouch),
+            openlogi_ui::action_icons::MOVE_2D_ICON
+        );
+        assert_eq!(
+            action_icon_path(&Action::PanSpaceDrag),
+            openlogi_ui::action_icons::MOVE_2D_ICON
+        );
+        assert_eq!(
+            action_icon_path(&Action::PresenterAirMouse),
+            openlogi_ui::action_icons::AIR_MOUSE_ICON
+        );
+        for scroll_act in [
+            Action::Pan2D,
+            Action::PanTouch,
+            Action::PanSpaceDrag,
+            Action::RotateLeft,
+            Action::RotateRight,
+            Action::ZoomRotate2D,
+        ] {
+            assert_eq!(ui_action_category(&scroll_act), Category::Scroll);
+            assert!(!action_shortcut_search_hint(&scroll_act).is_empty());
+        }
+        for media_act in [Action::MediaFastForward, Action::MediaRewind] {
+            assert_eq!(ui_action_category(&media_act), Category::Media);
+            assert!(!action_shortcut_search_hint(&media_act).is_empty());
+        }
+        assert_eq!(
+            ui_action_category(&Action::PresenterAirMouse),
+            Category::Mouse
+        );
+        assert!(action_shortcut_search_hint(&Action::PresenterAirMouse).contains("air mouse"));
+    }
+
+    #[gpui::test]
+    fn presenter_air_mouse_hides_without_sensor_3d_unless_currently_bound(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let pal = cx.update(|cx| crate::ui::theme::palette(cx));
+        let noop_pick: PickFn = Rc::new(|_, _, _| {});
+        let hidden_rows = action_rows_with(
+            "test-air",
+            Some(&Action::Copy),
+            "air mouse",
+            ActionOffer {
+                extra: &[],
+                hidden: &[Action::PresenterAirMouse],
+            },
+            &noop_pick,
+            pal,
+        );
+        assert!(
+            hidden_rows.is_empty(),
+            "PresenterAirMouse must be hidden when device lacks sensor_3d and is not currently bound"
+        );
+
+        let preserved_rows = action_rows_with(
+            "test-air",
+            Some(&Action::PresenterAirMouse),
+            "air mouse",
+            ActionOffer {
+                extra: &[],
+                hidden: &[Action::PresenterAirMouse],
+            },
+            &noop_pick,
+            pal,
+        );
+        assert_eq!(
+            preserved_rows.len(),
+            1,
+            "existing PresenterAirMouse binding must remain visible while editing"
+        );
     }
 
     #[test]
@@ -513,6 +685,7 @@ mod tests {
                 openlogi_core::binding::MouseButton::Left,
             )),
             Action::OpenSubRing("editing".to_string()),
+            Action::OpenMainRing,
             Action::FlowSwitchPeer("Work PC".to_string()),
         ];
         for action in Action::catalog().into_iter().chain(uncataloged) {

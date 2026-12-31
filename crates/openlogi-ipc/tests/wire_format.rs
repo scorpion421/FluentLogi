@@ -34,8 +34,9 @@ use std::fmt::Write;
 use bincode::Options;
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{
-    Action, ActionRingIcon, ActionRingSize, ActionRingSlot, ButtonId, GKey, GKeyProfile, GKeySlot,
-    GridKey, GridSlot, KeyCombo, KeypadPage, ModeKey,
+    Action, ActionRingIcon, ActionRingSize, ActionRingSlot, ButtonId, ClickCount, GKey,
+    GKeyProfile, GKeySlot, GridKey, GridSlot, KeyCombo, KeypadPage, ModeKey, ModifiedClick,
+    MouseButton,
 };
 use openlogi_core::config::{
     ConfigRevision, FlowPeerName, FlowPublicKey, Lighting, ScrollResolution,
@@ -44,6 +45,9 @@ use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, ChangedOnLight, DeviceInventory,
     DeviceKind, DeviceModelInfo, DeviceTransports, LightCapabilities, LightState, LightValueRange,
     LightValueUnit, LockKey, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice,
+};
+use openlogi_core::firmware::{
+    FirmwareEntityKind, FirmwareEntityRecord, FirmwareSecurityAdvisory, FirmwareTransportKind,
 };
 use openlogi_core::hid::{
     BacklightChange, BacklightControls, BacklightDuration, BacklightEffect, BacklightEffects,
@@ -59,13 +63,16 @@ use openlogi_core::hid::{
 };
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
-    AgentResponse, AgentSnapshot, AgentStatus, BacklightObservation, ChosenLight, ClientKind,
-    ConfigReloadError, FlowIdentity, FlowLinkState, FlowPairTarget, FlowPairingCommandError,
-    FlowPairingFailure, FlowPairingPeer, FlowPairingPhase, FlowPeerStatus, FlowPlatform,
-    FlowStatus, ForegroundApps, FoundDevice, Identity, InventoryHealth, LockKeyChange,
-    LockKeyObservation, MonitorEvent, Notice, NoticeKind, NoticeObservation, Observation,
-    ObservedLight, PROTOCOL_VERSION, PairingCommandError, PairingFailure, PairingPhase,
-    PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict, SecureInput,
+    AgentResponse, AgentSnapshot, AgentStatus, BacklightInhibitReason, BacklightObservation,
+    ChosenLight, ClientKind, ConfigReloadError, CrownHudObservation, CrownHudPayload,
+    CrownPluginServerStatus, DpiScrubObservation, DpiScrubPayload, DpiScrubUnit,
+    FirmwareInventoryReport, FlowEdgeFlash, FlowEdgeFlashObservation, FlowEdgeSide, FlowIdentity,
+    FlowLinkState, FlowPairTarget, FlowPairingCommandError, FlowPairingFailure, FlowPairingPeer,
+    FlowPairingPhase, FlowPeerStatus, FlowPlatform, FlowStatus, ForegroundApps, FoundDevice,
+    HostOsPlatform, Identity, InventoryHealth, LockKeyChange, LockKeyObservation,
+    LvfsUpdateCandidate, MonitorEvent, Notice, NoticeKind, NoticeObservation, Observation,
+    Observed, ObservedLight, OsLayoutState, PROTOCOL_VERSION, PairingCommandError, PairingFailure,
+    PairingPhase, PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict, SecureInput,
     SmoothScrollObservation, StatusToastAccent, StatusToastIcon, StatusToastObservation,
     StatusToastPayload, TrayFlyoutIcon, TrayFlyoutInvocation, TrayFlyoutNode,
     TrayFlyoutObservation, VirtualKeyboardStatus,
@@ -124,7 +131,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 58);
+    assert_eq!(PROTOCOL_VERSION, 68);
 }
 
 #[test]
@@ -655,6 +662,9 @@ fn easy_switch_channel_icons() {
     assert_wire(&ActionRingIcon::Channel1, "36");
     assert_wire(&ActionRingIcon::Channel2, "37");
     assert_wire(&ActionRingIcon::Channel3, "38");
+    assert_wire(&ActionRingIcon::ActionsRing, "39");
+    assert_wire(&ActionRingIcon::MouseLeft, "3a");
+    assert_wire(&ActionRingIcon::MouseRight, "3b");
 }
 
 /// The agent identity is frozen: a helper from any build has to be able to
@@ -680,13 +690,23 @@ fn action_ring_types() {
                     icon: ActionRingIcon::Keyboard,
                     custom_icon_path: None,
                     is_sub_ring: false,
+                    adjust_label: None,
+                    status_value: None,
+                    toggled_on: None,
+                    keep_open: false,
+                    accent: None,
                 },
             )]),
             language: Some("fr".to_string()),
             size: ActionRingSize::Large,
             sub_ring_title: None,
+            breadcrumb: Vec::new(),
+            opacity_percent: 92,
+            timeout_seconds: 15,
+            show_number_badges: false,
+            folder_dwell_ms: 240,
         },
-        "2a01000343757400070000010266720200",
+        "2a010003437574000700000000000000010266720200005c0f00f0",
     );
     assert_wire(
         &ActionRingPresentation {
@@ -695,8 +715,13 @@ fn action_ring_types() {
             icon: ActionRingIcon::Keyboard,
             custom_icon_path: None,
             is_sub_ring: false,
+            adjust_label: None,
+            status_value: None,
+            toggled_on: None,
+            keep_open: false,
+            accent: None,
         },
-        "0343757401070000",
+        "03437574010700000000000000",
     );
     assert_wire(&ActionRingSize::Small, "00");
     assert_wire(&ActionRingSize::Large, "02");
@@ -716,8 +741,10 @@ fn action_ring_types() {
             current_level: 3,
             levels: 8,
             visible: true,
+            inhibit_reason: None,
+            language: None,
         },
-        "07030801",
+        "070308010000",
     );
     assert_wire(&ActionRingCommandError::SessionNotFound, "00");
     assert_wire(&ActionRingCommandError::SlotEmpty, "01");
@@ -800,8 +827,16 @@ fn agent_status() {
         })),
         virtual_keyboard: VirtualKeyboardStatus::Active,
         panic_safe_mode: false,
+        available_update: None,
     };
-    assert_wire(&status, "010001010705302e362e3601000101016101410200");
+    assert_wire(&status, "010001010705302e362e360100010101610141020000");
+
+    let mut with_update = status;
+    with_update.available_update = Some("0.16.0-beta.2".into());
+    assert_wire(
+        &with_update,
+        "010001010705302e362e3601000101016101410200010d302e31362e302d626574612e32",
+    );
 
     assert_wire(&InventoryHealth::Scanning, "00");
     assert_wire(&InventoryHealth::Ready, "01");
@@ -830,6 +865,7 @@ fn agent_snapshot() {
             secure_input: SecureInput::Off,
             virtual_keyboard: VirtualKeyboardStatus::Unsupported,
             panic_safe_mode: false,
+            available_update: None,
         },
         inventory: Vec::new(),
         standalone: Vec::new(),
@@ -847,7 +883,7 @@ fn agent_snapshot() {
     };
     assert_wire(
         &snapshot,
-        "010001010705302e362e360100000000000000000000000000000000\
+        "010001010705302e362e36010000000000000000000000000000000000\
          e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     );
 
@@ -858,7 +894,7 @@ fn agent_snapshot() {
     };
     assert_wire(
         &observed,
-        "03010001010705302e362e360100000000000000000000000000000000\
+        "03010001010705302e362e36010000000000000000000000000000000000\
          e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     );
 }
@@ -1122,6 +1158,11 @@ fn device_inventory() {
                 button_analytics: true,
                 persistent_remap: true,
                 disable_keys_by_usage: false,
+                crown: false,
+                touchpad: false,
+                solar_dashboard: false,
+                button_swap: false,
+                sensor_3d: false,
             }),
             settings_revision: 7,
             hidpp10: false,
@@ -1131,7 +1172,7 @@ fn device_inventory() {
     }];
     assert_wire(
         &inventory,
-        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b0101010000010101010100010101010101010000000100000000010101010100070001fb17010103",
+        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b01010100000101010101000101010101010100000001000000000101010101000000000000070001fb17010103",
     );
 }
 
@@ -1756,4 +1797,423 @@ fn bluetooth_pairing_wire_variants_are_appended() {
         },
         "0e036f6666",
     );
+}
+
+#[test]
+fn v61_smart_actions_crown_touchpad_and_battery_charged_roundtrip() {
+    use openlogi_core::hid::{CrownState, CrownTactileMode, TouchpadConfig, TouchpadState};
+    use openlogi_ipc::SmartActionRuntimeStatus;
+
+    let charged = NoticeKind::BatteryCharged {
+        name: Some("MX".into()),
+        kind: DeviceKind::Mouse,
+        battery: BatteryInfo {
+            percentage: Some(100),
+            level: BatteryLevel::Full,
+            status: BatteryStatus::Full,
+        },
+    };
+    assert_wire(&charged, "0101024d580001640303");
+
+    let crown = CrownState {
+        tactile_mode: CrownTactileMode::FreeSpin,
+        supports_ratchet_control: true,
+        supports_touch_tap: true,
+        supports_proximity: false,
+        supports_press: true,
+    };
+    assert_wire(&crown, "0101010001");
+
+    let tp = TouchpadState::default();
+    assert_wire(&tp, "000000000000000000000000");
+
+    let status = SmartActionRuntimeStatus {
+        running_ids: vec!["loop-1".into()],
+        hotkey_conflicts: std::collections::BTreeMap::new(),
+    };
+    assert_wire(&status, "01066c6f6f702d3100");
+
+    let route = DeviceRoute::Bolt {
+        receiver_uid: "F00DCAFE".into(),
+        slot: 1,
+    };
+    let _ = wire_bytes(&AgentRequest::ReadCrown {
+        route: route.clone(),
+    });
+    let _ = wire_bytes(&AgentRequest::SetCrownMode {
+        route: route.clone(),
+        mode: CrownTactileMode::Ratchet,
+    });
+    let _ = wire_bytes(&AgentRequest::ReadTouchpad {
+        route: route.clone(),
+    });
+    let _ = wire_bytes(&AgentRequest::SetTouchpad {
+        route,
+        config: TouchpadConfig::default(),
+    });
+    let _ = wire_bytes(&AgentRequest::RunSmartAction {
+        id: "macro-1".into(),
+    });
+    let _ = wire_bytes(&AgentRequest::StopSmartActions {});
+    let _ = wire_bytes(&AgentRequest::SmartActionStatus {});
+    let _ = wire_bytes(&AgentRequest::PreviewBatteryNotice {
+        critical: true,
+        charged: false,
+    });
+}
+
+#[test]
+fn v62_solar_dashboard_and_button_swap_wire_roundtrip() {
+    use openlogi_core::hid::{SolarDashboardStatus, SolarLightTier};
+
+    let solar = SolarDashboardStatus::new(85, 140);
+    assert_eq!(solar.tier, SolarLightTier::GoodIndoor);
+    assert_wire(&solar, "558c01");
+    assert_wire(&HidppOperation::ReadSolarDashboard, "29");
+    assert_wire(&HidppOperation::TriggerSolarLightCheck, "2a");
+    assert_wire(&HidppOperation::ReadButtonSwap, "2b");
+    assert_wire(&HidppOperation::WriteButtonSwap, "2c");
+
+    let route = DeviceRoute::Bolt {
+        receiver_uid: "F00DCAFE".into(),
+        slot: 1,
+    };
+    let _ = wire_bytes(&AgentRequest::ReadSolarStatus {
+        route: route.clone(),
+    });
+    let _ = wire_bytes(&AgentRequest::TriggerSolarLightCheck {
+        route: route.clone(),
+    });
+    let _ = wire_bytes(&AgentRequest::ReadButtonSwap {
+        route: route.clone(),
+    });
+    let _ = wire_bytes(&AgentRequest::SetButtonSwap {
+        route,
+        swapped: true,
+    });
+}
+
+#[test]
+fn v63_classic_gems_actions_and_click_counts_wire_roundtrip() {
+    // 1. Appended Action variants (`0x68..=0x72`).
+    assert_wire(&Action::InteractiveDpiControl, "68");
+    assert_wire(&Action::CycleCrownTool, "69");
+    assert_wire(&Action::OpenFluentLogi, "6a");
+    assert_wire(&Action::ContextMenu, "6b");
+    assert_wire(&Action::MediaStop, "6c");
+    assert_wire(&Action::OpenDefaultMail, "6d");
+    assert_wire(&Action::OpenMediaPlayer, "6e");
+    assert_wire(&Action::MinimizeAllWindows, "6f");
+    assert_wire(&Action::SignOut, "70");
+    assert_wire(&Action::Hibernate, "71");
+    assert_wire(&Action::ShutDown, "72");
+
+    // 2. ClickCount & ModifiedClick over binary bincode + ButtonId::ThumbwheelDoubleTap.
+    assert_wire(&ClickCount::Single, "00");
+    assert_wire(&ClickCount::Double, "01");
+    assert_wire(&ClickCount::Triple, "02");
+
+    let ctrl = "Ctrl".parse().expect("valid modifier");
+    assert_wire(
+        &Action::ModifiedClick(ModifiedClick::new(ctrl, MouseButton::Left)),
+        "61040000",
+    );
+    assert_wire(
+        &Action::ModifiedClick(ModifiedClick::with_count(
+            ctrl,
+            MouseButton::Left,
+            ClickCount::Double,
+        )),
+        "61040001",
+    );
+    assert_wire(
+        &Action::ModifiedClick(ModifiedClick::with_count(
+            ctrl,
+            MouseButton::Right,
+            ClickCount::Triple,
+        )),
+        "61040102",
+    );
+    assert_wire(
+        &ButtonId::ThumbwheelDoubleTap,
+        "135468756d62776865656c446f75626c65546170",
+    );
+
+    // 3. BacklightInhibitReason & BacklightObservation.
+    assert_wire(&BacklightInhibitReason::AmbientLightSaturated, "00");
+    assert_wire(&BacklightInhibitReason::LowBatteryPowerSave, "01");
+    assert_wire(
+        &BacklightObservation {
+            generation: 4,
+            current_level: 0,
+            levels: 8,
+            visible: false,
+            inhibit_reason: Some(BacklightInhibitReason::AmbientLightSaturated),
+            language: Some("de".into()),
+        },
+        "04000800010001026465",
+    );
+}
+
+#[test]
+fn v63_classic_gems_observations_os_layout_and_rpcs_wire_roundtrip() {
+    // 4. HostOsPlatform, OsLayoutState, and HidppOperation::ReadOsLayout.
+    assert_wire(&HostOsPlatform::Windows, "00");
+    assert_wire(&HostOsPlatform::MacOs, "01");
+    assert_wire(&HostOsPlatform::Linux, "02");
+    assert_wire(&HostOsPlatform::ChromeOs, "03");
+    assert_wire(&HostOsPlatform::Ios, "04");
+    assert_wire(&HostOsPlatform::Android, "05");
+    assert_wire(&HostOsPlatform::Unknown, "06");
+    assert_wire(&HidppOperation::ReadOsLayout, "2d");
+    assert_wire(
+        &OsLayoutState {
+            active_platform: HostOsPlatform::MacOs,
+            matches_host: false,
+            settable: true,
+        },
+        "010001",
+    );
+
+    // 5. DpiScrubObservation & CrownHudObservation.
+    assert_wire(
+        &DpiScrubObservation {
+            generation: 2,
+            shown: Some(DpiScrubPayload {
+                device_name: "MX".into(),
+                active_slot: 1,
+                slot_1_dpi: 800,
+                slot_2_dpi: 1600,
+                current_dpi: 1600,
+                min_dpi: 200,
+                max_dpi: 8000,
+                step_dpi: 50,
+                scrubbing: true,
+            }),
+            language: Some("en".into()),
+            unit: DpiScrubUnit::Dpi,
+        },
+        "0201024d5801fb2003fb4006fb4006c8fb401f32010102656e00",
+    );
+    assert_wire(
+        &CrownHudObservation {
+            generation: 3,
+            shown: Some(CrownHudPayload {
+                app_name: Some("PS".into()),
+                active_tool_label: "Zoom".into(),
+                tool_index: 1,
+                tool_count: 3,
+                left_label: "-".into(),
+                right_label: "+".into(),
+                ratchet: false,
+            }),
+            language: None,
+        },
+        "030101025053045a6f6f6d0103012d012b0000",
+    );
+
+    // 6. Appended Agent RPC methods (`0x63..=0x66`).
+    let route = DeviceRoute::Bolt {
+        receiver_uid: "F00DCAFE".into(),
+        slot: 1,
+    };
+    assert_wire(&AgentRequest::ObserveDpiScrub { since: 5 }, "6305");
+    assert_wire(&AgentRequest::ObserveCrownHud { since: 6 }, "6406");
+    assert_wire(
+        &AgentRequest::ReadOsLayout {
+            route: route.clone(),
+        },
+        "650008463030444341464501",
+    );
+    assert_wire(
+        &AgentRequest::SyncOsLayoutToHost { route },
+        "660008463030444341464501",
+    );
+}
+
+#[test]
+fn v65_classic_secrets_actions_buttons_capabilities_and_rpcs_wire_roundtrip() {
+    // 1. Nine appended Action variants (`0x73..=0x7b`).
+    assert_wire(&Action::Pan2D, "73");
+    assert_wire(&Action::PanTouch, "74");
+    assert_wire(&Action::PanSpaceDrag, "75");
+    assert_wire(&Action::RotateLeft, "76");
+    assert_wire(&Action::RotateRight, "77");
+    assert_wire(&Action::ZoomRotate2D, "78");
+    assert_wire(&Action::MediaFastForward, "79");
+    assert_wire(&Action::MediaRewind, "7a");
+    assert_wire(&Action::PresenterAirMouse, "7b");
+
+    // 2. Appended ButtonId variants (`MainWheelUp`, `MainWheelDown`).
+    assert_wire(&ButtonId::MainWheelUp, "0b4d61696e576865656c5570");
+    assert_wire(&ButtonId::MainWheelDown, "0d4d61696e576865656c446f776e");
+
+    // 3. DpiScrubUnit on DpiScrubObservation.
+    assert_wire(&DpiScrubUnit::Dpi, "00");
+    assert_wire(&DpiScrubUnit::PointerSpeedPercent, "01");
+    assert_wire(
+        &DpiScrubObservation {
+            generation: 5,
+            shown: None,
+            language: None,
+            unit: DpiScrubUnit::PointerSpeedPercent,
+        },
+        "05000001",
+    );
+
+    // 4. FlowEdgeSide, FlowEdgeFlash, FlowEdgeFlashObservation, and Observed<T>.
+    assert_wire(&FlowEdgeSide::Left, "00");
+    assert_wire(&FlowEdgeSide::Right, "01");
+    assert_wire(&FlowEdgeSide::Top, "02");
+    assert_wire(&FlowEdgeSide::Bottom, "03");
+    let flash_obs = Observed::new(
+        7,
+        FlowEdgeFlashObservation {
+            flash: Some(FlowEdgeFlash {
+                side: FlowEdgeSide::Right,
+                monitor_x: 0,
+                monitor_y: 0,
+                monitor_width: 2560,
+                monitor_height: 1440,
+                segment_start_px: 120,
+                segment_end_px: 1320,
+                sequence: 3,
+            }),
+        },
+    );
+    let encoded_flash = wire_bytes(&flash_obs);
+    assert_wire(&flash_obs, &encoded_flash);
+
+    // 5. CrownPluginServerStatus.
+    let plugin_status = CrownPluginServerStatus {
+        listening: true,
+        connected_clients: 2,
+        active_plugin_app: Some("Photoshop".into()),
+    };
+    assert_wire(&plugin_status, "0102010950686f746f73686f70");
+
+    // 6. Appended Agent RPC methods (`0x67..=0x68`).
+    assert_wire(
+        &AgentRequest::ObserveFlowEdgeFlash {
+            last_revision: None,
+        },
+        "6700",
+    );
+    assert_wire(
+        &AgentRequest::ObserveFlowEdgeFlash {
+            last_revision: Some(9),
+        },
+        "670109",
+    );
+    assert_wire(&AgentRequest::CrownPluginServerStatus {}, "68");
+}
+
+#[track_caller]
+fn assert_wire_roundtrip<T>(value: &T)
+where
+    T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+{
+    let bytes = bincode::DefaultOptions::new()
+        .serialize(value)
+        .expect("wire types serialize");
+    let decoded: T = bincode::DefaultOptions::new()
+        .deserialize(&bytes)
+        .expect("wire types deserialize");
+    assert_eq!(
+        decoded, *value,
+        "wire round-trip decoded value differs from input"
+    );
+    let re_bytes = bincode::DefaultOptions::new()
+        .serialize(&decoded)
+        .expect("wire types re-serialize");
+    assert_eq!(
+        re_bytes, bytes,
+        "wire round-trip failed - re-encoded bytes differ"
+    );
+}
+
+fn sample_firmware_inventory_report() -> FirmwareInventoryReport {
+    FirmwareInventoryReport {
+        device_key: "bolt:F00DCAFE:1".into(),
+        device_name: "MX Master 3S".into(),
+        transport: FirmwareTransportKind::BoltReceiver,
+        is_receiver: false,
+        entities: vec![
+            FirmwareEntityRecord {
+                entity_index: 0,
+                kind: FirmwareEntityKind::MainApplication,
+                prefix: "MPM".into(),
+                major: 22,
+                minor: 1,
+                build: 6,
+                active: true,
+                transport_pid: Some(0xb034),
+            },
+            FirmwareEntityRecord {
+                entity_index: 1,
+                kind: FirmwareEntityKind::Bootloader,
+                prefix: "BOT".into(),
+                major: 1,
+                minor: 0,
+                build: 4,
+                active: false,
+                transport_pid: None,
+            },
+        ],
+        in_bootloader_mode: false,
+        battery_percent: Some(82),
+        charging: false,
+        advisories: vec![
+            FirmwareSecurityAdvisory::BastilleMouseJack {
+                current_version: "12.05.0028".into(),
+                safe_min_version: "12.08.0000".into(),
+            },
+            FirmwareSecurityAdvisory::BootloaderModeActive {
+                bootloader_prefix: "BOT".into(),
+            },
+        ],
+        lvfs_guid_hint: Some("9d131a0c-a606-580f-8eda-80587250b8d6".into()),
+    }
+}
+
+fn sample_lvfs_candidate() -> LvfsUpdateCandidate {
+    LvfsUpdateCandidate {
+        component_id: "com.logitech.Unifying.RQR12.signed.firmware".into(),
+        name: "Unifying".into(),
+        version: "RQR12.11_B0032".into(),
+        summary: "Security and stability update".into(),
+        download_url: "https://cdn.fwupd.org/downloads/unifying.cab".into(),
+        sha256_hex: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        release_notes: "Patches MouseJack vulnerability.".into(),
+        size_bytes: 81_638,
+        matched_guid: "9d131a0c-a606-580f-8eda-80587250b8d6".into(),
+    }
+}
+
+#[test]
+fn v68_readonly_firmware_inspector_wire_roundtrip() {
+    assert_wire_roundtrip(&sample_firmware_inventory_report());
+    assert_wire_roundtrip(&sample_lvfs_candidate());
+    assert_wire(&AgentRequest::InspectFirmware { device_key: None }, "6900");
+    assert_wire(
+        &AgentRequest::InspectFirmware {
+            device_key: Some("mx".into()),
+        },
+        "6901026d78",
+    );
+    assert_wire(
+        &AgentRequest::CheckLvfsUpdates {
+            device_key: "mx".into(),
+        },
+        "6a026d78",
+    );
+
+    let responses = [
+        AgentResponse::InspectFirmware(Ok(vec![sample_firmware_inventory_report()])),
+        AgentResponse::CheckLvfsUpdates(Ok(vec![sample_lvfs_candidate()])),
+    ];
+    for response in responses {
+        let hex = wire_bytes(&response);
+        assert_wire(&response, &hex);
+    }
 }

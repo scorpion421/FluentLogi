@@ -3,14 +3,14 @@
 //! [`CameraPreview::set_target`] is the single lifecycle switch: the parent
 //! ([`crate::app::AppView`]) calls it each render with the active camera's id
 //! while the live-preview tab is showing, or `None` otherwise. Passing `None`
-//! — leaving the tab, going home, or selecting another device — drops the
+//! (leaving the tab, going home, or selecting another device) drops the
 //! `AVCaptureSession`, so the LED goes off and the camera leaves zero CPU,
 //! memory, and GPU texture behind. The camera is therefore active *only* while
 //! you are looking at it.
 //!
 //! While permission is undetermined the placeholder is a click target that
 //! fires the system consent prompt
-//! ([`crate::features::camera::request_camera_access`]) — the prompt must
+//! ([`crate::features::camera::request_camera_access`]) - the prompt must
 //! originate in-app because macOS only lists an app under Privacy → Camera
 //! after it has requested access at least once. Once the grant lands, the
 //! helper's typed permission event starts the deferred stream.
@@ -64,7 +64,7 @@ pub(crate) const PREVIEW_W: Rems = rems(30.); // 480 px at the standard 16 px re
 const PREVIEW_H: Rems = rems(16.875); // 16:9
 /// How long to wait before opening a camera again after a failed start. A
 /// camera another application holds becomes free when that application lets go
-/// of it, which raises no event to wait on — so poll, slowly enough that a
+/// of it, which raises no event to wait on - so poll, slowly enough that a
 /// camera left busy costs one activation attempt every couple of seconds.
 const RETRY_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -75,7 +75,7 @@ pub struct CameraPreview {
     lifecycle: PreviewLifecycle,
     /// What the selected camera offers, read each time its stream (re)opens.
     /// Empty before the first open, after the target changes, and on backends
-    /// that list nothing — which hides the mode dropdowns.
+    /// that list nothing - which hides the mode dropdowns.
     modes: StreamModes,
     /// How the selected camera is attached over USB, read with its modes.
     /// `None` before the first open, after the target changes, and where the
@@ -135,7 +135,7 @@ impl PreviewLifecycle {
 
 /// The camera `target` is, as the selected device: its config key and the mode
 /// saved for it (`None` when none is chosen). `None` when `target` is not the
-/// selected camera — the preview then falls back to the backend's default and
+/// selected camera - the preview then falls back to the backend's default and
 /// shows no mode dropdowns, rather than guessing whose settings to use.
 fn saved_mode(target: &str, cx: &App) -> Option<(String, Option<StreamMode>)> {
     let state = AppState::try_read(cx)?;
@@ -198,7 +198,7 @@ impl CameraPreview {
             return;
         }
         // Stop the old stream first: drop the session (LED off), cancel the
-        // repaint pump, and free the GPU texture immediately — not in `render`,
+        // repaint pump, and free the GPU texture immediately - not in `render`,
         // which stops running the moment the preview leaves the screen.
         self.lifecycle = PreviewLifecycle::Stopped;
         // Another camera's modes and link must not be offered for this one.
@@ -214,7 +214,7 @@ impl CameraPreview {
         cx.notify();
     }
 
-    /// Free the frame on screen and its GPU texture at once — not in `render`,
+    /// Free the frame on screen and its GPU texture at once - not in `render`,
     /// which stops running the moment the preview leaves the screen.
     fn drop_frame(&mut self, cx: &mut Context<Self>) {
         if let Some(old) = self.current_image.take() {
@@ -314,8 +314,8 @@ impl CameraPreview {
         // listing takes the camera (Windows), the open is what read them, so
         // this is the list the stream was opened against, not one from before
         // the camera came back on another cable. It stays listed for a camera
-        // that failed to open — a mode that will not open is exactly when
-        // picking another is wanted — and is driver metadata otherwise, cheap
+        // that failed to open - a mode that will not open is exactly when
+        // picking another is wanted - and is driver metadata otherwise, cheap
         // enough for the UI thread. A camera whose modes cannot be read gets
         // none listed.
         self.modes = self.capture.stream_modes(&target).unwrap_or_else(|error| {
@@ -394,6 +394,10 @@ impl CameraPreview {
 }
 
 impl Render for CameraPreview {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "renders responsive camera preview lifecycle states in one cohesive view"
+    )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = theme::palette(cx);
         let granted = self.capture.access_granted();
@@ -432,7 +436,8 @@ impl Render for CameraPreview {
         let mode_picker = self.show_modes(window, cx);
 
         let surface = v_flex()
-            .w(PREVIEW_W)
+            .w_full()
+            .max_w(PREVIEW_W)
             .h(PREVIEW_H)
             .items_center()
             .justify_center()
@@ -494,6 +499,8 @@ impl Render for CameraPreview {
             );
 
         v_flex()
+            .w_full()
+            .max_w(PREVIEW_W)
             .gap_3()
             .child(surface)
             .when_some(self.show_link_notice(pal), ParentElement::child)
@@ -506,7 +513,8 @@ impl CameraPreview {
     fn show_link_notice(&self, pal: Palette) -> Option<gpui::Div> {
         self.link_notice().map(|notice| {
             div()
-                .w(PREVIEW_W)
+                .w_full()
+                .max_w(PREVIEW_W)
                 .text_caption()
                 .text_color(pal.text_primary)
                 .child(notice)
@@ -551,8 +559,8 @@ impl CameraPreview {
     /// What the resolution and frame-rate dropdowns show, when the selected
     /// camera lists modes.
     ///
-    /// Shown whenever its modes are known — streaming, restarting, or a start
-    /// that failed — because a mode that will not open is exactly when picking
+    /// Shown whenever its modes are known - streaming, restarting, or a start
+    /// that failed - because a mode that will not open is exactly when picking
     /// another is wanted. The selection is the mode the stream resolves to, not
     /// the raw saved choice, so a stale choice shows the default it fell back
     /// to.
@@ -579,7 +587,8 @@ fn build_image(frame: Frame) -> Option<Arc<RenderImage>> {
 
 fn preview_image(image: Arc<RenderImage>, pal: Palette) -> impl IntoElement {
     img(image)
-        .w(PREVIEW_W)
+        .w_full()
+        .max_w(PREVIEW_W)
         .h(PREVIEW_H)
         .rounded(pal.card_radius)
 }

@@ -16,7 +16,6 @@ use openlogi_core::config::HudOverlaySettings;
 use openlogi_core::device::LockKey;
 use openlogi_ipc::LockKeyChange;
 use openlogi_ui::action_icons::LOCK_KEY_ICON;
-use openlogi_ui::color::{self, neutral};
 use tracing::warn;
 
 use crate::fluent;
@@ -26,9 +25,6 @@ use crate::platform::NoticePlacement;
 /// Wide enough for the longest translated title on one line.
 const WIDTH: f32 = 360.0;
 const HEIGHT: f32 = 72.0;
-
-/// The glyph of a key that is now off.
-const RELEASED: Hsla = neutral(0.60, 1.0);
 
 /// The catalog key for the text that announces `change`.
 pub(crate) const fn title_key(change: LockKeyChange) -> &'static str {
@@ -43,54 +39,60 @@ pub(crate) const fn title_key(change: LockKeyChange) -> &'static str {
 }
 
 /// The colour of the glyph for a key that is now `engaged` or not. A key that
-/// is on takes the brand accent, the same blue the backlight indicator's bar
-/// and the settings app paint with.
-fn glyph_colour(engaged: bool) -> Hsla {
-    if engaged { color::accent() } else { RELEASED }
+/// is on takes the theme-adapted Fluent 2 accent, and an off key uses the
+/// accessible muted glyph token.
+fn glyph_colour(engaged: bool, dark: bool, opacity: u8) -> Hsla {
+    if engaged {
+        fluent::accent_for(dark, opacity)
+    } else {
+        fluent::inactive_glyph_for(dark, opacity)
+    }
 }
 
 /// The indicator window's view: the latest change the agent is showing.
 pub(crate) struct LockKeyView {
     change: LockKeyChange,
     hud: HudOverlaySettings,
+    dark_mode: bool,
 }
 
 impl Render for LockKeyView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let opacity = self.hud.opacity_percent;
-        let glyph = Hsla {
-            a: fluent::content_alpha(opacity),
-            ..glyph_colour(self.change.engaged)
-        };
-        fluent::apply_overlay_font(div())
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .gap(px(12.0))
-            .w(px(WIDTH))
-            .h(px(HEIGHT))
-            .px(px(20.0))
-            .rounded(px(fluent::OVERLAY_RADIUS))
-            .bg(fluent::surface_dark(opacity))
-            .border_1()
-            .border_color(fluent::border_dark(opacity))
-            .text_color(fluent::text_primary_dark(opacity))
-            .child(
-                svg()
-                    .path(LOCK_KEY_ICON)
-                    .size(px(24.0))
-                    .flex_none()
-                    .text_color(glyph),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .font_weight(fluent::TITLE_WEIGHT)
-                    .child(rust_i18n::t!(title_key(self.change)).into_owned()),
-            )
+        let dark = self.dark_mode;
+        let glyph = glyph_colour(self.change.engaged, dark, opacity);
+        div().size_full().p(px(fluent::STACK_INSET)).child(
+            fluent::apply_overlay_font(div())
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(12.0))
+                .w(px(WIDTH))
+                .h(px(HEIGHT))
+                .px(px(20.0))
+                .rounded(px(fluent::OVERLAY_RADIUS))
+                .bg(fluent::surface_for(dark, opacity))
+                .border_1()
+                .border_color(fluent::border_for(dark, opacity))
+                .shadow(fluent::card_shadow(dark))
+                .text_color(fluent::text_primary_for(dark, opacity))
+                .child(
+                    svg()
+                        .path(LOCK_KEY_ICON)
+                        .size(px(24.0))
+                        .flex_none()
+                        .text_color(glyph),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .font_weight(fluent::TITLE_WEIGHT)
+                        .child(rust_i18n::t!(title_key(self.change)).into_owned()),
+                ),
+        )
     }
 }
 
@@ -130,10 +132,13 @@ pub(crate) fn present(cx: &mut App, shown: Option<LockKeyChange>) {
     };
     crate::smooth_scroll::close_open(cx);
     crate::status_toast::close_open(cx);
+    crate::dpi_scrub::close_open(cx);
+    crate::crown_hud::close_open(cx);
     let hud = crate::hud_config::current();
+    let dark_mode = crate::hud_config::is_dark_mode();
     let title = window_title();
     if open.is_empty() {
-        open_indicator_window(cx, &title, change, hud);
+        open_indicator_window(cx, &title, change, hud, dark_mode);
         return;
     }
     for view in open {
@@ -141,6 +146,7 @@ pub(crate) fn present(cx: &mut App, shown: Option<LockKeyChange>) {
         let _ = view.update(cx, |view, window, cx| {
             window.set_window_title(&title);
             view.change = change;
+            view.dark_mode = dark_mode;
             if view.hud != hud {
                 view.hud = hud;
                 hud_changed = true;
@@ -162,13 +168,15 @@ fn open_indicator_window(
     title: &str,
     change: LockKeyChange,
     hud: HudOverlaySettings,
+    dark_mode: bool,
 ) {
     let placement = match NoticePlacement::capture_hud(
         cx,
-        Size::new(px(WIDTH), px(HEIGHT)),
+        fluent::with_shadow_inset(Size::new(px(WIDTH), px(HEIGHT))),
         Some("openlogi-lock-key-osd"),
         hud,
-        0.0,
+        fluent::STACK_INSET,
+        true,
     ) {
         Ok(placement) => placement,
         Err(error) => {
@@ -181,7 +189,11 @@ fn open_indicator_window(
     };
     let handle = match cx.open_window(options, |window, cx| {
         window.set_window_title(title);
-        cx.new(|_| LockKeyView { change, hud })
+        cx.new(|_| LockKeyView {
+            change,
+            hud,
+            dark_mode,
+        })
     }) {
         Ok(handle) => handle,
         Err(error) => {
@@ -208,15 +220,18 @@ fn reposition_windows_indicator(
 ) {
     let Ok(placement) = NoticePlacement::capture_hud(
         cx,
-        Size::new(px(WIDTH), px(HEIGHT)),
+        fluent::with_shadow_inset(Size::new(px(WIDTH), px(HEIGHT))),
         Some("openlogi-lock-key-osd"),
         hud,
-        0.0,
+        fluent::STACK_INSET,
+        true,
     ) else {
         return;
     };
     let _ = handle.update(cx, |_, window, cx| {
-        let _ = placement.show(window).map(|()| window.bounds_changed(cx));
+        let _ = placement
+            .reposition(window)
+            .map(|()| window.bounds_changed(cx));
     });
 }
 
@@ -226,11 +241,16 @@ fn open_indicator_window(
     title: &str,
     change: LockKeyChange,
     hud: HudOverlaySettings,
+    dark_mode: bool,
 ) {
     let options = window_options(cx);
     if let Err(error) = cx.open_window(options, |window, cx| {
         window.set_window_title(title);
-        cx.new(|_| LockKeyView { change, hud })
+        cx.new(|_| LockKeyView {
+            change,
+            hud,
+            dark_mode,
+        })
     }) {
         warn!(%error, "could not open the lock-key indicator window");
     }
@@ -238,7 +258,11 @@ fn open_indicator_window(
 
 #[cfg(any(not(target_os = "windows"), test))]
 fn window_options(cx: &mut App) -> WindowOptions {
-    let bounds = Bounds::centered(None, Size::new(px(WIDTH), px(HEIGHT)), cx);
+    let bounds = Bounds::centered(
+        None,
+        fluent::with_shadow_inset(Size::new(px(WIDTH), px(HEIGHT))),
+        cx,
+    );
     WindowOptions {
         titlebar: None,
         focus: false,
@@ -299,9 +323,17 @@ mod tests {
 
     #[test]
     fn a_key_turning_on_is_drawn_apart_from_one_turning_off() {
-        assert_eq!(glyph_colour(true), color::accent());
-        assert_eq!(glyph_colour(false), RELEASED);
-        assert_ne!(glyph_colour(true), glyph_colour(false));
+        for dark in [true, false] {
+            assert_eq!(glyph_colour(true, dark, 100), fluent::accent_for(dark, 100));
+            assert_eq!(
+                glyph_colour(false, dark, 100),
+                fluent::inactive_glyph_for(dark, 100)
+            );
+            assert_ne!(
+                glyph_colour(true, dark, 100),
+                glyph_colour(false, dark, 100)
+            );
+        }
     }
 
     /// The change each open indicator window shows.

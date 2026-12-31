@@ -1,10 +1,10 @@
-//! The vendored glyphs the overlay draws — Actions Ring slots and its
-//! notices — as a GPUI `AssetSource` and as plain bytes.
+//! The vendored glyphs the overlay draws - Actions Ring slots and its
+//! notices - as a GPUI `AssetSource` and as plain bytes.
 //!
 //! Both frontends draw ring slots, so both need these bytes; nothing else in
 //! either app's artwork is shared, which is why this source serves *only*
 //! `action-icons/` and reports every other path as absent. A frontend needing
-//! more composes this with its own source rather than growing this one —
+//! more composes this with its own source rather than growing this one -
 //! anything added here is added to the overlay too. The agent reads the same
 //! bytes through [`embedded_icon`] to draw keypad LCD keys.
 //!
@@ -22,7 +22,7 @@ use gpui::{AssetSource, Result, SharedString};
 /// `action-icons/` path prefix and rendered via `svg().path(..)` or
 /// `Icon::empty().path(..)`. Mostly command glyphs for the binding menus
 /// (paste / cut / volume / lock / …), plus the chrome marks gpui-component's
-/// bundled `IconName` set does not cover — About-page icons, and `mouse-left` /
+/// bundled `IconName` set does not cover - About-page icons, and `mouse-left` /
 /// `mouse-right`, which are lucide's `mouse` with one button filled in, and
 /// `square-1` … `square-3`, lucide's `square` around the digits of its
 /// `heading-1` … `heading-3`, for the Easy-Switch channel actions.
@@ -32,6 +32,8 @@ use gpui::{AssetSource, Result, SharedString};
 /// preview of the same ring exactly.
 #[rustfmt::skip]
 const ACTION_ICONS: &[(&str, &[u8])] = &[
+    ("action-icons/actions-ring.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/actions-ring.svg"))),
+    ("action-icons/air-mouse.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/air-mouse.svg"))),
     ("action-icons/arrow-left-right.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/arrow-left-right.svg"))),
     ("action-icons/arrow-left.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/arrow-left.svg"))),
     ("action-icons/arrow-right.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/arrow-right.svg"))),
@@ -55,6 +57,7 @@ const ACTION_ICONS: &[(&str, &[u8])] = &[
     ("action-icons/circle-dot.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/circle-dot.svg"))),
     ("action-icons/clipboard-paste.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/clipboard-paste.svg"))),
     ("action-icons/copy.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/copy.svg"))),
+    ("action-icons/crown.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/crown.svg"))),
     ("action-icons/dot.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/dot.svg"))),
     ("action-icons/file.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/file.svg"))),
     ("action-icons/folder.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/folder.svg"))),
@@ -88,6 +91,7 @@ const ACTION_ICONS: &[(&str, &[u8])] = &[
     ("action-icons/settings.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/settings.svg"))),
     ("action-icons/skip-back.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/skip-back.svg"))),
     ("action-icons/skip-forward.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/skip-forward.svg"))),
+    ("action-icons/smart-actions.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/smart-actions.svg"))),
     ("action-icons/square-1.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/square-1.svg"))),
     ("action-icons/square-2.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/square-2.svg"))),
     ("action-icons/square-3.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/square-3.svg"))),
@@ -97,6 +101,7 @@ const ACTION_ICONS: &[(&str, &[u8])] = &[
     ("action-icons/square-terminal.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/square-terminal.svg"))),
     ("action-icons/square-x.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/square-x.svg"))),
     ("action-icons/terminal.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/terminal.svg"))),
+    ("action-icons/touchpad.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/touchpad.svg"))),
     ("action-icons/star.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/star.svg"))),
     ("action-icons/undo-2.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/undo-2.svg"))),
     ("action-icons/unifying.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/unifying.svg"))),
@@ -108,10 +113,28 @@ const ACTION_ICONS: &[(&str, &[u8])] = &[
     ("action-icons/x.svg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/action-icons/x.svg"))),
 ];
 
-/// The Actions Ring's centre cancel mark. Both processes draw that target —
-/// the overlay for real, the settings app as a preview — and they have to be
+/// The Actions Ring's centre cancel mark. Both processes draw that target -
+/// the overlay for real, the settings app as a preview - and they have to be
 /// the same mark, so neither side names the asset itself.
 pub const RING_CANCEL_ICON: &str = "action-icons/x.svg";
+
+/// The 8-bubble radial Actions Ring glyph used in navigation rails and action menus.
+pub const ACTIONS_RING_ICON: &str = "action-icons/actions-ring.svg";
+
+/// The Smart Actions Studio workflow glyph used in navigation rails and action menus.
+pub const SMART_ACTIONS_ICON: &str = "action-icons/smart-actions.svg";
+
+/// The rotary Crown (`0x4600`) glyph used on the Crown device tab.
+pub const CROWN_ICON: &str = "action-icons/crown.svg";
+
+/// The Touchpad (`0x6501` / `0x6100`) glyph used on the Touchpad device tab and device list.
+pub const TOUCHPAD_ICON: &str = "action-icons/touchpad.svg";
+
+/// The 2D free-angle pan/move glyph used in gesture and action pickers.
+pub const MOVE_2D_ICON: &str = "action-icons/move.svg";
+
+/// The `0x1a01` 3D gyro air-mouse presenter pointer glyph.
+pub const AIR_MOUSE_ICON: &str = "action-icons/air-mouse.svg";
 
 /// The glyph on the overlay's low-battery notice.
 pub const LOW_BATTERY_ICON: &str = "action-icons/battery-low.svg";
@@ -122,8 +145,8 @@ pub const LOCK_KEY_ICON: &str = "action-icons/keyboard.svg";
 /// The glyph on the overlay's smooth-scrolling toggle indicator.
 pub const SMOOTH_SCROLL_ICON: &str = "action-icons/mouse.svg";
 
-/// The embedded SVG for an `action-icons/…` asset path — the same path
-/// `ActionRingIcon::asset_path` names — or `None` for any other path.
+/// The embedded SVG for an `action-icons/…` asset path - the same path
+/// `ActionRingIcon::asset_path` names - or `None` for any other path.
 #[must_use]
 pub fn embedded_icon(path: &str) -> Option<&'static [u8]> {
     ACTION_ICONS
@@ -171,6 +194,26 @@ mod tests {
     }
 
     #[test]
+    fn the_actions_ring_icon_is_embedded() {
+        assert!(
+            embedded_icon(ACTIONS_RING_ICON).is_some(),
+            "{ACTIONS_RING_ICON} is missing"
+        );
+    }
+
+    #[test]
+    fn the_move_2d_and_air_mouse_icons_are_embedded() {
+        assert!(
+            embedded_icon(MOVE_2D_ICON).is_some(),
+            "{MOVE_2D_ICON} is missing"
+        );
+        assert!(
+            embedded_icon(AIR_MOUSE_ICON).is_some(),
+            "{AIR_MOUSE_ICON} is missing"
+        );
+    }
+
+    #[test]
     fn the_low_battery_notice_icon_is_embedded() {
         let loaded = ActionIcons.load(LOW_BATTERY_ICON);
         assert!(
@@ -206,7 +249,7 @@ mod tests {
 
     /// A glyph dropped into `action-icons/` but left out of [`ACTION_ICONS`]
     /// resolves to no bytes, which GPUI draws as an empty slot rather than
-    /// reporting — the failure has no error path to catch it at runtime. The
+    /// reporting - the failure has no error path to catch it at runtime. The
     /// button picker's `moon.svg` shipped that way from the day it was added.
     #[test]
     fn every_bundled_glyph_is_embedded() {

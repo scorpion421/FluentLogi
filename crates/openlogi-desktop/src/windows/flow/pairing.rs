@@ -430,8 +430,8 @@ fn nearby_row(
         .gap_3()
         .rounded(pal.control_radius)
         .border_1()
-        .border_color(if chosen { theme::accent() } else { pal.border })
-        .when(chosen, |row| row.bg(theme::accent_tint()))
+        .border_color(if chosen { pal.accent } else { pal.border })
+        .when(chosen, |row| row.bg(theme::accent_tint_for(pal.accent)))
         .when(!nearby.added, |row| {
             row.cursor_pointer().pressable_fill(chosen, pal)
         })
@@ -456,7 +456,7 @@ fn nearby_row(
                 Icon::new(IconName::Check)
                     .size_4()
                     .flex_none()
-                    .text_color(theme::accent()),
+                    .text_color(pal.accent),
             )
         })
 }

@@ -11,6 +11,7 @@ fn drawn_card(cx: &mut TestAppContext, name: &str) -> [Bounds<Pixels>; 3] {
         cards: vec![low_battery(1, Some(name), Some(15))],
         shelf: Rc::new(RefCell::new(NoticeShelf::default())),
         hud: HudOverlaySettings::default(),
+        dark_mode: true,
     };
     let window = cx.open_window(stack_size(1), |_, _| view);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
@@ -220,4 +221,57 @@ fn a_nameless_device_is_named_by_its_kind_and_a_level_only_reading_shows_no_perc
     let text = notice_text(&notice.kind);
     assert_eq!(text.device, SharedString::from("Mouse"));
     assert_eq!(text.charge, None);
+}
+
+#[test]
+fn critical_and_charged_battery_cards_select_distinct_titles_and_accents() {
+    let _locale = crate::tests::LOCALE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let alerts = BatteryAlertSettings::options_plus_preset();
+
+    let crit = NoticeKind::LowBattery {
+        name: Some("MX Master 3S".into()),
+        kind: DeviceKind::Mouse,
+        battery: BatteryInfo {
+            percentage: Some(5),
+            level: BatteryLevel::Critical,
+            status: BatteryStatus::Discharging,
+        },
+    };
+    assert_eq!(
+        notice_text_with_settings(&crit, alerts),
+        NoticeText {
+            title: "Critical battery".into(),
+            device: "MX Master 3S".into(),
+            charge: Some("5%".into()),
+        }
+    );
+    assert_eq!(notice_accent_color(&crit, alerts, true), CRITICAL_DARK);
+    assert_eq!(notice_accent_color(&crit, alerts, false), CRITICAL_LIGHT);
+    assert!(notice_accent_color(&crit, alerts, false).l < notice_accent_color(&crit, alerts, true).l);
+    assert_eq!(notice_icon(&crit), LOW_BATTERY_ICON);
+
+    let full = NoticeKind::BatteryCharged {
+        name: Some("MX Mechanical".into()),
+        kind: DeviceKind::Keyboard,
+        battery: BatteryInfo {
+            percentage: Some(100),
+            level: BatteryLevel::Full,
+            status: BatteryStatus::Full,
+        },
+    };
+    assert_eq!(
+        notice_text_with_settings(&full, alerts),
+        NoticeText {
+            title: "Battery fully charged".into(),
+            device: "MX Mechanical".into(),
+            charge: Some("100%".into()),
+        }
+    );
+    assert_eq!(notice_accent_color(&full, alerts, true), CHARGED_DARK);
+    assert_eq!(notice_accent_color(&full, alerts, false), CHARGED_LIGHT);
+    assert!(notice_accent_color(&full, alerts, false).l < notice_accent_color(&full, alerts, true).l);
+    assert_eq!(notice_icon(&full), CHARGED_BATTERY_ICON);
+    assert!(openlogi_ui::action_icons::embedded_icon(CHARGED_BATTERY_ICON).is_some());
 }

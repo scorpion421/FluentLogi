@@ -16,6 +16,7 @@ use thiserror::Error;
 
 use super::{
     Config, ConfigError, ConfigFile, ConfigRevision, DisableKey, SmartShift, SmoothWheelPolicy,
+    ThumbwheelSensitivity,
 };
 use crate::device_order::{DeviceIdentity, DeviceStableId};
 use crate::hid::{DisableKeysMask, Dpi, LightCommand, ReportRate};
@@ -104,6 +105,15 @@ pub enum DeviceSetting {
     /// Per-application smooth-wheel policy:
     /// [`DeviceConfig::smooth_wheel_policy`](super::DeviceConfig::smooth_wheel_policy).
     SmoothWheelPolicy(Option<SmoothWheelPolicy>),
+    /// Vertical wheel inversion:
+    /// [`DeviceConfig::invert_scroll`](super::DeviceConfig::invert_scroll).
+    InvertScroll(bool),
+    /// Horizontal thumbwheel inversion:
+    /// [`DeviceConfig::invert_thumbwheel`](super::DeviceConfig::invert_thumbwheel).
+    InvertThumbwheel(bool),
+    /// Horizontal thumbwheel sensitivity:
+    /// [`DeviceConfig::thumbwheel_sensitivity`](super::DeviceConfig::thumbwheel_sensitivity).
+    ThumbwheelSensitivity(Option<ThumbwheelSensitivity>),
 }
 
 /// Why a device setting cannot be saved.
@@ -194,13 +204,18 @@ impl DeviceEdit {
             DeviceSetting::SmartShift(_) => {
                 overrides.is_some_and(|overrides| overrides.smartshift.is_some())
             }
+            DeviceSetting::InvertScroll(_) => {
+                overrides.is_some_and(|overrides| overrides.invert_scroll.is_some())
+            }
             DeviceSetting::Enabled(_)
             | DeviceSetting::FnLock(_)
             | DeviceSetting::KeepOsLayout(_)
             | DeviceSetting::ReportRate(_)
             | DeviceSetting::DisabledKeys(_)
             | DeviceSetting::Light(_)
-            | DeviceSetting::SmoothWheelPolicy(_) => false,
+            | DeviceSetting::SmoothWheelPolicy(_)
+            | DeviceSetting::InvertThumbwheel(_)
+            | DeviceSetting::ThumbwheelSensitivity(_) => false,
         };
         if overridden {
             return Err(DeviceEditError::LinkOverride);
@@ -229,6 +244,15 @@ impl DeviceEdit {
             }
             DeviceSetting::SmoothWheelPolicy(policy) => {
                 config.set_smooth_wheel_policy(key, policy);
+            }
+            DeviceSetting::InvertScroll(invert) => {
+                config.set_invert_scroll(key, invert);
+            }
+            DeviceSetting::InvertThumbwheel(invert) => {
+                config.set_invert_thumbwheel(key, invert);
+            }
+            DeviceSetting::ThumbwheelSensitivity(sensitivity) => {
+                config.set_device_thumbwheel_sensitivity(key, sensitivity);
             }
         }
         Ok(())

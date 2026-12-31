@@ -6,8 +6,8 @@ use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
 
 use super::events::{EventFeatureIndices, EventSubscriptionHandle};
 use super::features::{
-    BatteryProbe, BatteryRead, ProbedFeatures, ProbedProtocol, Refresh, Refreshed, probe_features,
-    read_battery, refresh_features,
+    BatteryProbe, BatteryRead, ProbedFeatures, ProbedProtocol, Refresh, Refreshed,
+    probe_features_with_wpid, read_battery, refresh_features_with_wpid,
 };
 use crate::backend::NodeId;
 use crate::host_lock::ReceiverRegisterPhase;
@@ -137,6 +137,16 @@ fn legacy_reading_to_hold(battery: &BatteryInfo) -> bool {
     }
 }
 
+/// Outcome of refreshing a cached device's volatile battery state.
+struct RefreshedBattery {
+    battery: Option<BatteryInfo>,
+    unlinked: bool,
+    /// `true` when the device answered the battery read live over the channel,
+    /// proving liveness so the immutable feature-table cache window can advance
+    /// without re-walking `IFeatureSet` and `0x1b04` every second recovery pass.
+    answered_live: bool,
+}
+
 /// A failed battery read cannot overturn a previously confirmed link state.
 async fn refresh_battery(
     channel: &Arc<HidppChannel>,
@@ -144,20 +154,32 @@ async fn refresh_battery(
     probe: BatteryProbe,
     registers: Option<&ReceiverRegisterPhase>,
     previous: Option<&ProbedFeatures>,
-) -> (Option<BatteryInfo>, bool) {
+) -> RefreshedBattery {
     match read_battery(channel, index, probe, registers).await {
-        BatteryRead::Reading(battery) => (
-            Some(hold_percentage_while_charging(
+        BatteryRead::Reading(battery) => RefreshedBattery {
+            battery: Some(hold_percentage_while_charging(
                 battery,
                 previous.and_then(|known| known.battery.as_ref()),
                 probe,
             )),
-            false,
-        ),
-        BatteryRead::Unlinked => (None, true),
-        BatteryRead::Unavailable => previous.map_or((None, false), |known| {
-            (known.battery.clone(), known.unlinked)
-        }),
+            unlinked: false,
+            answered_live: true,
+        },
+        BatteryRead::Unlinked => RefreshedBattery {
+            battery: None,
+            unlinked: true,
+            answered_live: false,
+        },
+        BatteryRead::Unavailable => {
+            let (battery, unlinked) = previous.map_or((None, false), |known| {
+                (known.battery.clone(), known.unlinked)
+            });
+            RefreshedBattery {
+                battery,
+                unlinked,
+                answered_live: false,
+            }
+        }
     }
 }
 
@@ -193,6 +215,9 @@ pub(super) fn seen(id: Option<CacheKey>) -> CacheOutcome {
 pub(super) struct ProbeTarget<'a> {
     /// A receiver slot, or `0xff` for a direct device.
     pub(super) index: u8,
+    /// Optional Unifying/Nano/Bolt wireless product ID (`WPID`) for register-profile
+    /// capability mapping on HID++ 1.0 peripherals.
+    pub(super) wpid: Option<u16>,
     /// The receiver's register phase, when the caller holds it for the whole
     /// probe. A HID++ 1.0 device's registers are read only under it, because
     /// their replies carry no software id. Only the Unifying slot walk holds
@@ -249,34 +274,41 @@ async fn probe_or_reuse_registered(
     now: Instant,
     subscriptions: Option<&EventSubscriptionHandle>,
 ) -> (ProbedFeatures, CacheOutcome) {
-    let ProbeTarget { index, registers } = target;
+    let ProbeTarget {
+        index,
+        wpid,
+        registers,
+    } = target;
     if let (Some(cached), Some(subscriptions)) = (cached, subscriptions) {
         subscriptions.register_device(index, cached.events);
     }
     if online && cached.is_none_or(|c| is_stale(c, now)) {
         let probed = match cached {
-            None => probe_features(channel, index, subscriptions, registers).await,
+            None => {
+                probe_features_with_wpid(channel, index, wpid, subscriptions, registers).await
+            }
             // The ping tells a re-read that did not finish apart from a
             // device that does not answer (#2107). Neither early return
             // re-reads the battery: the link just failed to carry the ping
             // or the walk.
-            Some(c) => match refresh_features(
+            Some(c) => match refresh_features_with_wpid(
                 channel,
                 index,
+                wpid,
                 subscriptions,
                 registers,
                 REFRESH_WALK_BUDGET,
             )
             .await
             {
-                Refreshed::Answered(Some(probed)) => probed,
+                Refreshed::Answered(Some(probed)) => *probed,
                 Refreshed::Answered(None) => return (c.probe.clone(), seen(id)),
                 Refreshed::Unreachable => return (unreachable_stand_in(c), seen(id)),
             },
         };
         let (mut fresh, battery, events) = probed;
         if let Some(probe) = battery {
-            (fresh.battery, fresh.unlinked) = refresh_battery(
+            let refreshed = refresh_battery(
                 channel,
                 index,
                 probe,
@@ -284,6 +316,8 @@ async fn probe_or_reuse_registered(
                 cached.map(|known| &known.probe),
             )
             .await;
+            fresh.battery = refreshed.battery;
+            fresh.unlinked = refreshed.unlinked;
         }
         // Only a completed probe is worth caching.
         if fresh.completed() {
@@ -330,26 +364,46 @@ async fn probe_or_reuse_registered(
             None => (fresh, seen(id)),
         };
     }
-    match cached {
-        Some(c) => {
-            // Cache hit: the immutable data is reused as-is, but the battery is
-            // volatile (#153) - re-read just it through the memoized feature
-            // index and fold the reading back into the cache. A failed read
-            // (asleep, mid-host-switch) keeps the last-known value; an
-            // unlinked answer clears it.
-            if online
-                && let Some(probe) = c.battery
-                && let Some(key) = id.clone()
-            {
-                let mut entry = c.clone();
-                (entry.probe.battery, entry.probe.unlinked) =
-                    refresh_battery(channel, index, probe, registers, Some(&c.probe)).await;
-                return (entry.probe.clone(), CacheOutcome::Update(key, entry));
-            }
-            (c.probe.clone(), seen(id))
+    reuse_cached_probe(channel, index, registers, id, cached, online, now).await
+}
+
+async fn reuse_cached_probe(
+    channel: &Arc<HidppChannel>,
+    index: u8,
+    registers: Option<&ReceiverRegisterPhase>,
+    id: Option<CacheKey>,
+    cached: Option<&Cached>,
+    online: bool,
+    now: Instant,
+) -> (ProbedFeatures, CacheOutcome) {
+    let Some(c) = cached else {
+        return (ProbedFeatures::default(), seen(id));
+    };
+    // Cache hit: reuse immutable tables, re-read volatile battery (#153), and
+    // extend `probed_at` when live replies or receiver slot tracking confirm
+    // liveness so `29 s` recovery ticks never re-walk `IFeatureSet`/`0x1b04`
+    // every `58 s` while dead direct handles still age out and retire.
+    if online
+        && let Some(probe) = c.battery
+        && let Some(key) = id.clone()
+    {
+        let mut entry = c.clone();
+        let refreshed = refresh_battery(channel, index, probe, registers, Some(&c.probe)).await;
+        entry.probe.battery = refreshed.battery;
+        entry.probe.unlinked = refreshed.unlinked;
+        if refreshed.answered_live
+            || matches!(key, CacheKey::Bolt { .. } | CacheKey::UnifyingSlot { .. })
+        {
+            entry.probed_at = now;
         }
-        None => (ProbedFeatures::default(), seen(id)),
+        return (entry.probe.clone(), CacheOutcome::Update(key, entry));
     }
+    if let Some(key @ (CacheKey::Bolt { .. } | CacheKey::UnifyingSlot { .. })) = id {
+        let mut entry = c.clone();
+        entry.probed_at = now;
+        return (entry.probe.clone(), CacheOutcome::Update(key, entry));
+    }
+    (c.probe.clone(), seen(id))
 }
 
 /// The last-known data standing in for a known device that did not answer its
@@ -401,6 +455,9 @@ pub(super) fn backfill_identity(fresh: &mut ProbedFeatures, cached: &ProbedFeatu
     }
     if fresh.physical_layout.is_none() {
         fresh.physical_layout = cached.physical_layout;
+    }
+    if fresh.hidpp10_capabilities.is_none() {
+        fresh.hidpp10_capabilities = cached.hidpp10_capabilities;
     }
     if !fresh.identity_incomplete {
         return;

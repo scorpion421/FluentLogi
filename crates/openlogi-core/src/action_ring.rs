@@ -1,7 +1,7 @@
 //! The Actions Ring's shared display-duration constant.
 //!
 //! The ring's runtime session state (`ActionRingManager`: `Mutex`, `Notify`,
-//! `Instant`) is agent-only and stays in `openlogi-agent-core` — it is not a
+//! `Instant`) is agent-only and stays in `openlogi-agent-core` - it is not a
 //! shared contract. This constant is, though: the agent derives the
 //! session's expiry window from it and the GUI's overlay helper times its own
 //! window by it, so the two clocks cannot drift out of step. The ring's

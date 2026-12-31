@@ -1,21 +1,22 @@
 # FluentLogi
 
+![Beta](https://img.shields.io/badge/beta-0.17.0--beta.5-8764B8?style=flat)
 ![Stable](https://img.shields.io/badge/stable-0.11.0-0078D4?style=flat)
-![Beta](https://img.shields.io/badge/beta-0.16.0--beta.2-8764B8?style=flat)
-![Tests](https://img.shields.io/badge/tests-5%2C257%20passing%20(beta)-107C10?style=flat)
+![Tests](https://img.shields.io/badge/tests-5%2C088%20passing-107C10?style=flat)
 ![Stack](https://img.shields.io/badge/stack-Rust%201.99%20%2B%20GPUI%20%2B%20Fluent%202-B7410E?style=flat)
 ![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-5C2D91?style=flat)
 
 FluentLogi is a lightweight, local-first Windows 11 companion for Logitech HID++ mice, keyboards, receivers, Litra lights, and UVC webcams, built in Rust with GPUI and native Fluent 2 styling. Its Windows smooth-scrolling engine is modeled directly on Logitech Options+'s scroll dynamics and rewritten from scratch in pure Rust, combining authentic display-synced (`DwmFlush` VSync) high-resolution wheel smoothing with a selective four-tier per-application gate so browsers and editors scroll smoothly while games and legacy desktop apps keep crisp discrete `120` `WHEEL_DELTA` notches. FluentLogi is forked from and credits upstream [AprilNEA/OpenLogi](https://github.com/AprilNEA/OpenLogi).
 
 > [!NOTE]
-> **Active progress in the `beta` branch (`v0.16.0-beta.2` public preview):** While `main` tracks the latest **Stable** release (`v0.11.0`), major upcoming `1.0` capabilities are already live and signed on the `beta` branch for early adopters and hardware testing - including **Actions Ring Studio 2.0**, **Smart Actions 2.0**, offline `.fluentlogi-backup.zip` system backups, strictly read-only **`Logi Options+`** and discontinued classic **`Logitech Options` (`10.26.14`)** profile migration, **`HID++ 1.0`** register and **`K750` solar light meter** support, **`DuoLink`** (`Fn` + mouse 4-way gestures on `MX-Shift`), and native **`Crown`** / **`Touchpad`** device tabs. See [Beta branch preview (`v0.16.0-beta.2`)](#beta-branch-preview-v0160-beta1) below for details and instructions on testing the pre-release safely.
+> **Active Beta branch preview (`v0.17.0-beta.5`, ahead of Stable `v0.11.0`):** You are viewing the `beta` branch, where upcoming `1.0` capabilities undergo real-hardware testing before promotion to `main` (**Stable**). Compared to Stable `v0.11.0`, the Beta channel now adds a **strictly read-only Firmware Inspector and Security Advisory suite** (read-only `0x0003` entity inspection, `HID++ 1.0` Unifying `0xF1` and Logi Bolt `0xF4` receiver version inspection, `Bastille`/`MouseJack` vulnerability advisories, on-demand Zstandard LVFS release lookup via UI and `fluentlogi firmware list|check`, direct links to official Logitech updaters, and an unconditional `WriteFirewall` block guaranteeing zero writes to device flash memory), **Actions Ring Studio 2.0**, **Smart Actions 2.0**, a separated **`File` / `Folder` / `URL`** target editor with native OS `[...]` pickers and **`+ Installed apps`**, offline `.fluentlogi-backup.zip` system backups, strictly read-only **`Logi Options+`** and discontinued classic **`Logitech Options` (`10.26.14`)** profile importers, full **`HID++ 1.0`** register and **`K750` solar light meter** support, **`DuoLink`** (`Fn` + mouse gestures, free-hand motion, and shifted main vertical wheel), 2D free-angle **`Pan`** and **`Zoom & rotate`**, live **`DPI` and trackball speed OSD scrubbing**, 4-way **`Wheel Tilt`** gestures, **`Thumb Wheel Double Tap`**, native **`Crown`** and **`Touchpad`** tabs, **`0x1a01` 3D gyro air-mouse** control, **hold-to-seek** media keys, **`Flow` screen-edge highlights**, `0x4531` OS-layout mismatch detection, configurable **battery alerts**, and passive **Stable / Beta** update awareness (header update pill, optional green tray badge, and tray menu install action). Pre-release builds automatically save a rollback snapshot before migrating `config.toml` (`schema v18`); pick Stable `v0.11.0` on `main` if you prefer conservative production updates.
 
 ## Table of contents
 
 - [Executive summary](#executive-summary)
   - [Beta branch preview (v0.16.0-beta.2)](#beta-branch-preview-v0160-beta1)
   - [Key differences from OpenLogi](#key-differences-from-openlogi)
+  - [Why FluentLogi does not flash firmware](#why-fluentlogi-does-not-flash-firmware)
 - [Installation and quickstart](#installation-and-quickstart)
 - [Usage and commands](#usage-and-commands)
 - [Architecture](#architecture)
@@ -24,22 +25,22 @@ FluentLogi is a lightweight, local-first Windows 11 companion for Logitech HID++
 ## Executive summary
 
 > [!TIP]
-> **Hidden hardware bonus on MX Master 3 and MX Master 3S (`Thumb Wheel Tap`):** The metal thumb wheel contains a built-in capacitive touch sensor (`HID++ 0x2150` `single_tap`) that Logitech never exposed in Logi Options+ and later dropped from the MX Master 4 firmware. Open **Buttons -> Thumb Wheel -> Thumb Wheel Tap** in FluentLogi to turn a light tap on the resting thumb wheel into an extra bindable button (such as Toggle Smooth Scrolling, Mic Mute, Play/Pause, or Actions Ring) without lifting your thumb.
+> **Hidden hardware bonus on MX Master 3 and MX Master 3S (`Thumb Wheel Tap` and `Thumb Wheel Double Tap`):** The metal thumb wheel contains a built-in capacitive touch sensor (`HID++ 0x2150` `single_tap`) that Logitech never exposed in Logi Options+ and later dropped from the MX Master 4 firmware. Open **Buttons -> Thumb Wheel** in FluentLogi to bind both a single light tap (**Thumb Wheel Tap**, zero added latency when double tap is unbound) and a quick double tap (**Thumb Wheel Double Tap**) to distinct actions without lifting your thumb.
 
 | Capability | Summary |
 | --- | --- |
 | Windows 11 Fluent 2 design | Native `DWM` Mica backdrop, system accent synchronization, WinUI `NavigationView` shell, strict two-size (`14 px` / `12 px`) typography, uniform `32 px` / `24 px` control heights on a unified `20 px` alignment grid, `InfoBar` status banners, and customizable floating status popups. |
 | Selective smooth scrolling | From-scratch pure-Rust reimplementation of Logitech Options+'s Windows smooth-scrolling dynamics for both the main wheel (`0x2121`) and horizontal thumbwheel (`0x2150`) with `DwmFlush` VSync pacing, software scroll inversion, and a four-tier per-application gate (`disabled_apps` -> built-in browsers -> `enabled_apps` -> discrete `120` `WHEEL_DELTA` fallback). |
-| Hidden `Thumb Wheel Tap` (MX Master 3 / 3S) | Unlocks the capacitive touch sensor inside the metal thumb wheel (`HID++ 0x2150` `single_tap`) that Logi Options+ never exposed and the MX Master 4 removed, filtering out active wheel rolls so a light tap on the resting wheel cleanly triggers any custom action or stays disabled (`Do Nothing`) by default. |
+| Hidden `Thumb Wheel Tap` & `Double Tap` (MX Master 3 / 3S) | Unlocks the capacitive touch sensor inside the metal thumb wheel (`HID++ 0x2150` `single_tap`) for both instant single-tap and `260 ms` double-tap bindings (with `0 ms` fast path when double tap is unbound and instant wheel-roll cancellation). |
 | Local hardware odometer and sensor-gated backlight | Reads on-chip mouse movement (`0x2250`), physical MagSpeed and thumbwheel revolutions plus linear wheel meters (`0x2251` + `0x2121`), and per-switch click counts (`0x1b04` analytics including Left/Right Click) locally without CPU-heavy OS mouse hooks, and exposes independent `Hands-In` / `Hands-Out` capacitive proximity and `USB` power fade-out timers (`5 s` to `2 h` in `5 s` hardware steps with custom input and factory timer restore) alongside sensor-gated ambient-light (`ALS` daylight LED shutoff), power-on greeting wave (`WOW`), and `< 10%` critical-battery illumination controls (`0x1982 v3`). |
-| Smart Actions, gestures, and hardware unlock | Out-of-the-box Logitech Options+ default special-key actions on `0x1b04` keyboards, strictly read-only `0x4540` factory physical keyboard layout detection (all 35 international layouts with regional `^`, `#`, `Alt Gr`, `²`, `*` keycap legends), dynamic **Extended keys** unlocking all 13 hidden keys on MX Mechanical and MX Keys boards, opt-in per-device **Customize primary clicks** with atomic Left/Right swap, cross-device **MX-Shift** secondary layers across mice and keyboards, **Tap & long press** dual bindings (`150-3,000 ms` with `1 ms` custom input) and hold actions (`DPI Shift`, `Hold Modifier`, `Hold Shortcut`, `Switcher Hold`), one-click per-key/button and all-bindings factory reset, inline multi-step Smart Actions workflows, continuous analog hold-and-drag gestures (`WM_INPUT`), MX Mechanical 6-effect backlighting with live preview, CoreAudio global microphone mute, and sub-50 ms wake recovery. |
+| Smart Actions 2.0, gestures, and hardware unlock | Top-level Fluent 2 **Smart Actions 2.0 Studio** with reusable named workflows, live down/up keystroke sequence recording (`Recorded`, `Fixed 20 ms`, `Instant`) with panic-safe LIFO key release, buttonless global hotkeys and app-lifecycle triggers (`Launched`, `Focused`, `Closed`), `Once` / `WhileHeld` / `ToggleLoop` repeat modes, window management, live Logitech hardware steps, starter templates, and `Logi Options+` macro JSON import/export; plus out-of-the-box special-key defaults on `0x1b04` keyboards, read-only `0x4540` physical keyboard layout detection (35 layouts), **Extended keys** unlocking all 13 hidden keys on MX Mechanical and MX Keys, per-device **Customize primary clicks** with atomic Left/Right swap, cross-device **MX-Shift**, **Tap & long press** dual bindings (`150-3,000 ms`), analog `WM_INPUT` hold-and-drag gestures, MX Mechanical 6-effect backlighting, native **Crown** (`0x4600`) and **Touchpad** (`0x6501` / `0x6100`) device tabs, CoreAudio global mic mute, and sub-50 ms wake recovery. |
 | Anti-brick safety and onboard registers | Protocol write firewall blocking `DFU`/hidden/engineering registers and persistent diversions, flash-wear throttling, mandatory `Last-Left-Click-Standing` guard across UI and `config.toml`, cold-start orphaned-diversion cleanup, three-tier Fluent 2 `InfoBar` warnings with a 15-second auto-revert countdown, zero-hook `Left Shift + Right Shift + Esc` (2 s) global panic chord, `0x1c00` EEPROM remap inspection/reset, keyboard `0x8060` report-rate selection, and `fluentlogi panic-reset` / `hardware-reset` CLI rescue commands. |
-| Developer mode and Visual Hardware Layout Studio | Two-tier **Settings -> Developer** controls (**Enable developer settings** plus **Allow design editor on devices**) and a direct per-device **Design editor** on/off switch on mouse **Buttons** and keyboard **Keys**: import custom `PNG`/`WebP` device photos (`Stage`, `Hero`, `Side`), drag button/keycap dots with `4 px` magnetic Smart Guides and a `0.5%` snap grid, draw non-crossing leader lines straight from callout cards onto hardware controls across compact and fullscreen window sizes, rearrange cards across sides or four keyboard perimeter bands with equal-spacing snap and one-click **Auto-align spacing**, adjust leader elbows, undo/redo, export/import `.zip` hardware packs, and reset cleanly to factory layouts. Stored in `data/custom_hardware/` with strict Portable vs Installed separation so cache clears never touch user assets. |
-| Profiles, Actions Ring, and Flow 2.0 | Per-app profiles for mouse buttons, keyboard keys, DPI, and SmartShift with UWP app unwrapping, curated Windows 11 starter templates, TOML/JSON profile import and export, nested Actions Ring sub-rings with custom local SVG/PNG icons, and mTLS QUIC Flow 2.0 cross-machine orchestration (2D multi-monitor topology sync, corner/drag/fullscreen edge guards, UIPI boundary fallback, automatic Easy-Switch channel discovery, unified Switch Together across mice and keyboards, Bluetooth transition keystroke buffer and software KVM, rich HTML and deferred disk-streamed multi-gigabyte file transfers, cross-border file drag and drop, and Wake-on-LAN). |
+| Developer mode and Visual Hardware Layout Studio | Two-tier **Settings -> Developer** controls (**Enable developer settings**, **Allow design editor on devices**, and a live six-level **Log level** selector from `None (off)` through `Trace (all)` writing strictly separated `logs\` directories for Portable vs Installed copies) plus a direct per-device **Design editor** on/off switch on mouse **Buttons** and keyboard **Keys**: import custom `PNG`/`WebP` device photos (`Stage`, `Hero`, `Side`), drag button/keycap dots with `4 px` magnetic Smart Guides and a `0.5%` snap grid, draw non-crossing leader lines straight from callout cards onto hardware controls across compact and fullscreen window sizes, rearrange cards across sides or four keyboard perimeter bands with equal-spacing snap and one-click **Auto-align spacing**, adjust leader elbows, undo/redo, export/import `.zip` hardware packs, and reset cleanly to factory layouts. Stored in `data/custom_hardware/` with strict Portable vs Installed separation so cache clears never touch user assets. |
+| Profiles, Actions Ring 2.0, and Flow 2.0 | Full per-app `Binding` profiles (single actions, 5-way gestures, tap/long-press, and virtual thumb wheel), per-app `Point & Scroll` overrides (`DPI`, `SmartShift`, vertical scroll inversion, and thumbwheel speed/direction), 1-click **Apply to all applications**, offline **Scan installed apps...** starter onboarding across 18 curated Windows apps, TOML/JSON profile import/export, top-level Fluent 2 **Actions Ring Studio 2.0**, and mTLS QUIC **Flow 2.0** cross-machine orchestration. |
 | Windows tray quick controls | Native Windows 11 Fluent 2 system tray flyout with in-card device submenus (battery, DPI presets, SmartShift mode), customizable live multi-line mouseover tooltip (connected devices, battery status, transport, DPI, wheel mode, active profile, scroll and Flow status, and custom text), global smooth-scrolling and microphone-mute toggles, configurable left-click action, and a full **Settings -> Tray menu** customizer. |
-| CLI automation | Scriptable `fluentlogi` CLI with JSON envelopes for device diagnostics, DPI, SmartShift, backlight, `flow` cross-machine control and Wake-on-LAN, `profile export` / `import`, and `api scroll-policy` inspection, updates, and rule evaluation. |
-| Local-first privacy | Zero cloud accounts, zero telemetry, native Windows `%APPDATA%\FluentLogi\config.toml` storage (self-contained in the executable directory for portable copies), open editable `locales\*.toml` catalogs, and plain-text TOML config. |
-| Full Logitech peripheral coverage | Supports Logi Bolt, Unifying, Lightspeed, native in-app Windows Bluetooth pairing and unpairing, and wired USB devices, per-app button and gesture remapping, Actions Ring, Easy-Switch, Flow, and UVC webcams. |
+| CLI automation | Scriptable `fluentlogi` CLI with JSON envelopes for device diagnostics, DPI, SmartShift, backlight, `macro` Smart Actions 2.0 execution and import/export, `backup` offline `.fluentlogi-backup.zip` archives and rollback snapshots, `import-options-plus` and `import-legacy-options` read-only migration, `ring` radial menu control, `flow` cross-machine control and Wake-on-LAN, `profile export` / `import`, and `api scroll-policy`. |
+| Local-first privacy, backup, and migration | Zero cloud accounts, zero telemetry, complete offline `.fluentlogi-backup.zip` backups with `SHA-256` verification, selective restore (including Flow identity opt-out for second-PC migration), automatic rollback snapshots before restores/imports/updates, strictly read-only local `Logi Options+` (SQLite + WAL) and classic `Logitech Options` (XML + DuoLink) profile importers, native `%APPDATA%\FluentLogi` or self-contained portable storage, and open editable `locales\*.toml` catalogs. |
+| Full Logitech peripheral coverage (Options+ and classic Options) | Covers both modern `Logi Options+` (`HID++ 2.0`, Bolt, Lightspeed, Bluetooth LE) and discontinued classic `Logitech Options` peripherals (`HID++ 1.0` registers for `Performance MX`, `Anywhere MX`, `M705`, `M570`, `K800`, `K350`, `K520`; legacy `HID++ 2.0` `0x2120` hi-res wheels, `0x1981`/`0x1983` backlights, `0x4301` `K750` solar lux meter, `0x2001`/`0x2005` button swap, `0x6010`/`0x6110`/`0x6120` touchpads and `T620`/`T630`/`T400` touch mice; `DuoLink` `Fn` + mouse gestures, buttonless free-hand `Fn` motion, and `Fn` + main vertical wheel bindings; true 2D free-angle `Pan`, `InjectTouchInput` touch pan, `Space + Drag` creative pan, and dual-axis `Zoom & rotate`; interactive hold-and-move live `DPI` and `0x2205` trackball speed OSD slider; 4-way `Wheel Tilt` gestures; `Single`/`Double`/`Triple` modified clicks; hold-to-seek media keys; `ALS` and low-battery backlight OSD diagnostics; `0x4531` keyboard OS-layout mismatch repair; `Crown` capacitive touch HUD, `Shift + Tap` reverse cycling, per-tool electromagnet modes, and opt-in `127.0.0.1:10134` local plugin server; `0x1a01` 3D gyro air-mouse pointer for `Spotlight`; `Flow` screen-edge accent highlight; double-press guarded power actions; and corded USB `M500` / `TrackMan Marble` / `K740` host-hook support), plus Litra lights and UVC webcams. |
 
 ### Beta branch preview (v0.16.0-beta.2)
 
@@ -70,7 +71,21 @@ FluentLogi builds on the Rust HID++ and GPUI foundation of [AprilNEA/OpenLogi](h
 | Storage, portable mode, and translations | Stores configuration under `~/.config/openlogi` and compiles translation strings into the binary. | Uses native `%APPDATA%\FluentLogi` for `.msi` installs, provides a 100% self-contained portable `.zip` mode (zero writes outside its folder), isolates user-supplied hardware renders and layout overrides in `data/custom_hardware/` outside the image cache, and ships all 24 `locales\*.toml` files openly on disk with live in-app **Reload**. |
 | Hardware unlock and safety guards | Restricts programmable keys to curated metadata slots, excludes primary mouse clicks, limits `G-Shift` to gaming mice, and provides no emergency panic chord. | Unlocks all live `0x1b04` extended keyboard keys, per-device primary mouse clicks with atomic Left/Right swap, cross-device `MX-Shift`, `Tap & long press` dual bindings, and `0x1c00`/`0x8060` onboard register controls - protected by a protocol write firewall, `Last-Left-Click-Standing` guard, 15-second auto-revert countdown, `Left Shift + Right Shift + Esc` panic reset, and CLI hardware factory recovery. |
 | Cross-machine Flow 2.0 | 1D left/right peer strip with basic plain-text/image clipboard sync and manual Easy-Switch slot setup. | Fluent 2 Flow Studio 2.0 with 2D multi-monitor topology sync (`LayoutSync`), corner/drag/fullscreen edge guards and elevated UIPI cursor fallback, one-click `0x1815` Easy-Switch channel auto-detection, unified Switch Together on mice and keyboards, Bluetooth transition keystroke buffer and encrypted QUIC software KVM, `CF_HTML` and deferred disk-streamed multi-gigabyte file clipboard with cross-border drag and drop, Wake-on-LAN, bindable Flow actions, interactive tray submenu, and `fluentlogi flow` CLI automation. |
-| Windows packaging and updates | Source-oriented and macOS Sparkle update pipeline. | Per-user Windows `.msi` installer and portable `.zip` packages with Ed25519 minisign-verified in-app updates (staged `msiexec` upgrades for `.msi` installs and self-contained in-place `.zip` updates preserving `config.toml`, `data\`, and `state\` for portable copies). |
+| Actions Ring 2.0 | Per-device eight-slot ring triggered only from a diverted Logitech mouse button, single-click actions only, and single-level sub-rings. | Top-level Fluent 2 **Actions Ring** workspace in the main navigation rail backed by a cross-device shared ring (plus optional per-device overrides), global Windows keyboard shortcut and system tray launcher, two-way wheel/drag/`-+` analog scrubbing across 12 system/hardware controls and custom action pairs, `keep_open` multi-step toggles, live audio/DPI/SmartShift/scroll/Flow status badges, three-level acyclic sub-ring folders with hover dwell and in-place center transitions, `1-8` keyboard quick-pick badges, portable custom icon imports (`data/custom_icons/`), and `fluentlogi ring` CLI automation. |
+| Windows packaging and updates | Source-oriented and macOS Sparkle update pipeline. | Per-user Windows `.msi` installer and portable `.zip` packages with Ed25519 minisign-verified in-app updates on **Settings -> About** (instant live **Stable** / **Beta** channel switching with CDN cache-busting, staged `msiexec` upgrades for `.msi` installs, and self-contained in-place `.zip` updates preserving `config.toml`, `data\`, `state\`, and `logs\` for portable copies). |
+
+### Why FluentLogi does not flash firmware
+
+FluentLogi includes a strictly **read-only Firmware Inspector** that displays installed firmware versions on your devices and receivers, alerts you to known security flaws (such as `MouseJack` / `Bastille` on outdated Unifying receivers), and lets you check the public `LVFS` catalog on demand. However, we intentionally decided **not** to include firmware flashing and will not add it in the future, for two straightforward reasons:
+
+1. **No clean public source for current firmware files**: The public Linux Vendor Firmware Service (`LVFS`) only carries a small handful of older Unifying receiver updates; virtually no current Logitech devices (MX Master 3S, MX Mechanical, Logi Bolt receivers, etc.) publish firmware there. Current firmware images live exclusively on Logitech's proprietary update servers under proprietary licenses. Fetching, mirroring, or bundling those files inside an open-source project would be legally unsafe (copyright, terms of service, and DMCA risk) and fragile for users.
+2. **Zero risk of bricking your hardware**: Writing to flash memory is the one action that can permanently brick a mouse, keyboard, or USB receiver if an unofficial file or interrupted write goes wrong. By keeping all DFU flash registers (`0x00c0..=0x00d3`) unconditionally blocked in the protocol write firewall, FluentLogi guarantees it can never permanently damage your hardware.
+
+**How to update firmware when needed:** Quit FluentLogi briefly and use Logitech's official tools (also linked directly inside FluentLogi's Firmware card):
+
+- **[Logi Web Connect](https://logiwebconnect.com/)** (runs right in your browser, no software installation required for supported Bolt and MX devices)
+- **[Logi Options+](https://www.logitech.com/software/logi-options-plus.html)** (for modern MX and Bolt hardware)
+- **[Logitech Firmware Update Tool](https://support.logi.com/hc/articles/360035037273)** (for legacy Unifying receivers and older wireless devices)
 
 ## Installation and quickstart
 
@@ -81,8 +96,8 @@ FluentLogi builds on the Rust HID++ and GPUI foundation of [AprilNEA/OpenLogi](h
 
 Release packages are staged under `dist/` with matching checksums in `dist/SHA256SUMS.txt`:
 
-- **Windows installer (`.msi`)**: Run `dist/FluentLogi-0.11.0-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). Settings and data live in `%APPDATA%\FluentLogi`, editable translation catalogs live in `locales\`, license and attribution notices (`LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`) are installed beside the binaries, and `bin\fluentlogi.exe` is added to your user `PATH`.
-- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-0.11.0-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker keeps `config.toml`, `locales\`, `data\`, and `state\` completely self-contained inside the executable directory, updates in place from the signed `-portable.zip` feed without invoking `msiexec`, and provides the CLI at `bin/fluentlogi.exe`.
+- **Windows installer (`.msi`)**: Run `dist/FluentLogi-0.17.0-beta.5-windows-x64.msi` for a per-user installation under `%LocalAppData%\Programs\FluentLogi` (no administrator elevation required). Settings, data, backups, and diagnostic logs live in `%APPDATA%\FluentLogi`, editable translation catalogs live in `locales\`, license and attribution notices (`LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`) are installed beside the binaries, and `bin\fluentlogi.exe` is added to your user `PATH`.
+- **Portable archive (`.zip`)**: Extract `dist/FluentLogi-0.17.0-beta.5-windows-x64-portable.zip` to any writable folder and run `FluentLogi.exe`. The included `fluentlogi-installation.json` marker keeps `config.toml`, `locales\`, `data\`, `backups\`, `state\`, and `logs\` completely self-contained inside the executable directory, updates in place from the signed `-portable.zip` feed without invoking `msiexec`, and provides the CLI at `bin/fluentlogi.exe`.
 
 ### Building from source
 
@@ -102,7 +117,7 @@ cargo test --workspace
 cargo build --release -p openlogi -p openlogi-desktop -p openlogi-agent -p openlogi-overlay
 
 # Package signed portable ZIP, MSI installer, .minisig signatures, and SHA256SUMS.txt into dist/
-pwsh -File scripts/package-windows.ps1 -Version 0.11.0
+pwsh -File scripts/package-windows.ps1 -Version 0.17.0-beta.5 -Channel beta
 ```
 
 ## Usage and commands
@@ -159,6 +174,28 @@ fluentlogi flow auto-channels
 fluentlogi flow switch "Work PC"
 fluentlogi flow wake "Work PC"
 
+# Actions Ring 2.0 status, live cursor invocation, global shortcut, and factory reset
+fluentlogi ring status --json
+fluentlogi ring open
+fluentlogi ring set-hotkey "Ctrl+Shift+Space"
+fluentlogi ring dismiss
+fluentlogi ring reset --all
+
+# Smart Actions 2.0 workflows, full offline backups, and read-only Logi Options+ migration
+fluentlogi macro list --json
+fluentlogi macro run meeting-ready
+fluentlogi macro stop
+fluentlogi macro export macros.toml
+fluentlogi macro import logi-macro.json
+fluentlogi backup create my-setup.fluentlogi-backup.zip
+fluentlogi backup inspect my-setup.fluentlogi-backup.zip
+fluentlogi backup restore my-setup.fluentlogi-backup.zip --no-flow-identity
+fluentlogi backup list-auto
+fluentlogi import-options-plus --dry-run
+fluentlogi import-options-plus
+fluentlogi import-legacy-options --dry-run
+fluentlogi import-legacy-options
+
 # Emergency safety rescue commands
 fluentlogi panic-reset
 fluentlogi hardware-reset --all
@@ -171,13 +208,23 @@ Evaluation order follows four deterministic tiers:
 3. `enabled_apps` -> `smooth_hi_dpi` (user-defined executables and glob patterns in `selective` mode)
 4. `unmatched_fallback` -> `standard120` (default discrete detents for games, CAD tools, and unlisted apps)
 
-### Configuration (schema v12)
+### Configuration (schema v16)
 
-Settings are stored in plain TOML at `%APPDATA%\FluentLogi\config.toml` for installed Windows copies (or next to `FluentLogi.exe` for portable copies). Existing schema v11 files migrate automatically on load.
+Settings are stored in plain TOML at `%APPDATA%\FluentLogi\config.toml` for installed Windows copies (or next to `FluentLogi.exe` for portable copies). Existing schema v15 and older files migrate automatically on load.
 
 ```toml
-schema_version = 12
+schema_version = 16
 selected_device = "unit:12345678"
+
+[action_ring]
+enabled = true
+shortcut = "Ctrl+Shift+Space"
+activation_mode = "click_and_hold"
+hold_threshold_ms = 250
+folder_dwell_ms = 240
+opacity_percent = 92
+timeout_seconds = 15
+show_number_badges = true
 
 [app_settings]
 launch_at_login = true
@@ -222,14 +269,14 @@ Logitech Mouse (HID++ 0x2121 HiResWheel diverted reports)
 
 ```text
 FluentLogi/
-|-- Cargo.toml                  Workspace manifest and unified SemVer 0.11.0
+|-- Cargo.toml                  Workspace manifest and unified SemVer 0.17.0-beta.5
 |-- crates/
 |   |-- openlogi/               `fluentlogi.exe` CLI binary entrypoint
-|   |-- openlogi-cli/           CLI subcommands, diagnostics, `flow`, and `api scroll-policy`
-|   |-- openlogi-core/          Config schema v12, 2D Flow topology, 4-tier scroll policy, paths
+|   |-- openlogi-cli/           CLI subcommands (`firmware`, `macro`, `backup`, `import-options-plus`, `import-legacy-options`, `ring`, `flow`, `api`)
+|   |-- openlogi-core/          Config schema v18, read-only firmware models, Smart Actions 2.0, offline ZIP backup, Options+ & classic Options importers
 |   |-- openlogi-flow/          mTLS QUIC Flow 2.0 transport, UDP beacon, WoL, and streaming clipboard
 |   |-- openlogi-hidpp/         Logitech HID++ 1.0 / 2.0 protocol implementation
-|   |-- openlogi-hid/           Windows/macOS/Linux HID transport and receiver routing
+|   |-- openlogi-hid/           Windows HID transport and receiver routing
 |   |-- openlogi-device/        High-level peripheral capabilities and diversion management
 |   |-- openlogi-hook/          OS input hook (Win32 `WH_MOUSE_LL`) and foreground app detection
 |   |-- openlogi-inject/        OS input synthesis (Win32 `SendInput`)

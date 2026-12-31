@@ -20,14 +20,14 @@ fn held_wheel_inversion_follows_the_main_wheel_on_its_link() {
     config.set_invert_scroll("a", true);
     let mut device = dev("a", 1, true);
     assert!(
-        !wheel_inverted(&config, &device),
+        !wheel_inverted(&config, &device, None),
         "unknown capabilities invert nothing"
     );
     device.capabilities = Some(Capabilities {
         scroll_inversion: true,
         ..Capabilities::default()
     });
-    assert!(wheel_inverted(&config, &device));
+    assert!(wheel_inverted(&config, &device, None));
     let mut link = LinkConfig::default();
     link.overrides.invert_scroll = Some(false);
     config
@@ -37,7 +37,7 @@ fn held_wheel_inversion_follows_the_main_wheel_on_its_link() {
         .links
         .insert(stable_id(&device).route_key(), link);
     assert!(
-        !wheel_inverted(&config, &device),
+        !wheel_inverted(&config, &device, None),
         "the link's override is what the firmware is written"
     );
     device.capabilities = Some(Capabilities {
@@ -45,7 +45,7 @@ fn held_wheel_inversion_follows_the_main_wheel_on_its_link() {
         ..Capabilities::default()
     });
     assert!(
-        wheel_inverted(&config, &device),
+        wheel_inverted(&config, &device, None),
         "the hook reverses from the device-level setting"
     );
 }
@@ -88,7 +88,7 @@ fn configured_wheel_mode_gates_resolution_and_inversion_independently() {
     });
     if openlogi_hook::SOFTWARE_SCROLL_INVERSION {
         assert_eq!(
-            configured_wheel_mode(&config, &device, true, Some("a")),
+            configured_wheel_mode(&config, &device, true, Some("a"), None),
             Some(WheelModeChange::Resolution(ScrollResolution::Low))
         );
     } else {
@@ -96,15 +96,15 @@ fn configured_wheel_mode_gates_resolution_and_inversion_independently() {
         // the wheel when invert_scroll is enabled (carrying the configured
         // resolution), while hookless operation writes Resolution directly.
         assert_eq!(
-            configured_wheel_mode(&config, &device, true, Some("a")),
+            configured_wheel_mode(&config, &device, true, Some("a"), None),
             None
         );
         assert_eq!(
-            main_wheel_divert(&config, &device, true).and_then(|d| d.resolution),
+            main_wheel_divert(&config, &device, true, None).and_then(|d| d.resolution),
             Some(ScrollResolution::Low)
         );
         assert_eq!(
-            configured_wheel_mode(&config, &device, false, Some("a")),
+            configured_wheel_mode(&config, &device, false, Some("a"), None),
             Some(WheelModeChange::Resolution(ScrollResolution::Low))
         );
     }
@@ -122,12 +122,12 @@ fn configured_wheel_mode_gates_resolution_and_inversion_independently() {
         WheelModeChange::Inversion(true)
     };
     assert_eq!(
-        configured_wheel_mode(&config, &device, true, Some("a")),
+        configured_wheel_mode(&config, &device, true, Some("a"), None),
         Some(selected_inversion)
     );
 
     device.capabilities = None;
-    assert_eq!(configured_wheel_mode(&config, &device, true, None), None);
+    assert_eq!(configured_wheel_mode(&config, &device, true, None, None), None);
 }
 
 /// Diverted main wheels always request high-resolution sub-notch increments in
@@ -144,7 +144,7 @@ fn smooth_wheel_modes_always_divert_the_wheel_in_high_resolution() {
         ..Capabilities::default()
     });
     let divert = |config: &Config| {
-        main_wheel_divert(config, &device, true)
+        main_wheel_divert(config, &device, true, None)
             .expect("the wheel is diverted")
             .high_resolution
     };
@@ -164,7 +164,7 @@ fn smooth_wheel_modes_always_divert_the_wheel_in_high_resolution() {
     assert!(divert(&config));
 
     config.set_smooth_wheel_policy("a", None);
-    assert_eq!(main_wheel_divert(&config, &device, true), None);
+    assert_eq!(main_wheel_divert(&config, &device, true, None), None);
 }
 
 /// Smooth scrolling diverts the wheel only with the device's opt-in, its
@@ -185,7 +185,7 @@ fn the_main_wheel_is_diverted_only_with_every_gate_open() {
     let mut device = dev("a", 1, true);
     device.capabilities = Some(wheel);
     assert_eq!(
-        main_wheel_divert(&config, &device, true),
+        main_wheel_divert(&config, &device, true, None),
         Some(MainWheelDivert {
             resolution: Some(ScrollResolution::High),
             inverted: Some(true),
@@ -193,17 +193,17 @@ fn the_main_wheel_is_diverted_only_with_every_gate_open() {
         })
     );
     assert_eq!(
-        configured_wheel_mode(&config, &device, true, Some("a")),
+        configured_wheel_mode(&config, &device, true, Some("a"), None),
         None,
         "the capture session writes the mode with its divert"
     );
 
     // Without the hook nothing may post the scrolling: the wheel stays
     // native and the re-apply writes its mode as before.
-    assert_eq!(main_wheel_divert(&config, &device, false), None);
+    assert_eq!(main_wheel_divert(&config, &device, false, None), None);
     // Without the hook, native inversion carries the saved direction.
     assert_eq!(
-        configured_wheel_mode(&config, &device, false, Some("a")),
+        configured_wheel_mode(&config, &device, false, Some("a"), None),
         Some(WheelModeChange::ResolutionAndInversion {
             resolution: ScrollResolution::High,
             inverted: true,
@@ -212,27 +212,27 @@ fn the_main_wheel_is_diverted_only_with_every_gate_open() {
 
     config.app_settings.capture_mouse_events = false;
     assert_eq!(
-        main_wheel_divert(&config, &device, true),
+        main_wheel_divert(&config, &device, true, None),
         None,
         "capture off"
     );
     config.app_settings.capture_mouse_events = true;
 
     config.set_device_enabled("a", false);
-    assert_eq!(main_wheel_divert(&config, &device, true), None, "disabled");
+    assert_eq!(main_wheel_divert(&config, &device, true, None), None, "disabled");
     config.set_device_enabled("a", true);
 
     device.capabilities = Some(Capabilities {
         hires_wheel: false,
         ..wheel
     });
-    assert_eq!(main_wheel_divert(&config, &device, true), None, "no 0x2121");
+    assert_eq!(main_wheel_divert(&config, &device, true, None), None, "no 0x2121");
     device.capabilities = None;
-    assert_eq!(main_wheel_divert(&config, &device, true), None, "unknown");
+    assert_eq!(main_wheel_divert(&config, &device, true, None), None, "unknown");
     device.capabilities = Some(wheel);
 
     config.set_smooth_wheel("a", false);
-    assert_eq!(main_wheel_divert(&config, &device, true), None, "opted out");
+    assert_eq!(main_wheel_divert(&config, &device, true, None), None, "opted out");
 }
 
 /// The agent's own wheel-mode writes, the reconnect re-apply and the reload
@@ -269,7 +269,7 @@ fn configured_wheel_mode_leaves_unset_resolution_unmanaged() {
     });
 
     assert_eq!(
-        configured_wheel_mode(&config, &device, true, Some("a")),
+        configured_wheel_mode(&config, &device, true, Some("a"), None),
         None
     );
 }
@@ -292,7 +292,7 @@ fn native_wheel_inversion_stays_on_unselected_devices() {
         device
     };
     assert_eq!(
-        configured_wheel_mode(&config, &inverted_mouse(), true, Some("plain")),
+        configured_wheel_mode(&config, &inverted_mouse(), true, Some("plain"), None),
         Some(WheelModeChange::Inversion(true)),
         "firmware carries inversion when this mouse is not selected"
     );
@@ -302,7 +302,7 @@ fn native_wheel_inversion_stays_on_unselected_devices() {
         WheelModeChange::Inversion(true)
     };
     assert_eq!(
-        configured_wheel_mode(&config, &inverted_mouse(), true, Some("inverted")),
+        configured_wheel_mode(&config, &inverted_mouse(), true, Some("inverted"), None),
         Some(selected_inverted),
         "the selected mouse clears the bit for software reversal when the hook can replace it"
     );

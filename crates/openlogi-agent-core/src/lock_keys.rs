@@ -5,11 +5,16 @@
 //! indicator, the agent owns how long it shows, so an overlay that starts or
 //! reconnects shows only a change that is still current.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use openlogi_core::config::AppSettings;
+use openlogi_core::device::LockKey;
 use openlogi_ipc::{Generation, LockKeyChange, LockKeyObservation, OBSERVE_HOLD};
 use tokio::sync::watch;
+
+/// Deduplication window after a `0x4220` HID++ lock-key broadcast during which
+/// OS keyboard-hook lock-key fallback events are suppressed.
+pub const HIDPP_4220_SUPPRESS_WINDOW: Duration = Duration::from_millis(250);
 
 /// How long the indicator shows one change: the backlight indicator's time.
 pub const DISPLAY_LIFETIME: Duration = crate::backlight_overlay::DISPLAY_LIFETIME;
@@ -103,6 +108,75 @@ impl LockKeyIndicator {
             Ok(Ok(observation)) => observation.clone(),
             Ok(Err(_)) | Err(_) => self.published.borrow().clone(),
         }
+    }
+}
+
+/// Stateful deduplicator for legacy (`HID++ 1.0` / standalone `UsbHidOnly`)
+/// keyboard lock-key fallback notifications (`VK_CAPITAL`, `VK_NUMLOCK`, `VK_SCROLL`).
+#[derive(Clone, Debug, Default)]
+pub struct LegacyLockKeyFallback {
+    hidpp_4220_at: Option<Instant>,
+    os_announced: Option<(LockKeyChange, Instant)>,
+    known_state: [Option<bool>; 3],
+}
+
+impl LegacyLockKeyFallback {
+    const fn slot(key: LockKey) -> usize {
+        match key {
+            LockKey::CapsLock => 0,
+            LockKey::NumLock => 1,
+            LockKey::ScrollLock => 2,
+        }
+    }
+
+    /// Record an authoritative `0x4220` HID++ lock-key broadcast at `now`.
+    ///
+    /// Returns `false` when the OS keyboard-hook fallback already announced the
+    /// exact same `change` within [`HIDPP_4220_SUPPRESS_WINDOW`] (`250 ms`), so
+    /// dual-keyboard setups (`0x4220` + legacy keyboard) never double-announce
+    /// when the OS hook beats the wireless `0x4220` report.
+    pub fn record_hidpp_4220(&mut self, change: LockKeyChange, now: Instant) -> bool {
+        self.hidpp_4220_at = Some(now);
+        self.known_state[Self::slot(change.key)] = Some(change.engaged);
+        if self.os_announced.is_some_and(|(prev, at)| {
+            prev == change && now.saturating_duration_since(at) < HIDPP_4220_SUPPRESS_WINDOW
+        }) {
+            self.os_announced = None;
+            return false;
+        }
+        true
+    }
+
+    /// Evaluate an OS keyboard-hook lock-key toggle read at `now`.
+    ///
+    /// Emits `Some(LockKeyChange)` only when the key's toggle state actually
+    /// changed, `lock_key_notifications` is enabled, at least one paired
+    /// non-`0x4220` Logitech keyboard is online, and no `0x4220` broadcast
+    /// arrived within [`HIDPP_4220_SUPPRESS_WINDOW`].
+    pub fn observe_os_toggle(
+        &mut self,
+        key: LockKey,
+        engaged: bool,
+        now: Instant,
+        lock_key_notifications: bool,
+        has_online_legacy_keyboard: bool,
+    ) -> Option<LockKeyChange> {
+        if !lock_key_notifications || !has_online_legacy_keyboard {
+            return None;
+        }
+        if self
+            .hidpp_4220_at
+            .is_some_and(|last| now.saturating_duration_since(last) < HIDPP_4220_SUPPRESS_WINDOW)
+        {
+            return None;
+        }
+        let prev = self.known_state[Self::slot(key)].replace(engaged);
+        if prev == Some(engaged) {
+            return None;
+        }
+        let change = LockKeyChange { key, engaged };
+        self.os_announced = Some((change, now));
+        Some(change)
     }
 }
 

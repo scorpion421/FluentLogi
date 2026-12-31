@@ -3,13 +3,13 @@
 //! revert countdown, Last-Left-Click-Standing critical notice, and per-control
 //! tier warnings.
 
-use gpui::{App, FontWeight, InteractiveElement, ParentElement, Styled, div, px, rgb};
+use gpui::{App, FontWeight, InteractiveElement, ParentElement, Styled, div, px};
 use gpui_kit::component::{Icon, IconName, button::ButtonVariants as _, h_flex, v_flex};
 use openlogi_core::binding::WarningTier;
 
 use crate::state::AppState;
 use crate::ui::components::control_button;
-use crate::ui::theme::{self, Palette, Typography as _};
+use crate::ui::theme::{Palette, Typography as _};
 
 /// Global Fluent 2 `Caution` `InfoBar` shown whenever the agent is in
 /// emergency panic safe mode (all custom remaps paused).
@@ -18,7 +18,7 @@ pub(crate) fn panic_safe_mode_banner(pal: Palette, cx: &App) -> Option<gpui::Div
     if !AppState::try_read(cx).is_some_and(AppState::is_panic_safe_mode) {
         return None;
     }
-    let caution = rgb(theme::STATUS_CONNECTING);
+    let caution = pal.status_warning;
     Some(
         h_flex()
             .debug_selector(|| "panic-safe-mode-banner".into())
@@ -82,7 +82,7 @@ pub(crate) fn panic_safe_mode_banner(pal: Palette, cx: &App) -> Option<gpui::Div
 #[must_use]
 pub(crate) fn pending_safety_revert_banner(pal: Palette, cx: &App) -> Option<gpui::Div> {
     let pending = AppState::try_read(cx)?.pending_safety_revert()?.clone();
-    let caution = rgb(theme::STATUS_CONNECTING);
+    let caution = pal.status_warning;
     let secs = pending.remaining_secs.to_string();
     Some(
         v_flex()
@@ -232,7 +232,7 @@ pub(crate) fn control_warning_infobar(tier: WarningTier, pal: Palette) -> Option
                 ),
         ),
         WarningTier::CautionRevert15s => {
-            let caution = rgb(theme::STATUS_CONNECTING);
+            let caution = pal.status_warning;
             Some(
                 h_flex()
                     .w_full()
