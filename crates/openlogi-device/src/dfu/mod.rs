@@ -39,9 +39,10 @@ pub use preflight::{
     PreflightHostContext, evaluate_preflight, filter_conflicting_processes,
 };
 pub use recovery::{
-    HidppD0Transport, HidppD1Transport, exit_bootloader_recovery,
-    exit_bootloader_recovery_with_transport, inspect_channel_firmware,
-    inspect_firmware_from_entities,
+    ChannelFirmwareInspection, ChannelReopener, HidppD0Transport, HidppD1Transport,
+    exit_bootloader_recovery, exit_bootloader_recovery_with_transport,
+    inspect_bolt_receiver_firmware, inspect_channel_firmware, inspect_channel_firmware_detailed,
+    inspect_firmware_from_entities, inspect_unifying_receiver_firmware,
 };
 pub use session_d0::{DfuD0Transport, execute_d0_session};
 pub use session_d1::{DfuD1Transport, confirm_d1_bank_switch, execute_d1_transfer};
@@ -67,6 +68,12 @@ pub struct DfuFirmwareImage {
     pub dfu_payload: Vec<u8>,
     /// Per-block payloads for `0x00d1` RDFU JSON bundles (empty for `0x00d0`).
     pub rdfu_blocks: Vec<Vec<u8>>,
+    /// Optional 12-hex uppercase `modelId` declared in `0x00d1` RDFU JSON
+    /// metadata (e.g. `Some("B03400000000")`).
+    pub rdfu_model_id: Option<String>,
+    /// Optional 12-hex uppercase `0x0003` hardware `model_id` read from the
+    /// target device, cross-checked against `rdfu_model_id` when both exist.
+    pub device_model_id: Option<String>,
 }
 
 /// Configuration options controlling DFU transfer pacing and bootloader arming.

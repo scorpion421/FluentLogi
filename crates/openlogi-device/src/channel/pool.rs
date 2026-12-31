@@ -32,19 +32,32 @@ impl ChannelPool {
         }
     }
 
+    /// Enumerate live HID++ candidate nodes through this pool's backend.
+    pub async fn enumerate_hidpp_nodes(
+        &self,
+    ) -> Result<Vec<crate::backend::NodeInfo>, BackendError> {
+        self.backend.enumerate_hidpp().await
+    }
+
     /// Return a shared channel reaching `route`, opening it when necessary.
     pub async fn open(
         &self,
         route: &DeviceRoute,
     ) -> Result<Option<Arc<HidppChannel>>, BackendError> {
         let mut entries = self.entries.lock().await;
-        entries.retain(|entry| entry.channel.strong_count() > 0);
+        entries.retain(|entry| {
+            entry
+                .channel
+                .upgrade()
+                .is_some_and(|channel| channel.is_connected())
+        });
         if let Some(channel) = entries.iter().find_map(|entry| {
             entry
                 .route
                 .shares_transport(route)
                 .then(|| entry.channel.upgrade())
                 .flatten()
+                .filter(|channel| channel.is_connected())
         }) {
             return Ok(Some(channel));
         }

@@ -314,6 +314,12 @@ fn check_device_power(report: &FirmwareInventoryReport) -> DfuPreflightCheck {
                 "Wireless device battery ({percent}%) is below the required {MIN_DEVICE_BATTERY_PERCENT}% minimum."
             ),
         },
+        None if report.in_bootloader_recovery => DfuPreflightCheck {
+            id: "device_power".to_owned(),
+            passed: true,
+            detail: "Device is in minimal bootloader recovery mode (battery telemetry is not exposed by recovery bootloader; keep charging power connected during reflash)."
+                .to_owned(),
+        },
         None => DfuPreflightCheck {
             id: "device_power".to_owned(),
             passed: false,

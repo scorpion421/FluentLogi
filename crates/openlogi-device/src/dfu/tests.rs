@@ -17,15 +17,20 @@ use openlogi_core::firmware::{
 use openlogi_core::hid::WriteError;
 use tempfile::tempdir;
 
+use crate::channel::scripted::{ScriptedRawHidChannel, ping_reply, register_error, scripted_channel};
 use crate::dfu::journal::{DfuJournal, DfuJournalEntry};
 use crate::dfu::preflight::{
     MIN_DEVICE_BATTERY_PERCENT, MIN_HOST_BATTERY_PERCENT, PreflightHostContext, evaluate_preflight,
     filter_conflicting_processes,
 };
-use crate::dfu::recovery::{exit_bootloader_recovery_with_transport, inspect_firmware_from_entities};
+use crate::dfu::recovery::{
+    HidppD0Transport, exit_bootloader_recovery_with_transport, inspect_bolt_receiver_firmware,
+    inspect_firmware_from_entities, inspect_unifying_receiver_firmware,
+};
 use crate::dfu::session_d0::{DfuD0Transport, execute_d0_session};
 use crate::dfu::session_d1::{DfuD1Transport, confirm_d1_bank_switch, execute_d1_transfer};
 use crate::dfu::{BoxFuture, DfuError, DfuFirmwareImage, DfuSessionConfig, DfuSessionOutcome};
+use crate::replay::ChannelConnection;
 use crate::write_guard::{
     DfuExecutionPermit, assert_writable_feature, authorize_dfu_feature, issue_dfu_permit,
 };
@@ -127,6 +132,8 @@ fn make_image(
         dfu_header: header,
         dfu_payload: payload,
         rdfu_blocks: Vec::new(),
+        rdfu_model_id: None,
+        device_model_id: None,
     }
 }
 
@@ -176,6 +183,8 @@ fn make_rdfu_image(
         dfu_header: header,
         dfu_payload: flat,
         rdfu_blocks: blocks,
+        rdfu_model_id: None,
+        device_model_id: None,
     }
 }
 
@@ -373,6 +382,7 @@ struct MockD1Transport {
     packets_per_block: u32,
     current_block: u16,
     current_pkt: u32,
+    started: bool,
     completed: bool,
     disconnect_once_at_block: Option<u16>,
     wait_once_at_block: Option<u16>,
@@ -392,6 +402,7 @@ impl MockD1Transport {
             packets_per_block,
             current_block: 0,
             current_pkt: 0,
+            started: false,
             completed: false,
             disconnect_once_at_block: None,
             wait_once_at_block: None,
@@ -410,6 +421,8 @@ impl MockD1Transport {
         payload[0] = self.fw_entity;
         if self.completed {
             payload[1] = u8::from(RdfuStatusCode::DfuTransferComplete);
+        } else if !self.started {
+            payload[1] = u8::from(RdfuStatusCode::DfuNotStarted);
         } else {
             payload[1] = u8::from(RdfuStatusCode::DataTransferReady);
             payload[2..4].copy_from_slice(&self.current_block.to_be_bytes());
@@ -471,7 +484,9 @@ impl DfuD1Transport for MockD1Transport {
         Box::pin(async move {
             authorize_dfu_feature(permit, hidpp::feature::dfu_resumable::FEATURE_ID)?;
             self.start_calls += 1;
+            self.started = true;
             self.fw_entity = fw_entity;
+            self.current_block = 0;
             self.current_pkt = 0;
             Ok(self.status_ready())
         })
@@ -775,7 +790,8 @@ fn scenario_5a_device_and_host_power_gates_reject_unsafe_levels() {
     assert!(!low_res.ready);
     assert!(low_res.checks.iter().any(|c| c.id == "device_power" && !c.passed));
 
-    // Unreadable wireless battery (None) off USB / not charging.
+    // Unreadable wireless battery (None) off USB / not charging fails in runtime,
+    // but passes when already in minimal bootloader recovery mode (where 0x1004 is absent).
     let unreadable = make_report(
         DfuProtocolClass::SignedBootloaderD0,
         FirmwareTransportKind::BoltReceiver,
@@ -792,6 +808,33 @@ fn scenario_5a_device_and_host_power_gates_reject_unsafe_levels() {
             .checks
             .iter()
             .any(|c| c.id == "device_power" && !c.passed)
+    );
+
+    let bootloader_no_battery = make_report(
+        DfuProtocolClass::SignedBootloaderD0,
+        FirmwareTransportKind::BoltReceiver,
+        false,
+        true,
+        vec![make_entity(
+            1,
+            FirmwareEntityKind::Bootloader,
+            "BOT",
+            64,
+            1,
+            2,
+            true,
+        )],
+        None,
+        false,
+    );
+    let bootloader_power_res = evaluate_preflight(
+        &bundle,
+        &bootloader_no_battery,
+        &PreflightHostContext::default(),
+    );
+    assert!(
+        bootloader_power_res.ready,
+        "minimal bootloader recovery without 0x1004 battery telemetry must pass preflight: {bootloader_power_res:?}"
     );
 
     // Host battery < 25% off AC power.
@@ -1143,7 +1186,8 @@ async fn scenario_8_d1_mid_transfer_disconnect_resumes_and_requires_bank_switch_
     assert_eq!(transport.current_block, 2);
     assert!(transport.switch_calls.is_empty());
 
-    // Attempt 2: Resumes from block 2 via startDfu and pauses at AwaitingBankSwitchConfirm.
+    // Attempt 2: Resumes from block 2 via getDfuStatus WITHOUT calling startDfu again,
+    // then pauses at AwaitingBankSwitchConfirm.
     let mut resume_phases = Vec::new();
     let pause_res = execute_d1_transfer(
         &mut transport,
@@ -1159,7 +1203,10 @@ async fn scenario_8_d1_mid_transfer_disconnect_resumes_and_requires_bank_switch_
         pause_res,
         Ok(DfuSessionOutcome::AwaitingBankSwitchConfirm { entity_index: 0, .. })
     ));
-    assert_eq!(transport.start_calls, 2);
+    assert_eq!(
+        transport.start_calls, 1,
+        "resuming an active DataTransferReady session must not re-send startDfu"
+    );
     assert_eq!(transport.sent_blocks, vec![0, 1, 2, 3]);
     assert!(transport.bank_a_active && transport.switch_calls.is_empty());
     assert!(matches!(
@@ -1249,4 +1296,205 @@ fn scenario_9_firewall_always_blocks_dfu_features_without_permit() {
         issue_dfu_permit("dev-ro".to_owned(), read_only.protocol_class),
         Err(WriteError::ForbiddenFeature { .. })
     ));
+}
+
+#[tokio::test]
+async fn scenario_10_unifying_0xf1_and_bolt_0xf4_receiver_inspection_and_bastille_advisory() {
+    // 1. Vulnerable Unifying receiver answering HID++ 1.0 short register 0xF1:
+    // RQR12.07_B0029 + BOT01.02 (< 12.08 -> triggers BastilleMouseJack + HardBlockedClass3).
+    let (ufy_raw, _ufy_hdl) = ScriptedRawHidChannel::with_dynamic_responder(|req| {
+        if req.len() >= 5 && req[0] == 0x10 && req[1] == 0xff && req[2] == 0x81 && req[3] == 0xf1 {
+            return match req[4] {
+                0x01 => Some(vec![0x10, 0xff, 0x81, 0xf1, 0x01, 0x12, 0x07]),
+                0x02 => Some(vec![0x10, 0xff, 0x81, 0xf1, 0x02, 0x00, 0x29]),
+                0x04 => Some(vec![0x10, 0xff, 0x81, 0xf1, 0x04, 0x01, 0x02]),
+                _ => Some(register_error(req, 0x03)),
+            };
+        }
+        Some(register_error(req, 0x01))
+    });
+    let ufy_chan = scripted_channel(ufy_raw).await;
+    let Ok(ufy_report) = inspect_unifying_receiver_firmware(
+        &ufy_chan,
+        "receiver-ufy".to_owned(),
+        "Logitech Unifying Receiver".to_owned(),
+        0xc52b,
+    )
+    .await
+    else {
+        panic!("Unifying 0xF1 inspection should succeed");
+    };
+    assert_eq!(
+        ufy_report.protocol_class,
+        DfuProtocolClass::RawIcpFlashHardBlocked
+    );
+    assert_eq!(ufy_report.entities.len(), 2);
+    assert_eq!(ufy_report.entities[0].prefix, "RQR12");
+    assert_eq!(ufy_report.entities[0].version_string(), "12.07.0029");
+    assert_eq!(ufy_report.entities[1].prefix, "BOT01");
+    assert!(ufy_report.advisories.iter().any(|adv| matches!(
+        adv,
+        FirmwareSecurityAdvisory::BastilleMouseJack { current_version, safe_min_version }
+            if current_version == "12.07.0029" && safe_min_version == "12.08.0000"
+    )));
+
+    // 2. Logi Bolt receiver (0xC548) answering HID++ 1.0 long register 0xF4:
+    // slot 0 -> MPR 05.01.0016, slot 1 -> BOT 00.02.0004, slot 2 -> InvalidValue.
+    let (bolt_raw, _bolt_hdl) = ScriptedRawHidChannel::with_dynamic_responder(|req| {
+        if req.len() >= 5 && req[0] == 0x10 && req[1] == 0xff && req[2] == 0x83 && req[3] == 0xf4 {
+            return match req[4] {
+                0x00 => {
+                    let mut resp = vec![0u8; 20];
+                    resp[..9].copy_from_slice(&[
+                        0x11, 0xff, 0x83, 0xf4, 0x00, 0x05, 0x01, 0x00, 0x16,
+                    ]);
+                    Some(resp)
+                }
+                0x01 => {
+                    let mut resp = vec![0u8; 20];
+                    resp[..9].copy_from_slice(&[
+                        0x11, 0xff, 0x83, 0xf4, 0x01, 0x00, 0x02, 0x00, 0x04,
+                    ]);
+                    Some(resp)
+                }
+                _ => Some(register_error(req, 0x03)),
+            };
+        }
+        Some(register_error(req, 0x01))
+    });
+    let bolt_chan = scripted_channel(bolt_raw).await;
+    let Ok(bolt_report) = inspect_bolt_receiver_firmware(
+        &bolt_chan,
+        "receiver-bolt".to_owned(),
+        "Logi Bolt USB Receiver".to_owned(),
+        0xc548,
+    )
+    .await
+    else {
+        panic!("Bolt 0xF4 inspection should succeed");
+    };
+    assert_eq!(bolt_report.protocol_class, DfuProtocolClass::ReadOnlyOnly);
+    assert_eq!(bolt_report.entities.len(), 2);
+    assert_eq!(bolt_report.entities[0].prefix, "MPR");
+    assert_eq!(bolt_report.entities[0].version_string(), "05.01.0016");
+    assert!(bolt_report.entities[0].active);
+    assert_eq!(bolt_report.entities[1].prefix, "BOT");
+    assert_eq!(bolt_report.entities[1].version_string(), "00.02.0004");
+}
+
+#[tokio::test]
+async fn scenario_11a_channel_reopener_recovers_disconnected_usb_handle() {
+    // Direct USB channel handle disconnects on reboot; ChannelReopener rebinds
+    // HidppD0Transport to the newly enumerated bootloader & post-restart channels.
+    let (stale_raw, stale_hdl) = ScriptedRawHidChannel::with_dynamic_responder(ping_reply);
+    let stale_chan = scripted_channel(stale_raw).await;
+    stale_hdl.set_connection(ChannelConnection::Disconnected);
+    assert!(!stale_chan.is_connected());
+
+    let (reopened_raw, _reopened_hdl) = ScriptedRawHidChannel::with_dynamic_responder(|req| {
+        if let Some(pong) = ping_reply(req) {
+            return Some(pong);
+        }
+        let sw_nibble = req[3] & 0x0f;
+        let func = req[3] >> 4;
+        // Root (0x00) getFeature (func 0): 0x0003 -> index 2, 0x00d0 -> index 8.
+        if req[2] == 0x00 && func == 0 {
+            let feat_id = u16::from_be_bytes([req[4], req[5]]);
+            let mut resp = vec![0u8; 20];
+            resp[0] = 0x11;
+            resp[1] = req[1];
+            resp[2] = 0x00;
+            resp[3] = sw_nibble;
+            resp[4] = match feat_id {
+                0x0003 => 2,
+                0x00d0 => 8,
+                _ => 0,
+            };
+            return Some(resp);
+        }
+        // DeviceInformation (0x0003 at index 2): func 0 = getDeviceInfo, func 1 = getFwInfo(0).
+        if req[2] == 2 && func == 0 {
+            let mut resp = vec![0u8; 20];
+            resp[0] = 0x11;
+            resp[1] = req[1];
+            resp[2] = 2;
+            resp[3] = sw_nibble;
+            resp[4] = 1; // entity_count = 1
+            return Some(resp);
+        }
+        if req[2] == 2 && func == 1 {
+            let mut resp = vec![0u8; 20];
+            resp[0] = 0x11;
+            resp[1] = req[1];
+            resp[2] = 2;
+            resp[3] = (1 << 4) | sw_nibble;
+            resp[4] = 0; // MainApplication
+            resp[5..8].copy_from_slice(b"MPM");
+            resp[8..10].copy_from_slice(&[0x22, 0x02]); // 22.02 BCD
+            resp[10..12].copy_from_slice(&[0x00, 0x09]); // build 0009 BCD
+            resp[12] = 1; // active = true
+            return Some(resp);
+        }
+        None
+    });
+    let reopened_chan = scripted_channel(reopened_raw).await;
+    let reopener_target = std::sync::Arc::clone(&reopened_chan);
+
+    let mut d0_live = HidppD0Transport::new(stale_chan, 0xff).with_channel_reopener(Box::new(
+        move || {
+            let ch = std::sync::Arc::clone(&reopener_target);
+            Box::pin(async move { Ok(Some((ch, 0xff))) })
+        },
+    ));
+    d0_live
+        .wait_for_bootloader_reconnect(2)
+        .await
+        .expect("reopener must replace disconnected USB handle and find 0x00d0");
+    let confirmed_ver = d0_live
+        .verify_post_restart_version()
+        .await
+        .expect("reopener must read post-restart 0x0003 version");
+    assert_eq!(confirmed_ver, "22.02.0009");
+}
+
+#[tokio::test]
+async fn scenario_11b_d1_model_id_mismatch_blocks_before_start_dfu() {
+    let Ok(dir) = tempdir() else {
+        panic!("tempdir should succeed");
+    };
+    let journal = DfuJournal::new(dir.path().join("dfu-d1-mid.jsonl"), "sess-d1-mid");
+    let report = make_report(
+        DfuProtocolClass::DualBankResumableD1,
+        FirmwareTransportKind::BluetoothDirect,
+        false,
+        false,
+        vec![make_entity(
+            0,
+            FirmwareEntityKind::MainApplication,
+            "MPM",
+            30,
+            1,
+            0,
+            true,
+        )],
+        Some(80),
+        false,
+    );
+    let mut mismatched = make_rdfu_image("MPM", 0, (30, 2, 0), 2, 1, VALID_SHA256);
+    mismatched.rdfu_model_id = Some("B03400000000".to_owned());
+    mismatched.device_model_id = Some("B36300000000".to_owned());
+    let mut d1_transport = MockD1Transport::new(2, 1, "30.02.0000");
+
+    let mismatch_res = execute_d1_transfer(
+        &mut d1_transport,
+        &mismatched,
+        &report,
+        &PreflightHostContext::default(),
+        &journal,
+        fast_config(),
+        |_| {},
+    )
+    .await;
+    assert!(matches!(mismatch_res, Err(DfuError::InvalidPayload(_))));
+    assert_eq!(d1_transport.start_calls, 0);
 }

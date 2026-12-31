@@ -22,7 +22,9 @@ pub const DEFAULT_DFU_MAGIC_KEY: [u8; 3] = [0x44, 0x46, 0x55];
 ///
 /// Note that `0x00c2` (`DfuControlSigned`) and `0x00c3` (`DfuControlBolt`)
 /// carry distinct `getDfuStatus` wire layouts:
-/// - `0x00c2`: `payload[2] & 0x01` holds the enable/availability flag.
+/// - `0x00c2`: `payload[0] & 0x01` holds `enable_dfu`, `payload[1]` holds
+///   `dfu_control_param`, and `payload[2] & 0x01` holds `dfu_not_available`
+///   (`notAvail`; `0x00c2` does not report a timeout byte).
 /// - `0x00c3`: `payload[0] & 0x01` holds `enable_dfu`, `payload[1]` holds
 ///   `dfu_control_param`, `payload[2]` holds `dfu_control_timeout_secs`,
 ///   `payload[3]` holds `action_type` (`0` = immediate reboot with no reply,
@@ -37,6 +39,9 @@ pub struct DfuControlState {
     pub dfu_control_param: u8,
     /// Remaining DFU enable timeout window in seconds (or `0` if unspecified).
     pub dfu_control_timeout_secs: u8,
+    /// Whether `0x00c2` reported bit 0 of byte 2 (`notAvail`), indicating DFU
+    /// entry is currently unavailable on the device.
+    pub dfu_not_available: bool,
     /// Required user action type (`0x00c3`: `0` = immediate reboot, `> 0` = user action).
     pub action_type: u8,
     /// Three-byte action metadata (`0x00c3` bytes `4..7`).
@@ -47,15 +52,16 @@ impl DfuControlState {
     /// Decodes a `0x00c2` (`DfuControlSigned`) `getDfuStatus` payload.
     ///
     /// Wire layout:
-    /// - `payload[0]`: `dfu_control_param`
-    /// - `payload[1]`: `dfu_control_timeout_secs` (or reserved `0`)
-    /// - `payload[2] & 0x01`: DFU enable / status bit
+    /// - `payload[0] & 0x01`: `enable_dfu`
+    /// - `payload[1]`: `dfu_control_param`
+    /// - `payload[2] & 0x01`: `dfu_not_available` (`notAvail`)
     #[must_use]
     pub const fn from_signed_payload(payload: &[u8; 16]) -> Self {
         Self {
-            enable_dfu: (payload[2] & 0x01) != 0,
-            dfu_control_param: payload[0],
-            dfu_control_timeout_secs: payload[1],
+            enable_dfu: (payload[0] & 0x01) != 0,
+            dfu_control_param: payload[1],
+            dfu_control_timeout_secs: 0,
+            dfu_not_available: (payload[2] & 0x01) != 0,
             action_type: 1,
             action_data: [0, 0, 0],
         }
@@ -75,6 +81,7 @@ impl DfuControlState {
             enable_dfu: (payload[0] & 0x01) != 0,
             dfu_control_param: payload[1],
             dfu_control_timeout_secs: payload[2],
+            dfu_not_available: false,
             action_type: payload[3],
             action_data: [payload[4], payload[5], payload[6]],
         }
@@ -281,16 +288,18 @@ mod tests {
 
     #[test]
     fn decodes_signed_and_bolt_dfu_control_state_payloads() {
-        // 0x00c2 (DfuControlSigned): byte 2 bit 0 is enable_dfu.
+        // 0x00c2 (DfuControlSigned): byte 0 bit 0 is enable_dfu, byte 1 is param,
+        // byte 2 bit 0 is dfu_not_available (no timeout byte on 0x00c2).
         let mut signed_payload = [0u8; 16];
-        signed_payload[..3].copy_from_slice(&[0x04, 20, 0x01]);
+        signed_payload[..3].copy_from_slice(&[0x01, 0x04, 0x01]);
         let signed_state = DfuControlState::from_signed_payload(&signed_payload);
         assert_eq!(
             signed_state,
             DfuControlState {
                 enable_dfu: true,
                 dfu_control_param: 0x04,
-                dfu_control_timeout_secs: 20,
+                dfu_control_timeout_secs: 0,
+                dfu_not_available: true,
                 action_type: 1,
                 action_data: [0, 0, 0],
             }
@@ -307,6 +316,7 @@ mod tests {
                 enable_dfu: true,
                 dfu_control_param: 0x04,
                 dfu_control_timeout_secs: 30,
+                dfu_not_available: false,
                 action_type: 0x00,
                 action_data: [0xaa, 0xbb, 0xcc],
             }
@@ -351,7 +361,7 @@ mod tests {
             let bolt = DfuControlBoltFeature::new(Arc::clone(&channel), 2, 6);
 
             let mut signed_reply = [0u8; 16];
-            signed_reply[..3].copy_from_slice(&[0x03, 15, 0x01]);
+            signed_reply[..3].copy_from_slice(&[0x01, 0x03, 0x00]);
             handle.queue_response(
                 Message::Long(
                     MessageHeader {
@@ -369,7 +379,8 @@ mod tests {
             };
             assert!(state.enable_dfu);
             assert_eq!(state.dfu_control_param, 0x03);
-            assert_eq!(state.dfu_control_timeout_secs, 15);
+            assert_eq!(state.dfu_control_timeout_secs, 0);
+            assert!(!state.dfu_not_available);
 
             let mut bolt_reply = [0u8; 16];
             bolt_reply[..7].copy_from_slice(&[0x01, 0x02, 25, 0x02, 0x10, 0x20, 0x30]);

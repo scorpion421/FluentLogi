@@ -142,6 +142,24 @@ where
         }));
     }
 
+    if let (Some(bundle_model), Some(device_model)) = (
+        loaded.rdfu_model_id.as_deref(),
+        loaded.device_model_id.as_deref(),
+    ) && !bundle_model.eq_ignore_ascii_case(device_model)
+    {
+        let err = DfuError::InvalidPayload(format!(
+            "0x00d1 RDFU modelId mismatch: bundle targets {bundle_model}, device reports {device_model}"
+        ));
+        record_d1_failure(
+            journal,
+            report,
+            &loaded.meta.sha256_hex,
+            &err,
+            &mut on_progress,
+        )?;
+        return Err(err);
+    }
+
     let (total_blocks, bytes_total) = validate_rdfu_blocks(&loaded.rdfu_blocks)?;
     let previous_version = report
         .active_main_entity()
@@ -151,31 +169,60 @@ where
     magic.copy_from_slice(&loaded.dfu_header[1..11]);
 
     let caps = transport.get_capabilities(&permit).await?;
-    journal.log_phase(
-        report,
-        &loaded.meta.sha256_hex,
-        "D1StartDfu",
-        format!(
-            "Starting 0x00d1 RDFU transfer for entity #{entity_index} ({total_blocks} blocks, {bytes_total} bytes, resume={}, force={})",
-            caps.supports_resume, caps.supports_force
-        ),
-    )?;
+    // Query `getDfuStatus` before `startDfu`: if an earlier resumable session
+    // is already in `DataTransferReady` (or `DfuTransferComplete`), calling
+    // `startDfu` unconditionally on real Logitech `0x00d1` hardware resets
+    // Bank B progress back to block 0 instead of resuming.
+    let probed_status = match transport.get_status(&permit, entity_index).await {
+        Ok(initial) => resolve_d1_wait(transport, &permit, entity_index, initial, config)
+            .await
+            .ok(),
+        Err(_) => None,
+    };
 
-    let mut status = transport.start_dfu(&permit, entity_index, magic).await?;
-    status = resolve_d1_wait(transport, &permit, entity_index, status, config).await?;
-
-    if let Some(block_id) = status.block_id
-        && block_id > 0
-    {
-        journal.log_phase(
-            report,
-            &loaded.meta.sha256_hex,
-            "D1ResumeDfu",
-            format!(
-                "Resuming 0x00d1 RDFU transfer from block {block_id}/{total_blocks} while Bank A remains active"
-            ),
-        )?;
-    }
+    let mut status = match probed_status {
+        Some(existing)
+            if caps.supports_resume && existing.status == RdfuStatusCode::DataTransferReady =>
+        {
+            let resume_block = existing.block_id.unwrap_or(0);
+            journal.log_phase(
+                report,
+                &loaded.meta.sha256_hex,
+                "D1ResumeDfu",
+                format!(
+                    "Resuming active 0x00d1 RDFU session from block {resume_block}/{total_blocks} via getDfuStatus while Bank A remains active"
+                ),
+            )?;
+            existing
+        }
+        Some(existing) if existing.status == RdfuStatusCode::DfuTransferComplete => existing,
+        _ => {
+            journal.log_phase(
+                report,
+                &loaded.meta.sha256_hex,
+                "D1StartDfu",
+                format!(
+                    "Starting 0x00d1 RDFU transfer for entity #{entity_index} ({total_blocks} blocks, {bytes_total} bytes, resume={}, force={})",
+                    caps.supports_resume, caps.supports_force
+                ),
+            )?;
+            let started = transport.start_dfu(&permit, entity_index, magic).await?;
+            let resolved = resolve_d1_wait(transport, &permit, entity_index, started, config).await?;
+            if let Some(block_id) = resolved.block_id
+                && block_id > 0
+            {
+                journal.log_phase(
+                    report,
+                    &loaded.meta.sha256_hex,
+                    "D1ResumeDfu",
+                    format!(
+                        "Resuming 0x00d1 RDFU transfer from block {block_id}/{total_blocks} while Bank A remains active"
+                    ),
+                )?;
+            }
+            resolved
+        }
+    };
 
     let mut current_block: Option<usize> = None;
     let mut current_pkt: usize = 0;

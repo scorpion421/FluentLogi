@@ -192,6 +192,29 @@ impl HidppChannel {
         decode_v20_response(response)
     }
 
+    /// [`Self::send_v20`], but accepts a non-error response whose `function_id`
+    /// nibble differs from the request's while `(device_index, feature_index,
+    /// software_id)` match.
+    ///
+    /// Required for hardware quirks such as Logitech `0x00d1` (`DfuResumable`)
+    /// `getCapabilities` (function `0`), where device firmware replies with
+    /// `function_id = 0x7` instead of `0x0`.
+    pub async fn send_v20_ignoring_function_id(
+        &self,
+        msg: Message,
+    ) -> Result<Message, Hidpp20Error> {
+        let header = msg.header();
+        let response = self
+            .send_with(
+                msg.into(),
+                v20_response_predicate_ignoring_function_id(header),
+                SEND_RESPONSE_TIMEOUT,
+                AbandonedReply::Quarantine,
+            )
+            .await?;
+        decode_v20_response(response)
+    }
+
     /// Sends a HID++2.0 message without timing out its native write, then waits
     /// up to [`SEND_RESPONSE_TIMEOUT`] for the matching response.
     ///
@@ -228,6 +251,20 @@ fn v20_response_predicate(
     move |&response| {
         let response = Message::from(response);
         response.is_error_for(header) || response.header() == header
+    }
+}
+
+fn v20_response_predicate_ignoring_function_id(
+    header: MessageHeader,
+) -> impl Fn(&HidppMessage) -> bool + Send + 'static {
+    move |&response| {
+        let response = Message::from(response);
+        let resp_hdr = response.header();
+        response.is_error_for(header)
+            || (resp_hdr.feature_index != 0xff
+                && resp_hdr.device_index == header.device_index
+                && resp_hdr.feature_index == header.feature_index
+                && resp_hdr.software_id == header.software_id)
     }
 }
 
@@ -344,5 +381,27 @@ mod tests {
             error.feature_error_for(request()),
             Some(Hidpp20Error::UnsupportedResponse)
         ));
+    }
+
+    #[test]
+    fn ignoring_function_id_predicate_accepts_quirky_function_nibble_and_errors() {
+        let req = MessageHeader {
+            device_index: 0x01,
+            feature_index: 0x0a,
+            function_id: U4::from_lo(0x0),
+            software_id: U4::from_lo(0x4),
+        };
+        let pred = v20_response_predicate_ignoring_function_id(req);
+
+        // Firmware quirk: function_id = 0x7 instead of 0x0, same device/feature/sw_id.
+        assert!(pred(&HidppMessage::Short([0x01, 0x0a, 0x74, 0x05, 0x00, 0x00])));
+        // Normal function_id = 0x0 also matches.
+        assert!(pred(&HidppMessage::Short([0x01, 0x0a, 0x04, 0x05, 0x00, 0x00])));
+        // Feature error (0xFF) naming request (0x0a, 0x04) still matches.
+        assert!(pred(&HidppMessage::Short([0x01, 0xff, 0x0a, 0x04, 0x07, 0x00])));
+        // Different software_id, feature_index, or device_index must not match.
+        assert!(!pred(&HidppMessage::Short([0x01, 0x0a, 0x75, 0x05, 0x00, 0x00])));
+        assert!(!pred(&HidppMessage::Short([0x01, 0x0b, 0x74, 0x05, 0x00, 0x00])));
+        assert!(!pred(&HidppMessage::Short([0x02, 0x0a, 0x74, 0x05, 0x00, 0x00])));
     }
 }

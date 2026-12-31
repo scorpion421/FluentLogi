@@ -276,6 +276,20 @@ impl FeatureEndpoint {
             .await
     }
 
+    /// Calls `function` with a 3-byte short-report payload, matching the reply
+    /// on `(device_index, feature_index, software_id)` even if firmware echoes a
+    /// non-standard `function_id` nibble (such as `0x00d1` `getCapabilities`
+    /// replying with `function_id = 0x7`).
+    pub(crate) async fn call_ignoring_function_id(
+        &self,
+        function: u8,
+        args: [u8; 3],
+    ) -> Result<v20::Message, Hidpp20Error> {
+        self.chan
+            .send_v20_ignoring_function_id(v20::Message::Short(self.header(function), args))
+            .await
+    }
+
     /// Short-report call that drains its native write before the response
     /// deadline. The owner must drive it to completion after cancellation.
     /// Unlike RGB ownership commands, it does not require a payload echo.

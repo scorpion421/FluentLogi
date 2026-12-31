@@ -235,8 +235,16 @@ pub struct DfuResumableFeature {
 
 impl DfuResumableFeature {
     /// Queries resumable DFU capabilities (`getCapabilities`, function `0`).
+    ///
+    /// Uses function-ID-tolerant matching because real Logitech `0x00d1`
+    /// firmware has a known quirk where `getCapabilities` replies with
+    /// `function_id = 0x7` instead of `0x0`.
     pub async fn get_capabilities(&self) -> Result<ResumableDfuCapabilities, Hidpp20Error> {
-        let payload = self.endpoint.call(0, [0; 3]).await?.extend_payload();
+        let payload = self
+            .endpoint
+            .call_ignoring_function_id(0, [0; 3])
+            .await?
+            .extend_payload();
         Ok(ResumableDfuCapabilities::from_payload(&payload))
     }
 
@@ -429,7 +437,8 @@ mod tests {
                     MessageHeader {
                         device_index: 3,
                         feature_index: 10,
-                        function_id: U4::from_lo(0),
+                        // Simulate real Logitech 0x00d1 firmware bug replying with function_id = 7.
+                        function_id: U4::from_lo(7),
                         software_id: U4::from_lo(1),
                     },
                     [0x05, 0x00, 0x00],
@@ -437,7 +446,7 @@ mod tests {
                 .into(),
             );
             let Ok(caps) = resumable.get_capabilities().await else {
-                panic!("get_capabilities should succeed");
+                panic!("get_capabilities should succeed even with function_id=0x7 firmware quirk");
             };
             assert!(caps.supports_resume);
             assert!(!caps.supports_defer);

@@ -51,6 +51,10 @@ pub struct LoadedFirmwareBundle {
     /// Per-block binary payloads for `0x00d1` RDFU JSON bundles (empty for
     /// `0x00d0` `.dfu` images).
     pub rdfu_blocks: Vec<Vec<u8>>,
+    /// Optional 12-hex uppercase `modelId` declared in `0x00d1` RDFU JSON
+    /// metadata (e.g. `Some("B03400000000")`), validated against live `0x0003`
+    /// hardware `model_id` when both are non-zero.
+    pub rdfu_model_id: Option<String>,
 }
 
 /// Errors returned when loading, unpacking, or verifying a firmware bundle.
@@ -149,6 +153,7 @@ struct DecodedFirmwarePayload {
     dfu_header: [u8; 16],
     dfu_payload: Vec<u8>,
     rdfu_blocks: Vec<Vec<u8>>,
+    rdfu_model_id: Option<String>,
     parsed: ParsedDfuHeader,
 }
 
@@ -327,6 +332,13 @@ fn verify_lvfs_cab_bytes(
         None => (payload_name, payload_bytes),
     };
 
+    enforce_not_class3_hints([
+        metainfo.component_id.as_deref(),
+        metainfo.release_version.as_deref(),
+        Some(payload_name),
+        Some(inner_name),
+    ])?;
+
     let prefix_hint = metainfo
         .release_version
         .as_deref()
@@ -341,6 +353,7 @@ fn verify_lvfs_cab_bytes(
             dfu_header,
             dfu_payload,
             rdfu_blocks: Vec::new(),
+            rdfu_model_id: None,
             parsed,
         }
     };
@@ -379,6 +392,7 @@ fn verify_lvfs_cab_bytes(
         dfu_header: decoded.dfu_header,
         dfu_payload: decoded.dfu_payload,
         rdfu_blocks: decoded.rdfu_blocks,
+        rdfu_model_id: decoded.rdfu_model_id,
     })
 }
 
@@ -427,6 +441,7 @@ fn verify_raw_dfu_bytes(
     source_name: &str,
     bytes: &[u8],
 ) -> Result<LoadedFirmwareBundle, BundleVerifyError> {
+    enforce_not_class3_hint_or_extension(source_name)?;
     let (dfu_header, dfu_payload, mut parsed_hdr) = split_and_parse_dfu(bytes, None)?;
     let actual_sha256 = sha256_hex(bytes);
     apply_version_fallback(&mut parsed_hdr, basename(source_name));
@@ -455,6 +470,7 @@ fn verify_raw_dfu_bytes(
         dfu_header,
         dfu_payload,
         rdfu_blocks: Vec::new(),
+        rdfu_model_id: None,
     })
 }
 
@@ -491,6 +507,7 @@ fn verify_raw_rdfu_bytes(
         dfu_header: decoded.dfu_header,
         dfu_payload: decoded.dfu_payload,
         rdfu_blocks: decoded.rdfu_blocks,
+        rdfu_model_id: decoded.rdfu_model_id,
     })
 }
 
@@ -553,6 +570,7 @@ fn parse_rdfu_json_bytes(
 
     let (rdfu_blocks, dfu_payload) = decode_rdfu_blocks(&root, &payload_key)?;
     let parsed = parse_rdfu_entry_metadata(entry, entity_index, &magic, prefix_hint)?;
+    let rdfu_model_id = parse_rdfu_model_id(entry.get("modelId"));
 
     let mut dfu_header = [0u8; 16];
     dfu_header[0] = entity_index;
@@ -562,6 +580,7 @@ fn parse_rdfu_json_bytes(
         dfu_header,
         dfu_payload,
         rdfu_blocks,
+        rdfu_model_id,
         parsed,
     })
 }
@@ -618,10 +637,10 @@ fn parse_rdfu_entry_metadata(
     {
         major = maj;
     }
-    if let Some(rev) = parse_json_u8(entry.get("revision")) {
+    if let Some(rev) = parse_rdfu_version_u8(entry.get("revision")) {
         minor = rev;
     }
-    if let Some(bld) = parse_json_u16(entry.get("build")) {
+    if let Some(bld) = parse_rdfu_build_u16(entry.get("build")) {
         build = bld;
     }
 
@@ -719,6 +738,108 @@ fn parse_json_u16(val: Option<&Value>) -> Option<u16> {
         }
         _ => None,
     }
+}
+
+/// Decode an RDFU JSON `"revision"` field using the same packed-BCD-with-hex
+/// fallback as HID++ `0x0003` (`"02"` -> `2`, `"15"` -> `15`, `"0a"` -> `10`).
+fn parse_rdfu_version_u8(val: Option<&Value>) -> Option<u8> {
+    match val? {
+        Value::Number(n) => n.as_u64().and_then(|v| u8::try_from(v).ok()),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            let raw_hex = trimmed
+                .strip_prefix("0x")
+                .or_else(|| trimmed.strip_prefix("0X"))
+                .unwrap_or(trimmed);
+            if raw_hex.is_empty() || raw_hex.len() > 2 {
+                return parse_json_u8(val);
+            }
+            let raw = u8::from_str_radix(raw_hex, 16).ok()?;
+            let hi = (raw >> 4) & 0x0f;
+            let lo = raw & 0x0f;
+            if hi <= 9 && lo <= 9 {
+                Some(hi * 10 + lo)
+            } else {
+                Some(raw.min(99))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Decode an RDFU JSON `"build"` field using the same packed-BCD-with-hex
+/// fallback as HID++ `0x0003` (`"0015"` -> `15`, `"00a9"` -> `169`), matching
+/// Logi Options+ `convertToBCDIfNeeded` and `fwupd` hex build parsing.
+fn parse_rdfu_build_u16(val: Option<&Value>) -> Option<u16> {
+    match val? {
+        Value::Number(n) => n.as_u64().and_then(|v| u16::try_from(v).ok()),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            let raw_hex = trimmed
+                .strip_prefix("0x")
+                .or_else(|| trimmed.strip_prefix("0X"))
+                .unwrap_or(trimmed);
+            if raw_hex.is_empty() || raw_hex.len() > 4 {
+                return parse_json_u16(val);
+            }
+            let raw = u16::from_str_radix(raw_hex, 16).ok()?;
+            let d3 = (raw >> 12) & 0x0f;
+            let d2 = (raw >> 8) & 0x0f;
+            let d1 = (raw >> 4) & 0x0f;
+            let d0 = raw & 0x0f;
+            if d3 <= 9 && d2 <= 9 && d1 <= 9 && d0 <= 9 {
+                Some(d3 * 1000 + d2 * 100 + d1 * 10 + d0)
+            } else {
+                Some(raw.min(9999))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Normalize an optional RDFU JSON `"modelId"` field (e.g. `"0xB03400000000"`
+/// or `"B03400000000"`) into a 12-character uppercase hex string, ignoring
+/// absent or all-zero placeholders.
+fn parse_rdfu_model_id(val: Option<&Value>) -> Option<String> {
+    let raw = val?.as_str()?.trim();
+    let hex = raw
+        .strip_prefix("0x")
+        .or_else(|| raw.strip_prefix("0X"))
+        .unwrap_or(raw);
+    if !is_hex_of_len(hex, 12) {
+        return None;
+    }
+    let upper = hex.to_ascii_uppercase();
+    (upper != "000000000000").then_some(upper)
+}
+
+/// Reject Class 3 (`RQR*` / `U00*`) metadata hints and Unifying ICP `.shex` /
+/// `.hex` payloads immediately before `.dfu` 16-byte alignment checks.
+fn enforce_not_class3_hints<'a>(
+    hints: impl IntoIterator<Item = Option<&'a str>>,
+) -> Result<(), BundleVerifyError> {
+    for hint in hints.into_iter().flatten() {
+        enforce_not_class3_hint_or_extension(hint)?;
+    }
+    Ok(())
+}
+
+fn enforce_not_class3_hint_or_extension(hint: &str) -> Result<(), BundleVerifyError> {
+    for token in hint.trim().split(['.', '/', '\\', '_', '-', ' ']) {
+        if token.len() >= 3 && is_hard_blocked_class3_prefix(token) {
+            return Err(BundleVerifyError::HardBlockedClass3 {
+                prefix: token.to_ascii_uppercase(),
+            });
+        }
+    }
+    if Path::new(hint).extension().is_some_and(|ext| {
+        ext.eq_ignore_ascii_case("shex") || ext.eq_ignore_ascii_case("hex")
+    }) {
+        return Err(BundleVerifyError::HardBlockedClass3 {
+            prefix: "RQR".to_owned(),
+        });
+    }
+    Ok(())
 }
 
 fn decode_rdfu_magic_10(raw: &str) -> Result<[u8; 10], BundleVerifyError> {
@@ -1232,7 +1353,22 @@ pub fn parse_lvfs_catalog_xml(
 }
 
 fn is_logitech_component(component_id: &str, comp_body: &str) -> bool {
-    if component_id.to_ascii_lowercase().starts_with("com.logitech.") {
+    let lower_id = component_id.to_ascii_lowercase();
+    if lower_id.starts_with("com.logitech.") || lower_id.starts_with("org.logitech.") {
+        return true;
+    }
+    for (dev_attrs, dev_body) in find_elements(comp_body, "developer") {
+        if extract_attr(dev_attrs, "id")
+            .is_some_and(|id| id.to_ascii_lowercase().contains("logitech"))
+            || dev_body.to_ascii_lowercase().contains("logitech")
+        {
+            return true;
+        }
+    }
+    if find_elements(comp_body, "developer_name")
+        .into_iter()
+        .any(|(_, body)| body.trim().eq_ignore_ascii_case("logitech"))
+    {
         return true;
     }
     for (val_attrs, val_body) in find_elements(comp_body, "value") {
@@ -1746,11 +1882,12 @@ mod tests {
   "contents": [
     {{
       "entity": "0",
+      "modelId": "0xb03400000000",
       "magicStr": "0x0102030405060708090a",
       "payload": "0",
       "name": "MPM30",
       "revision": "02",
-      "build": "0015"
+      "build": "00a9"
     }}
   ],
   "payloads": {{
@@ -1772,7 +1909,8 @@ mod tests {
         assert_eq!(loaded.meta.target_entity_index, 0);
         assert_eq!(loaded.meta.major, 30);
         assert_eq!(loaded.meta.minor, 2);
-        assert_eq!(loaded.meta.build, 15);
+        assert_eq!(loaded.meta.build, 169);
+        assert_eq!(loaded.rdfu_model_id.as_deref(), Some("B03400000000"));
         assert_eq!(loaded.dfu_header[0], 0);
         assert_eq!(
             loaded.dfu_header[1..11],
@@ -1853,6 +1991,16 @@ mod tests {
         assert!(matches!(
             parse_and_verify_bundle_bytes("U0007.dfu", &u00_dfu),
             Err(BundleVerifyError::HardBlockedClass3 { .. })
+        ));
+
+        // LVFS Unifying .cab containing non-16B-aligned RQR12.11_B0032.shex must
+        // fail immediately with HardBlockedClass3 rather than InvalidPayloadSize.
+        let shex_payload = b"S315000068009876543210\r\n";
+        let unifying_cab =
+            build_synthetic_lvfs_cab("RQR12.11_B0032.shex", shex_payload, None, None);
+        assert!(matches!(
+            parse_and_verify_bundle_bytes("unifying-rqr12.cab", &unifying_cab),
+            Err(BundleVerifyError::HardBlockedClass3 { ref prefix }) if prefix == "RQR12"
         ));
     }
 

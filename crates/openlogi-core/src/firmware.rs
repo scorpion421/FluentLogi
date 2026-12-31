@@ -636,13 +636,23 @@ pub fn check_bundle_compatibility<'a>(
 
     // 4. Enforce anti-downgrade: reject strictly older versions (`<`), while
     // allowing same-or-newer (`>=`) so bootloader recovery reflash succeeds.
-    let bundle_ver = (bundle.major, bundle.minor, bundle.build);
-    let current_ver = (matched.major, matched.minor, matched.build);
-    if bundle_ver < current_ver {
-        return Err(FirmwareCompatibilityError::DowngradeBlocked {
-            bundle_version: bundle.version_string(),
-            current_version: matched.version_string(),
-        });
+    // When minimal bootloader recovery mode exposes only the active `BOT`
+    // bootloader entity (e.g. `BOT64.01`) and `find_matching_entity` falls back
+    // to it for an application bundle (e.g. `MPM22.02`), `matched` holds the
+    // bootloader ROM version rather than the application version, so skip
+    // cross-entity software comparison and rely on hardware `securLvl` checks.
+    let comparing_app_against_bootloader_fallback = report.in_bootloader_recovery
+        && matched.kind == FirmwareEntityKind::Bootloader
+        && !prefixes_match(&matched.prefix, &bundle_prefix);
+    if !comparing_app_against_bootloader_fallback {
+        let bundle_ver = (bundle.major, bundle.minor, bundle.build);
+        let current_ver = (matched.major, matched.minor, matched.build);
+        if bundle_ver < current_ver {
+            return Err(FirmwareCompatibilityError::DowngradeBlocked {
+                bundle_version: bundle.version_string(),
+                current_version: matched.version_string(),
+            });
+        }
     }
 
     Ok(matched)
@@ -1003,9 +1013,9 @@ mod tests {
                 1,
                 FirmwareEntityKind::Bootloader,
                 "BOT",
+                64,
                 1,
-                0,
-                1,
+                2,
                 true,
             )],
             true,
@@ -1013,6 +1023,13 @@ mod tests {
         assert!(matches!(
             check_bundle_compatibility(&same_version, &boot_only),
             Ok(entity) if entity.kind == FirmwareEntityKind::Bootloader
+        ));
+
+        // Direct BOT-to-BOT downgrade must still be blocked.
+        let older_bot = sample_bundle("BOT", 1, 64, 0, 1);
+        assert!(matches!(
+            check_bundle_compatibility(&older_bot, &boot_only),
+            Err(FirmwareCompatibilityError::DowngradeBlocked { .. })
         ));
     }
 }

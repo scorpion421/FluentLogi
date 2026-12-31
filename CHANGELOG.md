@@ -5,6 +5,17 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.17.0-beta.3] - 2026-12-31
+
+Completed a second independent hardware-protocol and recovery audit across the firmware inspection, LVFS matching, and `0x00d0` / `0x00d1` DFU engine, eliminating bootloader recovery deadlocks, Direct USB and BLE reboot handle drops, `0x00d1` hardware quirk timeouts, and receiver version inspection gaps without changing `config.toml` (`schema v18`) or IPC (`v67`) compatibility.
+
+### Fixed
+
+- **Bootloader recovery deadlocks and 20-byte `0x00d0` restart framing**: Allowed `ReflashBundle` preflight checks to proceed when a wireless peripheral is already in minimal `0x00d0` recovery bootloader mode (where `0x1004` battery telemetry is absent and only the `BOT` bootloader entity is active, avoiding false `BOT64` vs. `MPM22` anti-downgrade blocks), sent `0x00d0::restart` as a 20-byte long report (`0x11`) so minimal bootloaders never drop the exit command, and confirmed post-restart `0x0003` application versions after `ExitBootloader`.
+- **`0x00d1` `getCapabilities` `0x7` firmware quirk, true shadow-bank resume, BCD/hex builds, and `modelId` guard**: Tolerated the Logitech `0x00d1` firmware bug where `getCapabilities` replies with `function_id = 0x7` instead of `0x0`, queried `getDfuStatus` before `startDfu` so active interrupted dual-bank transfers resume from their saved block instead of resetting to block `0`, decoded RDFU JSON `"revision"` and `"build"` fields with `0x0003`-matching packed-BCD/hex rules (`"00a9"` -> `169`), and cross-checked RDFU `"modelId"` against live `0x0003` hardware `model_id` values.
+- **Direct USB and BLE channel re-enumeration across DFU reboots and `0x00c2` status layout**: Evicted disconnected OS HID handles from the shared channel pool and added automatic channel reopening across Direct USB bootloader PID transitions (including dormant `0x0003` bootloader `trPid` discovery) and Direct BLE reboots, and fixed `0x00c2` (`DfuControlSigned`) `getDfuStatus` decoding so `param` is never misread as a 1-second power-cycle timeout while honoring bit `notAvail`.
+- **Read-only Unifying (`0xF1`) and Logi Bolt (`0xF4`) receiver firmware inspection and full LVFS GUID coverage**: Read Unifying receiver `RQR12`/`RQR24` and `BOT` versions via read-only `HID++ 1.0` register `0xF1` (so `Bastille` / `MouseJack` `CVE-2016-10761` security advisories trigger reliably on live receivers while keeping Class 3 flashing permanently blocked and rejecting `.shex`/`.hex` Unifying `.cab` payloads explicitly), read runtime Logi Bolt receiver (`0xC548`) `MPR`/`BOT` entities via register `0xF4`, and expanded LVFS lookup GUIDs with `HIDRAW\VEN_046D&MOD_<12hex>` and `UFY\VID_046D&PID_<4hex>`.
+
 ## [0.17.0-beta.2] - 2026-12-31
 
 Hardened the entire HID++ 2.0 DFU wire stack (`0x00c2`, `0x00c3`, `0x00d0`, and `0x00d1` RDFU), `.cab` / `.zip` / `.dfu` / RDFU JSON verification, and live LVFS catalog resolution against real Logitech hardware protocol behavior without changing `config.toml` (`schema v18`) or IPC (`v67`) compatibility.

@@ -259,10 +259,14 @@ impl DfuFeature {
     /// Restarts the target firmware entity (`restart`, function `0x05`).
     ///
     /// Pass [`RESTART_ALL_ENTITIES`] (`0xFF`) for system-wide restart or
-    /// bootloader recovery exit. Sent fire-and-forget because the bootloader
-    /// typically resets the device immediately without sending a reply.
+    /// bootloader recovery exit. Sent fire-and-forget as a 20-byte LONG report
+    /// (`0x11`), matching official Logitech updaters and `fwupd`, because
+    /// minimal `0x00d0` bootloaders reset immediately without replying and may
+    /// ignore 7-byte short reports.
     pub async fn restart(&self, fw_entity: u8) -> Result<(), Hidpp20Error> {
-        self.endpoint.notify(0x05, [fw_entity, 0, 0]).await
+        let mut payload = [0u8; 16];
+        payload[0] = fw_entity;
+        self.endpoint.notify_long(0x05, payload).await
     }
 }
 
@@ -276,7 +280,7 @@ mod tests {
     };
     use crate::{
         channel::{
-            LONG_REPORT_ID, SHORT_REPORT_ID,
+            LONG_REPORT_ID,
             mock::{MockRawHidChannel, channel_with_reader},
         },
         feature::{CreatableFeature, DecodeEvent, EmittingFeature},
@@ -526,9 +530,10 @@ mod tests {
             assert_eq!(written[1][0], LONG_REPORT_ID);
             assert_eq!(written[1][3] >> 4, 2);
             assert_eq!(written[1][4..20], chunk);
-            assert_eq!(written[3][0], SHORT_REPORT_ID);
+            assert_eq!(written[3][0], LONG_REPORT_ID);
             assert_eq!(written[3][3] >> 4, 5);
-            assert_eq!(written[3][4..7], [RESTART_ALL_ENTITIES, 0x00, 0x00]);
+            assert_eq!(written[3][4], RESTART_ALL_ENTITIES);
+            assert_eq!(written[3][5..20], [0u8; 15]);
         });
     }
 

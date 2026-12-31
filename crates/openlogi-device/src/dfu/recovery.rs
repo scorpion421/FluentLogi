@@ -7,7 +7,10 @@ use std::time::{Duration, Instant};
 use hidpp::channel::{HidppChannel, MessageListenerGuard};
 use hidpp::device::Device;
 use hidpp::feature::CreatableFeature as _;
-use hidpp::feature::device_information::{DeviceEntityFirmwareInfo, DeviceInformationFeature};
+use hidpp::feature::device_information::{
+    DeviceEntityFirmwareInfo, DeviceInformationFeature, decode_bcd_or_binary_u8,
+    decode_bcd_or_binary_u16,
+};
 use hidpp::feature::dfu::{DfuFeature, DfuStatusPacket};
 use hidpp::feature::dfu_control::{
     BOLT_FEATURE_ID, DfuControlBoltFeature, DfuControlSignedFeature, DfuControlState,
@@ -49,6 +52,48 @@ const DEFAULT_POST_RESTART_TIMEOUT: Duration = Duration::from_secs(15);
 const D0_STATUS_MIN_PAYLOAD_LEN: usize = 5;
 /// Minimum wire payload bytes for a `0x00d1` status notification.
 const D1_STATUS_MIN_PAYLOAD_LEN: usize = 2;
+/// HID++ 1.0 receiver device index (`0xFF`).
+const HIDPP10_RECEIVER_INDEX: u8 = 0xff;
+/// HID++ 1.0 Unifying receiver firmware information short register (`0xF1`).
+const UNIFYING_FW_INFO_REGISTER: u8 = 0xf1;
+/// HID++ 1.0 Logi Bolt receiver firmware information long register (`0xF4`).
+const BOLT_RECEIVER_FW_INFO_REGISTER: u8 = 0xf4;
+
+/// Asynchronous callback invoked across DFU device reboots to drop a
+/// disconnected OS HID handle and reopen the re-enumerated channel (including
+/// Direct USB devices switching between application and bootloader USB PIDs).
+pub type ChannelReopener = Box<
+    dyn FnMut() -> BoxFuture<'static, Result<Option<(Arc<HidppChannel>, u8)>, DfuError>> + Send,
+>;
+
+/// Detailed read-only HID++ `0x0001` + `0x0003` inspection result carrying the
+/// public 6-byte `0x0003` `model_id` and all non-zero entity/bootloader `trPid`
+/// values alongside [`FirmwareInventoryReport`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelFirmwareInspection {
+    /// Complete firmware inventory report.
+    pub report: FirmwareInventoryReport,
+    /// Three 16-bit big-endian words of `0x0003` `model_id` (`[0, 0, 0]` if unavailable).
+    pub model_id: [u16; 3],
+    /// Deduplicated non-zero transport PIDs across `model_id` and `0x0003`
+    /// entities (including dormant bootloader USB PIDs for DFU re-enumeration).
+    pub candidate_pids: Vec<u16>,
+}
+
+impl ChannelFirmwareInspection {
+    /// Format a non-zero `0x0003` `model_id` as a 12-character uppercase hex
+    /// string (`"B03400000000"`), matching `fwupd` `HIDRAW\VEN_046D&MOD_<id>`
+    /// and RDFU JSON `modelId`.
+    #[must_use]
+    pub fn model_id_hex12(&self) -> Option<String> {
+        let [w0, w1, w2] = self.model_id;
+        if w0 == 0 && w1 == 0 && w2 == 0 {
+            None
+        } else {
+            Some(format!("{w0:04X}{w1:04X}{w2:04X}"))
+        }
+    }
+}
 
 /// Classify a device's DFU protocol safety class and build a complete
 /// [`FirmwareInventoryReport`] from raw `0x0003` firmware entities and
@@ -87,7 +132,7 @@ pub fn inspect_firmware_from_entities(
             minor: info.revision,
             build: info.build,
             active: info.active,
-            transport_pid: info.transport_pid(),
+            transport_pid: info.transport_pid().or_else(|| info.raw_transport_pid()),
         })
         .collect();
 
@@ -177,14 +222,58 @@ pub async fn inspect_channel_firmware(
     battery_percent: Option<u8>,
     charging: bool,
 ) -> Result<FirmwareInventoryReport, DfuError> {
+    inspect_channel_firmware_detailed(
+        channel,
+        device_index,
+        device_key,
+        device_name,
+        transport,
+        is_receiver,
+        battery_percent,
+        charging,
+    )
+    .await
+    .map(|detailed| detailed.report)
+}
+
+/// Perform strictly read-only HID++ `0x0001` + `0x0003` inspection over an open
+/// channel, returning [`ChannelFirmwareInspection`] with `model_id` and
+/// bootloader/application `trPid` candidates.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "matches caller-supplied device metadata snapshot for read-only channel inspection"
+)]
+pub async fn inspect_channel_firmware_detailed(
+    channel: &Arc<HidppChannel>,
+    device_index: u8,
+    device_key: String,
+    device_name: String,
+    transport: FirmwareTransportKind,
+    is_receiver: bool,
+    battery_percent: Option<u8>,
+    charging: bool,
+) -> Result<ChannelFirmwareInspection, DfuError> {
     let mut device = Device::new(Arc::clone(channel), device_index)
         .await
         .map_err(|err| DfuError::Transport(format!("failed to open HID++ 2.0 device: {err}")))?;
 
     let feature_ids = read_channel_feature_ids(&mut device).await?;
-    let raw_entities = read_channel_firmware_entities(&mut device).await?;
+    let (model_id, raw_entities) = read_channel_firmware_entities(&mut device).await?;
+    let mut candidate_pids = Vec::new();
+    for pid in model_id {
+        if pid != 0 && !candidate_pids.contains(&pid) {
+            candidate_pids.push(pid);
+        }
+    }
+    for (_, info) in &raw_entities {
+        if let Some(pid) = info.raw_transport_pid()
+            && !candidate_pids.contains(&pid)
+        {
+            candidate_pids.push(pid);
+        }
+    }
 
-    Ok(inspect_firmware_from_entities(
+    let report = inspect_firmware_from_entities(
         device_key,
         device_name,
         transport,
@@ -194,7 +283,179 @@ pub async fn inspect_channel_firmware(
         battery_percent,
         charging,
         None,
-    ))
+    );
+    Ok(ChannelFirmwareInspection {
+        report,
+        model_id,
+        candidate_pids,
+    })
+}
+
+/// Perform strictly read-only HID++ 1.0 `0xF1` register inspection on a
+/// Unifying / Nano receiver (`0xFF`) so the user sees exact `RQR12` / `RQR24`
+/// and `BOT` versions and Bastille / MouseJack (`CVE-2016-10761`) advisories
+/// fire reliably while keeping `RawIcpFlashHardBlocked` enforced.
+pub async fn inspect_unifying_receiver_firmware(
+    channel: &Arc<HidppChannel>,
+    device_key: String,
+    device_name: String,
+    receiver_pid: u16,
+) -> Result<FirmwareInventoryReport, DfuError> {
+    let fw_ver = channel
+        .read_register(
+            HIDPP10_RECEIVER_INDEX,
+            UNIFYING_FW_INFO_REGISTER,
+            [0x01, 0x00, 0x00],
+        )
+        .await
+        .map_err(|err| {
+            DfuError::Transport(format!("failed read-only Unifying 0xF1(0x01) query: {err}"))
+        })?;
+    let fw_bld = channel
+        .read_register(
+            HIDPP10_RECEIVER_INDEX,
+            UNIFYING_FW_INFO_REGISTER,
+            [0x02, 0x00, 0x00],
+        )
+        .await
+        .map_err(|err| {
+            DfuError::Transport(format!("failed read-only Unifying 0xF1(0x02) query: {err}"))
+        })?;
+
+    let major = decode_bcd_or_binary_u8(fw_ver[1]);
+    let minor = decode_bcd_or_binary_u8(fw_ver[2]);
+    let build = decode_bcd_or_binary_u16(u16::from_be_bytes([fw_bld[1], fw_bld[2]]));
+    let transport_pid = (receiver_pid != 0).then_some(receiver_pid);
+
+    let mut entities = vec![FirmwareEntityRecord {
+        entity_index: 0,
+        kind: FirmwareEntityKind::MainApplication,
+        prefix: format!("RQR{major:02}"),
+        major,
+        minor,
+        build,
+        active: true,
+        transport_pid,
+    }];
+
+    if let Ok(bl_ver) = channel
+        .read_register(
+            HIDPP10_RECEIVER_INDEX,
+            UNIFYING_FW_INFO_REGISTER,
+            [0x04, 0x00, 0x00],
+        )
+        .await
+    {
+        let bl_major = decode_bcd_or_binary_u8(bl_ver[1]);
+        let bl_minor = decode_bcd_or_binary_u8(bl_ver[2]);
+        entities.push(FirmwareEntityRecord {
+            entity_index: 1,
+            kind: FirmwareEntityKind::Bootloader,
+            prefix: format!("BOT{bl_major:02}"),
+            major: bl_major,
+            minor: bl_minor,
+            build: 0,
+            active: false,
+            transport_pid: None,
+        });
+    }
+
+    let protocol_class = DfuProtocolClass::RawIcpFlashHardBlocked;
+    let advisories =
+        FirmwareInventoryReport::detect_security_advisories(&entities, protocol_class, false);
+    Ok(FirmwareInventoryReport {
+        device_key,
+        device_name,
+        transport: FirmwareTransportKind::UnifyingReceiver,
+        is_receiver: true,
+        entities,
+        protocol_class,
+        in_bootloader_recovery: false,
+        battery_percent: None,
+        charging: false,
+        advisories,
+        lvfs_guid_hint: None,
+    })
+}
+
+/// Perform strictly read-only HID++ 1.0 `0xF4` long-register inspection on a
+/// Logi Bolt receiver (`0xC548`, `0xFF`) in runtime mode, reading slots `0..3`
+/// (`MPR` main application, `BOT` bootloader, and optional `SDF` softdevice).
+pub async fn inspect_bolt_receiver_firmware(
+    channel: &Arc<HidppChannel>,
+    device_key: String,
+    device_name: String,
+    receiver_pid: u16,
+) -> Result<FirmwareInventoryReport, DfuError> {
+    let transport_pid = (receiver_pid != 0).then_some(receiver_pid);
+    let mut entities = Vec::new();
+
+    for slot in 0u8..3 {
+        let Ok(data) = channel
+            .read_long_register(
+                HIDPP10_RECEIVER_INDEX,
+                BOLT_RECEIVER_FW_INFO_REGISTER,
+                [slot, 0x00, 0x00],
+            )
+            .await
+        else {
+            if slot == 0 {
+                return Err(DfuError::Transport(
+                    "failed read-only Bolt receiver 0xF4 slot 0 query".to_owned(),
+                ));
+            }
+            break;
+        };
+
+        let fw_type = data[0];
+        let major = decode_bcd_or_binary_u8(data[1]);
+        let minor = decode_bcd_or_binary_u8(data[2]);
+        let build = decode_bcd_or_binary_u16(u16::from_be_bytes([data[3], data[4]]));
+        let ascii_prefix = std::str::from_utf8(&data[5..8])
+            .ok()
+            .map(str::trim)
+            .filter(|s| {
+                s.len() == 3
+                    && s.bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                    && s.bytes().any(|b| b.is_ascii_uppercase())
+            })
+            .map(str::to_owned);
+        let prefix = ascii_prefix.unwrap_or_else(|| match fw_type {
+            0 => "MPR".to_owned(),
+            1 => "BOT".to_owned(),
+            5 => "SDF".to_owned(),
+            _ => format!("E{fw_type:02X}"),
+        });
+
+        entities.push(FirmwareEntityRecord {
+            entity_index: slot,
+            kind: FirmwareEntityKind::from_entity_type_byte(fw_type),
+            prefix,
+            major,
+            minor,
+            build,
+            active: fw_type == 0,
+            transport_pid: (fw_type == 0).then_some(transport_pid).flatten(),
+        });
+    }
+
+    let protocol_class = DfuProtocolClass::ReadOnlyOnly;
+    let advisories =
+        FirmwareInventoryReport::detect_security_advisories(&entities, protocol_class, false);
+    Ok(FirmwareInventoryReport {
+        device_key,
+        device_name,
+        transport: FirmwareTransportKind::Usb,
+        is_receiver: true,
+        entities,
+        protocol_class,
+        in_bootloader_recovery: false,
+        battery_percent: None,
+        charging: false,
+        advisories,
+        lvfs_guid_hint: None,
+    })
 }
 
 async fn read_channel_feature_ids(device: &mut Device) -> Result<Vec<u16>, DfuError> {
@@ -255,7 +516,7 @@ async fn read_channel_feature_ids(device: &mut Device) -> Result<Vec<u16>, DfuEr
 
 async fn read_channel_firmware_entities(
     device: &mut Device,
-) -> Result<Vec<(u8, DeviceEntityFirmwareInfo)>, DfuError> {
+) -> Result<([u16; 3], Vec<(u8, DeviceEntityFirmwareInfo)>), DfuError> {
     let Some(dev_info_meta) = device
         .root()
         .get_feature(DeviceInformationFeature::ID)
@@ -264,7 +525,7 @@ async fn read_channel_firmware_entities(
             DfuError::Transport(format!("failed to resolve 0x0003 DeviceInformation: {err}"))
         })?
     else {
-        return Ok(Vec::new());
+        return Ok(([0, 0, 0], Vec::new()));
     };
 
     let dev_info = device.add_feature::<DeviceInformationFeature>(dev_info_meta.index);
@@ -285,7 +546,7 @@ async fn read_channel_firmware_entities(
             }
         }
     }
-    Ok(entities)
+    Ok((info.model_id, entities))
 }
 
 /// Exit bootloader recovery mode on a live HID++ channel by sending
@@ -392,6 +653,7 @@ pub struct HidppD0Transport {
     dfu_feature: Option<DfuFeature>,
     status_rx: Option<mpsc::UnboundedReceiver<DfuStatusPacket>>,
     status_listener: Option<MessageListenerGuard>,
+    reopener: Option<ChannelReopener>,
     event_timeout: Duration,
     post_restart_timeout: Duration,
 }
@@ -406,9 +668,19 @@ impl HidppD0Transport {
             dfu_feature: None,
             status_rx: None,
             status_listener: None,
+            reopener: None,
             event_timeout: DEFAULT_STATUS_EVENT_TIMEOUT,
             post_restart_timeout: DEFAULT_POST_RESTART_TIMEOUT,
         }
+    }
+
+    /// Configure an asynchronous channel reopener invoked across device reboots
+    /// so Direct USB and Direct BLE devices seamlessly rebind after OS handle
+    /// disconnect or bootloader USB PID transitions.
+    #[must_use]
+    pub fn with_channel_reopener(mut self, reopener: ChannelReopener) -> Self {
+        self.reopener = Some(reopener);
+        self
     }
 
     /// Override the timeout used when waiting for `0x00d0` `onDfuStatus` events.
@@ -423,6 +695,22 @@ impl HidppD0Transport {
     pub const fn with_post_restart_timeout(mut self, timeout: Duration) -> Self {
         self.post_restart_timeout = timeout;
         self
+    }
+
+    async fn try_reopen_channel(&mut self) {
+        let Some(reopener) = self.reopener.as_mut() else {
+            return;
+        };
+        if let Ok(Some((new_channel, new_device_index))) = reopener().await
+            && (!Arc::ptr_eq(&self.channel, &new_channel)
+                || self.device_index != new_device_index)
+        {
+            self.dfu_feature = None;
+            self.status_rx = None;
+            self.status_listener = None;
+            self.channel = new_channel;
+            self.device_index = new_device_index;
+        }
     }
 
     async fn ensure_dfu_feature(&mut self) -> Result<&DfuFeature, DfuError> {
@@ -535,6 +823,12 @@ impl DfuD0Transport for HidppD0Transport {
                     signed_info.index,
                 );
                 let current = signed.get_dfu_control().await.ok();
+                if current.is_some_and(|state| state.dfu_not_available) {
+                    return Err(DfuError::Transport(
+                        "device reported 0x00c2 DFU mode is currently unavailable (notAvail bit set)"
+                            .to_owned(),
+                    ));
+                }
                 let timeout_secs = current
                     .map(|state| u16::from(state.dfu_control_timeout_secs))
                     .filter(|secs| *secs > 0)
@@ -565,10 +859,22 @@ impl DfuD0Transport for HidppD0Transport {
             self.status_listener = None;
 
             let deadline = Instant::now() + Duration::from_secs(u64::from(timeout_secs.max(1)));
-            let root = RootFeature::new(Arc::clone(&self.channel), self.device_index, 0);
             while Instant::now() < deadline {
-                if let Ok(Some(_)) = root.get_feature(DfuFeature::ID).await {
-                    return Ok(());
+                if !self.channel.is_connected() {
+                    self.try_reopen_channel().await;
+                }
+                if self.channel.is_connected() {
+                    let root = RootFeature::new(Arc::clone(&self.channel), self.device_index, 0);
+                    if let Ok(Some(_)) = root.get_feature(DfuFeature::ID).await {
+                        return Ok(());
+                    }
+                }
+                self.try_reopen_channel().await;
+                if self.channel.is_connected() {
+                    let root = RootFeature::new(Arc::clone(&self.channel), self.device_index, 0);
+                    if let Ok(Some(_)) = root.get_feature(DfuFeature::ID).await {
+                        return Ok(());
+                    }
                 }
                 tokio::time::sleep(RECONNECT_POLL_INTERVAL).await;
             }
@@ -641,8 +947,16 @@ impl DfuD0Transport for HidppD0Transport {
 
     fn verify_post_restart_version(&mut self) -> BoxFuture<'_, Result<String, DfuError>> {
         Box::pin(async move {
-            poll_post_restart_version(&self.channel, self.device_index, self.post_restart_timeout)
-                .await
+            self.dfu_feature = None;
+            self.status_rx = None;
+            self.status_listener = None;
+            poll_post_restart_version(
+                &mut self.channel,
+                &mut self.device_index,
+                self.reopener.as_mut(),
+                self.post_restart_timeout,
+            )
+            .await
         })
     }
 }
@@ -655,6 +969,7 @@ pub struct HidppD1Transport {
     resumable_feature: Option<DfuResumableFeature>,
     status_rx: Option<mpsc::UnboundedReceiver<ResumableDfuStatus>>,
     status_listener: Option<MessageListenerGuard>,
+    reopener: Option<ChannelReopener>,
     post_restart_timeout: Duration,
 }
 
@@ -669,8 +984,18 @@ impl HidppD1Transport {
             resumable_feature: None,
             status_rx: None,
             status_listener: None,
+            reopener: None,
             post_restart_timeout: DEFAULT_POST_RESTART_TIMEOUT,
         }
+    }
+
+    /// Configure an asynchronous channel reopener invoked across bank-switch
+    /// reboots so Direct USB and Direct BLE devices rebind after OS handle
+    /// disconnect.
+    #[must_use]
+    pub fn with_channel_reopener(mut self, reopener: ChannelReopener) -> Self {
+        self.reopener = Some(reopener);
+        self
     }
 
     /// Override the timeout used when waiting for `0x0003` readback after bank switch.
@@ -828,30 +1153,69 @@ impl DfuD1Transport for HidppD1Transport {
 
     fn verify_post_restart_version(&mut self) -> BoxFuture<'_, Result<String, DfuError>> {
         Box::pin(async move {
-            poll_post_restart_version(&self.channel, self.device_index, self.post_restart_timeout)
-                .await
+            self.resumable_feature = None;
+            self.status_rx = None;
+            self.status_listener = None;
+            poll_post_restart_version(
+                &mut self.channel,
+                &mut self.device_index,
+                self.reopener.as_mut(),
+                self.post_restart_timeout,
+            )
+            .await
         })
     }
 }
 
-async fn poll_post_restart_version(
+async fn try_read_active_main_version(
     channel: &Arc<HidppChannel>,
     device_index: u8,
+) -> Option<String> {
+    if !channel.is_connected() {
+        return None;
+    }
+    let mut device = Device::new(Arc::clone(channel), device_index).await.ok()?;
+    let (_, raw_entities) = read_channel_firmware_entities(&mut device).await.ok()?;
+    for (_, info) in raw_entities {
+        let kind = FirmwareEntityKind::from_entity_type_byte(u8::from(info.entity_type));
+        if info.active && kind == FirmwareEntityKind::MainApplication {
+            return Some(format!(
+                "{:02}.{:02}.{:04}",
+                info.firmware_number, info.revision, info.build
+            ));
+        }
+    }
+    None
+}
+
+async fn poll_post_restart_version(
+    channel: &mut Arc<HidppChannel>,
+    device_index: &mut u8,
+    mut reopener: Option<&mut ChannelReopener>,
     timeout: Duration,
 ) -> Result<String, DfuError> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        if let Ok(mut device) = Device::new(Arc::clone(channel), device_index).await
-            && let Ok(raw_entities) = read_channel_firmware_entities(&mut device).await
+        if !channel.is_connected()
+            && let Some(reopen) = reopener.as_deref_mut()
+            && let Ok(Some((new_ch, new_idx))) = reopen().await
         {
-            for (_, info) in raw_entities {
-                let kind = FirmwareEntityKind::from_entity_type_byte(u8::from(info.entity_type));
-                if info.active && kind == FirmwareEntityKind::MainApplication {
-                    return Ok(format!(
-                        "{:02}.{:02}.{:04}",
-                        info.firmware_number, info.revision, info.build
-                    ));
-                }
+            *channel = new_ch;
+            *device_index = new_idx;
+        }
+        if let Some(ver) = try_read_active_main_version(channel, *device_index).await {
+            return Ok(ver);
+        }
+        if let Some(reopen) = reopener.as_deref_mut()
+            && let Ok(Some((new_ch, new_idx))) = reopen().await
+        {
+            let changed = !Arc::ptr_eq(channel, &new_ch) || *device_index != new_idx;
+            *channel = new_ch;
+            *device_index = new_idx;
+            if changed
+                && let Some(ver) = try_read_active_main_version(channel, *device_index).await
+            {
+                return Ok(ver);
             }
         }
         tokio::time::sleep(RECONNECT_POLL_INTERVAL).await;

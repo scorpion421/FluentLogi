@@ -10,21 +10,26 @@ use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flate2::read::GzDecoder;
-use hidpp::feature::dfu::{DfuStatusPacket, RESTART_ALL_ENTITIES};
+use hidpp::feature::CreatableFeature as _;
+use hidpp::feature::dfu::{DfuFeature, DfuStatusPacket, RESTART_ALL_ENTITIES};
+use hidpp::feature::root::RootFeature;
 use openlogi_agent_core::dfu_guard::{DfuQuiescentGuard, FirmwareDeviceTarget};
 use openlogi_agent_core::orchestrator::{Orchestrator, SharedHandles};
 use openlogi_agent_core::receiver_access::ExclusiveAccessReason;
 use openlogi_core::firmware::verify::{load_and_verify_bundle, parse_lvfs_catalog_xml};
 use openlogi_core::firmware::{
-    BootloaderRecoveryAction, DfuProgressPhase, DfuProtocolClass, DfuSessionStatus,
-    FirmwareInventoryReport, FirmwareTransportKind, LvfsUpdateCandidate,
+    BootloaderRecoveryAction, DfuPreflightCheck, DfuPreflightReport, DfuProgressPhase,
+    DfuProtocolClass, DfuSessionStatus, FirmwareInventoryReport, FirmwareTransportKind,
+    LvfsUpdateCandidate,
 };
+use openlogi_device::DeviceRoute;
 use openlogi_device::dfu::{
-    BoxFuture, DfuD0Transport, DfuError, DfuFirmwareImage, DfuJournal, DfuSessionConfig,
-    DfuSessionOutcome, HidppD0Transport, HidppD1Transport, PreflightHostContext,
-    confirm_d1_bank_switch, evaluate_preflight, execute_d0_session, execute_d1_transfer,
-    exit_bootloader_recovery, filter_conflicting_processes, inspect_channel_firmware,
-    now_utc_iso8601,
+    BoxFuture, ChannelFirmwareInspection, ChannelReopener, DfuD0Transport, DfuError,
+    DfuFirmwareImage, DfuJournal, DfuSessionConfig, DfuSessionOutcome, HidppD0Transport,
+    HidppD1Transport, PreflightHostContext, confirm_d1_bank_switch, evaluate_preflight,
+    execute_d0_session, execute_d1_transfer, exit_bootloader_recovery,
+    filter_conflicting_processes, inspect_bolt_receiver_firmware,
+    inspect_channel_firmware_detailed, inspect_unifying_receiver_firmware, now_utc_iso8601,
 };
 use openlogi_device::write_guard::DfuExecutionPermit;
 use openlogi_ipc::FirmwareVerificationResult;
@@ -279,10 +284,10 @@ fn decompress_lvfs_catalog_capped(compressed: &[u8], max_bytes: u64) -> Result<S
 /// STRICT PRIVACY INVARIANT: called ONLY on explicit user action. Sends a plain
 /// HTTPS GET for the static public catalog and filters locally using only public
 /// model GUIDs (never serial numbers or `unit_id` values).
-pub fn fetch_lvfs_updates_for_report(
+fn fetch_lvfs_updates_with_guids(
     report: &FirmwareInventoryReport,
+    match_guids: &[String],
 ) -> Result<Vec<LvfsUpdateCandidate>, String> {
-    let match_guids = collect_report_lvfs_guids(report);
     if match_guids.is_empty() {
         return Ok(Vec::new());
     }
@@ -313,14 +318,26 @@ pub fn fetch_lvfs_updates_for_report(
     let xml = decompress_lvfs_catalog_capped(&compressed, MAX_LVFS_XML_BYTES)?;
     Ok(parse_lvfs_catalog_xml(
         &xml,
-        &match_guids,
+        match_guids,
         &report.device_name,
     ))
 }
 
-/// Collect deduplicated fwupd-compatible model GUIDs for `report`.
+/// Collect deduplicated fwupd-compatible model GUIDs across all Logitech LVFS
+/// instance-ID schemes (`HIDRAW\VEN_046D&MOD_<12hex>`, `UFY\VID_046D&PID_<4hex>`,
+/// `USB\VID_046D&PID_<4hex>`, `HIDRAW\VEN_046D&DEV_<4hex>`, and
+/// `BLUETOOTH\VID_046D&PID_<4hex>`).
 #[must_use]
-fn collect_report_lvfs_guids(report: &FirmwareInventoryReport) -> Vec<String> {
+fn collect_lvfs_guids_for_target(
+    target: Option<&FirmwareDeviceTarget>,
+    report: &FirmwareInventoryReport,
+    model_id: [u16; 3],
+    candidate_pids: &[u16],
+) -> Vec<String> {
+    let vid = target
+        .map(|t| t.vendor_id)
+        .filter(|&v| v != 0)
+        .unwrap_or(openlogi_hid::LOGITECH_VENDOR_ID);
     let mut guids = Vec::new();
     let mut push_unique = |guid: String| {
         if !guid.is_empty() && !guids.iter().any(|existing: &String| existing == &guid) {
@@ -332,29 +349,72 @@ fn collect_report_lvfs_guids(report: &FirmwareInventoryReport) -> Vec<String> {
         push_unique(hint.trim().to_ascii_lowercase());
     }
 
+    let [m0, m1, m2] = model_id;
+    if m0 != 0 || m1 != 0 || m2 != 0 {
+        push_unique(fwupd_guid_v5(&format!(
+            "HIDRAW\\VEN_{vid:04X}&MOD_{m0:04X}{m1:04X}{m2:04X}"
+        )));
+    }
+
+    let mut pids = Vec::new();
+    let mut push_pid = |pid: u16| {
+        if pid != 0 && !pids.contains(&pid) {
+            pids.push(pid);
+        }
+    };
+    if let Some(t) = target {
+        if let Some(wpid) = t.wpid {
+            push_pid(wpid);
+        }
+        push_pid(t.product_id);
+    }
+    for &pid in candidate_pids {
+        push_pid(pid);
+    }
     for entity in &report.entities {
         if let Some(pid) = entity.transport_pid {
-            push_unique(fwupd_guid_v5(&format!("USB\\VID_046D&PID_{pid:04X}")));
-            push_unique(fwupd_guid_v5(&format!("HIDRAW\\VEN_046D&DEV_{pid:04X}")));
+            push_pid(pid);
+        }
+    }
+
+    for pid in pids {
+        push_unique(fwupd_guid_v5(&format!("USB\\VID_{vid:04X}&PID_{pid:04X}")));
+        push_unique(fwupd_guid_v5(&format!("UFY\\VID_{vid:04X}&PID_{pid:04X}")));
+        push_unique(fwupd_guid_v5(&format!(
+            "HIDRAW\\VEN_{vid:04X}&DEV_{pid:04X}"
+        )));
+        push_unique(fwupd_guid_v5(&format!(
+            "BLUETOOTH\\VID_{vid:04X}&PID_{pid:04X}"
+        )));
+        for entity in &report.entities {
             push_unique(fwupd_guid_v5(&format!(
-                "HIDRAW\\VEN_046D&DEV_{pid:04X}&ENT_{:02X}",
+                "HIDRAW\\VEN_{vid:04X}&DEV_{pid:04X}&ENT_{:02X}",
                 entity.entity_index
             )));
-            push_unique(fwupd_guid_v5(&format!("BLUETOOTH\\VID_046D&PID_{pid:04X}")));
         }
     }
 
     guids
 }
 
-/// Derive a primary fwupd-compatible model GUID hint from public VID/PID/WPID
-/// metadata (never serial numbers or `unit_id`).
+/// Derive a primary fwupd-compatible model GUID hint from public `0x0003`
+/// `model_id` / VID / PID / WPID metadata (never serial numbers or `unit_id`).
 #[must_use]
 fn derive_primary_lvfs_guid(
     target: &FirmwareDeviceTarget,
     report: &FirmwareInventoryReport,
+    model_id: [u16; 3],
 ) -> Option<String> {
     let vid = target.vendor_id;
+    if vid == 0 {
+        return None;
+    }
+    let [m0, m1, m2] = model_id;
+    if !target.is_receiver && (m0 != 0 || m1 != 0 || m2 != 0) {
+        return Some(fwupd_guid_v5(&format!(
+            "HIDRAW\\VEN_{vid:04X}&MOD_{m0:04X}{m1:04X}{m2:04X}"
+        )));
+    }
     let pid = target
         .wpid
         .or_else(|| {
@@ -363,11 +423,13 @@ fn derive_primary_lvfs_guid(
                 .and_then(|entity| entity.transport_pid)
         })
         .unwrap_or(target.product_id);
-    if vid == 0 || pid == 0 {
+    if pid == 0 {
         return None;
     }
     let instance_id = if target.is_receiver || target.transport == FirmwareTransportKind::Usb {
         format!("USB\\VID_{vid:04X}&PID_{pid:04X}")
+    } else if target.transport == FirmwareTransportKind::UnifyingReceiver {
+        format!("UFY\\VID_{vid:04X}&PID_{pid:04X}")
     } else if target.transport == FirmwareTransportKind::BluetoothDirect {
         format!("BLUETOOTH\\VID_{vid:04X}&PID_{pid:04X}")
     } else {
@@ -632,11 +694,18 @@ impl FirmwareManager {
         &self,
         device_key: String,
     ) -> Result<Vec<LvfsUpdateCandidate>, String> {
-        let mut reports = self.inspect_firmware(Some(device_key)).await?;
-        let Some(report) = reports.pop() else {
-            return Ok(Vec::new());
-        };
-        tokio::task::spawn_blocking(move || fetch_lvfs_updates_for_report(&report))
+        if self.shared.is_dfu_quiescent() {
+            return Err("Cannot check LVFS updates while a DFU session is active".to_owned());
+        }
+        let (target, detailed) = self.inspect_one_target_detailed(&device_key).await?;
+        let match_guids = collect_lvfs_guids_for_target(
+            Some(&target),
+            &detailed.report,
+            detailed.model_id,
+            &detailed.candidate_pids,
+        );
+        let report = detailed.report;
+        tokio::task::spawn_blocking(move || fetch_lvfs_updates_with_guids(&report, &match_guids))
             .await
             .map_err(|err| format!("LVFS lookup task failed: {err}"))?
     }
@@ -650,10 +719,15 @@ impl FirmwareManager {
         bundle_path: String,
         confirm_receiver_disconnect: bool,
     ) -> Result<FirmwareVerificationResult, String> {
-        let (_, report) = self.inspect_one_target(&device_key).await?;
+        let (_, detailed) = self.inspect_one_target_detailed(&device_key).await?;
         let loaded = load_bundle_blocking(bundle_path).await?;
         let host = collect_host_context_blocking(confirm_receiver_disconnect).await?;
-        let preflight = evaluate_preflight(&loaded.meta, &report, &host);
+        let mut preflight = evaluate_preflight(&loaded.meta, &detailed.report, &host);
+        enforce_rdfu_model_id_preflight(
+            &mut preflight,
+            loaded.rdfu_model_id.as_deref(),
+            detailed.model_id_hex12().as_deref(),
+        );
         Ok(FirmwareVerificationResult {
             bundle: loaded.meta,
             preflight,
@@ -672,10 +746,18 @@ impl FirmwareManager {
             return Err("Another firmware DFU session is already active".to_owned());
         }
 
-        let (target, report) = self.inspect_one_target(&device_key).await?;
+        let (target, detailed) = self.inspect_one_target_detailed(&device_key).await?;
+        let device_model_id = detailed.model_id_hex12();
+        let candidate_pids = detailed.candidate_pids;
+        let report = detailed.report;
         let loaded = load_bundle_blocking(bundle_path).await?;
         let host = collect_host_context_blocking(confirm_receiver_disconnect).await?;
-        let preflight = evaluate_preflight(&loaded.meta, &report, &host);
+        let mut preflight = evaluate_preflight(&loaded.meta, &report, &host);
+        enforce_rdfu_model_id_preflight(
+            &mut preflight,
+            loaded.rdfu_model_id.as_deref(),
+            device_model_id.as_deref(),
+        );
         if !preflight.ready {
             return Err(format!(
                 "Firmware update blocked by preflight checks: {}",
@@ -718,6 +800,8 @@ impl FirmwareManager {
             dfu_header: loaded.dfu_header,
             dfu_payload: loaded.dfu_payload,
             rdfu_blocks: loaded.rdfu_blocks,
+            rdfu_model_id: loaded.rdfu_model_id,
+            device_model_id,
         };
         let status_cell = Arc::clone(&self.status);
         let control_cell = Arc::clone(&self.active_control);
@@ -727,6 +811,7 @@ impl FirmwareManager {
             run_dfu_session_task(
                 session_id,
                 target,
+                candidate_pids,
                 report,
                 image,
                 host,
@@ -850,17 +935,25 @@ impl FirmwareManager {
             return Err("Another firmware DFU session is already active".to_owned());
         }
 
-        let (target, report) = self.inspect_one_target(&device_key).await?;
+        let (target, detailed) = self.inspect_one_target_detailed(&device_key).await?;
         let journal_path = openlogi_core::paths::dfu_journal_path()
             .map_err(|err| format!("failed to resolve dfu-journal.jsonl path: {err}"))?;
 
         match action {
-            BootloaderRecoveryAction::ExitBootloader => {
-                self.start_exit_bootloader_recovery(target, report, journal_path)
-            }
+            BootloaderRecoveryAction::ExitBootloader => self.start_exit_bootloader_recovery(
+                target,
+                detailed.candidate_pids,
+                detailed.report,
+                journal_path,
+            ),
             BootloaderRecoveryAction::ReflashBundle { bundle_path } => {
-                self.start_reflash_bootloader_recovery(target, report, bundle_path, journal_path)
-                    .await
+                self.start_reflash_bootloader_recovery(
+                    target,
+                    detailed,
+                    bundle_path,
+                    journal_path,
+                )
+                .await
             }
         }
     }
@@ -868,6 +961,7 @@ impl FirmwareManager {
     fn start_exit_bootloader_recovery(
         &self,
         target: FirmwareDeviceTarget,
+        candidate_pids: Vec<u16>,
         report: FirmwareInventoryReport,
         journal_path: std::path::PathBuf,
     ) -> Result<DfuSessionStatus, String> {
@@ -917,6 +1011,7 @@ impl FirmwareManager {
             run_exit_bootloader_task(
                 session_id,
                 target,
+                candidate_pids,
                 report,
                 journal_path,
                 quiescent_guard,
@@ -933,10 +1028,13 @@ impl FirmwareManager {
     async fn start_reflash_bootloader_recovery(
         &self,
         target: FirmwareDeviceTarget,
-        mut report: FirmwareInventoryReport,
+        detailed: ChannelFirmwareInspection,
         bundle_path: String,
         journal_path: std::path::PathBuf,
     ) -> Result<DfuSessionStatus, String> {
+        let device_model_id = detailed.model_id_hex12();
+        let candidate_pids = detailed.candidate_pids;
+        let mut report = detailed.report;
         if !report.in_bootloader_recovery {
             return Err(format!(
                 "Device '{}' is not currently in bootloader recovery mode",
@@ -993,6 +1091,8 @@ impl FirmwareManager {
             dfu_header: loaded.dfu_header,
             dfu_payload: loaded.dfu_payload,
             rdfu_blocks: loaded.rdfu_blocks,
+            rdfu_model_id: loaded.rdfu_model_id,
+            device_model_id,
         };
         let status_cell = Arc::clone(&self.status);
         let control_cell = Arc::clone(&self.active_control);
@@ -1002,6 +1102,7 @@ impl FirmwareManager {
             run_dfu_session_task(
                 session_id,
                 target,
+                candidate_pids,
                 report,
                 image,
                 host,
@@ -1045,27 +1146,34 @@ impl FirmwareManager {
         Ok(matched)
     }
 
-    async fn inspect_one_target(
+    async fn inspect_one_target_detailed(
         &self,
         device_key: &str,
-    ) -> Result<(FirmwareDeviceTarget, FirmwareInventoryReport), String> {
+    ) -> Result<(FirmwareDeviceTarget, ChannelFirmwareInspection), String> {
         let mut targets = self.resolve_targets(Some(device_key)).await?;
         let Some(target) = targets.pop() else {
             return Err(format!(
                 "Device '{device_key}' was not found in live inventory"
             ));
         };
-        let report = self.inspect_single_target(&target).await;
-        Ok((target, report))
+        let detailed = self.inspect_single_target_detailed(&target).await;
+        Ok((target, detailed))
     }
 
     /// Strictly read-only inspection of one [`FirmwareDeviceTarget`].
     async fn inspect_single_target(&self, target: &FirmwareDeviceTarget) -> FirmwareInventoryReport {
-        if target.is_receiver && target.is_unifying_receiver {
-            return build_unifying_receiver_report(target);
-        }
-        if !target.online || target.hidpp10 {
-            return build_readonly_fallback_report(target);
+        self.inspect_single_target_detailed(target).await.report
+    }
+
+    /// Strictly read-only inspection returning [`ChannelFirmwareInspection`]
+    /// across HID++ 2.0 (`0x0001` + `0x0003`), Unifying receiver (`0xF1`), and
+    /// Logi Bolt receiver (`0xF4`) targets.
+    async fn inspect_single_target_detailed(
+        &self,
+        target: &FirmwareDeviceTarget,
+    ) -> ChannelFirmwareInspection {
+        if !target.online || (target.hidpp10 && !target.is_receiver) {
+            return wrap_fallback_inspection(target);
         }
 
         let _io_lease = self.shared.receiver_access.acquire_for_io().await;
@@ -1083,7 +1191,7 @@ impl FirmwareManager {
                     route = %target.route,
                     "no open HID++ channel available for read-only firmware inspection"
                 );
-                return build_readonly_fallback_report(target);
+                return wrap_fallback_inspection(target);
             }
             Ok(Err(error)) => {
                 debug!(
@@ -1091,52 +1199,157 @@ impl FirmwareManager {
                     %error,
                     "failed to open HID++ channel for read-only firmware inspection"
                 );
-                return build_readonly_fallback_report(target);
+                return wrap_fallback_inspection(target);
             }
             Err(_) => {
                 debug!(
                     device_key = %target.device_key,
                     "timed out opening HID++ channel for read-only firmware inspection"
                 );
-                return build_readonly_fallback_report(target);
+                return wrap_fallback_inspection(target);
             }
         };
 
-        match tokio::time::timeout(
+        inspect_open_target_channel(target, &channel).await
+    }
+}
+
+fn wrap_target_report(
+    target: &FirmwareDeviceTarget,
+    report: FirmwareInventoryReport,
+) -> ChannelFirmwareInspection {
+    ChannelFirmwareInspection {
+        report,
+        model_id: [0, 0, 0],
+        candidate_pids: if target.product_id != 0 {
+            vec![target.product_id]
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+fn wrap_fallback_inspection(target: &FirmwareDeviceTarget) -> ChannelFirmwareInspection {
+    if target.is_receiver && target.is_unifying_receiver {
+        wrap_target_report(target, build_unifying_receiver_report(target))
+    } else {
+        wrap_target_report(target, build_readonly_fallback_report(target))
+    }
+}
+
+async fn inspect_open_target_channel(
+    target: &FirmwareDeviceTarget,
+    channel: &Arc<hidpp::channel::HidppChannel>,
+) -> ChannelFirmwareInspection {
+    if target.is_receiver && target.is_unifying_receiver {
+        return match tokio::time::timeout(
             INSPECT_CHANNEL_TIMEOUT,
-            inspect_channel_firmware(
-                &channel,
-                target.device_index,
+            inspect_unifying_receiver_firmware(
+                channel,
                 target.device_key.clone(),
                 target.device_name.clone(),
-                target.transport,
-                target.is_receiver,
-                target.battery_percent,
-                target.charging,
+                target.product_id,
             ),
         )
         .await
         {
             Ok(Ok(mut report)) => {
-                report.lvfs_guid_hint = derive_primary_lvfs_guid(target, &report);
-                report
+                report.lvfs_guid_hint = derive_primary_lvfs_guid(target, &report, [0, 0, 0]);
+                wrap_target_report(target, report)
             }
-            Ok(Err(error)) => {
-                debug!(
-                    device_key = %target.device_key,
-                    %error,
-                    "read-only 0x0003 firmware inspection failed; returning fallback report"
-                );
-                build_readonly_fallback_report(target)
-            }
-            Err(_) => {
-                debug!(
-                    device_key = %target.device_key,
-                    "read-only 0x0003 firmware inspection timed out; returning fallback report"
-                );
-                build_readonly_fallback_report(target)
+            _ => wrap_fallback_inspection(target),
+        };
+    }
+
+    match tokio::time::timeout(
+        INSPECT_CHANNEL_TIMEOUT,
+        inspect_channel_firmware_detailed(
+            channel,
+            target.device_index,
+            target.device_key.clone(),
+            target.device_name.clone(),
+            target.transport,
+            target.is_receiver,
+            target.battery_percent,
+            target.charging,
+        ),
+    )
+    .await
+    {
+        Ok(Ok(mut detailed)) => {
+            detailed.report.lvfs_guid_hint =
+                derive_primary_lvfs_guid(target, &detailed.report, detailed.model_id);
+            detailed
+        }
+        _ if target.is_receiver => {
+            // Logi Bolt receiver (0xC548) in runtime mode exposes firmware
+            // entities via HID++ 1.0 long register 0xF4 on device 0xFF.
+            match tokio::time::timeout(
+                INSPECT_CHANNEL_TIMEOUT,
+                inspect_bolt_receiver_firmware(
+                    channel,
+                    target.device_key.clone(),
+                    target.device_name.clone(),
+                    target.product_id,
+                ),
+            )
+            .await
+            {
+                Ok(Ok(mut report)) => {
+                    report.lvfs_guid_hint = derive_primary_lvfs_guid(target, &report, [0, 0, 0]);
+                    wrap_target_report(target, report)
+                }
+                _ => wrap_fallback_inspection(target),
             }
         }
+        Ok(Err(error)) => {
+            debug!(
+                device_key = %target.device_key,
+                %error,
+                "read-only 0x0003 firmware inspection failed; returning fallback report"
+            );
+            wrap_fallback_inspection(target)
+        }
+        Err(_) => {
+            debug!(
+                device_key = %target.device_key,
+                "read-only 0x0003 firmware inspection timed out; returning fallback report"
+            );
+            wrap_fallback_inspection(target)
+        }
+    }
+}
+
+fn enforce_rdfu_model_id_preflight(
+    preflight: &mut DfuPreflightReport,
+    rdfu_model_id: Option<&str>,
+    device_model_id: Option<&str>,
+) {
+    let (Some(bundle_mid), Some(dev_mid)) = (rdfu_model_id, device_model_id) else {
+        return;
+    };
+    if bundle_mid.eq_ignore_ascii_case(dev_mid) {
+        return;
+    }
+    let detail =
+        format!("RDFU modelId mismatch: bundle targets {bundle_mid}, device reports {dev_mid}");
+    preflight.ready = false;
+    if let Some(check) = preflight
+        .checks
+        .iter_mut()
+        .find(|c| c.id == "bundle_compatibility")
+    {
+        check.passed = false;
+        check.detail.clone_from(&detail);
+    } else {
+        preflight.checks.push(DfuPreflightCheck {
+            id: "bundle_compatibility".to_owned(),
+            passed: false,
+            detail: detail.clone(),
+        });
+    }
+    if !preflight.blocking_reasons.contains(&detail) {
+        preflight.blocking_reasons.push(detail);
     }
 }
 
@@ -1158,7 +1371,7 @@ fn build_unifying_receiver_report(target: &FirmwareDeviceTarget) -> FirmwareInve
         advisories,
         lvfs_guid_hint: None,
     };
-    report.lvfs_guid_hint = derive_primary_lvfs_guid(target, &report);
+    report.lvfs_guid_hint = derive_primary_lvfs_guid(target, &report, [0, 0, 0]);
     report
 }
 
@@ -1180,7 +1393,7 @@ fn build_readonly_fallback_report(target: &FirmwareDeviceTarget) -> FirmwareInve
         advisories,
         lvfs_guid_hint: None,
     };
-    report.lvfs_guid_hint = derive_primary_lvfs_guid(target, &report);
+    report.lvfs_guid_hint = derive_primary_lvfs_guid(target, &report, [0, 0, 0]);
     report
 }
 
@@ -1268,6 +1481,120 @@ async fn acquire_exclusive_dfu_channel(
     }
 }
 
+/// Build a [`ChannelReopener`] that seamlessly re-acquires the live HID++
+/// channel across DFU device reboots (including Direct USB devices switching
+/// between application PID and `0x0003` bootloader `trPid` or dedicated
+/// `0x00d0` bootloader nodes, and Direct BLE reconnects).
+fn build_dfu_channel_reopener(
+    shared: SharedHandles,
+    target: &FirmwareDeviceTarget,
+    candidate_pids: Vec<u16>,
+    report: &FirmwareInventoryReport,
+) -> ChannelReopener {
+    let expected_boot = report
+        .bootloader_entity()
+        .map(|b| (b.prefix.clone(), b.major, b.minor));
+
+    let mut routes = vec![target.route.clone()];
+    if let DeviceRoute::Direct {
+        vendor_id,
+        product_id,
+    } = target.route
+    {
+        for pid in candidate_pids {
+            if pid != 0 && pid != product_id {
+                let candidate = DeviceRoute::Direct {
+                    vendor_id,
+                    product_id: pid,
+                };
+                if !routes.contains(&candidate) {
+                    routes.push(candidate);
+                }
+            }
+        }
+    }
+
+    let is_direct = matches!(target.route, DeviceRoute::Direct { .. });
+    let device_index = target.device_index;
+
+    Box::new(move || {
+        let shared = shared.clone();
+        let routes = routes.clone();
+        let expected_boot = expected_boot.clone();
+        Box::pin(async move {
+            for route in &routes {
+                if let Ok(Some(ch)) = shared.channel_pool.open(route).await
+                    && ch.is_connected()
+                {
+                    return Ok(Some((ch, device_index)));
+                }
+            }
+
+            if !is_direct {
+                return Ok(None);
+            }
+
+            // Direct USB fallback: if the device re-enumerated under a
+            // bootloader USB PID that was not pre-listed in runtime `0x0003`,
+            // scan connected Logitech HID++ nodes for a non-receiver node
+            // actively running in `0x00d0` bootloader recovery mode.
+            let Ok(nodes) = shared.channel_pool.enumerate_hidpp_nodes().await else {
+                return Ok(None);
+            };
+            for node in nodes {
+                if node.vendor_id != openlogi_hid::LOGITECH_VENDOR_ID
+                    || openlogi_hid::RECEIVERS
+                        .iter()
+                        .any(|r| r.product_id == node.product_id)
+                {
+                    continue;
+                }
+                let direct_route = DeviceRoute::Direct {
+                    vendor_id: node.vendor_id,
+                    product_id: node.product_id,
+                };
+                let Ok(Some(ch)) = shared.channel_pool.open(&direct_route).await else {
+                    continue;
+                };
+                if !ch.is_connected() {
+                    continue;
+                }
+                let root = RootFeature::new(Arc::clone(&ch), device_index, 0);
+                if !matches!(root.get_feature(DfuFeature::ID).await, Ok(Some(_))) {
+                    continue;
+                }
+                if let Ok(probed) = inspect_channel_firmware_detailed(
+                    &ch,
+                    device_index,
+                    String::new(),
+                    String::new(),
+                    FirmwareTransportKind::Usb,
+                    false,
+                    None,
+                    false,
+                )
+                .await
+                {
+                    if !probed.report.in_bootloader_recovery {
+                        continue;
+                    }
+                    if let (Some((exp_pfx, exp_maj, exp_min)), Some(found_boot)) =
+                        (expected_boot.as_ref(), probed.report.bootloader_entity())
+                        && !exp_pfx.trim().is_empty()
+                        && !found_boot.prefix.trim().is_empty()
+                        && (!found_boot.prefix.trim().eq_ignore_ascii_case(exp_pfx.trim())
+                            || (found_boot.major, found_boot.minor) != (*exp_maj, *exp_min))
+                    {
+                        continue;
+                    }
+                    return Ok(Some((ch, device_index)));
+                }
+            }
+            Ok(None)
+        })
+    })
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "background DFU worker owns the quiescent guard, awake guard, transport context, and progress cells"
@@ -1275,6 +1602,7 @@ async fn acquire_exclusive_dfu_channel(
 async fn run_dfu_session_task(
     session_id: String,
     target: FirmwareDeviceTarget,
+    candidate_pids: Vec<u16>,
     report: FirmwareInventoryReport,
     image: DfuFirmwareImage,
     host: PreflightHostContext,
@@ -1319,12 +1647,15 @@ async fn run_dfu_session_task(
         return;
     }
 
+    let reopener = build_dfu_channel_reopener(shared.clone(), &target, candidate_pids, &report);
+
     match report.protocol_class {
         DfuProtocolClass::SignedBootloaderD0 => {
             run_d0_branch(
                 &session_id,
                 channel,
                 target.device_index,
+                reopener,
                 &image,
                 &report,
                 &host,
@@ -1340,6 +1671,7 @@ async fn run_dfu_session_task(
                 &session_id,
                 channel,
                 target.device_index,
+                reopener,
                 &image,
                 &report,
                 &host,
@@ -1372,6 +1704,7 @@ async fn run_d0_branch(
     session_id: &str,
     channel: Arc<hidpp::channel::HidppChannel>,
     device_index: u8,
+    reopener: ChannelReopener,
     image: &DfuFirmwareImage,
     report: &FirmwareInventoryReport,
     host: &PreflightHostContext,
@@ -1381,7 +1714,7 @@ async fn run_d0_branch(
     cancel_notify: Arc<Notify>,
 ) {
     let mut transport = CancellableD0Transport {
-        inner: HidppD0Transport::new(channel, device_index),
+        inner: HidppD0Transport::new(channel, device_index).with_channel_reopener(reopener),
         cancel_flag,
         cancel_notify,
     };
@@ -1434,6 +1767,7 @@ async fn run_d1_branch(
     session_id: &str,
     channel: Arc<hidpp::channel::HidppChannel>,
     device_index: u8,
+    reopener: ChannelReopener,
     image: &DfuFirmwareImage,
     report: &FirmwareInventoryReport,
     host: &PreflightHostContext,
@@ -1441,7 +1775,7 @@ async fn run_d1_branch(
     status_cell: &Arc<StdMutex<Option<DfuSessionStatus>>>,
     control_cell: &Arc<StdMutex<Option<ActiveSessionControl>>>,
 ) {
-    let mut transport = HidppD1Transport::new(channel, device_index);
+    let mut transport = HidppD1Transport::new(channel, device_index).with_channel_reopener(reopener);
     let outcome = execute_d1_transfer(
         &mut transport,
         image,
@@ -1575,6 +1909,7 @@ async fn await_d1_bank_switch_confirmation(
 async fn run_exit_bootloader_task(
     session_id: String,
     target: FirmwareDeviceTarget,
+    candidate_pids: Vec<u16>,
     report: FirmwareInventoryReport,
     journal_path: std::path::PathBuf,
     quiescent_guard: DfuQuiescentGuard,
@@ -1618,18 +1953,32 @@ async fn run_exit_bootloader_task(
     .await
     {
         Ok(()) => {
+            set_session_phase(
+                &status_cell,
+                &session_id,
+                DfuProgressPhase::VerifyingNewVersion,
+            );
+            let reopener =
+                build_dfu_channel_reopener(shared.clone(), &target, candidate_pids, &report);
+            let mut verify_transport = HidppD0Transport::new(channel, target.device_index)
+                .with_channel_reopener(reopener)
+                .with_post_restart_timeout(Duration::from_secs(6));
+            let new_version = verify_transport
+                .verify_post_restart_version()
+                .await
+                .unwrap_or_else(|_| "application".to_owned());
             let _ = journal.log_phase(
                 &report,
                 "",
                 "BootloaderRecoveryExited",
-                "Bootloader restart command acknowledged",
+                format!("Bootloader restart completed; running firmware: {new_version}"),
             );
             set_session_phase(
                 &status_cell,
                 &session_id,
                 DfuProgressPhase::Completed {
                     previous_version: "bootloader".to_owned(),
-                    new_version: "application".to_owned(),
+                    new_version,
                 },
             );
         }
@@ -1761,6 +2110,39 @@ mod tests {
         // Version nibble = 5 (index 14 in `xxxxxxxx-xxxx-5xxx-yxxx-xxxxxxxxxxxx`).
         assert_eq!(guid.as_bytes()[14], b'5');
         assert!(matches!(guid.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
+
+        let report = FirmwareInventoryReport {
+            device_key: "mx-3s".to_owned(),
+            device_name: "MX Master 3S".to_owned(),
+            transport: FirmwareTransportKind::BoltReceiver,
+            is_receiver: false,
+            entities: vec![FirmwareEntityRecord {
+                entity_index: 0,
+                kind: FirmwareEntityKind::MainApplication,
+                prefix: "MPM".to_owned(),
+                major: 22,
+                minor: 1,
+                build: 6,
+                active: true,
+                transport_pid: Some(0xB034),
+            }],
+            protocol_class: DfuProtocolClass::SignedBootloaderD0,
+            in_bootloader_recovery: false,
+            battery_percent: Some(80),
+            charging: false,
+            advisories: Vec::new(),
+            lvfs_guid_hint: None,
+        };
+        let guids =
+            collect_lvfs_guids_for_target(None, &report, [0xB034, 0x40A9, 0x0000], &[0xAB07]);
+        assert!(
+            guids.contains(&fwupd_guid_v5("HIDRAW\\VEN_046D&MOD_B03440A90000")),
+            "expected HIDRAW MOD GUID in {guids:?}"
+        );
+        assert!(
+            guids.contains(&fwupd_guid_v5("UFY\\VID_046D&PID_B034")),
+            "expected UFY PID GUID in {guids:?}"
+        );
     }
 
     #[test]
