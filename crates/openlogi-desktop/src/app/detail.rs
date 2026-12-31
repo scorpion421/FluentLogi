@@ -60,6 +60,7 @@ use crate::ui::theme::{
 
 pub(super) mod backlight;
 mod easy_switch;
+pub(crate) mod firmware;
 mod telemetry;
 
 /// The preview plus the card's padding and its 1 px border. The border stays
@@ -1442,6 +1443,7 @@ fn device_tab(
             .children(confirmed_host_slots_card(pal, cx))
             .children(keyboard_report_rate_card(pal, cx))
             .children(persistent_remaps_card(pal, cx))
+            .children(firmware::firmware_card(pal, cx))
             .when(show_switch_together, |column| {
                 column.child(PanelCard::new(
                     tr!("device.switch_together"),

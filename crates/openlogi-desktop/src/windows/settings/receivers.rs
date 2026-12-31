@@ -46,6 +46,7 @@ fn receiver_group(index: usize, receiver: &ReceiverSlots) -> SettingGroup {
         }
         None => tr!("receivers.slots_occupied", used => used),
     };
+    let receiver_for_firmware = receiver.clone();
     SettingGroup::new()
         .title(receiver_title(receiver))
         .description(usage)
@@ -54,6 +55,18 @@ fn receiver_group(index: usize, receiver: &ReceiverSlots) -> SettingGroup {
                 .slots
                 .iter()
                 .map(|slot| slot_item(index, slot.clone())),
+        )
+        .item(
+            SettingItem::render(move |_, _, cx| {
+                let pal = crate::ui::theme::palette(cx);
+                crate::app::detail::firmware::receiver_firmware_section(
+                    index,
+                    &receiver_for_firmware,
+                    pal,
+                    cx,
+                )
+            })
+            .keywords(["firmware", "dfu", "update", "lvfs", "mousejack"]),
         )
 }
 

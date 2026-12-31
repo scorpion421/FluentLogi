@@ -634,6 +634,10 @@ impl Running {
     /// status popup, update live orchestrator/GUI state, and persist the new
     /// wheel mode to `config.toml` so restarts and reconnects keep it.
     async fn toggle_smartshift_for_action(&self, device_key: Option<&str>) {
+        if self.shared.is_dfu_quiescent() {
+            debug!("SmartShift toggle skipped while firmware DFU is active");
+            return;
+        }
         let Some(route) = self
             .orchestrator
             .lock()
@@ -841,26 +845,17 @@ impl Running {
     ) {
         use openlogi_core::config::DeviceWorkflowOp;
 
+        if self.shared.is_dfu_quiescent() {
+            debug!(
+                ?operation,
+                "Smart Action hardware operation skipped while firmware DFU is active"
+            );
+            return;
+        }
+
         match operation {
             DeviceWorkflowOp::SetDpi { dpi } => {
-                let target = self
-                    .orchestrator
-                    .lock()
-                    .await
-                    .resolve_mouse_dpi_target(device_key);
-                if let Some((_key, route)) = target {
-                    let desired = openlogi_hid::Dpi::new(dpi.clamp(200, 32_000));
-                    let next = match self.shared.read_dpi(&route).await {
-                        Ok(info) => info.capabilities.nearest(desired),
-                        Err(_) => desired,
-                    };
-                    if self.shared.set_dpi(&route, next).await.is_ok() {
-                        self.orchestrator
-                            .lock()
-                            .await
-                            .announce_dpi_changed(&route, next.into_inner());
-                    }
-                }
+                self.apply_workflow_dpi(device_key, dpi).await;
             }
             DeviceWorkflowOp::CycleDpiPresets => {
                 self.inputs
@@ -868,25 +863,7 @@ impl Running {
                     .dispatch(&openlogi_core::binding::Action::CycleDpiPresets, device_key);
             }
             DeviceWorkflowOp::SetSmartShiftMode { mode } => {
-                let route = self
-                    .orchestrator
-                    .lock()
-                    .await
-                    .resolve_smartshift_target(device_key);
-                if let Some(route) = route
-                    && let Ok(mut current) = self.shared.read_smartshift(&route).await
-                {
-                    let want = openlogi_hid::SmartShiftMode::from(mode);
-                    if current.mode != want {
-                        current.mode = want;
-                        if self.shared.set_smartshift(&route, current).await.is_ok() {
-                            self.orchestrator.lock().await.announce_wheel_mode(
-                                &route,
-                                Some(want == openlogi_hid::SmartShiftMode::Ratchet),
-                            );
-                        }
-                    }
-                }
+                self.apply_workflow_smartshift_mode(device_key, mode).await;
             }
             DeviceWorkflowOp::ToggleSmartShift => {
                 self.toggle_smartshift_for_action(device_key).await;
@@ -940,7 +917,57 @@ impl Running {
         }
     }
 
+    async fn apply_workflow_dpi(&self, device_key: Option<&str>, dpi: u16) {
+        let target = self
+            .orchestrator
+            .lock()
+            .await
+            .resolve_mouse_dpi_target(device_key);
+        if let Some((_key, route)) = target {
+            let desired = openlogi_hid::Dpi::new(dpi.clamp(200, 32_000));
+            let next = match self.shared.read_dpi(&route).await {
+                Ok(info) => info.capabilities.nearest(desired),
+                Err(_) => desired,
+            };
+            if self.shared.set_dpi(&route, next).await.is_ok() {
+                self.orchestrator
+                    .lock()
+                    .await
+                    .announce_dpi_changed(&route, next.into_inner());
+            }
+        }
+    }
+
+    async fn apply_workflow_smartshift_mode(
+        &self,
+        device_key: Option<&str>,
+        mode: openlogi_core::config::WheelMode,
+    ) {
+        let route = self
+            .orchestrator
+            .lock()
+            .await
+            .resolve_smartshift_target(device_key);
+        if let Some(route) = route
+            && let Ok(mut current) = self.shared.read_smartshift(&route).await
+        {
+            let want = openlogi_hid::SmartShiftMode::from(mode);
+            if current.mode != want {
+                current.mode = want;
+                if self.shared.set_smartshift(&route, current).await.is_ok() {
+                    self.orchestrator.lock().await.announce_wheel_mode(
+                        &route,
+                        Some(want == openlogi_hid::SmartShiftMode::Ratchet),
+                    );
+                }
+            }
+        }
+    }
+
     async fn begin_presenter_air_mouse(&self, device_key: Option<&str>, hold_id: u64) {
+        if self.shared.is_dfu_quiescent() {
+            return;
+        }
         let Some(stop_rx) = openlogi_agent_core::runtime::air_mouse_holds().subscribe(hold_id)
         else {
             return;
@@ -1759,6 +1786,10 @@ impl Running {
 
     /// Fold one inventory-watcher event into the orchestrator.
     async fn apply_inventory(&self, event: InventoryEvent, refresh: &InventoryRefresh) {
+        if self.shared.is_dfu_quiescent() {
+            debug!("inventory watcher event deferred while firmware DFU is active");
+            return;
+        }
         match event {
             InventoryEvent::Snapshot {
                 inventories,

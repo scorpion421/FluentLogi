@@ -106,6 +106,19 @@ pub fn open(cx: &mut App) {
         });
         view.update(cx, |v, _| v.set_appearance_obs(appearance_obs));
 
+        // Guard accidental window close during non-interruptible DFU flash
+        // write / signature verification / reboot phases; `fluentlogi-agent`
+        // owns the transfer safely in the background.
+        window.on_window_should_close(cx, |_window, cx| {
+            if crate::state::AppState::try_read(cx)
+                .is_some_and(crate::state::AppState::is_firmware_write_in_progress)
+            {
+                crate::state::AppState::apply(cx, crate::state::AppState::note_firmware_close_blocked);
+                return false;
+            }
+            true
+        });
+
         cx.new(|cx| Root::new(view, window, cx))
     });
 

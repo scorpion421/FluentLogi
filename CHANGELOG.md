@@ -5,6 +5,21 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.17.0-beta.1] - 2026-12-31
+
+Added hardware-protected Logitech firmware inspection, on-demand LVFS update lookup, verified offline `.cab` and `.dfu` package flashing for chip-signed devices (`0x00d1` dual-bank and `0x00c2`/`0x00c3` + `0x00d0` bootloaders), and keyboard-accessible bootloader recovery across the background agent, desktop Fluent 2 UI, and `fluentlogi firmware` CLI (IPC `v67`).
+
+### Added
+
+- **Read-only firmware inventory, protocol classification, and security advisories**: Inspects every connected Logitech device and USB receiver via `HID++ 2.0 0x0003` (`IFirmwareInfo`) to list active and inactive firmware entities (`MM.mm.BBBB`), classify DFU safety tiers (`Dual-bank resumable 0x00d1`, `Chip-signed bootloader 0x00c2/0x00c3 + 0x00d0`, `Read-only`, `Blocked legacy unsigned`, and `Hard-blocked Class 3`), and flag vulnerable legacy Unifying receivers (`RQR12 < 12.08`, `RQR24 < 24.06`) with `Bastille` / `MouseJack` security advisories.
+- **Manual-only LVFS update lookup and pure-Rust `.cab` / `.dfu` verification**: Queries the Linux Vendor Firmware Service (`LVFS`) metadata catalog strictly on manual user click using model GUIDs only (zero background network calls, zero serial numbers or unit IDs transmitted), extracts Microsoft Cabinet (`.cab`, `TYPE_NONE` and `MSZIP`) archives in pure Rust with a 64 MiB safety cap, verifies `firmware.jcat` `SHA-256` digests and 16-byte `.dfu` headers, enforces exact prefix and entity matching plus anti-downgrade protection, and never downloads or flashes firmware automatically.
+- **Isolated 10-gate DFU engine with Bootloader Recovery and black-box flight recorder**: Protects chip-signed `0x00d1` dual-bank updates (requiring explicit user confirmation before bank switch) and `0x00c2`/`0x00c3` + `0x00d0` bootloader updates behind a sealed execution permit and 10 mandatory preflight gates (device battery `>= 30%`, host AC power or `>= 25%` laptop battery, conflicting Logitech process check, Windows sleep inhibition, agent quiescing with exclusive receiver access, direct Bluetooth blocking on `0x00d0`, and explicit receiver-disconnect consent). Persists every state transition via `fsync` to `logs/dfu-journal.jsonl` (separated between Portable and Installed copies), blocks accidental window closes during critical write phases, and supports `ExitBootloader` and `ReflashBundle` recovery whenever a device enters bootloader mode.
+- **Fluent 2 Firmware UI card, Receivers integration, 24-language support, and `fluentlogi firmware` rescue CLI**: Added a dedicated Firmware card on each device's **Device** tab and inside **Settings -> Receivers** with a Bootloader Recovery banner, two-step verification assistant, live progress bar, and full 24-locale translations, alongside the keyboard-only `fluentlogi firmware list|check|verify|apply|confirm-switch|cancel|recover|status` CLI suite for headless recovery even when a mouse is in bootloader mode.
+
+### Security
+
+- **Permanent Class 3 and unsigned-legacy hard-block in `WriteFirewall`**: Kept general `0x00c0..=0x00d3` DFU registers permanently blocked for all non-DFU callers and permanently hard-blocked raw ICP flashing on old `HID++ 1.0` Unifying receivers (`RQR12`/`RQR24`) and UVC webcams as well as unsigned legacy `0x00c0`/`0x00c1` DFU paths so FluentLogi cannot trigger hard-brick flash paths.
+
 ## [0.16.0-beta.6] - 2026-12-31
 
 Completed a comprehensive Windows 11 Fluent 2 and WCAG 2.1 visual, contrast, interaction, and responsive layout audit across both `FluentLogi` desktop views and `fluentlogi-overlay` HUDs, eliminating Dark/Light/High-Contrast legibility gaps and mouseover/click interaction traps without changing `config.toml` schema (`v18`) or IPC wire compatibility.

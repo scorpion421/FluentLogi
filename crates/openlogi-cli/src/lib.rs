@@ -803,4 +803,57 @@ mod tests {
             other => panic!("expected Flow, got {other:?}"),
         }
     }
+
+    #[test]
+    fn firmware_subcommands_parse_through_top_level_cli() {
+        use cmd::firmware::{FirmwareCmd, RecoverActionArgs};
+
+        let list = Cli::try_parse_from([
+            "fluentlogi",
+            "firmware",
+            "list",
+            "--device",
+            "unit:mx3s",
+            "--json",
+        ])
+        .expect("firmware list parses");
+        match list.cmd.expect("subcommand") {
+            Command::Firmware(args) => {
+                assert!(args.json);
+                assert_eq!(
+                    args.action,
+                    FirmwareCmd::List {
+                        device: Some("unit:mx3s".to_owned()),
+                    }
+                );
+            }
+            other => panic!("expected Firmware, got {other:?}"),
+        }
+
+        let recover = Cli::try_parse_from([
+            "fluentlogi",
+            "firmware",
+            "recover",
+            "--device",
+            "unit:mx3s",
+            "--exit-bootloader",
+        ])
+        .expect("firmware recover --exit-bootloader parses");
+        match recover.cmd.expect("subcommand") {
+            Command::Firmware(args) => {
+                assert!(!args.json);
+                assert_eq!(
+                    args.action,
+                    FirmwareCmd::Recover {
+                        device: "unit:mx3s".to_owned(),
+                        action: RecoverActionArgs {
+                            exit_bootloader: true,
+                            file: None,
+                        },
+                    }
+                );
+            }
+            other => panic!("expected Firmware, got {other:?}"),
+        }
+    }
 }

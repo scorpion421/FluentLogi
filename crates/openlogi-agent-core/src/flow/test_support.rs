@@ -107,6 +107,7 @@ pub(super) fn no_hardware() -> (DeviceIoSignal, FlowHardware) {
         channel_pool: ChannelPool::with_backend(Arc::new(backend)),
         receiver_access: ReceiverAccess::default(),
         device_io,
+        dfu_quiescent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
     (signal, hardware)
 }

@@ -110,6 +110,9 @@ pub(crate) enum StateEvent {
     SettingsChanged,
     /// The `[flow]` configuration or a peer's link state changed.
     FlowChanged,
+    /// Firmware inventory, LVFS results, preflight verification, or DFU session
+    /// progress changed.
+    FirmwareChanged,
     /// The interface language switched live. Views re-render localized strings
     /// on the accompanying refresh; this event is for localized text *cached
     /// in state*, which must be recomputed in the new locale.
@@ -150,6 +153,7 @@ impl StateEvent {
             | Self::CameraPermissionChanged
             | Self::SettingsChanged
             | Self::FlowChanged
+            | Self::FirmwareChanged
             | Self::LanguageChanged => None,
         }
     }
@@ -328,6 +332,7 @@ impl AppState {
             | StateEvent::DeviceConfigChanged(_)
             | StateEvent::SettingsChanged
             | StateEvent::FlowChanged
+            | StateEvent::FirmwareChanged
             | StateEvent::LanguageChanged => {
                 topic(event) && event.device().is_none_or(|key| self.is_current_device(key))
             }

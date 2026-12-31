@@ -3,7 +3,7 @@
 //! [`CameraPreview::set_target`] is the single lifecycle switch: the parent
 //! ([`crate::app::AppView`]) calls it each render with the active camera's id
 //! while the live-preview tab is showing, or `None` otherwise. Passing `None`
-//! - leaving the tab, going home, or selecting another device - drops the
+//! (leaving the tab, going home, or selecting another device) drops the
 //! `AVCaptureSession`, so the LED goes off and the camera leaves zero CPU,
 //! memory, and GPU texture behind. The camera is therefore active *only* while
 //! you are looking at it.

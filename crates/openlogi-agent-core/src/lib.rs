@@ -15,6 +15,7 @@ pub mod app_triggers;
 pub mod backlight_overlay;
 pub mod capture_plan;
 pub mod crown_hud_overlay;
+pub mod dfu_guard;
 mod dpi;
 pub mod dpi_scrub_overlay;
 pub mod event_monitor;
@@ -36,5 +37,6 @@ pub mod telemetry;
 mod test_support;
 pub mod watchers;
 
+pub use dfu_guard::{DfuQuiescentBusy, DfuQuiescentGuard, FirmwareDeviceTarget};
 pub use dpi::{DpiCycleState, DpiCycles};
 pub use pointer_speed::PointerSpeeds;

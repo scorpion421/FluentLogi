@@ -27,6 +27,7 @@ pub mod device;
 pub mod device_order;
 pub mod diagnostics;
 pub mod env;
+pub mod firmware;
 pub mod hid;
 pub mod legacy_options_import;
 #[cfg(feature = "locale")]

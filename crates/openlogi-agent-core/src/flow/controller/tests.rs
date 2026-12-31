@@ -27,6 +27,7 @@ fn controller(config: &FlowConfig) -> (FlowController, Arc<ObservableState>) {
         hardware.channel_pool,
         hardware.receiver_access,
         hardware.device_io,
+        hardware.dfu_quiescent,
     );
     (controller, observable)
 }

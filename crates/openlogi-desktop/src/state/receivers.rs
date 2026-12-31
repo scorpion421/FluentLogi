@@ -13,6 +13,12 @@ use super::devices::DeviceRecord;
 /// One connected receiver and what each of its slots holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ReceiverSlots {
+    /// Stable receiver key used for firmware inspection and DFU lookups.
+    pub(crate) receiver_key: String,
+    /// Optional receiver unique ID reported by HID++ (`unique_id`).
+    pub(crate) unique_id: Option<String>,
+    /// USB product ID of the receiver.
+    pub(crate) product_id: u16,
     /// Product family, which decides the label; `None` for a receiver the
     /// registry does not know.
     pub(crate) brand: Option<ReceiverBrand>,
@@ -165,7 +171,19 @@ pub(super) fn build_receivers(
                 }
             }
             slots.sort_by_key(|slot| slot.slot);
+            let receiver_key = receiver.unique_id.as_deref().map_or_else(
+                || {
+                    format!(
+                        "receiver:{:04x}:{:04x}",
+                        receiver.vendor_id, receiver.product_id
+                    )
+                },
+                |uid| format!("receiver:{uid}"),
+            );
             Some(ReceiverSlots {
+                receiver_key,
+                unique_id: receiver.unique_id.clone(),
+                product_id: receiver.product_id,
                 brand: descriptor.map(|descriptor| descriptor.brand),
                 name: receiver.name.clone(),
                 capacity,

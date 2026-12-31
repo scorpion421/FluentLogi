@@ -9,6 +9,7 @@ pub mod backlight;
 pub mod backup;
 pub mod camera;
 pub mod diag;
+pub mod firmware;
 pub mod fixture;
 pub mod flow;
 pub mod hardware_reset;
@@ -67,6 +68,8 @@ pub enum Command {
     PanicReset(panic_reset::PanicResetArgs),
     /// Reset mutable hardware state on matched Logitech HID++ devices to factory defaults.
     HardwareReset(hardware_reset::HardwareResetArgs),
+    /// Inspect firmware, check LVFS updates, verify bundles, apply hardware-signed DFU, and recover bootloaders.
+    Firmware(firmware::FirmwareArgs),
 }
 
 impl Command {
@@ -97,6 +100,7 @@ impl Command {
             Self::ImportLegacyOptions(args) => import_legacy_options::run(args).await?,
             Self::PanicReset(args) => panic_reset::run(args).await?,
             Self::HardwareReset(args) => hardware_reset::run(args).await?,
+            Self::Firmware(args) => firmware::run(args).await?,
         }
         Ok(ExitCode::SUCCESS)
     }

@@ -46,6 +46,10 @@ use openlogi_core::device::{
     DeviceKind, DeviceModelInfo, DeviceTransports, LightCapabilities, LightState, LightValueRange,
     LightValueUnit, LockKey, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice,
 };
+use openlogi_core::firmware::{
+    DfuPreflightCheck, DfuProgressPhase, DfuProtocolClass, FirmwareBundleFormat,
+    FirmwareEntityKind, FirmwareEntityRecord, FirmwareSecurityAdvisory, FirmwareTransportKind,
+};
 use openlogi_core::hid::{
     BacklightChange, BacklightControls, BacklightDuration, BacklightEffect, BacklightEffects,
     BacklightMode, BacklightState, BacklightStatus, Click, DeviceRoute, DisableKeysMask,
@@ -61,17 +65,19 @@ use openlogi_core::hid::{
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
     AgentResponse, AgentSnapshot, AgentStatus, BacklightInhibitReason, BacklightObservation,
-    ChosenLight, ClientKind, ConfigReloadError, CrownHudObservation, CrownHudPayload,
-    CrownPluginServerStatus, DpiScrubObservation, DpiScrubPayload, DpiScrubUnit, FlowEdgeFlash,
-    FlowEdgeFlashObservation, FlowEdgeSide, FlowIdentity, FlowLinkState, FlowPairTarget,
-    FlowPairingCommandError, FlowPairingFailure, FlowPairingPeer, FlowPairingPhase, FlowPeerStatus,
-    FlowPlatform, FlowStatus, ForegroundApps, FoundDevice, HostOsPlatform, Identity,
-    InventoryHealth, LockKeyChange, LockKeyObservation, MonitorEvent, Notice, NoticeKind,
-    NoticeObservation, Observation, Observed, ObservedLight, OsLayoutState, PROTOCOL_VERSION,
-    PairingCommandError, PairingFailure, PairingPhase, PairingUpdate, RingObservation, SavedConfig,
-    SavedConfigVerdict, SecureInput, SmoothScrollObservation, StatusToastAccent, StatusToastIcon,
-    StatusToastObservation, StatusToastPayload, TrayFlyoutIcon, TrayFlyoutInvocation,
-    TrayFlyoutNode, TrayFlyoutObservation, VirtualKeyboardStatus,
+    BootloaderRecoveryAction, ChosenLight, ClientKind, ConfigReloadError, CrownHudObservation,
+    CrownHudPayload, CrownPluginServerStatus, DfuPreflightReport, DfuSessionStatus,
+    DpiScrubObservation, DpiScrubPayload, DpiScrubUnit, FirmwareInventoryReport,
+    FirmwareVerificationResult, FlowEdgeFlash, FlowEdgeFlashObservation, FlowEdgeSide,
+    FlowIdentity, FlowLinkState, FlowPairTarget, FlowPairingCommandError, FlowPairingFailure,
+    FlowPairingPeer, FlowPairingPhase, FlowPeerStatus, FlowPlatform, FlowStatus, ForegroundApps,
+    FoundDevice, HostOsPlatform, Identity, InventoryHealth, LockKeyChange, LockKeyObservation,
+    LvfsUpdateCandidate, MonitorEvent, Notice, NoticeKind, NoticeObservation, Observation,
+    Observed, ObservedLight, OsLayoutState, PROTOCOL_VERSION, PairingCommandError, PairingFailure,
+    PairingPhase, PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict, SecureInput,
+    SmoothScrollObservation, StatusToastAccent, StatusToastIcon, StatusToastObservation,
+    StatusToastPayload, TrayFlyoutIcon, TrayFlyoutInvocation, TrayFlyoutNode,
+    TrayFlyoutObservation, VerifiedFirmwareBundle, VirtualKeyboardStatus,
 };
 use succession::{Compat, Run};
 
@@ -127,7 +133,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 66);
+    assert_eq!(PROTOCOL_VERSION, 67);
 }
 
 #[test]
@@ -2102,4 +2108,266 @@ fn v65_classic_secrets_actions_buttons_capabilities_and_rpcs_wire_roundtrip() {
         "670109",
     );
     assert_wire(&AgentRequest::CrownPluginServerStatus {}, "68");
+}
+
+#[track_caller]
+fn assert_wire_roundtrip<T>(value: &T)
+where
+    T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+{
+    let bytes = bincode::DefaultOptions::new()
+        .serialize(value)
+        .expect("wire types serialize");
+    let decoded: T = bincode::DefaultOptions::new()
+        .deserialize(&bytes)
+        .expect("wire types deserialize");
+    assert_eq!(
+        decoded, *value,
+        "wire round-trip decoded value differs from input"
+    );
+    let re_bytes = bincode::DefaultOptions::new()
+        .serialize(&decoded)
+        .expect("wire types re-serialize");
+    assert_eq!(
+        re_bytes, bytes,
+        "wire round-trip failed - re-encoded bytes differ"
+    );
+}
+
+fn sample_firmware_inventory_report() -> FirmwareInventoryReport {
+    FirmwareInventoryReport {
+        device_key: "bolt:F00DCAFE:1".into(),
+        device_name: "MX Master 3S".into(),
+        transport: FirmwareTransportKind::BoltReceiver,
+        is_receiver: false,
+        entities: vec![
+            FirmwareEntityRecord {
+                entity_index: 0,
+                kind: FirmwareEntityKind::MainApplication,
+                prefix: "MPM".into(),
+                major: 22,
+                minor: 1,
+                build: 6,
+                active: true,
+                transport_pid: Some(0xb034),
+            },
+            FirmwareEntityRecord {
+                entity_index: 1,
+                kind: FirmwareEntityKind::Bootloader,
+                prefix: "BOT".into(),
+                major: 1,
+                minor: 0,
+                build: 4,
+                active: false,
+                transport_pid: None,
+            },
+        ],
+        protocol_class: DfuProtocolClass::DualBankResumableD1,
+        in_bootloader_recovery: false,
+        battery_percent: Some(82),
+        charging: false,
+        advisories: vec![
+            FirmwareSecurityAdvisory::BastilleMouseJack {
+                current_version: "12.05.0028".into(),
+                safe_min_version: "12.08.0000".into(),
+            },
+            FirmwareSecurityAdvisory::BootloaderRecoveryActive {
+                bootloader_prefix: "BOT".into(),
+            },
+            FirmwareSecurityAdvisory::HardBlockedClass3 {
+                prefix: "RQR12".into(),
+            },
+        ],
+        lvfs_guid_hint: Some("9d131a0c-a606-580f-8eda-80587250b8d6".into()),
+    }
+}
+
+fn sample_lvfs_candidate() -> LvfsUpdateCandidate {
+    LvfsUpdateCandidate {
+        component_id: "com.logitech.RBM24.firmware".into(),
+        name: "Logi Bolt Receiver".into(),
+        version: "05.03.0014".into(),
+        summary: "Security and stability update".into(),
+        download_url: "https://fwupd.org/downloads/bolt.cab".into(),
+        sha256_hex: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        release_notes: "Fixes RF pairing reliability.".into(),
+        size_bytes: 131_072,
+        matched_guid: "9d131a0c-a606-580f-8eda-80587250b8d6".into(),
+    }
+}
+
+fn sample_firmware_verification() -> FirmwareVerificationResult {
+    FirmwareVerificationResult {
+        bundle: VerifiedFirmwareBundle {
+            source_path: "C:\\firmware\\mpm22.cab".into(),
+            format: FirmwareBundleFormat::LvfsCab,
+            sha256_hex: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789".into(),
+            magic_prefix: "MPM".into(),
+            target_entity_index: 0,
+            major: 22,
+            minor: 2,
+            build: 10,
+            security_level: 1,
+            payload_len: 65_536,
+            jcat_verified: true,
+            pkcs7_signature_present: true,
+            release_notes: Some("Improves scroll wheel stability.".into()),
+            warnings: vec!["Keep mouse within 1 meter of receiver.".into()],
+        },
+        preflight: DfuPreflightReport {
+            ready: true,
+            requires_receiver_disconnect_confirm: false,
+            checks: vec![DfuPreflightCheck {
+                id: "battery_threshold".into(),
+                passed: true,
+                detail: "Battery at 82% (minimum 30%)".into(),
+            }],
+            blocking_reasons: Vec::new(),
+        },
+    }
+}
+
+#[test]
+fn v67_firmware_inventory_and_verification_wire_roundtrip() {
+    assert_wire_roundtrip(&sample_firmware_inventory_report());
+    assert_wire_roundtrip(&sample_lvfs_candidate());
+    assert_wire_roundtrip(&sample_firmware_verification());
+    assert_wire(&BootloaderRecoveryAction::ExitBootloader, "00");
+    assert_wire(
+        &BootloaderRecoveryAction::ReflashBundle {
+            bundle_path: "a.dfu".into(),
+        },
+        "0105612e646675",
+    );
+}
+
+#[test]
+fn v67_firmware_session_status_wire_roundtrip() {
+    for phase in [
+        DfuProgressPhase::Idle,
+        DfuProgressPhase::Preflight,
+        DfuProgressPhase::QuiescingAgent,
+        DfuProgressPhase::WaitingForPhysicalPowerCycle { timeout_secs: 60 },
+        DfuProgressPhase::Transferring {
+            packets_sent: 128,
+            packets_total: 4096,
+            bytes_sent: 2048,
+            bytes_total: 65_536,
+        },
+        DfuProgressPhase::VerifyingChipSignature,
+        DfuProgressPhase::AwaitingBankSwitchConfirm { entity_index: 0 },
+        DfuProgressPhase::RestartingDevice,
+        DfuProgressPhase::VerifyingNewVersion,
+        DfuProgressPhase::Completed {
+            previous_version: "22.01.0006".into(),
+            new_version: "22.02.0010".into(),
+        },
+        DfuProgressPhase::RecoverableBootloader {
+            message: "Transfer interrupted; device remains in bootloader.".into(),
+        },
+        DfuProgressPhase::Failed {
+            message: "Battery dropped below threshold.".into(),
+        },
+    ] {
+        let status = DfuSessionStatus {
+            session_id: "dfu-001".into(),
+            device_key: "bolt:F00DCAFE:1".into(),
+            device_name: "MX Master 3S".into(),
+            phase,
+            protocol_class: DfuProtocolClass::DualBankResumableD1,
+            started_at_utc: "2026-04-12T10:00:00Z".into(),
+            journal_path: "C:\\ProgramData\\FluentLogi\\dfu-journal.jsonl".into(),
+            can_cancel: false,
+        };
+        assert_wire_roundtrip(&status);
+    }
+}
+
+#[test]
+fn v67_firmware_rpc_requests_and_responses_wire_roundtrip() {
+    // 1. Appended Agent RPC request variants (`0x69..=0x70`).
+    assert_wire(&AgentRequest::InspectFirmware { device_key: None }, "6900");
+    assert_wire(
+        &AgentRequest::InspectFirmware {
+            device_key: Some("mx".into()),
+        },
+        "6901026d78",
+    );
+    assert_wire(
+        &AgentRequest::CheckLvfsUpdates {
+            device_key: "mx".into(),
+        },
+        "6a026d78",
+    );
+    assert_wire(
+        &AgentRequest::VerifyFirmwareBundle {
+            device_key: "mx".into(),
+            bundle_path: "a.cab".into(),
+            confirm_receiver_disconnect: true,
+        },
+        "6b026d7805612e63616201",
+    );
+    assert_wire(
+        &AgentRequest::StartFirmwareUpdate {
+            device_key: "mx".into(),
+            bundle_path: "a.cab".into(),
+            confirm_receiver_disconnect: false,
+        },
+        "6c026d7805612e63616200",
+    );
+    assert_wire(
+        &AgentRequest::ConfirmFirmwareBankSwitch {
+            session_id: "s1".into(),
+        },
+        "6d027331",
+    );
+    assert_wire(
+        &AgentRequest::CancelFirmwareUpdate {
+            session_id: "s1".into(),
+        },
+        "6e027331",
+    );
+    assert_wire(
+        &AgentRequest::RecoverBootloaderDevice {
+            device_key: "mx".into(),
+            action: BootloaderRecoveryAction::ExitBootloader,
+        },
+        "6f026d7800",
+    );
+    assert_wire(
+        &AgentRequest::RecoverBootloaderDevice {
+            device_key: "mx".into(),
+            action: BootloaderRecoveryAction::ReflashBundle {
+                bundle_path: "a.dfu".into(),
+            },
+        },
+        "6f026d780105612e646675",
+    );
+    assert_wire(&AgentRequest::FirmwareStatus {}, "70");
+
+    // 2. Appended AgentResponse variants round-trip cleanly.
+    let session = DfuSessionStatus {
+        session_id: "s1".into(),
+        device_key: "mx".into(),
+        device_name: "MX Master 3S".into(),
+        phase: DfuProgressPhase::Preflight,
+        protocol_class: DfuProtocolClass::SignedBootloaderD0,
+        started_at_utc: "2026-04-12T10:00:00Z".into(),
+        journal_path: "dfu-journal.jsonl".into(),
+        can_cancel: true,
+    };
+    let responses = [
+        AgentResponse::InspectFirmware(Ok(vec![sample_firmware_inventory_report()])),
+        AgentResponse::CheckLvfsUpdates(Ok(vec![sample_lvfs_candidate()])),
+        AgentResponse::VerifyFirmwareBundle(Ok(sample_firmware_verification())),
+        AgentResponse::StartFirmwareUpdate(Ok(session.clone())),
+        AgentResponse::ConfirmFirmwareBankSwitch(Ok(session.clone())),
+        AgentResponse::CancelFirmwareUpdate(Ok(true)),
+        AgentResponse::RecoverBootloaderDevice(Ok(session.clone())),
+        AgentResponse::FirmwareStatus(Some(session)),
+    ];
+    for response in responses {
+        let hex = wire_bytes(&response);
+        assert_wire(&response, &hex);
+    }
 }

@@ -98,6 +98,7 @@ mod disable_keys;
 mod dpi;
 mod easy_switch;
 mod events;
+mod firmware;
 mod flow;
 mod fn_lock;
 mod force_sensing;
@@ -260,6 +261,9 @@ pub struct AppState {
     /// Stage 0 / Stage 5 safety state (15s revert countdown, Last-Left-Click
     /// guard notice, factory hardware reset reports, 0x1c00 EEPROM remaps).
     safety: safety::SafetyUiState,
+    /// Firmware inventory reports, on-demand LVFS candidates, bundle preflight
+    /// verification, and live DFU session progress.
+    firmware: firmware::FirmwareUiState,
     /// Sender to the IPC client thread. The agent owns the hook and device I/O.
     ipc_commands: mpsc::UnboundedSender<crate::services::ipc::Command>,
     /// Camera-consent poll started by an in-app macOS prompt. The app-state
@@ -391,6 +395,7 @@ impl AppState {
             smooth_wheel_momentum_prompt: None,
             hardware_remap_reset_notices: BTreeSet::new(),
             safety: safety::SafetyUiState::default(),
+            firmware: firmware::FirmwareUiState::default(),
             disable_keys_reads: DisableKeysReads::default(),
             next_disable_keys_request_id: 0,
             ipc_commands,

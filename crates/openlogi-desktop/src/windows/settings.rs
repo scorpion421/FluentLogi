@@ -561,6 +561,7 @@ impl SettingsView {
                         | StateEvent::DeviceSelected(_)
                         | StateEvent::BindingsChanged(_)
                         | StateEvent::CameraPermissionChanged
+                        | StateEvent::FirmwareChanged
                         | StateEvent::SettingsChanged
                         | StateEvent::LanguageChanged
                 ) {

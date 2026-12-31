@@ -51,6 +51,7 @@ use openlogi_core::hid::{
 use openlogi_ipc::client::{self, ConnectError};
 use openlogi_ipc::{
     AgentClient, AgentSnapshot, ClientKind, ConfigReloadError, CrownPluginServerStatus,
+    DfuSessionStatus, FirmwareInventoryReport, FirmwareVerificationResult, LvfsUpdateCandidate,
     PairingFailure, SavedConfigVerdict, SmartActionRuntimeStatus,
 };
 use tarpc::client::RpcError;
@@ -78,21 +79,22 @@ pub use request::PreviewTrayFlyout;
 #[cfg(test)]
 pub use request::ReadButtonSwap;
 pub use request::{
-    CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, FactoryResetHardware,
-    FlowAutoDetectChannels, FlowCancelTransfer, FlowSwitchToPeer, FlowWakePeer, LoadConfig,
+    CancelFirmwareUpdate, CancelFlowPairing, CancelPairing, CheckLvfsUpdates, Command,
+    ConfirmFirmwareBankSwitch, ConfirmFlowPairing, FactoryResetHardware, FlowAutoDetectChannels,
+    FlowCancelTransfer, FlowSwitchToPeer, FlowWakePeer, InspectFirmware, LoadConfig,
     OpenActionsRingPreview, PairDevice, PairFlowPeer, PreviewBatteryNotice, PreviewCustomToast,
     PreviewHudOverlay, QueryActionRingHotkeyConflict, QueryCrownPluginServerStatus,
-    QuerySmartActionStatus, ReadBacklight,
-    ReadCrown, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadFnLock,
-    ReadForceSensing, ReadHardwareTelemetry, ReadOnboard, ReadOsLayout, ReadPersistentRemaps,
-    ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift, ReadSolarStatus, ReadTouchpad,
-    ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt, ResetHardwareRemaps,
-    ResetHardwareTelemetry, ResetPersistentRemaps, ResumeFromPanic, RetryConnection,
-    RunSmartAction, SetBacklight, SetButtonSwap, SetCrownMode, SetDisableKeys, SetDpi, SetFnLock,
-    SetForceSensing, SetHotkeyRecording, SetLight, SetLightManualPower, SetLighting,
-    SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift, SetTouchpad, StartFlowPairing,
-    StartPairing, StopFlowPairing, StopSmartActions, SyncOsLayoutToHost, TriggerSolarLightCheck,
-    UnpairDevice,
+    QueryFirmwareStatus, QuerySmartActionStatus, ReadBacklight, ReadCrown, ReadDisableKeys,
+    ReadDpi, ReadEasySwitchHosts, ReadFnLock, ReadForceSensing, ReadHardwareTelemetry, ReadOnboard,
+    ReadOsLayout, ReadPersistentRemaps, ReadPointerSpeed, ReadReportRate, ReadSidetone,
+    ReadSmartShift, ReadSolarStatus, ReadTouchpad, RecoverBootloaderDevice, ReloadConfig,
+    RenameEasySwitchHost, RequestAccessibilityPrompt, ResetHardwareRemaps, ResetHardwareTelemetry,
+    ResetPersistentRemaps, ResumeFromPanic, RetryConnection, RunSmartAction, SetBacklight,
+    SetButtonSwap, SetCrownMode, SetDisableKeys, SetDpi, SetFnLock, SetForceSensing,
+    SetHotkeyRecording, SetLight, SetLightManualPower, SetLighting, SetPointerSpeed, SetReportRate,
+    SetSidetone, SetSmartShift, SetTouchpad, StartFirmwareUpdate, StartFlowPairing, StartPairing,
+    StopFlowPairing, StopSmartActions, SyncOsLayoutToHost, TriggerSolarLightCheck, UnpairDevice,
+    VerifyFirmwareBundle,
 };
 
 /// Complete identity of one Disable Keys write/reload transaction.
@@ -349,6 +351,35 @@ pub enum GuiUpdate {
         route: DeviceRoute,
         result: Result<OsLayoutState, WriteError>,
     },
+    /// Outcome of inspecting `0x0003` firmware entities for one device or all
+    /// connected targets. Answers [`InspectFirmware`].
+    FirmwareInspected(Result<Vec<FirmwareInventoryReport>, String>),
+    /// Outcome of an on-demand LVFS update check for `device_key`. Answers
+    /// [`CheckLvfsUpdates`].
+    LvfsUpdatesChecked {
+        device_key: String,
+        result: Result<Vec<LvfsUpdateCandidate>, String>,
+    },
+    /// Outcome of verifying a local `.cab` / `.dfu` bundle and running the
+    /// 10-gate preflight for `device_key`. Answers [`VerifyFirmwareBundle`].
+    FirmwareBundleVerified {
+        device_key: String,
+        result: Result<FirmwareVerificationResult, String>,
+    },
+    /// Outcome of starting a DFU session. Answers [`StartFirmwareUpdate`].
+    FirmwareUpdateStarted(Result<DfuSessionStatus, String>),
+    /// Outcome of confirming a `0x00d1` bank switch. Answers
+    /// [`ConfirmFirmwareBankSwitch`].
+    FirmwareBankSwitchConfirmed(Result<DfuSessionStatus, String>),
+    /// Outcome of cancelling an active DFU session. Answers
+    /// [`CancelFirmwareUpdate`].
+    FirmwareUpdateCancelled(Result<bool, String>),
+    /// Outcome of starting a bootloader recovery operation. Answers
+    /// [`RecoverBootloaderDevice`].
+    BootloaderRecoveryStarted(Result<DfuSessionStatus, String>),
+    /// Latest live DFU session status polled from the agent (`None` when idle).
+    /// Answers [`QueryFirmwareStatus`].
+    FirmwareStatusLoaded(Option<DfuSessionStatus>),
 }
 
 /// Why the GUI asked a receiver to drop a pairing, which decides what the
@@ -1698,5 +1729,199 @@ mod tests {
             } => outcomes,
         };
         assert_eq!((layout_mismatch, layout_synced, plugin_clients), (false, true, 2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "end-to-end IPC v67 round-trip test across all 8 firmware RPCs"
+    )]
+    async fn firmware_v67_requests_deliver_updates_over_ipc() {
+        use openlogi_core::firmware::{
+            BootloaderRecoveryAction, DfuPreflightReport, DfuProgressPhase, DfuProtocolClass,
+            FirmwareBundleFormat, FirmwareTransportKind, VerifiedFirmwareBundle,
+        };
+
+        let sample_report = FirmwareInventoryReport {
+            device_key: "unit:a393cae0".to_owned(),
+            device_name: "MX Master 3S".to_owned(),
+            transport: FirmwareTransportKind::BoltReceiver,
+            is_receiver: false,
+            entities: Vec::new(),
+            protocol_class: DfuProtocolClass::DualBankResumableD1,
+            in_bootloader_recovery: false,
+            battery_percent: Some(90),
+            charging: false,
+            advisories: Vec::new(),
+            lvfs_guid_hint: None,
+        };
+        let sample_bundle = VerifiedFirmwareBundle {
+            source_path: "update.cab".to_owned(),
+            format: FirmwareBundleFormat::LvfsCab,
+            sha256_hex: "a".repeat(64),
+            magic_prefix: "MPM".to_owned(),
+            target_entity_index: 0,
+            major: 22,
+            minor: 1,
+            build: 6,
+            security_level: 1,
+            payload_len: 1024,
+            jcat_verified: true,
+            pkcs7_signature_present: true,
+            release_notes: None,
+            warnings: Vec::new(),
+        };
+        let sample_session = DfuSessionStatus {
+            session_id: "dfu-1".to_owned(),
+            device_key: "unit:a393cae0".to_owned(),
+            device_name: "MX Master 3S".to_owned(),
+            phase: DfuProgressPhase::AwaitingBankSwitchConfirm { entity_index: 0 },
+            protocol_class: DfuProtocolClass::DualBankResumableD1,
+            started_at_utc: "2026-12-31T00:00:00Z".to_owned(),
+            journal_path: "dfu-journal.jsonl".to_owned(),
+            can_cancel: true,
+        };
+
+        let report_clone = sample_report.clone();
+        let bundle_clone = sample_bundle.clone();
+        let session_clone = sample_session.clone();
+        let agent = in_memory_agent(
+            move |request| {
+                let report = report_clone.clone();
+                let bundle = bundle_clone.clone();
+                let session = session_clone.clone();
+                Box::pin(async move {
+                    match request {
+                        AgentRequest::InspectFirmware { .. } => {
+                            Ok(AgentResponse::InspectFirmware(Ok(vec![report])))
+                        }
+                        AgentRequest::CheckLvfsUpdates { .. } => {
+                            Ok(AgentResponse::CheckLvfsUpdates(Ok(Vec::new())))
+                        }
+                        AgentRequest::VerifyFirmwareBundle { .. } => {
+                            Ok(AgentResponse::VerifyFirmwareBundle(Ok(
+                                openlogi_ipc::FirmwareVerificationResult {
+                                    bundle,
+                                    preflight: DfuPreflightReport {
+                                        ready: true,
+                                        requires_receiver_disconnect_confirm: false,
+                                        checks: Vec::new(),
+                                        blocking_reasons: Vec::new(),
+                                    },
+                                },
+                            )))
+                        }
+                        AgentRequest::StartFirmwareUpdate { .. } => {
+                            Ok(AgentResponse::StartFirmwareUpdate(Ok(session)))
+                        }
+                        AgentRequest::ConfirmFirmwareBankSwitch { .. } => {
+                            Ok(AgentResponse::ConfirmFirmwareBankSwitch(Ok(session)))
+                        }
+                        AgentRequest::CancelFirmwareUpdate { .. } => {
+                            Ok(AgentResponse::CancelFirmwareUpdate(Ok(true)))
+                        }
+                        AgentRequest::RecoverBootloaderDevice { .. } => {
+                            Ok(AgentResponse::RecoverBootloaderDevice(Ok(session)))
+                        }
+                        AgentRequest::FirmwareStatus {} => {
+                            Ok(AgentResponse::FirmwareStatus(Some(session)))
+                        }
+                        AgentRequest::Observe { .. } => std::future::pending().await,
+                        other => panic!("unexpected firmware request: {other:?}"),
+                    }
+                })
+            },
+            std::future::pending(),
+        );
+
+        let mut effects = ScriptedEffects::answering([Ok(agent)]);
+        let (update_tx, mut updates) = mpsc::unbounded_channel();
+        let (commands, mut cmd_rx) = mpsc::unbounded_channel();
+        for cmd in [
+            Command::from(InspectFirmware {
+                device_key: Some("unit:a393cae0".to_owned()),
+            }),
+            CheckLvfsUpdates {
+                device_key: "unit:a393cae0".to_owned(),
+            }
+            .into(),
+            VerifyFirmwareBundle {
+                device_key: "unit:a393cae0".to_owned(),
+                bundle_path: "update.cab".to_owned(),
+                confirm_receiver_disconnect: false,
+            }
+            .into(),
+            StartFirmwareUpdate {
+                device_key: "unit:a393cae0".to_owned(),
+                bundle_path: "update.cab".to_owned(),
+                confirm_receiver_disconnect: false,
+            }
+            .into(),
+            ConfirmFirmwareBankSwitch {
+                session_id: "dfu-1".to_owned(),
+            }
+            .into(),
+            CancelFirmwareUpdate {
+                session_id: "dfu-1".to_owned(),
+            }
+            .into(),
+            RecoverBootloaderDevice {
+                device_key: "unit:a393cae0".to_owned(),
+                action: BootloaderRecoveryAction::ExitBootloader,
+            }
+            .into(),
+            QueryFirmwareStatus.into(),
+        ] {
+            commands.send(cmd).unwrap();
+        }
+
+        let received = tokio::select! {
+            () = observe_loop(&mut effects, &update_tx, &mut cmd_rx) => panic!("client stopped"),
+            outcomes = async {
+                let mut results = Vec::new();
+                while results.len() < 8 {
+                    if let Some(upd) = updates.recv().await {
+                        results.push(upd);
+                    }
+                }
+                results
+            } => outcomes,
+        };
+
+        assert!(matches!(
+            &received[0],
+            GuiUpdate::FirmwareInspected(Ok(reports)) if reports.len() == 1
+        ));
+        assert!(matches!(
+            &received[1],
+            GuiUpdate::LvfsUpdatesChecked { result: Ok(_), .. }
+        ));
+        assert!(matches!(
+            &received[2],
+            GuiUpdate::FirmwareBundleVerified {
+                result: Ok(v),
+                ..
+            } if v.preflight.ready
+        ));
+        assert!(matches!(
+            &received[3],
+            GuiUpdate::FirmwareUpdateStarted(Ok(_))
+        ));
+        assert!(matches!(
+            &received[4],
+            GuiUpdate::FirmwareBankSwitchConfirmed(Ok(_))
+        ));
+        assert!(matches!(
+            &received[5],
+            GuiUpdate::FirmwareUpdateCancelled(Ok(true))
+        ));
+        assert!(matches!(
+            &received[6],
+            GuiUpdate::BootloaderRecoveryStarted(Ok(_))
+        ));
+        assert!(matches!(
+            &received[7],
+            GuiUpdate::FirmwareStatusLoaded(Some(_))
+        ));
     }
 }

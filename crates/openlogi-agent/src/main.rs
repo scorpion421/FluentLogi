@@ -18,6 +18,7 @@
 mod autostart;
 mod binary_watch;
 mod crown_ws;
+mod firmware;
 #[cfg(target_os = "windows")]
 mod hotkey_windows;
 mod lifecycle;

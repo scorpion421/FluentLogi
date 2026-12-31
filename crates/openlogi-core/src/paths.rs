@@ -45,6 +45,8 @@ pub const LOCALES_DIR_NAME: &str = "locales";
 /// Subdirectory holding daily rolling diagnostic log files (`agent`, `desktop`,
 /// and `overlay`), separated between portable and installed distributions.
 pub const LOGS_DIR_NAME: &str = "logs";
+/// Append-only JSONL journal recording firmware DFU sessions under [`logs_dir`].
+pub const DFU_JOURNAL_FILE: &str = "dfu-journal.jsonl";
 /// Subdirectory holding offline `.fluentlogi-backup.zip` system archives and
 /// automatic rollback snapshots, separated between portable and installed distributions.
 pub const BACKUPS_DIR_NAME: &str = "backups";
@@ -491,6 +493,12 @@ pub fn logs_dir() -> Result<PathBuf, PathsError> {
     }
 }
 
+/// Full path to the firmware DFU session journal (`dfu-journal.jsonl`) inside
+/// [`logs_dir`], strictly respecting portable vs installed directory separation.
+pub fn dfu_journal_path() -> Result<PathBuf, PathsError> {
+    Ok(logs_dir()?.join(DFU_JOURNAL_FILE))
+}
+
 /// Directory for full offline system backup archives and automatic rollback
 /// snapshots (`auto-<reason>-<utc>.fluentlogi-backup.zip`), strictly separated
 /// between portable and installed distributions:
@@ -750,5 +758,13 @@ mod portable_tests {
         assert_eq!(resolve_custom_icon_path("../secret.svg"), None);
         let abs = std::env::temp_dir().join("ring-icon.png");
         assert_eq!(resolve_custom_icon_path(&abs.to_string_lossy()), Some(abs));
+    }
+
+    #[test]
+    fn dfu_journal_path_lives_inside_logs_dir() {
+        let logs = logs_dir().expect("logs dir");
+        let journal = dfu_journal_path().expect("dfu journal path");
+        assert_eq!(journal, logs.join(DFU_JOURNAL_FILE));
+        assert!(journal.ends_with(DFU_JOURNAL_FILE));
     }
 }

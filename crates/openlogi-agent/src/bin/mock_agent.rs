@@ -63,6 +63,11 @@ use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceInventory, DeviceKind, LockKey,
     PairedDevice, StandaloneDevice, prettify_codename,
 };
+use openlogi_core::firmware::{
+    BootloaderRecoveryAction, DfuProgressPhase, DfuProtocolClass, DfuSessionStatus,
+    FirmwareEntityKind, FirmwareEntityRecord, FirmwareInventoryReport, FirmwareTransportKind,
+    LvfsUpdateCandidate,
+};
 use openlogi_core::hid::{DisableKeysMask, DisableKeysState, HidppOperation};
 use openlogi_core::single_instance::{self, InstanceError, Role};
 use openlogi_fixture::{DeviceProfile, FixtureError, ProfileDeviceSettings, ProfileSetting};
@@ -421,6 +426,7 @@ struct State {
     disable_keys_writes: u64,
     reload_calls: u64,
     flow: flow::MockFlow,
+    firmware_status: Option<DfuSessionStatus>,
 }
 
 impl State {
@@ -460,6 +466,7 @@ impl State {
             disable_keys_writes: 0,
             reload_calls: 0,
             flow: flow::MockFlow::default(),
+            firmware_status: None,
         })
     }
 
@@ -1972,6 +1979,377 @@ impl Agent for MockAgent {
         _: Context,
     ) -> openlogi_ipc::CrownPluginServerStatus {
         openlogi_ipc::CrownPluginServerStatus::default()
+    }
+
+    async fn inspect_firmware(
+        self,
+        _: Context,
+        device_key: Option<String>,
+    ) -> Result<Vec<FirmwareInventoryReport>, String> {
+        let reports = {
+            let state = self.state.lock().await;
+            build_mock_firmware_reports(&state)
+        };
+        let Some(wanted) = device_key else {
+            return Ok(reports);
+        };
+        let matched: Vec<FirmwareInventoryReport> = reports
+            .into_iter()
+            .filter(|report| report.device_key.eq_ignore_ascii_case(&wanted))
+            .collect();
+        if matched.is_empty() {
+            return Err(format!("Device '{wanted}' was not found in mock inventory"));
+        }
+        Ok(matched)
+    }
+
+    async fn check_lvfs_updates(
+        self,
+        _: Context,
+        device_key: String,
+    ) -> Result<Vec<LvfsUpdateCandidate>, String> {
+        let report = {
+            let state = self.state.lock().await;
+            build_mock_firmware_reports(&state)
+                .into_iter()
+                .find(|entry| entry.device_key.eq_ignore_ascii_case(&device_key))
+                .ok_or_else(|| format!("Device '{device_key}' was not found in mock inventory"))?
+        };
+        let prefix = report
+            .active_main_entity()
+            .map_or("MPM", |entity| entity.prefix.as_str());
+        Ok(vec![LvfsUpdateCandidate {
+            component_id: format!("com.logitech.{prefix}.firmware"),
+            name: report.device_name.clone(),
+            version: "22.02.0010".to_owned(),
+            summary: format!("Mock LVFS firmware update for {}", report.device_name),
+            download_url: format!("https://fwupd.org/downloads/mock-{prefix}.cab"),
+            sha256_hex: "0".repeat(64),
+            release_notes: "Mock LVFS release notes for GUI development.".to_owned(),
+            size_bytes: 262_144,
+            matched_guid: report
+                .lvfs_guid_hint
+                .unwrap_or_else(|| "00000000-0000-5000-8000-000000000000".to_owned()),
+        }])
+    }
+
+    async fn verify_firmware_bundle(
+        self,
+        _: Context,
+        device_key: String,
+        bundle_path: String,
+        confirm_receiver_disconnect: bool,
+    ) -> Result<openlogi_ipc::FirmwareVerificationResult, String> {
+        let report = {
+            let state = self.state.lock().await;
+            build_mock_firmware_reports(&state)
+                .into_iter()
+                .find(|entry| entry.device_key.eq_ignore_ascii_case(&device_key))
+                .ok_or_else(|| format!("Device '{device_key}' was not found in mock inventory"))?
+        };
+        let loaded = openlogi_core::firmware::verify::load_and_verify_bundle(Path::new(
+            &bundle_path,
+        ))
+        .map_err(|err| err.to_string())?;
+        let host = openlogi_device::dfu::PreflightHostContext {
+            active_conflicting_processes: Vec::new(),
+            host_on_ac_power: true,
+            host_battery_percent: Some(100),
+            confirm_receiver_disconnect,
+        };
+        let preflight = openlogi_device::dfu::evaluate_preflight(&loaded.meta, &report, &host);
+        Ok(openlogi_ipc::FirmwareVerificationResult {
+            bundle: loaded.meta,
+            preflight,
+        })
+    }
+
+    async fn start_firmware_update(
+        self,
+        _: Context,
+        device_key: String,
+        bundle_path: String,
+        confirm_receiver_disconnect: bool,
+    ) -> Result<DfuSessionStatus, String> {
+        let report = {
+            let state = self.state.lock().await;
+            build_mock_firmware_reports(&state)
+                .into_iter()
+                .find(|entry| entry.device_key.eq_ignore_ascii_case(&device_key))
+                .ok_or_else(|| format!("Device '{device_key}' was not found in mock inventory"))?
+        };
+        let loaded = openlogi_core::firmware::verify::load_and_verify_bundle(Path::new(
+            &bundle_path,
+        ))
+        .map_err(|err| err.to_string())?;
+        let host = openlogi_device::dfu::PreflightHostContext {
+            active_conflicting_processes: Vec::new(),
+            host_on_ac_power: true,
+            host_battery_percent: Some(100),
+            confirm_receiver_disconnect,
+        };
+        let preflight = openlogi_device::dfu::evaluate_preflight(&loaded.meta, &report, &host);
+        if !preflight.ready {
+            return Err(format!(
+                "Mock firmware update blocked by preflight checks: {}",
+                preflight.blocking_reasons.join("; ")
+            ));
+        }
+
+        let phase = if report.protocol_class == DfuProtocolClass::DualBankResumableD1 {
+            DfuProgressPhase::AwaitingBankSwitchConfirm {
+                entity_index: loaded.meta.target_entity_index,
+            }
+        } else {
+            DfuProgressPhase::WaitingForPhysicalPowerCycle { timeout_secs: 30 }
+        };
+        let status = DfuSessionStatus {
+            session_id: "mock-dfu-1".to_owned(),
+            device_key: report.device_key,
+            device_name: report.device_name,
+            phase,
+            protocol_class: report.protocol_class,
+            started_at_utc: openlogi_device::dfu::now_utc_iso8601(),
+            journal_path: "mock-dfu-journal.jsonl".to_owned(),
+            can_cancel: true,
+        };
+        self.state.lock().await.firmware_status = Some(status.clone());
+        Ok(status)
+    }
+
+    async fn confirm_firmware_bank_switch(
+        self,
+        _: Context,
+        session_id: String,
+    ) -> Result<DfuSessionStatus, String> {
+        let mut state = self.state.lock().await;
+        let Some(status) = state.firmware_status.as_mut() else {
+            return Err(format!("No active mock DFU session matching '{session_id}'"));
+        };
+        if status.session_id != session_id {
+            return Err(format!(
+                "Mock DFU session '{session_id}' does not match active session '{}'",
+                status.session_id
+            ));
+        }
+        if !matches!(
+            status.phase,
+            DfuProgressPhase::AwaitingBankSwitchConfirm { .. }
+        ) {
+            return Err(format!(
+                "Mock DFU session '{session_id}' is not awaiting bank-switch confirmation"
+            ));
+        }
+        status.phase = DfuProgressPhase::Completed {
+            previous_version: "22.01.0005".to_owned(),
+            new_version: "22.02.0010".to_owned(),
+        };
+        status.can_cancel = false;
+        Ok(status.clone())
+    }
+
+    async fn cancel_firmware_update(
+        self,
+        _: Context,
+        session_id: String,
+    ) -> Result<bool, String> {
+        let mut state = self.state.lock().await;
+        let Some(status) = state.firmware_status.as_mut() else {
+            return Ok(false);
+        };
+        if status.session_id != session_id || !status.phase.is_active() {
+            return Ok(false);
+        }
+        if !status.can_cancel || status.phase.is_critical_write_phase() {
+            return Err(format!(
+                "Cannot cancel mock DFU session '{session_id}' during phase {:?}",
+                status.phase
+            ));
+        }
+        status.phase = DfuProgressPhase::Failed {
+            message: "Cancelled by user".to_owned(),
+        };
+        status.can_cancel = false;
+        Ok(true)
+    }
+
+    async fn recover_bootloader_device(
+        self,
+        _: Context,
+        device_key: String,
+        action: BootloaderRecoveryAction,
+    ) -> Result<DfuSessionStatus, String> {
+        let report = {
+            let state = self.state.lock().await;
+            build_mock_firmware_reports(&state)
+                .into_iter()
+                .find(|entry| entry.device_key.eq_ignore_ascii_case(&device_key))
+                .ok_or_else(|| format!("Device '{device_key}' was not found in mock inventory"))?
+        };
+        let new_version = match action {
+            BootloaderRecoveryAction::ExitBootloader => "application".to_owned(),
+            BootloaderRecoveryAction::ReflashBundle { .. } => "22.02.0010".to_owned(),
+        };
+        let status = DfuSessionStatus {
+            session_id: "mock-dfu-recovery-1".to_owned(),
+            device_key: report.device_key,
+            device_name: report.device_name,
+            phase: DfuProgressPhase::Completed {
+                previous_version: "bootloader".to_owned(),
+                new_version,
+            },
+            protocol_class: DfuProtocolClass::SignedBootloaderD0,
+            started_at_utc: openlogi_device::dfu::now_utc_iso8601(),
+            journal_path: "mock-dfu-journal.jsonl".to_owned(),
+            can_cancel: false,
+        };
+        self.state.lock().await.firmware_status = Some(status.clone());
+        Ok(status)
+    }
+
+    async fn firmware_status(self, _: Context) -> Option<DfuSessionStatus> {
+        self.state.lock().await.firmware_status.clone()
+    }
+}
+
+fn build_mock_firmware_reports(state: &State) -> Vec<FirmwareInventoryReport> {
+    let mut reports = Vec::new();
+    for inventory in state.render_inventory() {
+        let receiver_id = inventory
+            .receiver
+            .unique_id
+            .clone()
+            .unwrap_or_else(|| format!("{:04x}", inventory.receiver.product_id));
+        let is_unifying = matches!(inventory.receiver.product_id, 0xc52b | 0xc532);
+        reports.push(build_mock_receiver_firmware_report(
+            &inventory,
+            &receiver_id,
+            is_unifying,
+        ));
+        for paired in inventory.paired {
+            reports.push(build_mock_paired_firmware_report(
+                &paired,
+                &receiver_id,
+                is_unifying,
+            ));
+        }
+    }
+    reports
+}
+
+fn build_mock_receiver_firmware_report(
+    inventory: &DeviceInventory,
+    receiver_id: &str,
+    is_unifying: bool,
+) -> FirmwareInventoryReport {
+    let receiver_class = if is_unifying {
+        DfuProtocolClass::RawIcpFlashHardBlocked
+    } else {
+        DfuProtocolClass::SignedBootloaderD0
+    };
+    let receiver_entities = if is_unifying {
+        vec![FirmwareEntityRecord {
+            entity_index: 0,
+            kind: FirmwareEntityKind::MainApplication,
+            prefix: "RQR12".to_owned(),
+            major: 12,
+            minor: 7,
+            build: 29,
+            active: true,
+            transport_pid: Some(inventory.receiver.product_id),
+        }]
+    } else {
+        vec![FirmwareEntityRecord {
+            entity_index: 0,
+            kind: FirmwareEntityKind::MainApplication,
+            prefix: "RBM".to_owned(),
+            major: 5,
+            minor: 2,
+            build: 41,
+            active: true,
+            transport_pid: Some(inventory.receiver.product_id),
+        }]
+    };
+    let advisories = FirmwareInventoryReport::detect_security_advisories(
+        &receiver_entities,
+        receiver_class,
+        false,
+    );
+    FirmwareInventoryReport {
+        device_key: format!("receiver:{receiver_id}"),
+        device_name: inventory.receiver.name.clone(),
+        transport: if is_unifying {
+            FirmwareTransportKind::UnifyingReceiver
+        } else {
+            FirmwareTransportKind::BoltReceiver
+        },
+        is_receiver: true,
+        entities: receiver_entities,
+        protocol_class: receiver_class,
+        in_bootloader_recovery: false,
+        battery_percent: None,
+        charging: false,
+        advisories,
+        lvfs_guid_hint: Some("11111111-2222-5333-8444-555555555555".to_owned()),
+    }
+}
+
+fn build_mock_paired_firmware_report(
+    paired: &PairedDevice,
+    receiver_id: &str,
+    is_unifying: bool,
+) -> FirmwareInventoryReport {
+    let (prefix, class) = match paired.kind {
+        DeviceKind::Keyboard => ("MPK", DfuProtocolClass::SignedBootloaderD0),
+        _ => ("MPM", DfuProtocolClass::DualBankResumableD1),
+    };
+    let entities = vec![FirmwareEntityRecord {
+        entity_index: 0,
+        kind: FirmwareEntityKind::MainApplication,
+        prefix: prefix.to_owned(),
+        major: 22,
+        minor: 1,
+        build: 5,
+        active: true,
+        transport_pid: paired.wpid,
+    }];
+    let key = paired.model_info.as_ref().map_or_else(
+        || format!("{receiver_id}:slot:{}", paired.slot),
+        |info| {
+            let [a, b, c, d] = info.unit_id;
+            format!("{a:02x}{b:02x}{c:02x}{d:02x}")
+        },
+    );
+    let name = paired.codename.as_deref().map_or_else(
+        || {
+            paired.wpid.map_or_else(
+                || format!("Logitech Slot {}", paired.slot),
+                |wpid| format!("Logitech {wpid:04X}"),
+            )
+        },
+        prettify_codename,
+    );
+    FirmwareInventoryReport {
+        device_key: key,
+        device_name: name,
+        transport: if is_unifying {
+            FirmwareTransportKind::UnifyingReceiver
+        } else {
+            FirmwareTransportKind::BoltReceiver
+        },
+        is_receiver: false,
+        entities,
+        protocol_class: class,
+        in_bootloader_recovery: false,
+        battery_percent: paired.battery.as_ref().and_then(|b| b.percentage),
+        charging: paired.battery.as_ref().is_some_and(|b| {
+            matches!(
+                b.status,
+                BatteryStatus::Charging | BatteryStatus::ChargingSlow | BatteryStatus::Full
+            )
+        }),
+        advisories: Vec::new(),
+        lvfs_guid_hint: Some("66666666-7777-5888-8999-aaaaaaaaaaaa".to_owned()),
     }
 }
 

@@ -9,7 +9,9 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::future::pending;
-use std::time::{Instant, SystemTime};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures_lite::StreamExt as _;
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
@@ -338,7 +340,11 @@ enum RefreshRequest {
 /// Spawn a watcher without publishing channels into a registry.
 #[must_use]
 pub fn spawn() -> InventoryWatcher {
-    spawn_inner(None, HardwareContext::production())
+    spawn_inner(
+        None,
+        HardwareContext::production(),
+        Arc::new(AtomicBool::new(false)),
+    )
 }
 
 /// Spawn the persistent watcher from `hardware`, publish its already-open
@@ -349,10 +355,26 @@ pub fn spawn_with_hardware(
     hardware: HardwareContext,
     registry: ChannelRegistry,
 ) -> InventoryWatcher {
-    spawn_inner(Some(registry), hardware)
+    spawn_with_hardware_and_quiescent(hardware, registry, Arc::new(AtomicBool::new(false)))
 }
 
-fn spawn_inner(registry: Option<ChannelRegistry>, hardware: HardwareContext) -> InventoryWatcher {
+/// [`spawn_with_hardware`] wired to the agent's lock-free `dfu_quiescent` flag
+/// so background inventory and battery/telemetry polling yield cleanly while a
+/// firmware DFU session owns the HID++ bus.
+#[must_use]
+pub fn spawn_with_hardware_and_quiescent(
+    hardware: HardwareContext,
+    registry: ChannelRegistry,
+    dfu_quiescent: Arc<AtomicBool>,
+) -> InventoryWatcher {
+    spawn_inner(Some(registry), hardware, dfu_quiescent)
+}
+
+fn spawn_inner(
+    registry: Option<ChannelRegistry>,
+    hardware: HardwareContext,
+    dfu_quiescent: Arc<AtomicBool>,
+) -> InventoryWatcher {
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let worker_tx = event_tx.clone();
     let (refresh_tx, refresh_rx) = mpsc::channel(1);
@@ -366,6 +388,7 @@ fn spawn_inner(registry: Option<ChannelRegistry>, hardware: HardwareContext) -> 
             close_direct_rx,
             registry,
             hardware,
+            dfu_quiescent,
         ));
     });
     if let Err(error) = started {
@@ -393,6 +416,7 @@ async fn run_watcher(
     close_direct_requests: mpsc::UnboundedReceiver<CloseDirectRequest>,
     registry: Option<ChannelRegistry>,
     hardware: HardwareContext,
+    dfu_quiescent: Arc<AtomicBool>,
 ) {
     // The listener is attached to each inventory-owned channel before its
     // first probe. Lifecycle hints use a bounded queue; backlight readings
@@ -435,6 +459,7 @@ async fn run_watcher(
         schedule: Schedule::new(now),
         wake_detector: WakeDetector::new(SystemTime::now(), now),
         device_io,
+        dfu_quiescent,
         hardware,
         refresh_open: true,
         rescans_open: true,
@@ -555,6 +580,7 @@ struct InventoryWorker {
     schedule: Schedule,
     wake_detector: WakeDetector,
     device_io: DeviceIoGate,
+    dfu_quiescent: Arc<AtomicBool>,
     refresh_open: bool,
     rescans_open: bool,
     close_direct_open: bool,
@@ -570,7 +596,17 @@ impl InventoryWorker {
                 }
                 trigger = ReconcileTrigger::SystemResume;
             }
-            if !self.settle_trigger(trigger).await || !self.reconcile(trigger).await {
+            if self.dfu_quiescent.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+            if !self.settle_trigger(trigger).await {
+                return;
+            }
+            if self.dfu_quiescent.load(Ordering::Acquire) {
+                continue;
+            }
+            if !self.reconcile(trigger).await {
                 return;
             }
             if !self.device_io.allows_io() {
@@ -682,10 +718,10 @@ impl InventoryWorker {
             }
             Err(error) => (self.state.classify(Err(error)), ScanOutcome::Failed, false),
         };
-        if !self.device_io.allows_io() {
+        if !self.device_io.allows_io() || self.dfu_quiescent.load(Ordering::Acquire) {
             debug!(
                 ?trigger,
-                "device I/O suspended during inventory reconciliation - result discarded"
+                "device I/O suspended or DFU quiescent during inventory reconciliation - result discarded"
             );
             return true;
         }

@@ -11,7 +11,7 @@
 use std::future::Future;
 use std::hash::{BuildHasher as _, RandomState};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use openlogi_flow::frame::{FrameKind, InboundRole};
@@ -53,6 +53,8 @@ pub(crate) struct FlowHardware {
     pub(crate) receiver_access: ReceiverAccess,
     /// Closed while the agent suspends device I/O.
     pub(crate) device_io: DeviceIoGate,
+    /// Set while a hardware-signed DFU session exclusively owns the HID++ bus.
+    pub(crate) dfu_quiescent: Arc<AtomicBool>,
 }
 
 /// How an outgoing transfer ended.
@@ -109,10 +111,13 @@ pub(super) async fn acquire_and_prepare(
     ),
     SendReport,
 > {
+    if hardware.dfu_quiescent.load(Ordering::Acquire) {
+        return Err(SendReport::NotStarted("firmware DFU is active"));
+    }
     let lease = acquire(&hardware.receiver_access)
         .await
         .ok_or(SendReport::NotStarted("the receivers stayed busy"))?;
-    if !hardware.device_io.allows_io() {
+    if !hardware.device_io.allows_io() || hardware.dfu_quiescent.load(Ordering::Acquire) {
         return Err(SendReport::NotStarted("device I/O is suspended"));
     }
     let switches = prepare_all(devices, |device| async move {

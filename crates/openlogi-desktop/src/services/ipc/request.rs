@@ -26,9 +26,10 @@ use openlogi_core::hid::{
     WriteError,
 };
 use openlogi_ipc::{
-    AgentClient, ChosenLight, ConfigReloadError, CrownPluginServerStatus, FlowPairTarget,
-    FlowPairingCommandError, PairingCommandError, PairingFailure, SavedConfig, SavedConfigVerdict,
-    SmartActionRuntimeStatus, StatusToastPayload,
+    AgentClient, BootloaderRecoveryAction, ChosenLight, ConfigReloadError, CrownPluginServerStatus,
+    DfuSessionStatus, FirmwareInventoryReport, FirmwareVerificationResult, FlowPairTarget,
+    FlowPairingCommandError, LvfsUpdateCandidate, PairingCommandError, PairingFailure, SavedConfig,
+    SavedConfigVerdict, SmartActionRuntimeStatus, StatusToastPayload,
 };
 use tarpc::client::RpcError;
 use tarpc::context;
@@ -97,6 +98,14 @@ pub(super) async fn run<R: Request>(
 /// restarting, so a panel keeps retrying instead of latching "unsupported".
 fn or_unavailable<T>(outcome: Result<Result<T, WriteError>, Unavailable>) -> Result<T, WriteError> {
     outcome.unwrap_or(Err(WriteError::AgentUnavailable))
+}
+
+/// Unwrap a string-error RPC answer, returning a plain unreachable message when
+/// the agent could not be contacted.
+fn or_unavailable_string<T>(
+    outcome: Result<Result<T, String>, Unavailable>,
+) -> Result<T, String> {
+    outcome.unwrap_or_else(|_| Err("Agent is unavailable".to_owned()))
 }
 
 /// A fire-and-forget "apply now": a device-side refusal is logged, not
@@ -1784,6 +1793,263 @@ impl Request for SyncOsLayoutToHost {
     }
 }
 
+/// Inspect firmware entities (`0x0003`), DFU safety class, and security
+/// advisories for one device (`Some(device_key)`) or all connected devices.
+pub async fn inspect_firmware(
+    client: &AgentClient,
+    device_key: Option<String>,
+) -> Result<Result<Vec<FirmwareInventoryReport>, String>, RpcError> {
+    client.inspect_firmware(context::current(), device_key).await
+}
+
+/// Query the LVFS metadata feed on demand for updates matching `device_key`.
+pub async fn check_lvfs_updates(
+    client: &AgentClient,
+    device_key: String,
+) -> Result<Result<Vec<LvfsUpdateCandidate>, String>, RpcError> {
+    client.check_lvfs_updates(context::current(), device_key).await
+}
+
+/// Verify a local `.cab` or `.dfu` bundle against `device_key`'s live
+/// inventory and evaluate all 10 preflight safety gates.
+pub async fn verify_firmware_bundle(
+    client: &AgentClient,
+    device_key: String,
+    bundle_path: String,
+    confirm_receiver_disconnect: bool,
+) -> Result<Result<FirmwareVerificationResult, String>, RpcError> {
+    client
+        .verify_firmware_bundle(
+            context::current(),
+            device_key,
+            bundle_path,
+            confirm_receiver_disconnect,
+        )
+        .await
+}
+
+/// Start a hardware-signed DFU session for `device_key`.
+pub async fn start_firmware_update(
+    client: &AgentClient,
+    device_key: String,
+    bundle_path: String,
+    confirm_receiver_disconnect: bool,
+) -> Result<Result<DfuSessionStatus, String>, RpcError> {
+    client
+        .start_firmware_update(
+            context::current(),
+            device_key,
+            bundle_path,
+            confirm_receiver_disconnect,
+        )
+        .await
+}
+
+/// Confirm dual-bank activation on an active `0x00d1` DFU session.
+pub async fn confirm_firmware_bank_switch(
+    client: &AgentClient,
+    session_id: String,
+) -> Result<Result<DfuSessionStatus, String>, RpcError> {
+    client
+        .confirm_firmware_bank_switch(context::current(), session_id)
+        .await
+}
+
+/// Cancel an active DFU session while in a cancellable phase.
+pub async fn cancel_firmware_update(
+    client: &AgentClient,
+    session_id: String,
+) -> Result<Result<bool, String>, RpcError> {
+    client
+        .cancel_firmware_update(context::current(), session_id)
+        .await
+}
+
+/// Execute a bootloader recovery action (`ExitBootloader` or `ReflashBundle`).
+pub async fn recover_bootloader_device(
+    client: &AgentClient,
+    device_key: String,
+    action: BootloaderRecoveryAction,
+) -> Result<Result<DfuSessionStatus, String>, RpcError> {
+    client
+        .recover_bootloader_device(context::current(), device_key, action)
+        .await
+}
+
+/// Poll the agent's latest DFU session status, or `None` when idle.
+pub async fn firmware_status(
+    client: &AgentClient,
+) -> Result<Option<DfuSessionStatus>, RpcError> {
+    client.firmware_status(context::current()).await
+}
+
+/// Inspect `0x0003` firmware entities for one device or all connected targets.
+pub struct InspectFirmware {
+    pub device_key: Option<String>,
+}
+
+impl Request for InspectFirmware {
+    type Answer = Result<Vec<FirmwareInventoryReport>, String>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        inspect_firmware(client, self.device_key.clone()).await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::FirmwareInspected(or_unavailable_string(outcome)));
+    }
+}
+
+/// Check LVFS metadata on demand for firmware updates matching `device_key`.
+pub struct CheckLvfsUpdates {
+    pub device_key: String,
+}
+
+impl Request for CheckLvfsUpdates {
+    type Answer = Result<Vec<LvfsUpdateCandidate>, String>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        check_lvfs_updates(client, self.device_key.clone()).await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::LvfsUpdatesChecked {
+            device_key: self.device_key,
+            result: or_unavailable_string(outcome),
+        });
+    }
+}
+
+/// Verify a local `.cab` or `.dfu` bundle and run the 10-gate DFU preflight.
+pub struct VerifyFirmwareBundle {
+    pub device_key: String,
+    pub bundle_path: String,
+    pub confirm_receiver_disconnect: bool,
+}
+
+impl Request for VerifyFirmwareBundle {
+    type Answer = Result<FirmwareVerificationResult, String>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        verify_firmware_bundle(
+            client,
+            self.device_key.clone(),
+            self.bundle_path.clone(),
+            self.confirm_receiver_disconnect,
+        )
+        .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::FirmwareBundleVerified {
+            device_key: self.device_key,
+            result: or_unavailable_string(outcome),
+        });
+    }
+}
+
+/// Begin a hardware-signed DFU transfer owned by the background agent.
+pub struct StartFirmwareUpdate {
+    pub device_key: String,
+    pub bundle_path: String,
+    pub confirm_receiver_disconnect: bool,
+}
+
+impl Request for StartFirmwareUpdate {
+    type Answer = Result<DfuSessionStatus, String>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        start_firmware_update(
+            client,
+            self.device_key.clone(),
+            self.bundle_path.clone(),
+            self.confirm_receiver_disconnect,
+        )
+        .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::FirmwareUpdateStarted(or_unavailable_string(
+            outcome,
+        )));
+    }
+}
+
+/// Confirm `0x00d1` bank-switch restart on an active DFU session.
+pub struct ConfirmFirmwareBankSwitch {
+    pub session_id: String,
+}
+
+impl Request for ConfirmFirmwareBankSwitch {
+    type Answer = Result<DfuSessionStatus, String>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        confirm_firmware_bank_switch(client, self.session_id.clone()).await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::FirmwareBankSwitchConfirmed(
+            or_unavailable_string(outcome),
+        ));
+    }
+}
+
+/// Cancel an active DFU session while cancellable.
+pub struct CancelFirmwareUpdate {
+    pub session_id: String,
+}
+
+impl Request for CancelFirmwareUpdate {
+    type Answer = Result<bool, String>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        cancel_firmware_update(client, self.session_id.clone()).await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::FirmwareUpdateCancelled(or_unavailable_string(
+            outcome,
+        )));
+    }
+}
+
+/// Recover a device currently running in bootloader mode.
+pub struct RecoverBootloaderDevice {
+    pub device_key: String,
+    pub action: BootloaderRecoveryAction,
+}
+
+impl Request for RecoverBootloaderDevice {
+    type Answer = Result<DfuSessionStatus, String>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        recover_bootloader_device(client, self.device_key.clone(), self.action.clone()).await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::BootloaderRecoveryStarted(
+            or_unavailable_string(outcome),
+        ));
+    }
+}
+
+/// Poll the agent's latest DFU session status.
+pub struct QueryFirmwareStatus;
+
+impl Request for QueryFirmwareStatus {
+    type Answer = Option<DfuSessionStatus>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        firmware_status(client).await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        if let Ok(status) = outcome {
+            let _ = updates.send(GuiUpdate::FirmwareStatusLoaded(status));
+        }
+    }
+}
+
 /// The message from the GPUI thread to the client thread: one variant per
 /// request type, so the state tests can see exactly what was sent. Every
 /// request converts into it with `From`, and running it dispatches to the
@@ -1890,6 +2156,14 @@ commands! {
     SetButtonSwap,
     ReadOsLayout,
     SyncOsLayoutToHost,
+    InspectFirmware,
+    CheckLvfsUpdates,
+    VerifyFirmwareBundle,
+    StartFirmwareUpdate,
+    ConfirmFirmwareBankSwitch,
+    CancelFirmwareUpdate,
+    RecoverBootloaderDevice,
+    QueryFirmwareStatus,
     #[cfg(all(target_os = "macos", debug_assertions))]
     PollEventMonitor,
 }

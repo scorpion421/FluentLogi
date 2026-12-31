@@ -39,7 +39,7 @@ use crate::ui::theme::{self, ContentWidth, Typography as _};
 use crate::windows::settings::{InlineSettingsHost, SettingsPage, SettingsView};
 
 pub(crate) mod deeplink;
-mod detail;
+pub(crate) mod detail;
 mod home;
 pub(crate) mod menu;
 mod nav;
@@ -522,6 +522,7 @@ impl AppView {
             | StateEvent::DeviceSelected(_)
             | StateEvent::DeviceConfigChanged(_)
             | StateEvent::FlowChanged
+            | StateEvent::FirmwareChanged
             | StateEvent::LanguageChanged
             | StateEvent::SettingsChanged => true,
             StateEvent::ForegroundChanged => on_device || on_actions_ring || on_smart_actions,
@@ -856,7 +857,7 @@ impl AppView {
                 .child(Self::navigation_shell(
                     rail,
                     header_el,
-                    self.options_plus_conflict_banner(pal, cx),
+                    self.top_banners(pal, cx),
                     content_el,
                     None,
                     pal,
@@ -893,7 +894,7 @@ impl AppView {
                     .child(Self::navigation_shell(
                         rail,
                         header_el,
-                        self.options_plus_conflict_banner(pal, cx),
+                        self.top_banners(pal, cx),
                         content_el,
                         None,
                         pal,
@@ -1065,17 +1066,37 @@ impl AppView {
         };
         let footer =
             attention.map(|attention| status::attention_footer(attention, cx).into_any_element());
-        let conflict_banner = self.options_plus_conflict_banner(pal, cx);
+        let top_banners = self.top_banners(pal, cx);
         let rail = nav::navigation_rail(&self.route, cx);
         root.child(Self::navigation_shell(
             rail,
             header_el,
-            conflict_banner,
+            top_banners,
             content_el,
             footer,
             pal,
         ))
         .into_any_element()
+    }
+
+    fn top_banners(
+        &self,
+        pal: theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let dfu_guard = crate::ui::safety::firmware_write_guard_banner(pal, cx);
+        let conflict = self.options_plus_conflict_banner(pal, cx);
+        if dfu_guard.is_none() && conflict.is_none() {
+            return None;
+        }
+        Some(
+            v_flex()
+                .w_full()
+                .flex_none()
+                .children(dfu_guard)
+                .children(conflict)
+                .into_any_element(),
+        )
     }
 
     fn options_plus_conflict_banner(
