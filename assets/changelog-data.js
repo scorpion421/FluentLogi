@@ -2,9 +2,28 @@
 // Written in clear, everyday prose first; expandable sections and GitHub links serve power users.
 window.FLUENTLOGI_RELEASES = [
   {
+    version: "1.0.0",
+    channel: "stable",
+    badge: "Latest Stable",
+    date: "December 31, 2026",
+    headline: "FluentLogi 1.0 Stable: 130+ Options+ and classic Logitech Options devices, Actions Ring 2.0, Smart Actions 2.0, Flow 2.0, and read-only Firmware Inspector",
+    summary: "Promotes the entire v0.12.0 through v0.17.0-beta.5 cycle to FluentLogi 1.0.0 Stable with automatic lossless migration from v0.11.0 (including an automatic rollback snapshot). Everything ships in a dedicated, WCAG-audited Windows 11 Fluent 2 build with 5,088 automated tests and guaranteed zero flash writes.",
+    features: [
+      "Unified support for 130+ Logitech peripherals across modern Bolt/BLE/USB hardware and discontinued classic Logitech Options (10.26.14) models, including HID++ 1.0 registers, K750 solar light meter, Craft Crown with Shift + Tap reverse cycling and opt-in local plugin server, Touchpad and T620/T630/T400 touch mice, and Spotlight 3D gyro air-mouse control.",
+      "Unlocked hidden hardware and creative 2D controls: MX Master 3/3S capacitive Thumb Wheel Tap and Double Tap, 13 extra MX keyboard keys, independent Hands-In/Hands-Out backlight timers, on-chip click and wheel odometers, DuoLink Fn + mouse gestures and shifted main wheel, true 2D free-angle Pan, Space + Drag, Zoom & rotate, 4-way Wheel Tilt gestures, live DPI/trackball speed scrubbing, and hold-to-seek media keys.",
+      "Actions Ring Studio 2.0 (cross-device shared ring, global shortcut, two-way wheel/drag scrubbing, three-level sub-rings), Smart Actions 2.0 (reusable multi-step workflows, live keystroke recording, app-lifecycle triggers, and Options+ macro import/export), separated File/Folder/URL pickers with Installed apps, and mTLS QUIC Flow 2.0 with Software KVM and 4 GiB file streaming.",
+      "Strictly read-only Firmware Inspector for devices (0x0003) and Unifying/Bolt receivers (0xF1/0xF4) with Bastille/MouseJack security advisories, manual LVFS checks, and direct links to Logi Web Connect, Logi Options+, and Logitech Firmware Update Tool, alongside full .fluentlogi-backup.zip offline backups and read-only profile importers for both Options+ and classic Options."
+    ],
+    improvements: [
+      "Dedicated Windows-native build with lazy 24-language loading, WCAG-audited Light/Dark/High-Contrast/DWM-accent contrast across desktop views and click-through HUD overlays, configurable Developer log level, passive green tray update badge, and Ed25519 minisign-verified .msi and in-place portable .zip updates."
+    ],
+    fixes: [
+      "Unconditional WriteFirewall hard-block on all DFU flash registers (0x00c0..=0x00d3) with zero flash-write paths anywhere in the binary, paired with Last-Left-Click-Standing, 15-second auto-revert confirmation, and Left Shift + Right Shift + Esc panic recovery."
+    ]
+  },
+  {
     version: "0.17.0-beta.5",
     channel: "beta",
-    badge: "Latest Beta",
     date: "December 31, 2026",
     headline: "Strictly read-only Firmware Inspector, security advisories, official Logitech updater links, and zero flash writes",
     summary: "Returned FluentLogi firmware support to a strictly read-only Firmware Inspector with Bastille/MouseJack security advisories, manual LVFS release checks, and direct links to official Logitech updaters, completely removing all device flash-write and bootloader-flashing code to eliminate bricking and proprietary-firmware legal risks. Includes 2 improvements and complete DFU flash-write removal.",
@@ -318,7 +337,6 @@ window.FLUENTLOGI_RELEASES = [
   {
     version: "0.11.0",
     channel: "stable",
-    badge: "Latest Stable",
     date: "December 21, 2026",
     headline: "Flow 2.0 multi-PC control: smart screen-corner guards, software KVM, and large file drag-and-drop",
     summary: "A major upgrade to cross-computer Flow on Windows 11: arrange multi-monitor desks visually, prevent accidental screen crossings in corners or fullscreen games, type across computers even with wired keyboards, and copy or drag multi-gigabyte files securely over your local network. Includes 6 new features.",
