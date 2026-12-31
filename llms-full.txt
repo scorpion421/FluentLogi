@@ -1,0 +1,75 @@
+# FluentLogi - Complete Technical and User Reference
+
+Website: https://scorpion421.github.io/FluentLogi/
+Changelog: https://scorpion421.github.io/FluentLogi/changelog/
+Repository: https://github.com/scorpion421/FluentLogi
+Releases: https://github.com/scorpion421/FluentLogi/releases
+Latest Stable: v1.0.0 (2026-12-31)
+License: MIT OR Apache-2.0
+
+## 1. Overview
+
+FluentLogi is a lightweight, 100% local-first Windows 11 desktop suite written in Rust and GPUI for Logitech mice, keyboards, trackballs, touchpads, presenters, and receivers. It replaces both the heavyweight Logi Options+ web stack (350-650 MB RAM, telemetry, Logi ID prompts) and the discontinued classic Logitech Options (10.26.14) in a single ~18 MB native Windows 11 Fluent 2 application.
+
+All configuration lives offline in plain-text TOML files. Portable ZIP installations store their configuration and logs strictly inside the portable folder, completely isolated from per-user MSI installations in `%APPDATA%`. All app updates are Ed25519 minisign-verified and format-locked (Portable ZIP updates cleanly in place; MSI updates via MSI).
+
+## 2. Supported Logitech hardware (130+ devices)
+
+FluentLogi speaks Logitech HID++ 2.0 and legacy HID++ 1.0 natively over Logi Bolt, Logitech Unifying, Bluetooth Low Energy (BLE), and corded USB:
+
+- Modern MX mice: MX Master 3S, MX Master 3, MX Master 2S, MX Anywhere 3S, MX Anywhere 3, MX Anywhere 2S, MX Vertical, Lift Vertical, MX Ergo, MX Ergo S, Ergo M575, Ergo M575S, M650, M720 Triathlon, M750, Pebble 2 M350s, POP Mouse.
+- Modern MX keyboards: MX Mechanical, MX Mechanical Mini, MX Keys, MX Keys S, MX Keys Mini, Ergo K860, Signature K650, Pebble Keys 2 K380s, POP Keys, Craft (including rotary Crown dial).
+- Discontinued classic Logitech Options hardware (60+ legacy models): MX Master Gen 1, MX Anywhere 2, Performance MX, Anywhere MX, M705 Marathon, M570, M500, TrackMan Marble, K750 Solar (with live solar lux readout), K800 Illuminated, K830 Illuminated Living-Room, K740, K350, K520, K400 Plus, T650 Rechargeable Touchpad, Casa Touchpad, T620/T630/T400 touch mice, and Spotlight / R500 presenters.
+- Receivers: Logi Bolt (USB) and Logitech Unifying (RQR12 / RQR24) with pairing, unpairing, slot badges, and read-only firmware inspection.
+
+## 3. Key features and unlocked hardware capabilities
+
+- **DwmFlush VSync smooth scrolling**: Sub-pixel mouse-wheel interpolation synchronized to the Windows 11 monitor refresh rate (60-240 Hz) with a 4-tier per-app gate (smooth scrolling in browsers, PDFs, and editors; crisp 120-delta notches in games) plus a global keyboard hotkey to toggle smooth scrolling anywhere.
+- **Unlocked hidden HID++ sensors**:
+  - Capacitive Thumb Wheel Tap and independent Double Tap on MX Master 3 and MX Master 3S (0x1b04), automatically canceled if rolling starts.
+  - 13 additional remappable perimeter keys on MX Mechanical and MX Keys keyboards (Caps Lock, Tab, Delete, Grave, and modifiers).
+  - Independent Hands-In, Hands-Out, and USB-plugged backlight fade-out timers (5 seconds to 2 hours in 5-second steps, 0x1982) plus ambient daylight sensor diagnostics and greeting wave toggle.
+  - Local on-chip hardware telemetry odometers (0x2250 / 0x2251) reading lifetime and session distance, wheel revolutions, and clicks per microswitch directly from the mouse chip with zero OS hook overhead.
+  - Read-only physical keyboard layout detection (35 international ANSI, ISO, JIS, and ABNT2 layouts) so keycap legends match physical boards (for example German ISO).
+- **DuoLink, MX-Shift, and 2D creative controls**:
+  - Cross-device MX-Shift / DuoLink (hold Fn or a designated shift key on a keyboard to shift mouse buttons, wheels, and free-hand gestures, and vice versa).
+  - True 2D free-angle Hand-tool Pan, Space + Drag (Photoshop), Zoom & Rotate, 4-way Wheel Tilt gestures, Interactive Pointer Speed live DPI/trackball scrubbing, Single/Double/Triple Modified Clicks, and hold-to-seek media keys.
+  - Craft Crown support with capacitive touch preview HUD, multi-tool cycling, Shift + Tap reverse cycling, per-tool Ratchet/Free-spin switching, and an opt-in local WebSocket server (`ws://127.0.0.1:10134`) for third-party plugins.
+- **Actions Ring 2.0**: Cross-device radial overlay triggered via mouse button, global Windows shortcut, or system tray, supporting 8 bubbles, live status badges, two-way wheel or drag scrubbing across 12 live controls (volume, monitor brightness, DPI, tabs, virtual desktops, zoom, brush size, keyboard backlight), and three-level nested sub-rings.
+- **Smart Actions 2.0**: Reusable multi-step workflow engine with live keystroke recording, panic-safe key release, window management steps (Snap Left/Right, Maximize, Minimize, Close, Focus/Launch), hardware steps (DPI, SmartShift, smooth scroll, backlight, Easy-Switch, Flow), separated File/Folder/URL pickers with an Installed apps browser, global hotkeys, app-lifecycle triggers (Launched, Focused, Closed), and Logi Options+ macro import/export.
+- **Flow 2.0 and Software KVM**: Local LAN multi-PC cursor crossing over mTLS QUIC with Ed25519 6-digit pairing, proportional 2D multi-monitor layout sync, 32 px corner guards, fullscreen game/video edge guards, 3 px edge highlight flash, Easy-Switch auto-channel detection, Wake-on-LAN, Bluetooth switch keystroke buffer, HTML clipboard sync, 4 GiB disk-streamed cross-border file drag and drop, and an encrypted Software KVM for wired or single-host USB keyboards.
+- **Offline backups and read-only Logitech importers**: Single-file SHA-256-verified `.fluentlogi-backup.zip` full backups with automatic rollback snapshots before restores, imports, or updates. Strictly read-only importers migrate profiles from both Logi Options+ (`settings.db` + WAL) and classic Logitech Options (XML + DuoLink) without touching Logitech's files.
+- **Visual hardware layout studio**: Import custom PNG or WebP photos for special-edition or unlisted hardware, drag callout anchors with magnetic alignment guides, and export/import `.zip` layout packs.
+- **Built-in languages and accessibility**: 24 languages built in, WCAG-audited Light, Dark, High-Contrast, and Windows DWM accent themes, click-through overlay HUDs (`WS_EX_TRANSPARENT`), and a 6-level diagnostic log selector in Settings > Developer.
+
+## 4. Safety architecture and read-only firmware policy
+
+- **Zero-lockout guarantee**: Last-Left-Click-Standing blocks removing the final working Left Click; critical bindings require confirmation with a 15-second auto-revert timer; holding Left Shift + Right Shift + Esc for two seconds immediately pauses all remaps and restores native hardware behavior.
+- **Strictly read-only Firmware Inspector (zero flash writes)**:
+  - FluentLogi reads installed firmware versions on HID++ 2.0 devices (`0x0003`) and Unifying (`0xF1`) / Logi Bolt (`0xF4`) receivers, flags known security advisories such as Bastille/MouseJack on outdated Unifying receivers, and lets users manually check the public Linux Vendor Firmware Service (LVFS) catalog on demand.
+  - FluentLogi intentionally does **not** flash device firmware. All DFU flash registers (`0x00c0..=0x00d3`) are unconditionally hard-blocked in the protocol `WriteFirewall` and zero flash-write code exists anywhere in the binary.
+  - Rationale: Public LVFS only hosts a handful of older Unifying receiver updates, while current MX/Bolt firmware binaries live exclusively on Logitech's proprietary servers under proprietary licenses; keeping flashing out eliminates both brick risk and copyright/DMCA risk.
+  - For official firmware updates, FluentLogi links directly to Logi Web Connect (`https://logiwebconnect.com/`, browser-based, no installation required), Logi Options+, and the Logitech Firmware Update Tool.
+
+## 5. Frequently asked questions
+
+### Is FluentLogi a replacement for both Logi Options+ and classic Logitech Options?
+Yes. FluentLogi supports over 130 Logitech peripherals in one application, combining modern Logi Bolt and Bluetooth devices from Logi Options+ with over 60 discontinued Unifying and corded USB models from classic Logitech Options (10.26.14).
+
+### Does FluentLogi collect telemetry or require a Logi ID account?
+No. FluentLogi is 100% local-first with zero analytics, zero crash telemetry, and zero account login. Every setting is stored offline in plain TOML files. Network connections happen only when you check for app updates or click the manual LVFS firmware check.
+
+### How much RAM does FluentLogi use compared to Logi Options+?
+FluentLogi uses approximately 15 to 22 MB of idle RAM as a native Rust and GPUI Windows 11 application, compared to 350 to 650 MB typically consumed by the multi-process web stack in Logi Options+.
+
+### Can FluentLogi import my existing Logi Options+ or Logitech Options settings?
+Yes. FluentLogi includes strictly read-only importers for both Logi Options+ (`settings.db`) and classic Logitech Options (XML profiles and DuoLink) and automatically creates a rollback snapshot before importing.
+
+### Can FluentLogi update or flash Logitech device firmware?
+No, by design. FluentLogi provides a strictly read-only Firmware Inspector (showing versions, Bastille/MouseJack security alerts, and manual LVFS checks) with zero flash-write capability so it can never brick hardware or infringe proprietary firmware licenses. When a firmware update is needed, users can briefly quit FluentLogi and use Logitech's browser-based Logi Web Connect or official updaters.
+
+### Can I run FluentLogi as a portable app without installing it?
+Yes. FluentLogi ships both a Portable ZIP archive and a per-user Windows x64 MSI installer. Portable builds keep configuration, logs, and backups strictly inside the portable folder and update in place with Ed25519 signature verification.
+
+### What hidden hardware features does FluentLogi unlock?
+On supported hardware, FluentLogi unlocks MX Master 3/3S capacitive Thumb Wheel Tap and Double Tap, 13 extra remappable keys on MX Mechanical and MX Keys boards, independent Hands-In/Hands-Out/USB backlight timers, on-chip click and wheel odometers (0x2250), true 2D free-angle Pan, and DuoLink shifted vertical scrolling.

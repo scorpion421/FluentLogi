@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>https://scorpion421.github.io/FluentLogi/feed.xml</id>
+  <title>FluentLogi releases</title>
+  <subtitle>Native, 100% local-first Windows 11 Fluent 2 control for Logitech mice and keyboards.</subtitle>
+  <link href="https://scorpion421.github.io/FluentLogi/feed.xml" rel="self" type="application/atom+xml"/>
+  <link href="https://scorpion421.github.io/FluentLogi/" rel="alternate" type="text/html"/>
+  <updated>2026-12-31T14:00:00Z</updated>
+  <author>
+    <name>FluentLogi</name>
+    <uri>https://github.com/scorpion421/FluentLogi</uri>
+  </author>
+  <icon>https://scorpion421.github.io/FluentLogi/assets/fluentlogi-64.png</icon>
+  <logo>https://scorpion421.github.io/FluentLogi/assets/fluentlogi-512.png</logo>
+  <rights>Dual-licensed under MIT OR Apache-2.0.</rights>
+
+  <entry>
+    <id>https://github.com/scorpion421/FluentLogi/releases/tag/v1.0.0</id>
+    <title>FluentLogi v1.0.0 Stable</title>
+    <link href="https://github.com/scorpion421/FluentLogi/releases/tag/v1.0.0" rel="alternate" type="text/html"/>
+    <published>2026-12-31T14:00:00Z</published>
+    <updated>2026-12-31T14:00:00Z</updated>
+    <summary type="text">First major stable release: 130+ modern Options+ and discontinued classic Logitech Options devices, DwmFlush VSync smooth scrolling, unlocked MX sensors, Actions Ring 2.0, Smart Actions 2.0, Flow 2.0 Software KVM, strictly read-only Firmware Inspector, offline backups, read-only Logitech importers, and WCAG-audited Windows 11 Fluent 2 UI backed by 5,088 automated tests.</summary>
+  </entry>
+
+  <entry>
+    <id>https://github.com/scorpion421/FluentLogi/releases/tag/v0.17.0-beta.5</id>
+    <title>FluentLogi v0.17.0-beta.5 - Read-only Firmware Inspector</title>
+    <link href="https://github.com/scorpion421/FluentLogi/releases/tag/v0.17.0-beta.5" rel="alternate" type="text/html"/>
+    <published>2026-12-31T12:00:00Z</published>
+    <updated>2026-12-31T12:00:00Z</updated>
+    <summary type="text">Standardized on a strictly read-only Firmware Inspector with Bastille/MouseJack security advisories, manual LVFS checks, direct links to Logi Web Connect and official Logitech updaters, and unconditional WriteFirewall blocking of all DFU flash registers.</summary>
+  </entry>
+
+  <entry>
+    <id>https://github.com/scorpion421/FluentLogi/releases/tag/v0.16.0-beta.6</id>
+    <title>FluentLogi v0.16.0-beta.6 - Full Windows 11 Fluent 2 UI audit</title>
+    <link href="https://github.com/scorpion421/FluentLogi/releases/tag/v0.16.0-beta.6" rel="alternate" type="text/html"/>
+    <published>2026-12-31T06:00:00Z</published>
+    <updated>2026-12-31T06:00:00Z</updated>
+    <summary type="text">Audited every desktop view, overlay HUD, and tray menu for WCAG Light/Dark/High-Contrast parity, click-through toasts, keyboard navigation, and Windows 11 Fluent 2 polish.</summary>
+  </entry>
+
+  <entry>
+    <id>https://github.com/scorpion421/FluentLogi/releases/tag/v0.15.0-beta.2</id>
+    <title>FluentLogi v0.15.0-beta.2 - Classic Logitech Options parity and QA</title>
+    <link href="https://github.com/scorpion421/FluentLogi/releases/tag/v0.15.0-beta.2" rel="alternate" type="text/html"/>
+    <published>2026-12-26T18:00:00Z</published>
+    <updated>2026-12-26T18:00:00Z</updated>
+    <summary type="text">Brought back discontinued classic Logitech Options hardware and features including HID++ 1.0 registers, DuoLink, free-hand Fn gestures, 2D free-angle Pan, interactive live DPI scrubbing, Thumb Wheel Double Tap, and complete per-app profiles.</summary>
+  </entry>
+
+  <entry>
+    <id>https://github.com/scorpion421/FluentLogi/releases/tag/v0.11.0</id>
+    <title>FluentLogi v0.11.0 Stable - Flow 2.0 and Actions Ring</title>
+    <link href="https://github.com/scorpion421/FluentLogi/releases/tag/v0.11.0" rel="alternate" type="text/html"/>
+    <published>2026-12-20T12:00:00Z</published>
+    <updated>2026-12-20T12:00:00Z</updated>
+    <summary type="text">Rebuilt Flow 2.0 over encrypted mTLS QUIC with proportional multi-monitor layout sync, Software KVM, and cross-border file streaming alongside Actions Ring and native Windows 11 smooth scrolling.</summary>
+  </entry>
+</feed>

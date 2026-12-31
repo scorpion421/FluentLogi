@@ -3,21 +3,167 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>FluentLogi - Native Windows 11 control for Logitech mice and keyboards</title>
-  <meta name="description" content="Fast, 100% local-first Windows 11 replacement for Logi Options+ and discontinued Logitech Options. Native Fluent 2 UI, VSync smooth scrolling, unlocked HID++ hardware features, Actions Ring 2.0, and Flow 2.0 over mTLS QUIC.">
-  <meta property="og:title" content="FluentLogi - Native Windows 11 control for Logitech hardware">
-  <meta property="og:description" content="Zero telemetry, zero cloud login, ~18 MB RAM, portable ZIP and per-user MSI, unlocked HID++ sensors, Actions Ring 2.0, and Flow 2.0 Software KVM.">
+  <title>FluentLogi - Native Windows 11 replacement for Logi Options+ and Logitech Options</title>
+  <meta name="description" content="Fast, 100% local-first open-source Windows 11 replacement for Logi Options+ and discontinued Logitech Options. Native Rust Fluent 2 UI (~18 MB RAM), VSync smooth scrolling, unlocked HID++ sensors, Actions Ring 2.0, Smart Actions 2.0, and Flow 2.0 Software KVM.">
+  <meta name="keywords" content="FluentLogi, Logi Options+ alternative, Logitech Options replacement, Windows 11 Logitech software, MX Master 3S thumb wheel tap, MX Mechanical remapping, HID++ Windows, smooth scrolling Windows 11, Logitech Flow alternative, open source Logitech driver, local-first, Rust GPUI">
+  <meta name="author" content="FluentLogi Contributors">
+  <meta name="application-name" content="FluentLogi">
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+  <meta name="theme-color" content="#202020" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f3f3f3" media="(prefers-color-scheme: light)">
+  <link rel="canonical" href="https://scorpion421.github.io/FluentLogi/">
+  <link rel="alternate" type="application/atom+xml" title="FluentLogi releases (Atom)" href="https://scorpion421.github.io/FluentLogi/feed.xml">
+  <link rel="alternate" type="text/plain" title="FluentLogi LLM documentation (llms.txt)" href="https://scorpion421.github.io/FluentLogi/llms.txt">
+  <meta property="og:site_name" content="FluentLogi">
+  <meta property="og:locale" content="en_US">
   <meta property="og:type" content="website">
-  <meta property="og:image" content="assets/screenshots/mouse-buttons.png">
+  <meta property="og:url" content="https://scorpion421.github.io/FluentLogi/">
+  <meta property="og:title" content="FluentLogi - Native Windows 11 replacement for Logi Options+ and Logitech Options">
+  <meta property="og:description" content="Zero telemetry, zero cloud login, ~18 MB RAM, 130+ modern and classic Logitech devices, unlocked HID++ sensors, Actions Ring 2.0, Smart Actions 2.0, and Flow 2.0 Software KVM.">
+  <meta property="og:image" content="https://scorpion421.github.io/FluentLogi/assets/screenshots/mouse-buttons.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1600">
+  <meta property="og:image:height" content="1000">
+  <meta property="og:image:alt" content="FluentLogi Windows 11 Fluent 2 desktop interface configuring Logitech MX Master 3S buttons and unlocked capacitive thumb wheel tap">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="FluentLogi - Native Windows 11 control for Logitech mice and keyboards">
+  <meta name="twitter:description" content="100% local-first Rust replacement for Logi Options+ and discontinued classic Logitech Options (~18 MB RAM, zero telemetry, 130+ devices).">
+  <meta name="twitter:image" content="https://scorpion421.github.io/FluentLogi/assets/screenshots/mouse-buttons.png">
+  <meta name="twitter:image:alt" content="FluentLogi Windows 11 Fluent 2 desktop interface configuring Logitech MX Master 3S">
   <link rel="icon" type="image/png" sizes="32x32" href="assets/fluentlogi-32.png">
   <link rel="icon" type="image/png" sizes="64x64" href="assets/fluentlogi-64.png">
-  <link rel="stylesheet" href="assets/styles.css?v=1.0.1">
+  <link rel="apple-touch-icon" sizes="512x512" href="assets/fluentlogi-512.png">
+  <link rel="manifest" href="site.webmanifest">
+  <link rel="stylesheet" href="assets/styles.css?v=1.0.2">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "@id": "https://scorpion421.github.io/FluentLogi/#website",
+        "url": "https://scorpion421.github.io/FluentLogi/",
+        "name": "FluentLogi",
+        "description": "Fast, 100% local-first open-source Windows 11 replacement for Logi Options+ and discontinued classic Logitech Options.",
+        "inLanguage": "en"
+      },
+      {
+        "@type": "SoftwareApplication",
+        "@id": "https://scorpion421.github.io/FluentLogi/#software",
+        "name": "FluentLogi",
+        "alternateName": ["FluentLogi for Windows 11", "Logi Options+ Open-Source Alternative"],
+        "url": "https://scorpion421.github.io/FluentLogi/",
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "Windows 11, Windows 10 (x64)",
+        "softwareVersion": "1.0.0",
+        "datePublished": "2026-12-31",
+        "dateModified": "2026-12-31",
+        "license": "https://spdx.org/licenses/MIT.html",
+        "isAccessibleForFree": true,
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "description": "Native Rust and GPUI Windows 11 Fluent 2 companion for 130+ Logitech HID++ mice, keyboards, trackballs, touchpads, and receivers. Replaces Logi Options+ and discontinued classic Logitech Options with ~18 MB idle RAM, zero telemetry, zero cloud login, VSync smooth scrolling, unlocked HID++ sensors, Actions Ring 2.0, Smart Actions 2.0, Flow 2.0 Software KVM, offline backups, and a strictly read-only Firmware Inspector.",
+        "downloadUrl": "https://github.com/scorpion421/FluentLogi/releases/download/v1.0.0/FluentLogi-1.0.0-windows-x64-portable.zip",
+        "installUrl": "https://github.com/scorpion421/FluentLogi/releases/download/v1.0.0/FluentLogi-1.0.0-windows-x64.msi",
+        "releaseNotes": "https://scorpion421.github.io/FluentLogi/changelog/",
+        "codeRepository": "https://github.com/scorpion421/FluentLogi",
+        "softwareRequirements": "Windows 11 or Windows 10 (64-bit x64)",
+        "memoryRequirements": "~18 MB RAM",
+        "image": "https://scorpion421.github.io/FluentLogi/assets/fluentlogi-512.png",
+        "screenshot": [
+          "https://scorpion421.github.io/FluentLogi/assets/screenshots/mouse-buttons.png",
+          "https://scorpion421.github.io/FluentLogi/assets/screenshots/devices.png",
+          "https://scorpion421.github.io/FluentLogi/assets/screenshots/keyboard-keys.png",
+          "https://scorpion421.github.io/FluentLogi/assets/screenshots/actions-ring.png",
+          "https://scorpion421.github.io/FluentLogi/assets/screenshots/flow-studio.png",
+          "https://scorpion421.github.io/FluentLogi/assets/screenshots/layout-studio.jpg"
+        ],
+        "featureList": [
+          "130+ supported Logitech peripherals spanning modern Logi Bolt/BLE/USB and 60+ discontinued classic Logitech Options Unifying devices",
+          "DwmFlush VSync smooth scrolling with 4-tier per-app gate and global toggle hotkey",
+          "Unlocked MX Master 3/3S capacitive Thumb Wheel Tap and Double Tap",
+          "13 extra remappable perimeter keys on MX Mechanical and MX Keys keyboards",
+          "Actions Ring 2.0 radial overlay with two-way wheel scrubbing and 3-level sub-rings",
+          "Smart Actions 2.0 multi-step workflows, keystroke recorder, and app-lifecycle triggers",
+          "Flow 2.0 multi-PC cursor crossing over mTLS QUIC with encrypted Software KVM and 4 GiB file streaming",
+          "Read-only profile importers for Logi Options+ and classic Logitech Options plus SHA-256 offline backups",
+          "Strictly read-only Firmware Inspector with Bastille/MouseJack security alerts and zero flash writes"
+        ]
+      },
+      {
+        "@type": "FAQPage",
+        "@id": "https://scorpion421.github.io/FluentLogi/#faq-schema",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Is FluentLogi a replacement for both Logi Options+ and classic Logitech Options?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. FluentLogi supports over 130 Logitech mice, keyboards, trackballs, touchpads, and receivers in one native Windows 11 app, unifying modern Logi Bolt and Bluetooth devices from Logi Options+ with over 60 discontinued Unifying and corded USB models from classic Logitech Options (10.26.14)."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Does FluentLogi collect telemetry or require a Logi ID account?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. FluentLogi is 100% local-first with zero analytics, zero crash telemetry, and zero cloud login. Every setting is saved offline in plain TOML files. Network traffic happens only when checking for signed app updates or clicking the manual LVFS firmware check."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How much RAM does FluentLogi use compared to Logi Options+?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "FluentLogi uses roughly 15 to 22 MB of idle RAM as a pure native Rust and GPUI Windows 11 application, compared to 350 to 650 MB commonly used by the multi-process web stack in Logi Options+."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Can I import my existing Logi Options+ or classic Logitech Options profiles?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. FluentLogi includes strictly read-only importers for both Logi Options+ (settings.db) and classic Logitech Options (XML profiles and DuoLink). Your original Logitech files are never modified, and FluentLogi saves an automatic rollback snapshot before applying any import."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "What hidden Logitech hardware features does FluentLogi unlock?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "On supported devices, FluentLogi unlocks MX Master 3 and 3S capacitive Thumb Wheel Tap and independent Double Tap, 13 extra remappable keys on MX Mechanical and MX Keys keyboards, separate Hands-In, Hands-Out, and USB backlight fade-out timers, local on-chip click and scroll odometers (0x2250), true 2D free-angle Pan, and DuoLink shifted vertical scrolling."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Can FluentLogi update or flash Logitech device firmware?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No, intentionally. FluentLogi includes a strictly read-only Firmware Inspector for installed versions, Bastille/MouseJack security alerts on outdated Unifying receivers, and manual LVFS checks, while hard-blocking all DFU flash-write registers so it can never brick hardware or redistribute proprietary firmware files. When an update is needed, you can briefly quit FluentLogi and use Logitech's browser-based Logi Web Connect or official updaters."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Can I run FluentLogi as a portable app without installing it?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. FluentLogi ships both a Portable ZIP archive and a per-user Windows x64 MSI installer. Portable builds keep configuration, logs, and backups strictly inside the portable folder and update cleanly in place using Ed25519 minisign signature verification."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
 </head>
 <body>
   <header class="site-header">
     <div class="container header-inner">
       <a class="brand-link" href="#top">
-        <img src="assets/fluentlogi-64.png" alt="FluentLogi icon">
+        <img src="assets/fluentlogi-64.png" alt="FluentLogi icon" width="64" height="64">
         <span>FluentLogi</span>
         <span class="brand-tag">Windows 11 - Rust</span>
       </a>
@@ -26,6 +172,7 @@
         <a class="nav-link" href="#screenshots">Screenshots</a>
         <a class="nav-link" href="#features">Features</a>
         <a class="nav-link" href="#comparison">Comparison</a>
+        <a class="nav-link" href="#faq">FAQ</a>
         <a class="nav-link" href="#changelog">Changelog</a>
       </nav>
       <div class="header-actions">
@@ -91,8 +238,8 @@
 
         <div class="hero-hardware-card">
           <div class="hero-hw-stage">
-            <img class="hw-kb" src="assets/devices/mx-mechanical.png" alt="Logitech MX Mechanical keyboard">
-            <img class="hw-mouse" src="assets/devices/mx-master-3s.png" alt="Logitech MX Master 3S mouse">
+            <img class="hw-kb" src="assets/devices/mx-mechanical.png" alt="Logitech MX Mechanical keyboard" width="1400" height="426" fetchpriority="high">
+            <img class="hw-mouse" src="assets/devices/mx-master-3s.png" alt="Logitech MX Master 3S mouse" width="691" height="1024" fetchpriority="high">
           </div>
           <div class="hero-metrics">
             <div class="metric-box">
@@ -147,7 +294,7 @@
 
         <div class="shots-grid">
           <div class="shot-card" data-shot-src="assets/screenshots/devices.png" data-shot-title="Devices overview - clean hardware cards, receiver slot badges, battery status, and subtle update pill">
-            <img src="assets/screenshots/devices.png" alt="FluentLogi Devices overview screenshot" loading="lazy">
+            <img src="assets/screenshots/devices.png" alt="FluentLogi Devices overview screenshot" width="1600" height="1000" loading="lazy" decoding="async">
             <div class="shot-caption">
               <strong>Devices overview and passive update pill</strong>
               <span>Bolt and Unifying receiver slots, live battery readouts, and an optional header update pill without duplicate clutter.</span>
@@ -155,7 +302,7 @@
           </div>
 
           <div class="shot-card" data-shot-src="assets/screenshots/mouse-buttons.png" data-shot-title="MX Master 3S - unlocked capacitive Thumb Wheel Tap & Double Tap, MX-Shift layer, and 2D free-angle pan">
-            <img src="assets/screenshots/mouse-buttons.png" alt="FluentLogi MX Master 3S button remapping screenshot" loading="lazy">
+            <img src="assets/screenshots/mouse-buttons.png" alt="FluentLogi MX Master 3S button remapping screenshot" width="1600" height="1000" loading="lazy" decoding="async">
             <div class="shot-caption">
               <strong>MX Master 3S and capacitive thumb wheel</strong>
               <span>Unlocks the hidden capacitive touch sensor on the MX Master 3/3S thumb wheel alongside MX-Shift and 2D Hand-tool panning.</span>
@@ -163,7 +310,7 @@
           </div>
 
           <div class="shot-card" data-shot-src="assets/screenshots/keyboard-keys.png" data-shot-title="MX Mechanical - 36 programmable HID++ 0x1b04 keys including +13 unlocked perimeter keys">
-            <img src="assets/screenshots/keyboard-keys.png" alt="FluentLogi MX Mechanical perimeter keys screenshot" loading="lazy">
+            <img src="assets/screenshots/keyboard-keys.png" alt="FluentLogi MX Mechanical perimeter keys screenshot" width="1600" height="1000" loading="lazy" decoding="async">
             <div class="shot-caption">
               <strong>MX Mechanical +13 unlocked keys</strong>
               <span>Remap Caps Lock, Tab, Delete, Grave, and modifiers cleanly around the perimeter so every keycap stays legible.</span>
@@ -171,7 +318,7 @@
           </div>
 
           <div class="shot-card" data-shot-src="assets/screenshots/actions-ring.png" data-shot-title="Actions Ring Studio 2.0 - radial screen overlay with mouse-wheel scrubbing and nested sub-ring folders">
-            <img src="assets/screenshots/actions-ring.png" alt="FluentLogi Actions Ring 2.0 studio screenshot" loading="lazy">
+            <img src="assets/screenshots/actions-ring.png" alt="FluentLogi Actions Ring 2.0 studio screenshot" width="1600" height="1000" loading="lazy" decoding="async">
             <div class="shot-caption">
               <strong>Actions Ring 2.0 radial studio</strong>
               <span>Open anywhere via mouse button or global shortcut, navigate nested sub-rings, and scrub Volume, Brightness, or DPI with the scroll wheel.</span>
@@ -179,7 +326,7 @@
           </div>
 
           <div class="shot-card" data-shot-src="assets/screenshots/layout-studio.jpg" data-shot-title="Visual hardware layout studio - real desktop capture showing custom callout anchor editing and smart alignment guides">
-            <img src="assets/screenshots/layout-studio.jpg" alt="FluentLogi Visual hardware layout studio desktop capture" loading="lazy">
+            <img src="assets/screenshots/layout-studio.jpg" alt="FluentLogi Visual hardware layout studio desktop capture" width="1684" height="937" loading="lazy" decoding="async">
             <div class="shot-caption">
               <strong>Visual hardware layout studio</strong>
               <span>Import custom PNG or WebP photos for special-edition hardware, drag anchor dots with smart magnetic guides, and share .zip layout packs.</span>
@@ -187,7 +334,7 @@
           </div>
 
           <div class="shot-card" data-shot-src="assets/screenshots/flow-studio.png" data-shot-title="Flow 2.0 Virtual Desk - mTLS QUIC multi-PC cursor crossing, 32 px corner guards, and Software KVM">
-            <img src="assets/screenshots/flow-studio.png" alt="FluentLogi Flow 2.0 multi-PC studio screenshot" loading="lazy">
+            <img src="assets/screenshots/flow-studio.png" alt="FluentLogi Flow 2.0 multi-PC studio screenshot" width="1600" height="1000" loading="lazy" decoding="async">
             <div class="shot-caption">
               <strong>Flow 2.0 multi-PC virtual desk</strong>
               <span>Local mTLS over QUIC cursor switching with corner dead-zones, 3 px border flash, and encrypted Software KVM input forwarding.</span>
@@ -362,6 +509,71 @@
       </div>
     </section>
 
+    <!-- Frequently Asked Questions -->
+    <section class="section hide-in-shot" id="faq">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2>Frequently asked questions</h2>
+            <p class="section-sub">
+              Straight answers about hardware compatibility, privacy, migration from Logi Options+ or classic Logitech Options, portable usage, and firmware safety.
+            </p>
+          </div>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary>Is FluentLogi a replacement for both Logi Options+ and classic Logitech Options?</summary>
+            <div class="faq-body">
+              Yes. FluentLogi supports over 130 Logitech mice, keyboards, trackballs, touchpads, and receivers in one native Windows 11 app, unifying modern Logi Bolt and Bluetooth devices from Logi Options+ with over 60 discontinued Unifying and corded USB models from classic Logitech Options (10.26.14).
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>Does FluentLogi collect telemetry or require a Logi ID account?</summary>
+            <div class="faq-body">
+              No. FluentLogi is 100% local-first with zero analytics, zero crash telemetry, and zero cloud login. Every setting is saved offline in plain TOML files. Network traffic happens only when checking for signed app updates or clicking the manual LVFS firmware check.
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>How much RAM does FluentLogi use compared to Logi Options+?</summary>
+            <div class="faq-body">
+              FluentLogi uses roughly 15 to 22 MB of idle RAM as a pure native Rust and GPUI Windows 11 application, compared to 350 to 650 MB commonly used by the multi-process web stack in Logi Options+.
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>Can I import my existing Logi Options+ or classic Logitech Options profiles?</summary>
+            <div class="faq-body">
+              Yes. FluentLogi includes strictly read-only importers for both Logi Options+ (<code>settings.db</code>) and classic Logitech Options (XML profiles and DuoLink). Your original Logitech files are never modified, and FluentLogi saves an automatic rollback snapshot before applying any import.
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>What hidden Logitech hardware features does FluentLogi unlock?</summary>
+            <div class="faq-body">
+              On supported devices, FluentLogi unlocks MX Master 3 and 3S capacitive Thumb Wheel Tap and independent Double Tap, 13 extra remappable keys on MX Mechanical and MX Keys keyboards, separate Hands-In, Hands-Out, and USB backlight fade-out timers, local on-chip click and scroll odometers (0x2250), true 2D free-angle Pan, and DuoLink shifted vertical scrolling.
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>Can FluentLogi update or flash Logitech device firmware?</summary>
+            <div class="faq-body">
+              No, intentionally. FluentLogi includes a strictly read-only Firmware Inspector for installed versions, Bastille/MouseJack security alerts on outdated Unifying receivers, and manual LVFS checks, while hard-blocking all DFU flash-write registers so it can never brick hardware or redistribute proprietary firmware files. When an update is needed, you can briefly quit FluentLogi and use Logitech's browser-based <a href="https://logiwebconnect.com/" target="_blank" rel="noopener">Logi Web Connect</a> or official updaters.
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>Can I run FluentLogi as a portable app without installing it?</summary>
+            <div class="faq-body">
+              Yes. FluentLogi ships both a Portable ZIP archive and a per-user Windows x64 MSI installer. Portable builds keep configuration, logs, and backups strictly inside the portable folder and update cleanly in place using Ed25519 minisign signature verification.
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+
     <!-- Antigravity-Style Collapsible Changelog -->
     <section class="section hide-in-shot" id="changelog">
       <div class="container">
@@ -418,9 +630,11 @@
 
           <div class="rn-timeline" id="rn-timeline">
             <noscript>
-              <div class="rn-card">
-                JavaScript is disabled. Browse all signed releases directly on <a href="https://github.com/scorpion421/FluentLogi/releases">GitHub Releases</a>.
-              </div>
+              <article class="rn-card">
+                <h3>FluentLogi v1.0.0 Stable (December 31, 2026)</h3>
+                <p>First major stable release supporting 130+ modern Logi Options+ and discontinued classic Logitech Options devices, DwmFlush VSync smooth scrolling, unlocked MX sensors, Actions Ring 2.0, Smart Actions 2.0, Flow 2.0 Software KVM, strictly read-only Firmware Inspector, offline backups, read-only Logitech importers, and WCAG-audited Windows 11 Fluent 2 UI backed by 5,088 automated tests.</p>
+                <p>Browse all signed releases on <a href="https://github.com/scorpion421/FluentLogi/releases">GitHub Releases</a> or read the full plain-text reference in <a href="llms-full.txt">llms-full.txt</a>.</p>
+              </article>
             </noscript>
           </div>
         </div>
@@ -445,10 +659,13 @@
         <strong>FluentLogi</strong> - Dual-licensed under MIT OR Apache-2.0. Built on the open-source <a href="https://github.com/AprilNEA/OpenLogi" target="_blank" rel="noopener">AprilNEA/OpenLogi</a> foundation.
         <div style="margin-top:4px;">Not affiliated with or endorsed by Logitech. "Logitech", "Logi", "MX Master", "Unifying", "Logi Bolt", and "Options+" are trademarks of Logitech International S.A.</div>
       </div>
-      <div style="display:flex;gap:14px;align-items:center;">
+      <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;">
         <a href="https://github.com/scorpion421/FluentLogi" target="_blank" rel="noopener">GitHub repository</a>
         <a href="https://github.com/scorpion421/FluentLogi/releases" target="_blank" rel="noopener">Releases</a>
         <a href="https://github.com/scorpion421/FluentLogi/issues" target="_blank" rel="noopener">Report an issue</a>
+        <a href="llms.txt">llms.txt</a>
+        <a href="feed.xml">Atom feed</a>
+        <a href="sitemap.xml">Sitemap</a>
       </div>
     </div>
   </footer>

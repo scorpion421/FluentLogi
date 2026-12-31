@@ -1,0 +1,27 @@
+# FluentLogi
+
+> Fast, 100% local-first open-source Windows 11 companion for Logitech HID++ mice, keyboards, trackballs, touchpads, and receivers. Native Rust + GPUI Fluent 2 desktop app (~18 MB idle RAM) replacing both Logi Options+ and discontinued classic Logitech Options with zero telemetry and zero cloud account.
+
+## Quick facts
+
+- Latest stable release: v1.0.0 (2026-12-31)
+- Platform: Windows 11 and Windows 10 (x64), Portable ZIP and per-user MSI installer
+- License: Dual-licensed under MIT OR Apache-2.0 (forked from AprilNEA/OpenLogi)
+- Memory footprint: ~15-22 MB idle RAM (pure native Rust, no Electron or webview)
+- Privacy: 100% offline TOML configuration, zero background telemetry, zero Logi ID login
+- Supported hardware: 130+ Logitech models spanning modern Logi Bolt, Bluetooth Low Energy, USB, and 60+ discontinued classic Logitech Options Unifying/HID++ 1.0 devices
+- Firmware safety: Strictly read-only Firmware Inspector with zero flash writes anywhere in the binary
+
+## Primary pages
+
+- [Project overview and interactive 1.0 studio demo](https://scorpion421.github.io/FluentLogi/): Feature breakdown, live interactive browser demo, desktop screenshots, comparison matrix, read-only firmware policy, and FAQ.
+- [Full release changelog](https://scorpion421.github.io/FluentLogi/changelog/): Plain-English release notes for all Stable and Beta versions with expandable New features, Improvements, and Fixes.
+- [Complete AI and developer reference (llms-full.txt)](https://scorpion421.github.io/FluentLogi/llms-full.txt): Detailed hardware catalog, HID++ unlocked capabilities, architecture, migration, firmware policy, and FAQ in one Markdown document.
+- [Atom release feed](https://scorpion421.github.io/FluentLogi/feed.xml): Subscribe to FluentLogi release updates.
+
+## Source code and downloads
+
+- [GitHub repository](https://github.com/scorpion421/FluentLogi): Full Rust workspace source code, README, and issue tracker.
+- [GitHub Releases](https://github.com/scorpion421/FluentLogi/releases): Ed25519 minisign-verified Portable ZIP and Windows x64 MSI downloads.
+- [Portable ZIP v1.0.0](https://github.com/scorpion421/FluentLogi/releases/download/v1.0.0/FluentLogi-1.0.0-windows-x64-portable.zip): Direct portable archive download (self-contained config and logs).
+- [Windows x64 MSI v1.0.0](https://github.com/scorpion421/FluentLogi/releases/download/v1.0.0/FluentLogi-1.0.0-windows-x64.msi): Per-user Windows installer with strict portable/installed separation.
