@@ -52,19 +52,19 @@
     { name: "Spotify", path: "C:\\Users\\Demo\\AppData\\Local\\Microsoft\\WindowsApps\\Spotify.exe" }
   ];
 
-  // Coordinates (% of image box) for real MX Master 3S hotspots & SVG leader lines
-  // Placed on matching left/right sides so leader lines stay clean and non-crossing.
+  // Pixel-measured coordinates (% of the MX Master 3S PNG image itself, 691x1024).
+  // Grouped strictly by left vs. right/center so SVG leader lines never cross the mouse body.
   const MOUSE_BUTTON_META = [
-    { id: "left", side: "left", label: "Left Click (Protected)", hx: 36, hy: 18 },
-    { id: "thumb_wheel", side: "left", label: "Thumb Wheel Roll", hx: 30, hy: 32 },
-    { id: "thumb_tap", side: "left", label: "Thumb Wheel Tap (Unlocked)", hx: 34, hy: 41, unlocked: true },
-    { id: "forward", side: "left", label: "Forward Button", hx: 27, hy: 52 },
-    { id: "back", side: "left", label: "Back Button", hx: 26, hy: 63 },
-    { id: "gesture", side: "left", label: "Thumb Gesture Pad", hx: 20, hy: 75 },
-    { id: "right", side: "right", label: "Right Click", hx: 67, hy: 18 },
-    { id: "middle", side: "right", label: "Middle Click", hx: 51, hy: 26 },
-    { id: "dpi_btn", side: "right", label: "Mode Shift / DPI", hx: 51, hy: 39 },
-    { id: "thumb_double", side: "right", label: "Thumb Wheel Double Tap", hx: 41, hy: 49, unlocked: true }
+    { id: "left", side: "left", label: "Left Click (Protected)", hx: 42, hy: 18 },
+    { id: "thumb_wheel", side: "left", label: "Thumb Wheel Roll", hx: 27, hy: 43 },
+    { id: "thumb_tap", side: "left", label: "Thumb Wheel Tap (Unlocked)", hx: 27, hy: 52, unlocked: true },
+    { id: "forward", side: "left", label: "Forward Button", hx: 28, hy: 60 },
+    { id: "back", side: "left", label: "Back Button", hx: 29, hy: 68 },
+    { id: "gesture", side: "left", label: "Thumb Gesture Pad", hx: 8, hy: 59 },
+    { id: "main_wheel_shift", side: "right", label: "Main Wheel (MX-Shift)", hx: 61, hy: 14, unlocked: true },
+    { id: "middle", side: "right", label: "Middle Click", hx: 61, hy: 22 },
+    { id: "right", side: "right", label: "Right Click", hx: 81, hy: 23 },
+    { id: "dpi_btn", side: "right", label: "Mode Shift / DPI", hx: 61, hy: 39 }
   ];
 
   const KB_HOTSPOTS = {
@@ -120,7 +120,7 @@
             dpi_btn: "Interactive Pointer Speed",
             thumb_wheel: "Back / Forward",
             thumb_tap: "Toggle Microphone Mute",
-            thumb_double: "Open Actions Ring",
+            main_wheel_shift: "Volume Up / Down (Fn)",
             forward: "Toggle Smooth Scrolling",
             back: "Pan (2D free-angle)",
             gesture: "Screenshot (Win + Shift + S)"
@@ -132,7 +132,7 @@
             dpi_btn: "Toggle SmartShift (Free spin)",
             thumb_wheel: "Horizontal Zoom",
             thumb_tap: "Copy (Ctrl + C)",
-            thumb_double: "Paste (Ctrl + V)",
+            main_wheel_shift: "Browser Tabs (Fn + Roll)",
             forward: "Next Virtual Desktop",
             back: "Previous Virtual Desktop",
             gesture: "Hand-tool pan (Space + Drag)"
@@ -146,7 +146,7 @@
             dpi_btn: "Interactive Pointer Speed",
             thumb_wheel: "Switch Browser Tabs",
             thumb_tap: "Close Tab (Ctrl + W)",
-            thumb_double: "Reopen Closed Tab",
+            main_wheel_shift: "Zoom Page (Fn + Roll)",
             forward: "Forward",
             back: "Back",
             gesture: "Toggle Smooth Scrolling"
@@ -158,7 +158,7 @@
             dpi_btn: "Toggle SmartShift (Free spin)",
             thumb_wheel: "Zoom Page",
             thumb_tap: "Copy (Ctrl + C)",
-            thumb_double: "Paste (Ctrl + V)",
+            main_wheel_shift: "Switch Browser Tabs",
             forward: "Next Virtual Desktop",
             back: "Previous Virtual Desktop",
             gesture: "Screenshot (Win + Shift + S)"
@@ -172,7 +172,7 @@
             dpi_btn: "Command Palette (Ctrl+Shift+P)",
             thumb_wheel: "Horizontal Scroll",
             thumb_tap: "Toggle Terminal (Ctrl + `)",
-            thumb_double: "Open Actions Ring",
+            main_wheel_shift: "Editor Font Zoom (Fn)",
             forward: "Go Forward (Alt + Right)",
             back: "Go Back (Alt + Left)",
             gesture: "Toggle Smooth Scrolling"
@@ -184,7 +184,7 @@
             dpi_btn: "Toggle SmartShift (Free spin)",
             thumb_wheel: "Editor Zoom",
             thumb_tap: "Copy (Ctrl + C)",
-            thumb_double: "Paste (Ctrl + V)",
+            main_wheel_shift: "Next / Prev Editor Tab",
             forward: "Next Editor Tab",
             back: "Previous Editor Tab",
             gesture: "Screenshot (Win + Shift + S)"
@@ -198,7 +198,7 @@
             dpi_btn: "Interactive Pointer Speed",
             thumb_wheel: "Brush Size (- / +)",
             thumb_tap: "Undo (Ctrl + Z)",
-            thumb_double: "Open Actions Ring",
+            main_wheel_shift: "Brush Size (Fn + Roll)",
             forward: "Zoom and rotate (2D)",
             back: "Pan (2D free-angle)",
             gesture: "Hand-tool pan (Space + Drag)"
@@ -210,7 +210,7 @@
             dpi_btn: "Toggle SmartShift (Free spin)",
             thumb_wheel: "Canvas Rotation",
             thumb_tap: "Redo (Ctrl + Shift + Z)",
-            thumb_double: "Run Smart Action: Design Export",
+            main_wheel_shift: "Timeline Scrub (Fn)",
             forward: "Next Layer",
             back: "Previous Layer",
             gesture: "Screenshot (Win + Shift + S)"
@@ -989,8 +989,10 @@
               <svg class="leader-svg" id="demo-mouse-leaders" aria-hidden="true"></svg>
               <div class="callout-stack">${leftCards}</div>
               <div class="mouse-photo-wrap" id="demo-mouse-photo-wrap">
-                <img src="${ASSET_PREFIX}devices/mx-master-3s.png" alt="MX Master 3S hardware stage">
-                ${hotspotPins}
+                <div class="mouse-img-anchor">
+                  <img src="${ASSET_PREFIX}devices/mx-master-3s.png" alt="MX Master 3S hardware stage" id="demo-mouse-img">
+                  ${hotspotPins}
+                </div>
               </div>
               <div class="callout-stack">${rightCards}</div>
             </div>
@@ -1152,9 +1154,11 @@
             </div>
             <div class="kb-stage-wrap">
               <div class="kb-band">${topHtml}</div>
-              <div class="kb-photo-box glow-on" style="position:relative;">
-                <img src="${ASSET_PREFIX}devices/mx-mechanical.png" alt="Logitech MX Mechanical">
-                ${kbPins}
+              <div class="kb-photo-box glow-on">
+                <div class="kb-img-anchor">
+                  <img src="${ASSET_PREFIX}devices/mx-mechanical.png" alt="Logitech MX Mechanical">
+                  ${kbPins}
+                </div>
               </div>
               ${extHtml}
             </div>
@@ -1459,6 +1463,16 @@
         </div>`;
     }
 
+    function syncMouseHoverDom() {
+      const canvas = host.querySelector("#demo-mouse-canvas");
+      if (!canvas) return;
+      canvas.querySelectorAll("[data-mbtn]").forEach((el) => {
+        const id = el.getAttribute("data-mbtn");
+        el.classList.toggle("hovered", state.hoveredMouseBtn === id);
+      });
+      drawMouseLeaderLines();
+    }
+
     function drawMouseLeaderLines() {
       const svg = host.querySelector("#demo-mouse-leaders");
       const canvas = host.querySelector("#demo-mouse-canvas");
@@ -1466,12 +1480,19 @@
       const cRect = canvas.getBoundingClientRect();
       if (cRect.width === 0 || cRect.height === 0) return;
 
-      const activeId = state.hoveredMouseBtn || state.selectedMouseBtn;
+      const selectedId = state.selectedMouseBtn;
+      const hoveredId = state.hoveredMouseBtn;
       const accentColor = state.flTheme === "light" ? "#005fb8" : "#60cdff";
-      const mutedColor = state.flTheme === "light" ? "rgba(0,0,0,0.32)" : "rgba(255,255,255,0.20)";
-      let paths = "";
+      const hoverColor = state.flTheme === "light" ? "#0078d4" : "#99e0ff";
+      const mutedColor = state.flTheme === "light" ? "rgba(0,0,0,0.28)" : "rgba(255,255,255,0.22)";
 
-      MOUSE_BUTTON_META.forEach((b) => {
+      const ordered = [...MOUSE_BUTTON_META].sort((a, b) => {
+        const rank = (id) => (id === hoveredId ? 2 : id === selectedId ? 1 : 0);
+        return rank(a.id) - rank(b.id);
+      });
+
+      let paths = "";
+      ordered.forEach((b) => {
         const card = canvas.querySelector(`.callout-card[data-mbtn="${b.id}"]`);
         const pin = canvas.querySelector(`.hw-hotspot[data-mbtn="${b.id}"]`);
         if (!card || !pin) return;
@@ -1481,9 +1502,12 @@
         const y1 = rCard.top + rCard.height / 2 - cRect.top;
         const x2 = rPin.left + rPin.width / 2 - cRect.left;
         const y2 = rPin.top + rPin.height / 2 - cRect.top;
-        const midX = b.side === "left" ? x1 + 14 : x1 - 14;
-        const isActive = b.id === activeId;
-        paths += `<path d="M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${midX.toFixed(1)} ${y1.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}" fill="none" stroke="${isActive ? accentColor : mutedColor}" stroke-width="${isActive ? 2 : 1}" stroke-linecap="round" stroke-linejoin="round" />`;
+        const elbow = b.side === "left" ? x1 + 14 : x1 - 14;
+        const isHovered = b.id === hoveredId;
+        const isSelected = b.id === selectedId;
+        const stroke = isHovered ? hoverColor : isSelected ? accentColor : mutedColor;
+        const width = isHovered ? 2.4 : isSelected ? 2 : 1.15;
+        paths += `<path d="M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${elbow.toFixed(1)} ${y1.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" />`;
       });
       svg.setAttribute("viewBox", `0 0 ${cRect.width} ${cRect.height}`);
       svg.innerHTML = paths;
@@ -1638,6 +1662,10 @@
       if (hudEl && state.hud) updateHudDom(hudEl);
       bindEvents();
       if (state.route === "mouse" && state.mouseTab === "buttons") {
+        const mImg = host.querySelector("#demo-mouse-img");
+        if (mImg && !mImg.complete) {
+          mImg.addEventListener("load", drawMouseLeaderLines, { once: true });
+        }
         requestAnimationFrame(drawMouseLeaderLines);
       }
     }
@@ -1735,11 +1763,11 @@
         });
         el.addEventListener("mouseenter", () => {
           state.hoveredMouseBtn = el.getAttribute("data-mbtn");
-          drawMouseLeaderLines();
+          syncMouseHoverDom();
         });
         el.addEventListener("mouseleave", () => {
           state.hoveredMouseBtn = null;
-          drawMouseLeaderLines();
+          syncMouseHoverDom();
         });
       });
 
