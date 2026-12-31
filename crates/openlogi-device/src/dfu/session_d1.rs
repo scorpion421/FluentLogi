@@ -1,15 +1,19 @@
-//! Deterministic `0x00d1` dual-bank resumable (`DfuResumable`) state machine.
+//! Deterministic `0x00d1` dual-bank resumable (`DfuResumable` / RDFU) state
+//! machine.
 //!
-//! Writes firmware chunks exclusively into the device's inactive shadow bank
-//! (Bank B) while Bank A remains running. Supports seamless resumption from the
-//! device-reported `next_block_id` after mid-transfer disconnects and ALWAYS
-//! pauses at [`DfuProgressPhase::AwaitingBankSwitchConfirm`] until the caller
-//! explicitly invokes [`confirm_d1_bank_switch`].
+//! Writes firmware blocks exclusively into the device's inactive shadow bank
+//! (Bank B) while Bank A remains running. Implements Logitech's verified
+//! pull-driven block + 16-byte packet-ack RDFU protocol (`getCapabilities` ->
+//! `startDfu(entity, magic[10])` -> `DataTransferReady(block_id)` /
+//! `transferDfuData(16B)` / `DfuTransferPktAck(pkt)` / `DataTransferWait` ->
+//! `DfuTransferComplete`) and ALWAYS pauses at
+//! [`DfuProgressPhase::AwaitingBankSwitchConfirm`] until the caller explicitly
+//! invokes [`confirm_d1_bank_switch`].
 
 use std::time::Duration;
 
 use hidpp::feature::dfu_resumable::{
-    ResumableDfuCapabilities, ResumableDfuPhase, ResumableDfuStatus,
+    RdfuStatusCode, ResumableDfuCapabilities, ResumableDfuStatus,
 };
 use openlogi_core::firmware::{
     DfuProgressPhase, DfuProtocolClass, FirmwareEntityRecord, FirmwareInventoryReport,
@@ -21,55 +25,66 @@ use crate::dfu::preflight::{PreflightHostContext, authorize_and_issue_permit};
 use crate::dfu::{BoxFuture, DfuError, DfuFirmwareImage, DfuSessionConfig, DfuSessionOutcome};
 use crate::write_guard::DfuExecutionPermit;
 
-/// Fixed chunk payload width (`11` bytes) carried by each `0x00d1`
-/// `sendBlockChunk` long report.
-const D1_CHUNK_DATA_BYTES: usize = 11;
+/// Raw wire payload size (`16` bytes) per `0x00d1` `transferDfuData` packet.
+const RDFU_PACKET_BYTES: usize = 16;
 
-/// Maximum repeated attempts on the same `block_id` without advancing before
-/// reporting a stalled transport.
-const MAX_STALLED_BLOCK_ATTEMPTS: u8 = 3;
+/// Maximum recoverable desynchronization retries (`DfuStateError`,
+/// `InvalidBlock`, or skipped packet ACK) before aborting.
+const MAX_RDFU_DESYNC_RETRIES: u8 = 4;
 
 /// Hardware or simulated transport backing a `0x00d1` dual-bank resumable DFU
 /// session.
 pub trait DfuD1Transport: Send {
-    /// Query `0x00d1` capabilities (`getCapabilities`, function 0).
+    /// Query `0x00d1` capabilities (`getCapabilities`, function `0`).
     fn get_capabilities<'a>(
         &'a mut self,
         permit: &'a DfuExecutionPermit,
     ) -> BoxFuture<'a, Result<ResumableDfuCapabilities, DfuError>>;
 
-    /// Query current `0x00d1` transfer status (`getDfuStatus`, function 1).
+    /// Query current `0x00d1` status for `fw_entity` (`getDfuStatus`, function `2`).
     fn get_status<'a>(
         &'a mut self,
         permit: &'a DfuExecutionPermit,
+        fw_entity: u8,
     ) -> BoxFuture<'a, Result<ResumableDfuStatus, DfuError>>;
 
-    /// Initialize or restart a `0x00d1` transfer (`startDfu`, function 2).
+    /// Start or resume a `0x00d1` transfer (`startDfu`, function `1`).
     fn start_dfu<'a>(
         &'a mut self,
         permit: &'a DfuExecutionPermit,
-        entity_index: u8,
-        total_bytes: u32,
-        header_prefix: [u8; 8],
+        fw_entity: u8,
+        magic: [u8; 10],
     ) -> BoxFuture<'a, Result<ResumableDfuStatus, DfuError>>;
 
-    /// Transmit one 11-byte chunk of `block_id` (`sendBlockChunk`, function 3).
-    fn send_block_chunk<'a>(
+    /// Transfer one raw 16-byte firmware data packet (`transferDfuData`,
+    /// function `4`).
+    fn transfer_dfu_data<'a>(
         &'a mut self,
         permit: &'a DfuExecutionPermit,
-        block_id: u32,
-        chunk_index: u8,
-        data: [u8; 11],
+        data: [u8; 16],
     ) -> BoxFuture<'a, Result<ResumableDfuStatus, DfuError>>;
 
-    /// Activate the verified inactive firmware bank (`switchFirmware`, function 4).
+    /// Wait for an unsolicited sub-id `0` `ResumableDfuStatus` event after
+    /// receiving [`RdfuStatusCode::DataTransferWait`].
+    ///
+    /// Returns `Ok(None)` if the wait window expires without an event so the
+    /// state machine can resynchronize cleanly via `getDfuStatus`.
+    fn wait_for_status_event(
+        &mut self,
+        wait_ms: u16,
+    ) -> BoxFuture<'_, Result<Option<ResumableDfuStatus>, DfuError>>;
+
+    /// Activate the verified inactive firmware bank (`applyDfu` /
+    /// `switchFirmware`, function `3`).
     ///
     /// Must only be invoked after explicit user confirmation via
     /// [`confirm_d1_bank_switch`].
     fn switch_firmware<'a>(
         &'a mut self,
         permit: &'a DfuExecutionPermit,
-        entity_index: u8,
+        fw_entity: u8,
+        defer: bool,
+        force: bool,
     ) -> BoxFuture<'a, Result<(), DfuError>>;
 
     /// Re-query `0x0003` after bank switch and return the active entity version
@@ -77,14 +92,15 @@ pub trait DfuD1Transport: Send {
     fn verify_post_restart_version(&mut self) -> BoxFuture<'_, Result<String, DfuError>>;
 }
 
-/// Transfer firmware into inactive Bank B over `0x00d1` with resume support,
-/// pausing at [`DfuSessionOutcome::AwaitingBankSwitchConfirm`] once chip
-/// verification succeeds.
+/// Transfer firmware into inactive Bank B over `0x00d1` RDFU with resume
+/// support, pausing at [`DfuSessionOutcome::AwaitingBankSwitchConfirm`] once
+/// the device reports [`RdfuStatusCode::DfuTransferComplete`] or
+/// [`RdfuStatusCode::DfuApplyPending`].
 ///
 /// This function NEVER calls `switch_firmware` automatically.
 #[expect(
     clippy::too_many_lines,
-    reason = "linear resumable DFU state machine with explicit preflight, journal, and pause phases"
+    reason = "linear RDFU block-pull state machine with explicit preflight, journal, resume, and pause phases"
 )]
 pub async fn execute_d1_transfer<T, F>(
     transport: &mut T,
@@ -104,7 +120,7 @@ where
         report,
         &loaded.meta.sha256_hex,
         "Preflight",
-        "Evaluating 10-gate DFU preflight checks for 0x00d1 dual-bank transfer",
+        "Evaluating 10-gate DFU preflight checks for 0x00d1 dual-bank RDFU transfer",
     )?;
 
     let (_preflight, permit) = match authorize_and_issue_permit(&loaded.meta, report, host) {
@@ -126,144 +142,183 @@ where
         }));
     }
 
-    let (total_bytes, bytes_total) = validate_d1_payload(&loaded.dfu_payload)?;
+    let (total_blocks, bytes_total) = validate_rdfu_blocks(&loaded.rdfu_blocks)?;
     let previous_version = report
         .active_main_entity()
         .map_or_else(|| "unknown".to_owned(), FirmwareEntityRecord::version_string);
     let entity_index = loaded.meta.target_entity_index;
+    let mut magic = [0u8; 10];
+    magic.copy_from_slice(&loaded.dfu_header[1..11]);
 
     let caps = transport.get_capabilities(&permit).await?;
-    let block_size = validate_d1_block_size(caps.max_block_size)?;
-    let total_blocks = u32::try_from(loaded.dfu_payload.len().div_ceil(block_size))
-        .map_err(|_| DfuError::InvalidPayload("0x00d1 block count exceeds u32".to_owned()))?;
-
-    let initial_status = begin_or_resume_d1(
-        transport,
-        &permit,
-        loaded,
-        report,
-        journal,
-        caps,
-        entity_index,
-        total_bytes,
-        total_blocks,
-        bytes_total,
-    )
-    .await?;
-
-    if initial_status.phase == ResumableDfuPhase::ReadyToSwitch {
-        return pause_for_bank_switch(
-            journal,
-            report,
-            &loaded.meta.sha256_hex,
-            entity_index,
-            previous_version,
-            &mut on_progress,
-        );
-    }
-
-    let after_transfer = transfer_d1_blocks(
-        transport,
-        &permit,
-        loaded,
-        report,
-        journal,
-        config,
-        initial_status,
-        caps.max_block_size,
-        total_blocks,
-        bytes_total,
-        &mut on_progress,
-    )
-    .await?;
-
-    let verified = wait_d1_verification(
-        transport,
-        &permit,
+    journal.log_phase(
         report,
         &loaded.meta.sha256_hex,
-        journal,
-        config,
-        after_transfer,
-        &mut on_progress,
-    )
-    .await?;
+        "D1StartDfu",
+        format!(
+            "Starting 0x00d1 RDFU transfer for entity #{entity_index} ({total_blocks} blocks, {bytes_total} bytes, resume={}, force={})",
+            caps.supports_resume, caps.supports_force
+        ),
+    )?;
 
-    if verified.phase != ResumableDfuPhase::ReadyToSwitch {
-        let err = DfuError::D1DeviceRejected {
-            phase: verified.phase,
-            error_code: verified.error_code,
-        };
-        let message = err.to_string();
-        on_progress(DfuProgressPhase::Failed {
-            message: message.clone(),
-        });
-        journal.log_phase(report, &loaded.meta.sha256_hex, "Failed", message)?;
-        return Err(err);
-    }
+    let mut status = transport.start_dfu(&permit, entity_index, magic).await?;
+    status = resolve_d1_wait(transport, &permit, entity_index, status, config).await?;
 
-    pause_for_bank_switch(
-        journal,
-        report,
-        &loaded.meta.sha256_hex,
-        entity_index,
-        previous_version,
-        &mut on_progress,
-    )
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal helper separates start/resume negotiation from block streaming"
-)]
-async fn begin_or_resume_d1<T>(
-    transport: &mut T,
-    permit: &DfuExecutionPermit,
-    loaded: &DfuFirmwareImage,
-    report: &FirmwareInventoryReport,
-    journal: &DfuJournal,
-    caps: ResumableDfuCapabilities,
-    entity_index: u8,
-    total_bytes: u32,
-    total_blocks: u32,
-    bytes_total: u64,
-) -> Result<ResumableDfuStatus, DfuError>
-where
-    T: DfuD1Transport + ?Sized,
-{
-    let status = transport.get_status(permit).await?;
-    if status.phase == ResumableDfuPhase::ReadyToSwitch {
-        return Ok(status);
-    }
-
-    let should_start_fresh = matches!(
-        status.phase,
-        ResumableDfuPhase::Idle | ResumableDfuPhase::Failed
-    ) || !caps.supports_resume;
-
-    if should_start_fresh {
-        let mut header_prefix = [0u8; 8];
-        header_prefix.copy_from_slice(&loaded.dfu_header[..8]);
-        journal.log_phase(
-            report,
-            &loaded.meta.sha256_hex,
-            "D1StartDfu",
-            format!("Starting 0x00d1 dual-bank transfer ({total_blocks} blocks, {bytes_total} bytes)"),
-        )?;
-        transport
-            .start_dfu(permit, entity_index, total_bytes, header_prefix)
-            .await
-    } else {
+    if let Some(block_id) = status.block_id
+        && block_id > 0
+    {
         journal.log_phase(
             report,
             &loaded.meta.sha256_hex,
             "D1ResumeDfu",
             format!(
-                "Resuming 0x00d1 dual-bank transfer from block {}/{total_blocks} while Bank A remains active",
-                status.next_block_id
+                "Resuming 0x00d1 RDFU transfer from block {block_id}/{total_blocks} while Bank A remains active"
             ),
         )?;
-        Ok(status)
+    }
+
+    let mut current_block: Option<usize> = None;
+    let mut current_pkt: usize = 0;
+    let mut desync_retries: u8 = 0;
+
+    loop {
+        match status.status {
+            RdfuStatusCode::DfuTransferComplete | RdfuStatusCode::DfuApplyPending => {
+                on_progress(DfuProgressPhase::VerifyingChipSignature);
+                return pause_for_bank_switch(
+                    journal,
+                    report,
+                    &loaded.meta.sha256_hex,
+                    entity_index,
+                    previous_version,
+                    &mut on_progress,
+                );
+            }
+            RdfuStatusCode::DataTransferReady => {
+                let block_id = status.block_id.unwrap_or(0);
+                let block_idx = usize::from(block_id);
+                if block_idx >= loaded.rdfu_blocks.len() {
+                    return Err(DfuError::InvalidPayload(format!(
+                        "0x00d1 device requested out-of-range block {block_id} (bundle has {total_blocks})"
+                    )));
+                }
+                desync_retries = 0;
+                current_block = Some(block_idx);
+                current_pkt = 0;
+
+                let bytes_sent = completed_block_bytes(&loaded.rdfu_blocks, block_idx);
+                on_progress(DfuProgressPhase::Transferring {
+                    packets_sent: u32::from(block_id),
+                    packets_total: total_blocks,
+                    bytes_sent,
+                    bytes_total,
+                });
+
+                let chunk = extract_rdfu_packet(&loaded.rdfu_blocks[block_idx], 0)?;
+                status = send_rdfu_packet(
+                    transport,
+                    &permit,
+                    chunk,
+                    block_idx,
+                    0,
+                    total_blocks,
+                    report,
+                    &loaded.meta.sha256_hex,
+                    journal,
+                )
+                .await?;
+                status = resolve_d1_wait(transport, &permit, entity_index, status, config).await?;
+            }
+            RdfuStatusCode::DfuTransferPktAck => {
+                let Some(block_idx) = current_block else {
+                    desync_retries = desync_retries.saturating_add(1);
+                    if desync_retries > MAX_RDFU_DESYNC_RETRIES {
+                        return Err(DfuError::Transport(
+                            "0x00d1 received DfuTransferPktAck before DataTransferReady".to_owned(),
+                        ));
+                    }
+                    status = transport.get_status(&permit, entity_index).await?;
+                    status =
+                        resolve_d1_wait(transport, &permit, entity_index, status, config).await?;
+                    continue;
+                };
+
+                let ack_pkt = usize::try_from(status.pkt_number.unwrap_or(0)).map_err(|_| {
+                    DfuError::InvalidPayload("0x00d1 pkt_number exceeds usize".to_owned())
+                })?;
+
+                if ack_pkt <= current_pkt {
+                    let err = DfuError::Transport(format!(
+                        "0x00d1 non-monotonic packet ack {ack_pkt} (expected {}) for block {block_idx}",
+                        current_pkt + 1
+                    ));
+                    record_d1_failure(journal, report, &loaded.meta.sha256_hex, &err, &mut on_progress)?;
+                    return Err(err);
+                }
+                if ack_pkt > current_pkt + 1 {
+                    desync_retries = desync_retries.saturating_add(1);
+                    if desync_retries > MAX_RDFU_DESYNC_RETRIES {
+                        let err = DfuError::Transport(format!(
+                            "0x00d1 skipped packet ack {ack_pkt} (expected {}) exceeded retries",
+                            current_pkt + 1
+                        ));
+                        record_d1_failure(
+                            journal,
+                            report,
+                            &loaded.meta.sha256_hex,
+                            &err,
+                            &mut on_progress,
+                        )?;
+                        return Err(err);
+                    }
+                    status = transport.get_status(&permit, entity_index).await?;
+                    status =
+                        resolve_d1_wait(transport, &permit, entity_index, status, config).await?;
+                    continue;
+                }
+
+                desync_retries = 0;
+                current_pkt = ack_pkt;
+                let chunk = extract_rdfu_packet(&loaded.rdfu_blocks[block_idx], current_pkt)?;
+                status = send_rdfu_packet(
+                    transport,
+                    &permit,
+                    chunk,
+                    block_idx,
+                    current_pkt,
+                    total_blocks,
+                    report,
+                    &loaded.meta.sha256_hex,
+                    journal,
+                )
+                .await?;
+                status = resolve_d1_wait(transport, &permit, entity_index, status, config).await?;
+            }
+            RdfuStatusCode::DataTransferWait => {
+                status = resolve_d1_wait(transport, &permit, entity_index, status, config).await?;
+            }
+            code if code.is_recoverable_desync() => {
+                desync_retries = desync_retries.saturating_add(1);
+                if desync_retries > MAX_RDFU_DESYNC_RETRIES {
+                    let err = DfuError::D1DeviceRejected {
+                        fw_entity: status.fw_entity,
+                        status: code,
+                    };
+                    record_d1_failure(journal, report, &loaded.meta.sha256_hex, &err, &mut on_progress)?;
+                    return Err(err);
+                }
+                status = transport.get_status(&permit, entity_index).await?;
+                status = resolve_d1_wait(transport, &permit, entity_index, status, config).await?;
+            }
+            other => {
+                let err = DfuError::D1DeviceRejected {
+                    fw_entity: status.fw_entity,
+                    status: other,
+                };
+                record_d1_failure(journal, report, &loaded.meta.sha256_hex, &err, &mut on_progress)?;
+                return Err(err);
+            }
+        }
     }
 }
 
@@ -289,28 +344,35 @@ where
         }));
     }
 
-    let status = transport.get_status(&permit).await?;
-    if status.phase != ResumableDfuPhase::ReadyToSwitch {
+    let entity_index = loaded.meta.target_entity_index;
+    let status = transport.get_status(&permit, entity_index).await?;
+    if !matches!(
+        status.status,
+        RdfuStatusCode::DfuTransferComplete | RdfuStatusCode::DfuApplyPending
+    ) {
         return Err(DfuError::D1DeviceRejected {
-            phase: status.phase,
-            error_code: status.error_code,
+            fw_entity: status.fw_entity,
+            status: status.status,
         });
     }
 
     let previous_version = report
         .active_main_entity()
         .map_or_else(|| "unknown".to_owned(), FirmwareEntityRecord::version_string);
-    let entity_index = loaded.meta.target_entity_index;
 
     on_progress(DfuProgressPhase::RestartingDevice);
     journal.log_phase(
         report,
         &loaded.meta.sha256_hex,
         "SwitchFirmwareBank",
-        format!("User confirmed bank switch; sending 0x00d1 switchFirmware({entity_index})"),
+        format!(
+            "User confirmed bank switch; sending 0x00d1 applyDfu(entity={entity_index}, defer=false, force=true)"
+        ),
     )?;
 
-    transport.switch_firmware(&permit, entity_index).await?;
+    transport
+        .switch_firmware(&permit, entity_index, false, true)
+        .await?;
 
     on_progress(DfuProgressPhase::VerifyingNewVersion);
     journal.log_phase(
@@ -338,239 +400,133 @@ where
     })
 }
 
-fn validate_d1_payload(payload: &[u8]) -> Result<(u32, u64), DfuError> {
-    if payload.is_empty() {
+fn validate_rdfu_blocks(blocks: &[Vec<u8>]) -> Result<(u32, u64), DfuError> {
+    if blocks.is_empty() {
         return Err(DfuError::InvalidPayload(
-            "0x00d1 firmware payload must not be empty".to_owned(),
+            "0x00d1 RDFU bundle must contain at least one firmware block".to_owned(),
         ));
     }
-    let total_bytes = u32::try_from(payload.len())
-        .map_err(|_| DfuError::InvalidPayload("0x00d1 payload size exceeds u32".to_owned()))?;
-    let bytes_total = u64::from(total_bytes);
-    Ok((total_bytes, bytes_total))
+    let total_blocks = u32::try_from(blocks.len())
+        .map_err(|_| DfuError::InvalidPayload("0x00d1 block count exceeds u32".to_owned()))?;
+    let mut total_bytes = 0u64;
+    for (idx, block) in blocks.iter().enumerate() {
+        if block.is_empty() {
+            return Err(DfuError::InvalidPayload(format!(
+                "0x00d1 RDFU block #{idx} must not be empty"
+            )));
+        }
+        let len = u64::try_from(block.len())
+            .map_err(|_| DfuError::InvalidPayload("0x00d1 block length exceeds u64".to_owned()))?;
+        total_bytes = total_bytes.saturating_add(len);
+    }
+    Ok((total_blocks, total_bytes))
 }
 
-fn validate_d1_block_size(max_block_size: u16) -> Result<usize, DfuError> {
-    let block_size = usize::from(max_block_size);
-    if block_size == 0 {
-        return Err(DfuError::InvalidPayload(
-            "0x00d1 device reported max_block_size = 0".to_owned(),
-        ));
-    }
-    let max_chunks = block_size.div_ceil(D1_CHUNK_DATA_BYTES);
-    if max_chunks > usize::from(u8::MAX) {
+fn extract_rdfu_packet(block: &[u8], pkt_idx: usize) -> Result<[u8; RDFU_PACKET_BYTES], DfuError> {
+    let offset = pkt_idx.saturating_mul(RDFU_PACKET_BYTES);
+    if offset >= block.len() {
         return Err(DfuError::InvalidPayload(format!(
-            "0x00d1 max_block_size ({block_size}) requires {max_chunks} chunks exceeding u8 index"
+            "0x00d1 packet index {pkt_idx} out of range for {}-byte block",
+            block.len()
         )));
     }
-    Ok(block_size)
+    let end = offset.saturating_add(RDFU_PACKET_BYTES).min(block.len());
+    let mut buf = [0u8; RDFU_PACKET_BYTES];
+    buf[..(end - offset)].copy_from_slice(&block[offset..end]);
+    Ok(buf)
+}
+
+fn completed_block_bytes(blocks: &[Vec<u8>], completed_blocks: usize) -> u64 {
+    blocks
+        .iter()
+        .take(completed_blocks)
+        .map(|b| u64::try_from(b.len()).unwrap_or(0))
+        .sum()
 }
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "internal block-transfer loop keeps execute_d1_transfer modular"
+    reason = "sends one 16-byte RDFU packet and logs interruption to crash-safe journal"
 )]
-async fn transfer_d1_blocks<T, F>(
+async fn send_rdfu_packet<T>(
     transport: &mut T,
     permit: &DfuExecutionPermit,
-    loaded: &DfuFirmwareImage,
-    report: &FirmwareInventoryReport,
-    journal: &DfuJournal,
-    config: DfuSessionConfig,
-    mut status: ResumableDfuStatus,
-    max_block_size: u16,
-    total_blocks: u32,
-    bytes_total: u64,
-    on_progress: &mut F,
-) -> Result<ResumableDfuStatus, DfuError>
-where
-    T: DfuD1Transport + ?Sized,
-    F: FnMut(DfuProgressPhase),
-{
-    let block_size = usize::from(max_block_size);
-    let mut stalled_attempts: u8 = 0;
-
-    while matches!(
-        status.phase,
-        ResumableDfuPhase::ReadyForData | ResumableDfuPhase::TransferInProgress
-    ) {
-        let block_id = status.next_block_id;
-        let block_idx = usize::try_from(block_id)
-            .map_err(|_| DfuError::InvalidPayload("next_block_id exceeds usize".to_owned()))?;
-        let block_start = block_idx.saturating_mul(block_size);
-        if block_start >= loaded.dfu_payload.len() {
-            status = transport.get_status(permit).await?;
-            break;
-        }
-        let block_end = block_start
-            .saturating_add(block_size)
-            .min(loaded.dfu_payload.len());
-
-        status = send_single_d1_block(
-            transport,
-            permit,
-            &loaded.dfu_payload[block_start..block_end],
-            block_id,
-            total_blocks,
-            report,
-            &loaded.meta.sha256_hex,
-            journal,
-            config,
-        )
-        .await?;
-
-        let completed_blocks = status.next_block_id.min(total_blocks);
-        let bytes_sent =
-            (u64::from(completed_blocks) * u64::from(max_block_size)).min(bytes_total);
-        on_progress(DfuProgressPhase::Transferring {
-            packets_sent: completed_blocks,
-            packets_total: total_blocks,
-            bytes_sent,
-            bytes_total,
-        });
-
-        if matches!(
-            status.phase,
-            ResumableDfuPhase::ReadyForData | ResumableDfuPhase::TransferInProgress
-        ) {
-            if status.next_block_id > block_id {
-                stalled_attempts = 0;
-            } else {
-                stalled_attempts = stalled_attempts.saturating_add(1);
-                if stalled_attempts >= MAX_STALLED_BLOCK_ATTEMPTS {
-                    return Err(DfuError::Transport(format!(
-                        "0x00d1 device failed to advance past block {block_id} after {MAX_STALLED_BLOCK_ATTEMPTS} attempts"
-                    )));
-                }
-            }
-        }
-    }
-
-    Ok(status)
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal chunk sender keeps transfer_d1_blocks concise"
-)]
-async fn send_single_d1_block<T>(
-    transport: &mut T,
-    permit: &DfuExecutionPermit,
-    block_bytes: &[u8],
-    block_id: u32,
+    chunk: [u8; RDFU_PACKET_BYTES],
+    block_idx: usize,
+    pkt_idx: usize,
     total_blocks: u32,
     report: &FirmwareInventoryReport,
     bundle_sha256: &str,
     journal: &DfuJournal,
-    config: DfuSessionConfig,
 ) -> Result<ResumableDfuStatus, DfuError>
 where
     T: DfuD1Transport + ?Sized,
 {
-    let mut status = ResumableDfuStatus {
-        phase: ResumableDfuPhase::TransferInProgress,
-        next_block_id: block_id,
-        cooldown_ms: 0,
-        error_code: 0,
-    };
-
-    for (chunk_pos, raw_chunk) in block_bytes.chunks(D1_CHUNK_DATA_BYTES).enumerate() {
-        let chunk_index = u8::try_from(chunk_pos)
-            .map_err(|_| DfuError::InvalidPayload("0x00d1 chunk index exceeded u8".to_owned()))?;
-        let mut chunk_buf = [0u8; D1_CHUNK_DATA_BYTES];
-        chunk_buf[..raw_chunk.len()].copy_from_slice(raw_chunk);
-
-        status = match transport
-            .send_block_chunk(permit, block_id, chunk_index, chunk_buf)
-            .await
-        {
-            Ok(next) => next,
-            Err(err) => {
-                journal.log_phase(
-                    report,
-                    bundle_sha256,
-                    "D1TransferInterrupted",
-                    format!(
-                        "Interrupted at block {block_id}/{total_blocks} chunk {chunk_index}; Bank A stays active: {err}"
-                    ),
-                )?;
-                return Err(err);
-            }
-        };
-
-        if config.honor_cooldown_sleep && status.cooldown_ms > 0 {
-            let requested = Duration::from_millis(u64::from(status.cooldown_ms));
-            tokio::time::sleep(requested.min(config.max_cooldown)).await;
-        }
-
-        if status.phase == ResumableDfuPhase::Failed {
-            let err = DfuError::D1DeviceRejected {
-                phase: status.phase,
-                error_code: status.error_code,
-            };
-            journal.log_phase(report, bundle_sha256, "Failed", err.to_string())?;
-            return Err(err);
-        }
-
-        if matches!(
-            status.phase,
-            ResumableDfuPhase::Verifying | ResumableDfuPhase::ReadyToSwitch
-        ) || status.next_block_id > block_id
-        {
-            break;
+    match transport.transfer_dfu_data(permit, chunk).await {
+        Ok(next) => Ok(next),
+        Err(err) => {
+            journal.log_phase(
+                report,
+                bundle_sha256,
+                "D1TransferInterrupted",
+                format!(
+                    "Interrupted at block {block_idx}/{total_blocks} packet {pkt_idx}; Bank A stays active: {err}"
+                ),
+            )?;
+            Err(err)
         }
     }
-
-    Ok(status)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal verification polling helper keeps execute_d1_transfer concise"
-)]
-async fn wait_d1_verification<T, F>(
+async fn resolve_d1_wait<T>(
     transport: &mut T,
     permit: &DfuExecutionPermit,
-    report: &FirmwareInventoryReport,
-    bundle_sha256: &str,
-    journal: &DfuJournal,
-    config: DfuSessionConfig,
+    fw_entity: u8,
     mut status: ResumableDfuStatus,
-    on_progress: &mut F,
+    config: DfuSessionConfig,
 ) -> Result<ResumableDfuStatus, DfuError>
 where
     T: DfuD1Transport + ?Sized,
-    F: FnMut(DfuProgressPhase),
 {
-    if status.phase != ResumableDfuPhase::Verifying {
-        return Ok(status);
-    }
-
-    on_progress(DfuProgressPhase::VerifyingChipSignature);
-    journal.log_phase(
-        report,
-        bundle_sha256,
-        "VerifyingChipSignature",
-        "Waiting for 0x00d1 device to verify Bank B cryptographic signature",
-    )?;
-
-    let mut polls = 0u8;
-    while status.phase == ResumableDfuPhase::Verifying {
-        if polls >= config.max_wait_events_per_packet {
+    let mut waits = 0u8;
+    while status.status == RdfuStatusCode::DataTransferWait {
+        if waits >= config.max_wait_events_per_packet {
             return Err(DfuError::Transport(format!(
-                "0x00d1 verification did not complete after {} status polls",
+                "0x00d1 exceeded {} consecutive DataTransferWait responses",
                 config.max_wait_events_per_packet
             )));
         }
-        polls = polls.saturating_add(1);
-        if config.honor_cooldown_sleep && status.cooldown_ms > 0 {
-            let requested = Duration::from_millis(u64::from(status.cooldown_ms));
-            tokio::time::sleep(requested.min(config.max_cooldown)).await;
+        waits = waits.saturating_add(1);
+        let wait_ms = status.wait_ms.unwrap_or(50);
+        if let Some(event_status) = transport.wait_for_status_event(wait_ms).await? {
+            status = event_status;
+        } else {
+            if config.honor_cooldown_sleep && wait_ms > 0 {
+                let requested = Duration::from_millis(u64::from(wait_ms));
+                tokio::time::sleep(requested.min(config.max_cooldown)).await;
+            }
+            status = transport.get_status(permit, fw_entity).await?;
         }
-        status = transport.get_status(permit).await?;
     }
-
     Ok(status)
+}
+
+fn record_d1_failure<F>(
+    journal: &DfuJournal,
+    report: &FirmwareInventoryReport,
+    bundle_sha256: &str,
+    err: &DfuError,
+    on_progress: &mut F,
+) -> Result<(), DfuError>
+where
+    F: FnMut(DfuProgressPhase),
+{
+    let message = err.to_string();
+    on_progress(DfuProgressPhase::Failed {
+        message: message.clone(),
+    });
+    journal.log_phase(report, bundle_sha256, "Failed", message)?;
+    Ok(())
 }
 
 fn pause_for_bank_switch<F>(

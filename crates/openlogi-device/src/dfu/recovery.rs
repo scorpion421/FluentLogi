@@ -10,10 +10,11 @@ use hidpp::feature::CreatableFeature as _;
 use hidpp::feature::device_information::{DeviceEntityFirmwareInfo, DeviceInformationFeature};
 use hidpp::feature::dfu::{DfuFeature, DfuStatusPacket};
 use hidpp::feature::dfu_control::{
-    BOLT_FEATURE_ID, DfuControlBoltFeature, DfuControlSignedFeature, SIGNED_FEATURE_ID,
+    BOLT_FEATURE_ID, DfuControlBoltFeature, DfuControlSignedFeature, DfuControlState,
+    SIGNED_FEATURE_ID,
 };
 use hidpp::feature::dfu_resumable::{
-    DfuResumableFeature, ResumableDfuCapabilities, ResumableDfuStatus,
+    DfuResumableFeature, ResumableDfuCapabilities, ResumableDfuEvent, ResumableDfuStatus,
 };
 use hidpp::feature::feature_set::FeatureSetFeature;
 use hidpp::feature::root::RootFeature;
@@ -46,6 +47,8 @@ const DEFAULT_STATUS_EVENT_TIMEOUT: Duration = Duration::from_secs(15);
 const DEFAULT_POST_RESTART_TIMEOUT: Duration = Duration::from_secs(15);
 /// Minimum wire payload bytes for a `0x00d0` status notification.
 const D0_STATUS_MIN_PAYLOAD_LEN: usize = 5;
+/// Minimum wire payload bytes for a `0x00d1` status notification.
+const D1_STATUS_MIN_PAYLOAD_LEN: usize = 2;
 
 /// Classify a device's DFU protocol safety class and build a complete
 /// [`FirmwareInventoryReport`] from raw `0x0003` firmware entities and
@@ -288,8 +291,8 @@ async fn read_channel_firmware_entities(
 /// Exit bootloader recovery mode on a live HID++ channel by sending
 /// `0x00d0::restart(entity_index)` under a sealed `SignedBootloaderD0` permit.
 ///
-/// Refuses to execute unless a read-only channel inspection confirms the device
-/// is currently booted in bootloader recovery mode and is not Class 3 blocked.
+/// Pass [`hidpp::feature::dfu::RESTART_ALL_ENTITIES`] (`0xFF`) to restart all
+/// entities back into the installed application firmware.
 pub async fn exit_bootloader_recovery(
     channel: &Arc<HidppChannel>,
     device_index: u8,
@@ -368,7 +371,7 @@ where
         report,
         "",
         "ExitBootloaderRecovery",
-        format!("Sending 0x00d0 restart({entity_index}) to exit bootloader recovery mode"),
+        format!("Sending 0x00d0 restart(0x{entity_index:02x}) to exit bootloader recovery mode"),
     )?;
     transport.restart_entity(&permit, entity_index).await?;
     let restored_version = transport.verify_post_restart_version().await?;
@@ -498,11 +501,25 @@ impl DfuD0Transport for HidppD0Transport {
                     .map(|state| u16::from(state.dfu_control_timeout_secs))
                     .filter(|secs| *secs > 0)
                     .unwrap_or(DEFAULT_BOOTLOADER_TIMEOUT_SECS);
-                bolt.set_dfu_control(true, 0, magic_key)
-                    .await
-                    .map_err(|err| {
-                        DfuError::Transport(format!("0x00c3 setDfuControl failed: {err}"))
-                    })?;
+                if current.is_some_and(DfuControlState::reboots_immediately) {
+                    // action_type == 0: target reboots into bootloader immediately
+                    // without sending a HID++ reply.
+                    bolt.set_dfu_control_no_reply(true, 0, magic_key)
+                        .await
+                        .map_err(|err| {
+                            DfuError::Transport(format!(
+                                "0x00c3 immediate setDfuControl failed: {err}"
+                            ))
+                        })?;
+                } else if let Err(err) = bolt.set_dfu_control(true, 0, magic_key).await {
+                    // Some Bolt devices reboot immediately even when status omits
+                    // action_type; tolerate reply failure if 0x00d0 is already live.
+                    if !matches!(root.get_feature(DfuFeature::ID).await, Ok(Some(_))) {
+                        return Err(DfuError::Transport(format!(
+                            "0x00c3 setDfuControl failed: {err}"
+                        )));
+                    }
+                }
                 return Ok(timeout_secs);
             }
 
@@ -522,12 +539,13 @@ impl DfuD0Transport for HidppD0Transport {
                     .map(|state| u16::from(state.dfu_control_timeout_secs))
                     .filter(|secs| *secs > 0)
                     .unwrap_or(DEFAULT_BOOTLOADER_TIMEOUT_SECS);
-                signed
-                    .set_dfu_control(true, 0, magic_key)
-                    .await
-                    .map_err(|err| {
-                        DfuError::Transport(format!("0x00c2 setDfuControl failed: {err}"))
-                    })?;
+                if let Err(err) = signed.set_dfu_control(true, 0, magic_key).await
+                    && !matches!(root.get_feature(DfuFeature::ID).await, Ok(Some(_)))
+                {
+                    return Err(DfuError::Transport(format!(
+                        "0x00c2 setDfuControl failed: {err}"
+                    )));
+                }
                 return Ok(timeout_secs);
             }
 
@@ -630,11 +648,13 @@ impl DfuD0Transport for HidppD0Transport {
 }
 
 /// Live HID++ 2.0 channel adapter implementing [`DfuD1Transport`] for `0x00d1`
-/// dual-bank resumable DFU devices.
+/// dual-bank resumable RDFU devices.
 pub struct HidppD1Transport {
     channel: Arc<HidppChannel>,
     device_index: u8,
     resumable_feature: Option<DfuResumableFeature>,
+    status_rx: Option<mpsc::UnboundedReceiver<ResumableDfuStatus>>,
+    status_listener: Option<MessageListenerGuard>,
     post_restart_timeout: Duration,
 }
 
@@ -647,6 +667,8 @@ impl HidppD1Transport {
             channel,
             device_index,
             resumable_feature: None,
+            status_rx: None,
+            status_listener: None,
             post_restart_timeout: DEFAULT_POST_RESTART_TIMEOUT,
         }
     }
@@ -670,11 +692,37 @@ impl HidppD1Transport {
                 .ok_or(DfuError::FeatureUnsupported {
                     feature_id: DfuResumableFeature::ID,
                 })?;
+
+            let feature_index = info.index;
+            let device_index = self.device_index;
+            let (tx, rx) = mpsc::unbounded_channel();
+            let listener = self.channel.add_msg_listener_guarded(move |raw, matched| {
+                if matched {
+                    return;
+                }
+                let msg = v20::Message::from(raw);
+                let header = msg.header();
+                if header.device_index != device_index
+                    || header.feature_index != feature_index
+                    || header.software_id.to_lo() != 0
+                    || msg.payload_len() < D1_STATUS_MIN_PAYLOAD_LEN
+                {
+                    return;
+                }
+                if let Some(ResumableDfuEvent::Status(status)) =
+                    ResumableDfuEvent::decode(header.function_id.to_lo(), &msg.extend_payload())
+                {
+                    let _ = tx.send(status);
+                }
+            });
+
             self.resumable_feature = Some(DfuResumableFeature::new(
                 Arc::clone(&self.channel),
                 self.device_index,
-                info.index,
+                feature_index,
             ));
+            self.status_rx = Some(rx);
+            self.status_listener = Some(listener);
         }
         self.resumable_feature
             .as_ref()
@@ -701,12 +749,13 @@ impl DfuD1Transport for HidppD1Transport {
     fn get_status<'a>(
         &'a mut self,
         permit: &'a DfuExecutionPermit,
+        fw_entity: u8,
     ) -> BoxFuture<'a, Result<ResumableDfuStatus, DfuError>> {
         Box::pin(async move {
             authorize_dfu_feature(permit, DfuResumableFeature::ID)?;
             let feature = self.ensure_resumable_feature().await?;
             feature
-                .get_dfu_status()
+                .get_dfu_status(fw_entity)
                 .await
                 .map_err(|err| DfuError::Transport(format!("0x00d1 getDfuStatus failed: {err}")))
         })
@@ -715,49 +764,65 @@ impl DfuD1Transport for HidppD1Transport {
     fn start_dfu<'a>(
         &'a mut self,
         permit: &'a DfuExecutionPermit,
-        entity_index: u8,
-        total_bytes: u32,
-        header_prefix: [u8; 8],
+        fw_entity: u8,
+        magic: [u8; 10],
     ) -> BoxFuture<'a, Result<ResumableDfuStatus, DfuError>> {
         Box::pin(async move {
             authorize_dfu_feature(permit, DfuResumableFeature::ID)?;
             let feature = self.ensure_resumable_feature().await?;
             feature
-                .start_dfu(entity_index, total_bytes, header_prefix)
+                .start_dfu(fw_entity, magic)
                 .await
                 .map_err(|err| DfuError::Transport(format!("0x00d1 startDfu failed: {err}")))
         })
     }
 
-    fn send_block_chunk<'a>(
+    fn transfer_dfu_data<'a>(
         &'a mut self,
         permit: &'a DfuExecutionPermit,
-        block_id: u32,
-        chunk_index: u8,
-        data: [u8; 11],
+        data: [u8; 16],
     ) -> BoxFuture<'a, Result<ResumableDfuStatus, DfuError>> {
         Box::pin(async move {
             authorize_dfu_feature(permit, DfuResumableFeature::ID)?;
             let feature = self.ensure_resumable_feature().await?;
             feature
-                .send_block_chunk(block_id, chunk_index, data)
+                .transfer_dfu_data(data)
                 .await
-                .map_err(|err| DfuError::Transport(format!("0x00d1 sendBlockChunk failed: {err}")))
+                .map_err(|err| DfuError::Transport(format!("0x00d1 transferDfuData failed: {err}")))
+        })
+    }
+
+    fn wait_for_status_event(
+        &mut self,
+        wait_ms: u16,
+    ) -> BoxFuture<'_, Result<Option<ResumableDfuStatus>, DfuError>> {
+        Box::pin(async move {
+            let Some(rx) = self.status_rx.as_mut() else {
+                return Ok(None);
+            };
+            // Be tolerant of early RDFU firmware requiring up to 3x the hinted wait.
+            let timeout_ms = u64::from(wait_ms).saturating_mul(3).clamp(200, 15_000);
+            match tokio::time::timeout(Duration::from_millis(timeout_ms), rx.recv()).await {
+                Ok(Some(status)) => Ok(Some(status)),
+                Ok(None) | Err(_) => Ok(None),
+            }
         })
     }
 
     fn switch_firmware<'a>(
         &'a mut self,
         permit: &'a DfuExecutionPermit,
-        entity_index: u8,
+        fw_entity: u8,
+        defer: bool,
+        force: bool,
     ) -> BoxFuture<'a, Result<(), DfuError>> {
         Box::pin(async move {
             authorize_dfu_feature(permit, DfuResumableFeature::ID)?;
             let feature = self.ensure_resumable_feature().await?;
             feature
-                .switch_firmware(entity_index)
+                .switch_firmware(fw_entity, defer, force)
                 .await
-                .map_err(|err| DfuError::Transport(format!("0x00d1 switchFirmware failed: {err}")))
+                .map_err(|err| DfuError::Transport(format!("0x00d1 applyDfu failed: {err}")))
         })
     }
 

@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use hidpp::feature::dfu::DfuStatusCode;
 use hidpp::feature::dfu_control::DEFAULT_DFU_MAGIC_KEY;
-use hidpp::feature::dfu_resumable::ResumableDfuPhase;
+use hidpp::feature::dfu_resumable::RdfuStatusCode;
 use openlogi_core::firmware::{DfuPreflightReport, VerifiedFirmwareBundle};
 use openlogi_core::hid::WriteError;
 use thiserror::Error;
@@ -50,8 +50,8 @@ pub use session_d1::{DfuD1Transport, confirm_d1_bank_switch, execute_d1_transfer
 /// external proc-macro dependencies into `openlogi-device`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Verified firmware metadata and raw 16-byte-aligned payload bytes handed to
-/// the DFU transfer state machines.
+/// Verified firmware metadata and raw payload bytes handed to the DFU transfer
+/// state machines.
 ///
 /// Mirrors `openlogi_core::firmware::verify::LoadedFirmwareBundle` without
 /// coupling `openlogi-device` to host filesystem or cabinet-extraction crates.
@@ -59,10 +59,14 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub struct DfuFirmwareImage {
     /// Verified high-level bundle metadata and compatibility attributes.
     pub meta: VerifiedFirmwareBundle,
-    /// First 16 bytes of the `.dfu` image (the `0x00d0` `dfuStart` header).
+    /// First 16 bytes of the `.dfu` image (`0x00d0` `dfuStart` header), or
+    /// `[fw_entity, magic[0..10], 0, 0, 0, 0, 0]` for `0x00d1` RDFU bundles.
     pub dfu_header: [u8; 16],
-    /// Remaining 16-byte-aligned firmware data and signature packets after `dfu_header`.
+    /// Remaining 16-byte-aligned firmware data and signature packets after
+    /// `dfu_header` (`0x00d0`), or concatenated block bytes (`0x00d1`).
     pub dfu_payload: Vec<u8>,
+    /// Per-block payloads for `0x00d1` RDFU JSON bundles (empty for `0x00d0`).
+    pub rdfu_blocks: Vec<Vec<u8>>,
 }
 
 /// Configuration options controlling DFU transfer pacing and bootloader arming.
@@ -76,8 +80,8 @@ pub struct DfuSessionConfig {
     ///
     /// Set to `false` in deterministic simulation tests to avoid wall-clock waits.
     pub honor_cooldown_sleep: bool,
-    /// Maximum consecutive `WaitForEvent` / `Verifying` status polls tolerated
-    /// per step before declaring the device stalled.
+    /// Maximum consecutive wait / busy status replies tolerated per step before
+    /// declaring the device stalled.
     pub max_wait_events_per_packet: u8,
 }
 
@@ -105,7 +109,7 @@ pub enum DfuSessionOutcome {
     },
     /// `0x00d1` dual-bank transfer into inactive Bank B succeeded and passed
     /// chip signature verification; waiting for explicit user confirmation
-    /// before calling `switchFirmware`.
+    /// before calling `applyDfu` (`switchFirmware`).
     AwaitingBankSwitchConfirm {
         /// Target firmware entity index ready to switch.
         entity_index: u8,
@@ -151,12 +155,12 @@ pub enum DfuError {
         status: DfuStatusCode,
     },
     /// Device rejected a `0x00d1` resumable DFU command or verification step.
-    #[error("device rejected 0x00d1 resumable DFU (phase {phase:?}, error {error_code:#04x})")]
+    #[error("device rejected 0x00d1 resumable DFU for entity #{fw_entity}: {status:?}")]
     D1DeviceRejected {
-        /// Reported resumable DFU phase.
-        phase: ResumableDfuPhase,
-        /// Device-reported error byte.
-        error_code: u8,
+        /// Target firmware entity index echoed by the device.
+        fw_entity: u8,
+        /// Reported RDFU status code.
+        status: RdfuStatusCode,
     },
     /// Device did not reconnect in bootloader mode within the arming timeout.
     #[error("timed out after {timeout_secs}s waiting for device bootloader reconnect")]

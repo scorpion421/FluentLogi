@@ -5,6 +5,17 @@ All notable changes to FluentLogi are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.17.0-beta.2] - 2026-12-31
+
+Hardened the entire HID++ 2.0 DFU wire stack (`0x00c2`, `0x00c3`, `0x00d0`, and `0x00d1` RDFU), `.cab` / `.zip` / `.dfu` / RDFU JSON verification, and live LVFS catalog resolution against real Logitech hardware protocol behavior without changing `config.toml` (`schema v18`) or IPC (`v67`) compatibility.
+
+### Fixed
+
+- **Exact `0x00c2` / `0x00c3` bootloader arming and immediate-reboot handling**: Moved the `"DFU"` unlock magic key to wire bytes `4..7`, separated `0x00c2` (`byte[2] & 1`) from `0x00c3` (`action_type` and `action_data`) status decoding, and switched `0x00c3` targets reporting `action_type == 0` to fire-and-forget arming so devices that reboot into bootloader immediately no longer fail waiting for a reply.
+- **Exact `0x00d0` packet numbering, status decoding, and system restart (`0xFF`)**: Fixed `dfuCmdData0..3` framing to 1-based modulo-4 sequence numbering (`1, 2, 3, 0`), masked bit `0x80` (`With_Device_Params`) on status packets, aligned the full `0x00..=0x28` status table (adding `UnsupportedFwEntity` at `0x12` and treating `CommandInProgress` at `0x19` as a wait state), and updated system-wide restarts and `ExitBootloader` recovery to send entity `0xFF`.
+- **Real `0x00d1` RDFU dual-bank protocol and JSON container support**: Rewrote the `0x00d1` wire layer and state machine to match Logitech's real 5-function pull-driven RDFU protocol (`getCapabilities`, `startDfu(entity, 10-byte magic)`, `getDfuStatus(entity)`, `applyDfu(entity, defer, force)`, and raw 16-byte `transferDfuData` packets with `DataTransferReady`, `DfuTransferPktAck`, `DataTransferWait`, and unsolicited status events), plus full parsing of Logitech RDFU JSON firmware containers while keeping explicit user confirmation before bank switch mandatory.
+- **Live LVFS catalog (`firmware.xml.zst`), relative URLs, `.dfu` headers, and `.zip`-in-`.cab` unwrapping**: Switched on-demand LVFS update checks from the empty legacy `firmware.xml.gz` stub to the active Zstandard-compressed `firmware.xml.zst` catalog with an explicit `FluentLogi` `User-Agent`, resolved relative `<location>` filenames against `https://cdn.fwupd.org/downloads/`, aligned 16-byte `.dfu` header parsing to Logitech's canonical byte offsets (`magicStr` at `1..11`, `encrypt` at `11`, `securLvl` at `13`), and added pure-Rust `.zip`-inside-`.cab` payload extraction while preserving permanent Class 3 (`RQR*`/`U00*`) hard-blocks.
+
 ## [0.17.0-beta.1] - 2026-12-31
 
 Added hardware-protected Logitech firmware inspection, on-demand LVFS update lookup, verified offline `.cab` and `.dfu` package flashing for chip-signed devices (`0x00d1` dual-bank and `0x00c2`/`0x00c3` + `0x00d0` bootloaders), and keyboard-accessible bootloader recovery across the background agent, desktop Fluent 2 UI, and `fluentlogi firmware` CLI (IPC `v67`).

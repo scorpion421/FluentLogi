@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flate2::read::GzDecoder;
-use hidpp::feature::dfu::DfuStatusPacket;
+use hidpp::feature::dfu::{DfuStatusPacket, RESTART_ALL_ENTITIES};
 use openlogi_agent_core::dfu_guard::{DfuQuiescentGuard, FirmwareDeviceTarget};
 use openlogi_agent_core::orchestrator::{Orchestrator, SharedHandles};
 use openlogi_agent_core::receiver_access::ExclusiveAccessReason;
@@ -32,13 +32,20 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 use tokio::sync::{Mutex, Notify, oneshot};
 use tracing::{debug, info, warn};
 
-/// Official LVFS compressed AppStream firmware catalog URL.
+/// Official LVFS Zstandard-compressed AppStream firmware catalog URL.
+///
+/// NOTE: `firmware.xml.gz` on LVFS is a legacy stub with zero Logitech entries;
+/// the active Logitech catalog is published in `firmware.xml.zst` (and `.xz`).
 ///
 /// STRICT PRIVACY INVARIANT: fetched ONLY when the user explicitly triggers
 /// `check_lvfs_updates` (GUI button or `fluentlogi firmware check`). Zero
 /// background timers, zero serial numbers, and zero `unit_id` values are ever
 /// transmitted.
-pub const LVFS_CATALOG_URL: &str = "https://cdn.fwupd.org/downloads/firmware.xml.gz";
+pub const LVFS_CATALOG_URL: &str = "https://cdn.fwupd.org/downloads/firmware.xml.zst";
+
+/// Explicit User-Agent sent for manual LVFS catalog requests (`cdn.fwupd.org`
+/// rejects generic HTTP library user agents with HTTP 403).
+const LVFS_USER_AGENT: &str = concat!("FluentLogi/", env!("CARGO_PKG_VERSION"));
 
 /// Upper bound (`64 MiB`) on decompressed LVFS `firmware.xml` size.
 const MAX_LVFS_XML_BYTES: u64 = 64 * 1024 * 1024;
@@ -238,15 +245,26 @@ pub fn collect_preflight_host_context(confirm_receiver_disconnect: bool) -> Pref
     }
 }
 
-/// Decompress a gzip stream into a UTF-8 string while enforcing `max_bytes`.
-fn decompress_gzip_capped<R: std::io::Read>(reader: R, max_bytes: u64) -> Result<String, String> {
-    let mut decoder = GzDecoder::new(reader);
+/// Decompress a Zstandard or gzip LVFS catalog stream into a UTF-8 string while
+/// enforcing `max_bytes`.
+fn decompress_lvfs_catalog_capped(compressed: &[u8], max_bytes: u64) -> Result<String, String> {
     let mut raw = Vec::new();
-    decoder
-        .by_ref()
-        .take(max_bytes.saturating_add(1))
-        .read_to_end(&mut raw)
-        .map_err(|err| format!("failed to decompress LVFS firmware catalog: {err}"))?;
+    if compressed.starts_with(&[0x1F, 0x8B]) {
+        let mut decoder = GzDecoder::new(compressed);
+        decoder
+            .by_ref()
+            .take(max_bytes.saturating_add(1))
+            .read_to_end(&mut raw)
+            .map_err(|err| format!("failed to decompress gzip LVFS firmware catalog: {err}"))?;
+    } else {
+        let mut decoder = zstd::stream::read::Decoder::new(compressed)
+            .map_err(|err| format!("failed to initialize zstd LVFS catalog decoder: {err}"))?;
+        decoder
+            .by_ref()
+            .take(max_bytes.saturating_add(1))
+            .read_to_end(&mut raw)
+            .map_err(|err| format!("failed to decompress zstd LVFS firmware catalog: {err}"))?;
+    }
     if u64::try_from(raw.len()).unwrap_or(u64::MAX) > max_bytes {
         return Err(format!(
             "decompressed LVFS catalog exceeded {max_bytes} byte safety limit"
@@ -256,7 +274,7 @@ fn decompress_gzip_capped<R: std::io::Read>(reader: R, max_bytes: u64) -> Result
         .map_err(|err| format!("LVFS firmware catalog is not valid UTF-8: {err}"))
 }
 
-/// Download and parse the public LVFS `firmware.xml.gz` catalog for `report`.
+/// Download and parse the public LVFS `firmware.xml.zst` catalog for `report`.
 ///
 /// STRICT PRIVACY INVARIANT: called ONLY on explicit user action. Sends a plain
 /// HTTPS GET for the static public catalog and filters locally using only public
@@ -275,15 +293,24 @@ pub fn fetch_lvfs_updates_for_report(
     let agent: ureq::Agent = config.into();
     let response = agent
         .get(LVFS_CATALOG_URL)
+        .header("User-Agent", LVFS_USER_AGENT)
         .header("Accept-Encoding", "identity")
         .call()
         .map_err(|err| format!("failed to fetch LVFS catalog from {LVFS_CATALOG_URL}: {err}"))?;
 
-    let limited_body = response
+    let mut compressed = Vec::new();
+    response
         .into_body()
         .into_reader()
-        .take(MAX_LVFS_COMPRESSED_BYTES.saturating_add(1));
-    let xml = decompress_gzip_capped(limited_body, MAX_LVFS_XML_BYTES)?;
+        .take(MAX_LVFS_COMPRESSED_BYTES.saturating_add(1))
+        .read_to_end(&mut compressed)
+        .map_err(|err| format!("failed to read LVFS catalog response: {err}"))?;
+    if u64::try_from(compressed.len()).unwrap_or(u64::MAX) > MAX_LVFS_COMPRESSED_BYTES {
+        return Err(format!(
+            "compressed LVFS catalog exceeded {MAX_LVFS_COMPRESSED_BYTES} byte safety limit"
+        ));
+    }
+    let xml = decompress_lvfs_catalog_capped(&compressed, MAX_LVFS_XML_BYTES)?;
     Ok(parse_lvfs_catalog_xml(
         &xml,
         &match_guids,
@@ -690,6 +717,7 @@ impl FirmwareManager {
             meta: loaded.meta,
             dfu_header: loaded.dfu_header,
             dfu_payload: loaded.dfu_payload,
+            rdfu_blocks: loaded.rdfu_blocks,
         };
         let status_cell = Arc::clone(&self.status);
         let control_cell = Arc::clone(&self.active_control);
@@ -964,6 +992,7 @@ impl FirmwareManager {
             meta: loaded.meta,
             dfu_header: loaded.dfu_header,
             dfu_payload: loaded.dfu_payload,
+            rdfu_blocks: loaded.rdfu_blocks,
         };
         let status_cell = Arc::clone(&self.status);
         let control_cell = Arc::clone(&self.active_control);
@@ -1572,14 +1601,12 @@ async fn run_exit_bootloader_task(
             }
         };
 
-    let entity_index = report
-        .active_main_entity()
-        .map_or(0, |entity| entity.entity_index);
+    let entity_index = RESTART_ALL_ENTITIES;
     let _ = journal.log_phase(
         &report,
         "",
         "ExitBootloaderRecovery",
-        format!("Sending 0x00d0 restart({entity_index}) to exit bootloader recovery mode"),
+        format!("Sending 0x00d0 restart(0x{entity_index:02x}) to exit bootloader recovery mode"),
     );
 
     match exit_bootloader_recovery(
@@ -1737,18 +1764,25 @@ mod tests {
     }
 
     #[test]
-    fn gzip_decompression_enforces_size_cap() {
+    fn catalog_decompression_handles_zstd_and_gzip_and_enforces_size_cap() {
         let payload = "A".repeat(1024);
+
+        let compressed_zst =
+            zstd::stream::encode_all(payload.as_bytes(), 0).expect("encode zstd");
+        let ok_zst = decompress_lvfs_catalog_capped(&compressed_zst, 2048).expect("zstd ok");
+        assert_eq!(ok_zst.len(), 1024);
+        let err_zst = decompress_lvfs_catalog_capped(&compressed_zst, 512)
+            .expect_err("must reject zstd payloads exceeding cap");
+        assert!(err_zst.contains("safety limit"));
+
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
         encoder.write_all(payload.as_bytes()).expect("write gzip");
-        let compressed = encoder.finish().expect("finish gzip");
-
-        let ok = decompress_gzip_capped(compressed.as_slice(), 2048).expect("within cap");
-        assert_eq!(ok.len(), 1024);
-
-        let err = decompress_gzip_capped(compressed.as_slice(), 512)
-            .expect_err("must reject payloads exceeding decompressed cap");
-        assert!(err.contains("safety limit"));
+        let compressed_gz = encoder.finish().expect("finish gzip");
+        let ok_gz = decompress_lvfs_catalog_capped(&compressed_gz, 2048).expect("gzip ok");
+        assert_eq!(ok_gz.len(), 1024);
+        let err_gz = decompress_lvfs_catalog_capped(&compressed_gz, 512)
+            .expect_err("must reject gzip payloads exceeding cap");
+        assert!(err_gz.contains("safety limit"));
     }
 
     #[test]

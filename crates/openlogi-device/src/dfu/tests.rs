@@ -5,9 +5,9 @@ use std::fs;
 use std::path::Path;
 
 use hidpp::feature::FeatureType;
-use hidpp::feature::dfu::{DfuStatusCode, DfuStatusPacket};
+use hidpp::feature::dfu::{DfuStatusCode, DfuStatusPacket, RESTART_ALL_ENTITIES};
 use hidpp::feature::dfu_resumable::{
-    ResumableDfuCapabilities, ResumableDfuPhase, ResumableDfuStatus,
+    RdfuStatusCode, ResumableDfuCapabilities, ResumableDfuStatus,
 };
 use openlogi_core::firmware::{
     DfuProgressPhase, DfuProtocolClass, FirmwareBundleFormat, FirmwareEntityKind,
@@ -93,11 +93,11 @@ fn make_image(
 ) -> DfuFirmwareImage {
     let mut header = [0u8; 16];
     header[0] = target_entity_index;
-    header[1] = 1;
     let prefix_bytes = magic_prefix.as_bytes();
-    let copy_len = prefix_bytes.len().min(3);
-    header[2..2 + copy_len].copy_from_slice(&prefix_bytes[..copy_len]);
-    header[13] = 2;
+    let copy_len = prefix_bytes.len().min(10);
+    header[1..=copy_len].copy_from_slice(&prefix_bytes[..copy_len]);
+    header[11] = 1; // AES encryption mode
+    header[13] = 2; // security level
     header[14..16].copy_from_slice(&build.to_be_bytes());
 
     let mut payload = Vec::with_capacity(packet_count * 16);
@@ -126,6 +126,56 @@ fn make_image(
         },
         dfu_header: header,
         dfu_payload: payload,
+        rdfu_blocks: Vec::new(),
+    }
+}
+
+fn make_rdfu_image(
+    magic_prefix: &str,
+    target_entity_index: u8,
+    version: (u8, u8, u16),
+    block_count: usize,
+    packets_per_block: usize,
+    sha256_hex: &str,
+) -> DfuFirmwareImage {
+    let (major, minor, build) = version;
+    let mut header = [0u8; 16];
+    header[0] = target_entity_index;
+    header[1..11].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+
+    let mut blocks = Vec::with_capacity(block_count);
+    let mut flat = Vec::new();
+    for blk in 0..block_count {
+        let mut block_bytes = Vec::with_capacity(packets_per_block * 16);
+        for pkt in 0..packets_per_block {
+            let marker = u8::try_from((blk * 16 + pkt + 1) % 255).unwrap_or(1);
+            block_bytes.extend_from_slice(&[marker; 16]);
+        }
+        flat.extend_from_slice(&block_bytes);
+        blocks.push(block_bytes);
+    }
+    let payload_len = u64::try_from(flat.len()).unwrap_or(0);
+
+    DfuFirmwareImage {
+        meta: VerifiedFirmwareBundle {
+            source_path: "firmware.cab".to_owned(),
+            format: FirmwareBundleFormat::LvfsCab,
+            sha256_hex: sha256_hex.to_owned(),
+            magic_prefix: magic_prefix.to_owned(),
+            target_entity_index,
+            major,
+            minor,
+            build,
+            security_level: 0,
+            payload_len,
+            jcat_verified: true,
+            pkcs7_signature_present: true,
+            release_notes: Some("RDFU dual-bank update".to_owned()),
+            warnings: Vec::new(),
+        },
+        dfu_header: header,
+        dfu_payload: flat,
+        rdfu_blocks: blocks,
     }
 }
 
@@ -151,7 +201,8 @@ fn read_journal_entries(path: &Path) -> Vec<DfuJournalEntry> {
 }
 
 /// Deterministic simulated `0x00d0` transport supporting mid-transfer
-/// disconnects, `WaitForEvent` cooldowns, and bootloader recovery re-entry.
+/// disconnects, `WaitForEvent`/`CommandInProgress` cooldowns, system restart,
+/// and bootloader recovery re-entry.
 struct MockD0Transport {
     prepare_calls: u32,
     reconnect_calls: u32,
@@ -165,6 +216,7 @@ struct MockD0Transport {
     total_expected_packets: u32,
     post_restart_version: String,
     reject_status: Option<DfuStatusCode>,
+    final_success_code: DfuStatusCode,
 }
 
 impl MockD0Transport {
@@ -182,6 +234,7 @@ impl MockD0Transport {
             total_expected_packets,
             post_restart_version: post_restart_version.to_owned(),
             reject_status: None,
+            final_success_code: DfuStatusCode::SuccessEntityRestartRequired,
         }
     }
 }
@@ -220,6 +273,7 @@ impl DfuD0Transport for MockD0Transport {
             Ok(DfuStatusPacket {
                 pkt_num: 0,
                 status: DfuStatusCode::PacketSuccess,
+                has_device_params: false,
                 cooldown_ms: 0,
                 raw_params: [0; 4],
             })
@@ -244,6 +298,7 @@ impl DfuD0Transport for MockD0Transport {
                 return Ok(DfuStatusPacket {
                     pkt_num: current,
                     status: err_status,
+                    has_device_params: false,
                     cooldown_ms: 0,
                     raw_params: [0; 4],
                 });
@@ -254,7 +309,7 @@ impl DfuD0Transport for MockD0Transport {
 
             let is_last = self.received_packets == self.total_expected_packets;
             let final_code = if is_last {
-                DfuStatusCode::SuccessEntityRestartRequired
+                self.final_success_code
             } else {
                 DfuStatusCode::PacketSuccess
             };
@@ -263,12 +318,14 @@ impl DfuD0Transport for MockD0Transport {
                 self.pending_event = Some(DfuStatusPacket {
                     pkt_num: self.received_packets,
                     status: final_code,
+                    has_device_params: true,
                     cooldown_ms: 0,
                     raw_params: [0; 4],
                 });
                 return Ok(DfuStatusPacket {
                     pkt_num: self.received_packets,
                     status: DfuStatusCode::WaitForEvent,
+                    has_device_params: true,
                     cooldown_ms: 250,
                     raw_params: [0, 250, 0, 0],
                 });
@@ -277,6 +334,7 @@ impl DfuD0Transport for MockD0Transport {
             Ok(DfuStatusPacket {
                 pkt_num: self.received_packets,
                 status: final_code,
+                has_device_params: false,
                 cooldown_ms: 0,
                 raw_params: [0; 4],
             })
@@ -308,42 +366,71 @@ impl DfuD0Transport for MockD0Transport {
     }
 }
 
-/// Deterministic simulated `0x00d1` dual-bank transport with persistent Bank B
-/// progress across disconnects while Bank A remains running.
+/// Deterministic simulated `0x00d1` dual-bank RDFU transport with persistent
+/// Bank B progress across disconnects while Bank A remains running.
 struct MockD1Transport {
-    max_block_size: u16,
-    total_blocks: u32,
-    phase: ResumableDfuPhase,
-    next_block_id: u32,
-    disconnect_once_at_block: Option<u32>,
+    total_blocks: u16,
+    packets_per_block: u32,
+    current_block: u16,
+    current_pkt: u32,
+    completed: bool,
+    disconnect_once_at_block: Option<u16>,
+    wait_once_at_block: Option<u16>,
+    pending_event: Option<ResumableDfuStatus>,
     start_calls: u32,
-    sent_blocks: Vec<u32>,
-    switch_calls: Vec<u8>,
+    sent_blocks: Vec<u16>,
+    switch_calls: Vec<(u8, bool, bool)>,
     bank_a_active: bool,
     post_switch_version: String,
-    chunks_in_current_block: u8,
+    fw_entity: u8,
 }
 
 impl MockD1Transport {
-    fn new(max_block_size: u16, total_blocks: u32, post_switch_version: &str) -> Self {
+    fn new(total_blocks: u16, packets_per_block: u32, post_switch_version: &str) -> Self {
         Self {
-            max_block_size,
             total_blocks,
-            phase: ResumableDfuPhase::Idle,
-            next_block_id: 0,
+            packets_per_block,
+            current_block: 0,
+            current_pkt: 0,
+            completed: false,
             disconnect_once_at_block: None,
+            wait_once_at_block: None,
+            pending_event: None,
             start_calls: 0,
             sent_blocks: Vec::new(),
             switch_calls: Vec::new(),
             bank_a_active: true,
             post_switch_version: post_switch_version.to_owned(),
-            chunks_in_current_block: 0,
+            fw_entity: 0,
         }
     }
 
-    fn chunks_per_block(&self) -> u8 {
-        let chunks = usize::from(self.max_block_size).div_ceil(11);
-        u8::try_from(chunks).unwrap_or(1)
+    fn status_ready(&self) -> ResumableDfuStatus {
+        let mut payload = [0u8; 16];
+        payload[0] = self.fw_entity;
+        if self.completed {
+            payload[1] = u8::from(RdfuStatusCode::DfuTransferComplete);
+        } else {
+            payload[1] = u8::from(RdfuStatusCode::DataTransferReady);
+            payload[2..4].copy_from_slice(&self.current_block.to_be_bytes());
+        }
+        ResumableDfuStatus::from_payload(&payload)
+    }
+
+    fn status_pkt_ack(&self, pkt: u32) -> ResumableDfuStatus {
+        let mut payload = [0u8; 16];
+        payload[0] = self.fw_entity;
+        payload[1] = u8::from(RdfuStatusCode::DfuTransferPktAck);
+        payload[2..6].copy_from_slice(&pkt.to_be_bytes());
+        ResumableDfuStatus::from_payload(&payload)
+    }
+
+    fn status_wait(&self, delay_ms: u16) -> ResumableDfuStatus {
+        let mut payload = [0u8; 16];
+        payload[0] = self.fw_entity;
+        payload[1] = u8::from(RdfuStatusCode::DataTransferWait);
+        payload[2..4].copy_from_slice(&delay_ms.to_be_bytes());
+        ResumableDfuStatus::from_payload(&payload)
     }
 }
 
@@ -355,10 +442,10 @@ impl DfuD1Transport for MockD1Transport {
         Box::pin(async move {
             authorize_dfu_feature(permit, hidpp::feature::dfu_resumable::FEATURE_ID)?;
             Ok(ResumableDfuCapabilities {
-                max_block_size: self.max_block_size,
                 supports_resume: true,
-                supports_signature_verify: true,
-                raw_flags: 0x03,
+                supports_defer: true,
+                supports_force: true,
+                raw_flags: 0x07,
             })
         })
     }
@@ -366,97 +453,89 @@ impl DfuD1Transport for MockD1Transport {
     fn get_status<'a>(
         &'a mut self,
         permit: &'a DfuExecutionPermit,
+        fw_entity: u8,
     ) -> BoxFuture<'a, Result<ResumableDfuStatus, DfuError>> {
         Box::pin(async move {
             authorize_dfu_feature(permit, hidpp::feature::dfu_resumable::FEATURE_ID)?;
-            if self.phase == ResumableDfuPhase::Verifying {
-                self.phase = ResumableDfuPhase::ReadyToSwitch;
-            }
-            Ok(ResumableDfuStatus {
-                phase: self.phase,
-                next_block_id: self.next_block_id,
-                cooldown_ms: 0,
-                error_code: 0,
-            })
+            self.fw_entity = fw_entity;
+            Ok(self.status_ready())
         })
     }
 
     fn start_dfu<'a>(
         &'a mut self,
         permit: &'a DfuExecutionPermit,
-        _entity_index: u8,
-        _total_bytes: u32,
-        _header_prefix: [u8; 8],
+        fw_entity: u8,
+        _magic: [u8; 10],
     ) -> BoxFuture<'a, Result<ResumableDfuStatus, DfuError>> {
         Box::pin(async move {
             authorize_dfu_feature(permit, hidpp::feature::dfu_resumable::FEATURE_ID)?;
             self.start_calls += 1;
-            self.phase = ResumableDfuPhase::ReadyForData;
-            self.next_block_id = 0;
-            self.chunks_in_current_block = 0;
-            Ok(ResumableDfuStatus {
-                phase: self.phase,
-                next_block_id: self.next_block_id,
-                cooldown_ms: 0,
-                error_code: 0,
-            })
+            self.fw_entity = fw_entity;
+            self.current_pkt = 0;
+            Ok(self.status_ready())
         })
     }
 
-    fn send_block_chunk<'a>(
+    fn transfer_dfu_data<'a>(
         &'a mut self,
         permit: &'a DfuExecutionPermit,
-        block_id: u32,
-        chunk_index: u8,
-        _data: [u8; 11],
+        _data: [u8; 16],
     ) -> BoxFuture<'a, Result<ResumableDfuStatus, DfuError>> {
         Box::pin(async move {
             authorize_dfu_feature(permit, hidpp::feature::dfu_resumable::FEATURE_ID)?;
-            if self.disconnect_once_at_block == Some(block_id) {
+            if self.disconnect_once_at_block == Some(self.current_block) {
                 self.disconnect_once_at_block = None;
-                self.chunks_in_current_block = 0;
+                self.current_pkt = 0;
                 return Err(DfuError::Transport(format!(
-                    "simulated BLE drop at block {block_id}; Bank A stays active"
+                    "simulated BLE drop at block {}; Bank A stays active",
+                    self.current_block
                 )));
             }
 
-            assert_eq!(
-                block_id, self.next_block_id,
-                "host must send exact next_block_id reported by device"
-            );
-            if chunk_index == 0 {
-                self.sent_blocks.push(block_id);
+            if self.current_pkt == 0 {
+                self.sent_blocks.push(self.current_block);
             }
-            self.chunks_in_current_block = self.chunks_in_current_block.saturating_add(1);
-            self.phase = ResumableDfuPhase::TransferInProgress;
+            self.current_pkt += 1;
 
-            if self.chunks_in_current_block >= self.chunks_per_block() {
-                self.chunks_in_current_block = 0;
-                self.next_block_id = self.next_block_id.saturating_add(1);
-                if self.next_block_id >= self.total_blocks {
-                    self.phase = ResumableDfuPhase::Verifying;
-                }
+            if self.current_pkt < self.packets_per_block {
+                return Ok(self.status_pkt_ack(self.current_pkt));
             }
 
-            Ok(ResumableDfuStatus {
-                phase: self.phase,
-                next_block_id: self.next_block_id,
-                cooldown_ms: 10,
-                error_code: 0,
-            })
+            let finished_block = self.current_block;
+            self.current_pkt = 0;
+            self.current_block += 1;
+            if self.current_block >= self.total_blocks {
+                self.completed = true;
+            }
+            let next_status = self.status_ready();
+            if self.wait_once_at_block == Some(finished_block) {
+                self.wait_once_at_block = None;
+                self.pending_event = Some(next_status);
+                return Ok(self.status_wait(50));
+            }
+            Ok(next_status)
         })
+    }
+
+    fn wait_for_status_event(
+        &mut self,
+        _wait_ms: u16,
+    ) -> BoxFuture<'_, Result<Option<ResumableDfuStatus>, DfuError>> {
+        Box::pin(async move { Ok(self.pending_event.take()) })
     }
 
     fn switch_firmware<'a>(
         &'a mut self,
         permit: &'a DfuExecutionPermit,
-        entity_index: u8,
+        fw_entity: u8,
+        defer: bool,
+        force: bool,
     ) -> BoxFuture<'a, Result<(), DfuError>> {
         Box::pin(async move {
             authorize_dfu_feature(permit, hidpp::feature::dfu_resumable::FEATURE_ID)?;
-            self.switch_calls.push(entity_index);
+            self.switch_calls.push((fw_entity, defer, force));
             self.bank_a_active = false;
-            self.phase = ResumableDfuPhase::Idle;
             Ok(())
         })
     }
@@ -910,20 +989,27 @@ async fn scenario_7_d0_mid_transfer_disconnect_recovers_via_exit_and_reflash() {
         phases.last(),
         Some(DfuProgressPhase::RecoverableBootloader { .. })
     ));
+    // Verify 1-based packet sequence modulo 4: 1, 2, 3, 0, 1, 2, 3, 0...
     for (idx, &seq) in failing.received_sequences.iter().enumerate() {
-        assert_eq!(seq, u8::try_from(idx % 4).unwrap_or(0));
+        assert_eq!(seq, u8::try_from((idx + 1) % 4).unwrap_or(0));
     }
 
-    // Phase B: Recovery path 1 - ExitBootloader back to existing 22.01.0005.
+    // Phase B: Recovery path 1 - ExitBootloader via 0xFF back to existing 22.01.0005.
     let mut exit_transport = MockD0Transport::new(40, "22.01.0005");
-    let exit_res =
-        exit_bootloader_recovery_with_transport(&mut exit_transport, &bootloader_report, 0, &journal)
-            .await;
+    let exit_res = exit_bootloader_recovery_with_transport(
+        &mut exit_transport,
+        &bootloader_report,
+        RESTART_ALL_ENTITIES,
+        &journal,
+    )
+    .await;
     assert!(matches!(exit_res, Ok(ref v) if v == "22.01.0005"));
-    assert_eq!(exit_transport.restart_calls, vec![0]);
+    assert_eq!(exit_transport.restart_calls, vec![RESTART_ALL_ENTITIES]);
 
-    // Phase C: Recovery path 2 - ReflashBundle in bootloader mode skips power cycle.
+    // Phase C: Recovery path 2 - ReflashBundle in bootloader mode skips power cycle
+    // and honors SuccessSystemRestartRequired by sending restart(0xFF).
     let mut reflash = MockD0Transport::new(40, "22.01.0006");
+    reflash.final_success_code = DfuStatusCode::SuccessSystemRestartRequired;
     let mut reflash_phases = Vec::new();
     let reflash_res = execute_d0_session(
         &mut reflash,
@@ -943,9 +1029,19 @@ async fn scenario_7_d0_mid_transfer_disconnect_recovers_via_exit_and_reflash() {
     else {
         panic!("ReflashBundle recovery must complete cleanly, got {reflash_res:?}");
     };
-    assert_eq!((previous_version.as_str(), new_version.as_str()), ("22.01.0005", "22.01.0006"));
-    assert_eq!((reflash.prepare_calls, reflash.reconnect_calls, reflash.received_packets), (0, 0, 40));
-    assert!(!reflash_phases.iter().any(|p| matches!(p, DfuProgressPhase::WaitingForPhysicalPowerCycle { .. })));
+    assert_eq!(
+        (previous_version.as_str(), new_version.as_str()),
+        ("22.01.0005", "22.01.0006")
+    );
+    assert_eq!(
+        (reflash.prepare_calls, reflash.reconnect_calls, reflash.received_packets),
+        (0, 0, 40)
+    );
+    assert_eq!(reflash.restart_calls, vec![RESTART_ALL_ENTITIES]);
+    assert!(!reflash_phases.iter().any(|p| matches!(
+        p,
+        DfuProgressPhase::WaitingForPhysicalPowerCycle { .. }
+    )));
 
     let entries = read_journal_entries(&journal_path);
     for expected in [
@@ -954,7 +1050,10 @@ async fn scenario_7_d0_mid_transfer_disconnect_recovers_via_exit_and_reflash() {
         "BootloaderRecoveryResumed",
         "Completed",
     ] {
-        assert!(entries.iter().any(|e| e.phase == expected), "missing journal phase {expected}");
+        assert!(
+            entries.iter().any(|e| e.phase == expected),
+            "missing journal phase {expected}"
+        );
     }
 }
 
@@ -969,7 +1068,8 @@ async fn scenario_7b_d0_error_codes_stop_immediately_in_recoverable_bootloader()
     for err_code in [
         DfuStatusCode::BadMagicString,
         DfuStatusCode::FirmwareCheckFailure,
-        DfuStatusCode::BlockedDueToBattery,
+        DfuStatusCode::BadPower,
+        DfuStatusCode::BadIncompatibleSecurityLevel,
     ] {
         let journal = DfuJournal::new(dir.path().join("dfu-err.jsonl"), "sess-d0-err");
         let mut transport = MockD0Transport::new(8, "22.01.0006");
@@ -987,7 +1087,10 @@ async fn scenario_7b_d0_error_codes_stop_immediately_in_recoverable_bootloader()
         .await;
 
         assert!(
-            matches!(res, Ok(DfuSessionOutcome::RecoverableBootloader { packets_sent: 0, .. })),
+            matches!(
+                res,
+                Ok(DfuSessionOutcome::RecoverableBootloader { packets_sent: 0, .. })
+            ),
             "error {err_code:?} must stop immediately in RecoverableBootloader, got {res:?}"
         );
         assert_eq!(transport.received_packets, 0);
@@ -1007,13 +1110,22 @@ async fn scenario_8_d1_mid_transfer_disconnect_resumes_and_requires_bank_switch_
         FirmwareTransportKind::BluetoothDirect,
         false,
         false,
-        vec![make_entity(0, FirmwareEntityKind::MainApplication, "MPM", 30, 1, 0, true)],
+        vec![make_entity(
+            0,
+            FirmwareEntityKind::MainApplication,
+            "MPM",
+            30,
+            1,
+            0,
+            true,
+        )],
         Some(70),
         false,
     );
-    let image = make_image("MPM", 0, 30, 2, 0, 8, VALID_SHA256);
-    let mut transport = MockD1Transport::new(32, 4, "30.02.0000");
+    let image = make_rdfu_image("MPM", 0, (30, 2, 0), 4, 2, VALID_SHA256);
+    let mut transport = MockD1Transport::new(4, 2, "30.02.0000");
     transport.disconnect_once_at_block = Some(2);
+    transport.wait_once_at_block = Some(1);
 
     // Attempt 1: Drops at block 2 while Bank A stays active.
     let drop_res = execute_d1_transfer(
@@ -1028,10 +1140,10 @@ async fn scenario_8_d1_mid_transfer_disconnect_resumes_and_requires_bank_switch_
     .await;
     assert!(matches!(drop_res, Err(DfuError::Transport(_))));
     assert!(transport.bank_a_active);
-    assert_eq!(transport.next_block_id, 2);
+    assert_eq!(transport.current_block, 2);
     assert!(transport.switch_calls.is_empty());
 
-    // Attempt 2: Resumes from block 2 and pauses at AwaitingBankSwitchConfirm.
+    // Attempt 2: Resumes from block 2 via startDfu and pauses at AwaitingBankSwitchConfirm.
     let mut resume_phases = Vec::new();
     let pause_res = execute_d1_transfer(
         &mut transport,
@@ -1047,7 +1159,7 @@ async fn scenario_8_d1_mid_transfer_disconnect_resumes_and_requires_bank_switch_
         pause_res,
         Ok(DfuSessionOutcome::AwaitingBankSwitchConfirm { entity_index: 0, .. })
     ));
-    assert_eq!(transport.start_calls, 1);
+    assert_eq!(transport.start_calls, 2);
     assert_eq!(transport.sent_blocks, vec![0, 1, 2, 3]);
     assert!(transport.bank_a_active && transport.switch_calls.is_empty());
     assert!(matches!(
@@ -1055,7 +1167,7 @@ async fn scenario_8_d1_mid_transfer_disconnect_resumes_and_requires_bank_switch_
         Some(DfuProgressPhase::AwaitingBankSwitchConfirm { entity_index: 0 })
     ));
 
-    // Attempt 3: Explicit confirmation activates Bank B and verifies version.
+    // Attempt 3: Explicit confirmation activates Bank B (defer=false, force=true) and verifies version.
     let switch_res = confirm_d1_bank_switch(
         &mut transport,
         &image,
@@ -1070,7 +1182,7 @@ async fn scenario_8_d1_mid_transfer_disconnect_resumes_and_requires_bank_switch_
         Ok(DfuSessionOutcome::Completed { ref previous_version, ref new_version })
             if previous_version == "30.01.0000" && new_version == "30.02.0000"
     ));
-    assert_eq!(transport.switch_calls, vec![0]);
+    assert_eq!(transport.switch_calls, vec![(0, false, true)]);
     assert!(!transport.bank_a_active);
 
     let entries = read_journal_entries(&journal_path);
@@ -1080,7 +1192,10 @@ async fn scenario_8_d1_mid_transfer_disconnect_resumes_and_requires_bank_switch_
         "SwitchFirmwareBank",
         "Completed",
     ] {
-        assert!(entries.iter().any(|e| e.phase == expected), "missing journal phase {expected}");
+        assert!(
+            entries.iter().any(|e| e.phase == expected),
+            "missing journal phase {expected}"
+        );
     }
 }
 

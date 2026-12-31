@@ -12,15 +12,29 @@ use crate::{
 /// Feature ID for `Dfu` (`0x00d0`).
 pub const FEATURE_ID: u16 = 0x00d0;
 
+/// Special `restart` entity index (`0xFF`) that restarts all firmware entities
+/// (used for `SuccessSystemRestartRequired` and bootloader recovery exit).
+pub const RESTART_ALL_ENTITIES: u8 = 0xff;
+
+/// Bit 7 mask in the `0x00d0` status byte indicating that extra device-specific
+/// parameter bytes follow (`With_Device_Params`).
+const STATUS_HAS_DEVICE_PARAMS_BIT: u8 = 0x80;
+
+/// Mask extracting the 7-bit `DfuStatusCode` value from the wire status byte.
+const STATUS_CODE_MASK: u8 = 0x7f;
+
 /// Minimum wire payload length required for a `0x00d0` status packet
 /// (`pkt_num` 4 bytes + `status` 1 byte).
 const STATUS_MIN_PAYLOAD_LEN: usize = 5;
 
-/// Status code reported in a `0x00d0` command reply or `onDfuStatus` broadcast.
+/// Status code reported in a `0x00d0` command reply or `onDfuStatus` broadcast
+/// (after masking off bit 7 `With_Device_Params`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, FromPrimitive)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[repr(u8)]
 pub enum DfuStatusCode {
+    /// No status reported (accepted on `dfuStart` by some bootloaders).
+    NoStatus = 0x00,
     /// Current data packet was accepted by the bootloader.
     PacketSuccess = 0x01,
     /// Full firmware update completed successfully.
@@ -31,46 +45,58 @@ pub enum DfuStatusCode {
     GenericError = 0x04,
     /// Update succeeded and requires restarting the updated entity.
     SuccessEntityRestartRequired = 0x05,
-    /// Update succeeded and requires restarting the entire system.
+    /// Update succeeded and requires restarting the entire system (`0xFF`).
     SuccessSystemRestartRequired = 0x06,
     /// Unknown bootloader error.
     UnknownError = 0x10,
-    /// Supply voltage is out of range for flashing.
-    BadVoltage = 0x11,
+    /// Supply voltage or battery power is out of range for flashing.
+    BadPower = 0x11,
+    /// Requested firmware entity index is not supported by this bootloader.
+    UnsupportedFwEntity = 0x12,
     /// Requested encryption mode is unsupported by the bootloader.
-    UnsupportedEncryptionMode = 0x12,
+    UnsupportedEncryptionMode = 0x13,
     /// Magic string in the DFU header did not match the target device.
-    BadMagicString = 0x13,
+    BadMagicString = 0x14,
     /// Flash erase operation failed.
-    EraseFailure = 0x14,
+    EraseFailure = 0x15,
     /// Data packet was received before `dfuStart`.
-    DfuNotStarted = 0x15,
+    DfuNotStarted = 0x16,
     /// Packet sequence number did not match the bootloader expectation.
-    BadSequenceNumber = 0x16,
+    BadSequenceNumber = 0x17,
     /// Bootloader command is not supported.
-    UnsupportedCommand = 0x17,
-    /// Previous bootloader command is still executing.
-    CommandInProgress = 0x18,
-    /// Target flash address is out of range.
-    AddressOutOfRange = 0x19,
+    UnsupportedCommand = 0x18,
+    /// Previous bootloader command is still executing; host must wait for event.
+    CommandInProgress = 0x19,
+    /// Target flash address and size combination is out of range.
+    AddressOutOfRange = 0x1a,
     /// Target flash address is not properly aligned.
-    UnalignedAddress = 0x1a,
+    UnalignedAddress = 0x1b,
     /// Firmware or program payload size is invalid.
-    BadSize = 0x1b,
+    BadSize = 0x1c,
     /// Expected program data block was missing.
-    MissingProgramData = 0x1c,
+    MissingProgramData = 0x1d,
     /// Expected signature or check data block was missing.
-    MissingCheckData = 0x1d,
-    /// Flash programming failed to start.
-    ProgramFailedToStart = 0x1e,
+    MissingCheckData = 0x1e,
+    /// Flash programming write failed.
+    DataWriteFailure = 0x1f,
     /// Flash programming verification failed.
-    ProgramFailedToVerify = 0x1f,
+    DataVerifyFailure = 0x20,
     /// Firmware image was rejected as incompatible or corrupt.
-    BadFirmware = 0x20,
+    BadFirmware = 0x21,
     /// Final firmware integrity or signature check failed.
-    FirmwareCheckFailure = 0x21,
-    /// Firmware update is blocked because battery charge is too low.
-    BlockedDueToBattery = 0x22,
+    FirmwareCheckFailure = 0x22,
+    /// Command was blocked and requires a restart before retrying.
+    BlockedCommandRestartRequired = 0x23,
+    /// Previous flash erase abort is still in progress.
+    EraseAbortInProgress = 0x24,
+    /// Flag field in the DFU header is incompatible with this bootloader.
+    BadIncompatibleFlagField = 0x25,
+    /// Program or check data decryption failed.
+    ProgramCheckDataDecryptionFailure = 0x26,
+    /// Security level in the DFU header is incompatible or lower than required.
+    BadIncompatibleSecurityLevel = 0x27,
+    /// Required prerequisite firmware entity is missing.
+    MissingPrerequisite = 0x28,
     /// An unrecognized status code byte reported by the bootloader.
     #[num_enum(catch_all)]
     Other(u8),
@@ -90,6 +116,13 @@ impl DfuStatusCode {
         )
     }
 
+    /// Returns `true` if the status is acceptable as a non-error response to
+    /// `dfuStart` (includes [`Self::NoStatus`]).
+    #[must_use]
+    pub const fn is_start_ok(self) -> bool {
+        self.is_success() || matches!(self, Self::NoStatus)
+    }
+
     /// Returns `true` if the status represents completion of the entire DFU
     /// transfer.
     #[must_use]
@@ -102,11 +135,17 @@ impl DfuStatusCode {
         )
     }
 
+    /// Returns `true` if completion requires restarting all entities (`0xFF`).
+    #[must_use]
+    pub const fn requires_system_restart(self) -> bool {
+        matches!(self, Self::SuccessSystemRestartRequired)
+    }
+
     /// Returns `true` if the bootloader requested the host to wait for an
     /// `onDfuStatus` event or cooldown before sending the next packet.
     #[must_use]
     pub const fn is_wait(self) -> bool {
-        matches!(self, Self::WaitForEvent)
+        matches!(self, Self::WaitForEvent | Self::CommandInProgress)
     }
 
     /// Returns `true` if the status represents any bootloader error.
@@ -122,8 +161,10 @@ impl DfuStatusCode {
 pub struct DfuStatusPacket {
     /// Packet sequence number echoed by the bootloader (big-endian bytes `0..4`).
     pub pkt_num: u32,
-    /// Bootloader status code (byte `4`).
+    /// Bootloader status code (byte `4` masked with `0x7F`).
     pub status: DfuStatusCode,
+    /// Whether bit 7 (`0x80`, `With_Device_Params`) was set in wire byte `4`.
+    pub has_device_params: bool,
     /// Requested cooldown duration in milliseconds (big-endian bytes `5..7`).
     pub cooldown_ms: u16,
     /// Raw status parameter bytes `5..9`.
@@ -135,12 +176,15 @@ impl DfuStatusPacket {
     #[must_use]
     pub fn from_payload(payload: &[u8; 16]) -> Self {
         let pkt_num = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]);
-        let status = DfuStatusCode::from(payload[4]);
+        let raw_status = payload[4];
+        let has_device_params = (raw_status & STATUS_HAS_DEVICE_PARAMS_BIT) != 0;
+        let status = DfuStatusCode::from(raw_status & STATUS_CODE_MASK);
         let raw_params = [payload[5], payload[6], payload[7], payload[8]];
         let cooldown_ms = u16::from_be_bytes([payload[5], payload[6]]);
         Self {
             pkt_num,
             status,
+            has_device_params,
             cooldown_ms,
             raw_params,
         }
@@ -214,8 +258,9 @@ impl DfuFeature {
 
     /// Restarts the target firmware entity (`restart`, function `0x05`).
     ///
-    /// Sent fire-and-forget because the bootloader typically resets the device
-    /// immediately without sending a reply.
+    /// Pass [`RESTART_ALL_ENTITIES`] (`0xFF`) for system-wide restart or
+    /// bootloader recovery exit. Sent fire-and-forget because the bootloader
+    /// typically resets the device immediately without sending a reply.
     pub async fn restart(&self, fw_entity: u8) -> Result<(), Hidpp20Error> {
         self.endpoint.notify(0x05, [fw_entity, 0, 0]).await
     }
@@ -226,7 +271,8 @@ mod tests {
     use std::sync::Arc;
 
     use super::{
-        DfuFeature, DfuStatusCode, DfuStatusPacket, FEATURE_ID, data_packet_function_id,
+        DfuFeature, DfuStatusCode, DfuStatusPacket, FEATURE_ID, RESTART_ALL_ENTITIES,
+        data_packet_function_id,
     };
     use crate::{
         channel::{
@@ -241,6 +287,7 @@ mod tests {
     #[test]
     fn feature_id_constant_matches_creatable_id() {
         assert_eq!(DfuFeature::ID, FEATURE_ID);
+        assert_eq!(RESTART_ALL_ENTITIES, 0xff);
     }
 
     #[test]
@@ -253,51 +300,68 @@ mod tests {
 
     #[test]
     fn classifies_all_dfu_status_codes() {
+        let no_status = DfuStatusCode::from(0x00);
+        assert_eq!(no_status, DfuStatusCode::NoStatus);
+        assert!(no_status.is_start_ok());
+        assert!(!no_status.is_success());
+
         let successes = [
-            (0x01, DfuStatusCode::PacketSuccess, false),
-            (0x02, DfuStatusCode::DfuSuccess, true),
-            (0x05, DfuStatusCode::SuccessEntityRestartRequired, true),
-            (0x06, DfuStatusCode::SuccessSystemRestartRequired, true),
+            (0x01, DfuStatusCode::PacketSuccess, false, false),
+            (0x02, DfuStatusCode::DfuSuccess, true, false),
+            (0x05, DfuStatusCode::SuccessEntityRestartRequired, true, false),
+            (0x06, DfuStatusCode::SuccessSystemRestartRequired, true, true),
         ];
-        for (raw, expected, terminal) in successes {
+        for (raw, expected, terminal, sys_restart) in successes {
             let code = DfuStatusCode::from(raw);
             assert_eq!(code, expected);
             assert_eq!(u8::from(code), raw);
             assert!(code.is_success());
+            assert!(code.is_start_ok());
             assert_eq!(code.is_terminal_success(), terminal);
+            assert_eq!(code.requires_system_restart(), sys_restart);
             assert!(!code.is_wait());
             assert!(!code.is_error());
         }
 
-        let wait = DfuStatusCode::from(0x03);
-        assert_eq!(wait, DfuStatusCode::WaitForEvent);
-        assert!(!wait.is_success());
-        assert!(!wait.is_terminal_success());
-        assert!(wait.is_wait());
-        assert!(!wait.is_error());
+        for (raw, expected) in [
+            (0x03, DfuStatusCode::WaitForEvent),
+            (0x19, DfuStatusCode::CommandInProgress),
+        ] {
+            let wait = DfuStatusCode::from(raw);
+            assert_eq!(wait, expected);
+            assert!(!wait.is_success());
+            assert!(!wait.is_terminal_success());
+            assert!(wait.is_wait());
+            assert!(!wait.is_error());
+        }
 
         let errors = [
             (0x04, DfuStatusCode::GenericError),
             (0x10, DfuStatusCode::UnknownError),
-            (0x11, DfuStatusCode::BadVoltage),
-            (0x12, DfuStatusCode::UnsupportedEncryptionMode),
-            (0x13, DfuStatusCode::BadMagicString),
-            (0x14, DfuStatusCode::EraseFailure),
-            (0x15, DfuStatusCode::DfuNotStarted),
-            (0x16, DfuStatusCode::BadSequenceNumber),
-            (0x17, DfuStatusCode::UnsupportedCommand),
-            (0x18, DfuStatusCode::CommandInProgress),
-            (0x19, DfuStatusCode::AddressOutOfRange),
-            (0x1a, DfuStatusCode::UnalignedAddress),
-            (0x1b, DfuStatusCode::BadSize),
-            (0x1c, DfuStatusCode::MissingProgramData),
-            (0x1d, DfuStatusCode::MissingCheckData),
-            (0x1e, DfuStatusCode::ProgramFailedToStart),
-            (0x1f, DfuStatusCode::ProgramFailedToVerify),
-            (0x20, DfuStatusCode::BadFirmware),
-            (0x21, DfuStatusCode::FirmwareCheckFailure),
-            (0x22, DfuStatusCode::BlockedDueToBattery),
-            (0xfe, DfuStatusCode::Other(0xfe)),
+            (0x11, DfuStatusCode::BadPower),
+            (0x12, DfuStatusCode::UnsupportedFwEntity),
+            (0x13, DfuStatusCode::UnsupportedEncryptionMode),
+            (0x14, DfuStatusCode::BadMagicString),
+            (0x15, DfuStatusCode::EraseFailure),
+            (0x16, DfuStatusCode::DfuNotStarted),
+            (0x17, DfuStatusCode::BadSequenceNumber),
+            (0x18, DfuStatusCode::UnsupportedCommand),
+            (0x1a, DfuStatusCode::AddressOutOfRange),
+            (0x1b, DfuStatusCode::UnalignedAddress),
+            (0x1c, DfuStatusCode::BadSize),
+            (0x1d, DfuStatusCode::MissingProgramData),
+            (0x1e, DfuStatusCode::MissingCheckData),
+            (0x1f, DfuStatusCode::DataWriteFailure),
+            (0x20, DfuStatusCode::DataVerifyFailure),
+            (0x21, DfuStatusCode::BadFirmware),
+            (0x22, DfuStatusCode::FirmwareCheckFailure),
+            (0x23, DfuStatusCode::BlockedCommandRestartRequired),
+            (0x24, DfuStatusCode::EraseAbortInProgress),
+            (0x25, DfuStatusCode::BadIncompatibleFlagField),
+            (0x26, DfuStatusCode::ProgramCheckDataDecryptionFailure),
+            (0x27, DfuStatusCode::BadIncompatibleSecurityLevel),
+            (0x28, DfuStatusCode::MissingPrerequisite),
+            (0x7e, DfuStatusCode::Other(0x7e)),
         ];
         for (raw, expected) in errors {
             let code = DfuStatusCode::from(raw);
@@ -311,6 +375,22 @@ mod tests {
     }
 
     #[test]
+    fn masks_with_device_params_bit_7_on_status_packet() {
+        for (raw, expected) in [
+            (0x81, DfuStatusCode::PacketSuccess),
+            (0x82, DfuStatusCode::DfuSuccess),
+            (0x83, DfuStatusCode::WaitForEvent),
+            (0x99, DfuStatusCode::CommandInProgress),
+        ] {
+            let mut payload = [0u8; 16];
+            payload[..5].copy_from_slice(&[0x00, 0x00, 0x00, 0x05, raw]);
+            let pkt = DfuStatusPacket::from_payload(&payload);
+            assert_eq!(pkt.status, expected);
+            assert!(pkt.has_device_params);
+        }
+    }
+
+    #[test]
     fn decodes_status_packet_success_wait_and_error() {
         let mut wait_payload = [0u8; 16];
         wait_payload[..9].copy_from_slice(&[0x00, 0x00, 0x01, 0x2a, 0x03, 0x01, 0xf4, 0xaa, 0xbb]);
@@ -320,6 +400,7 @@ mod tests {
             DfuStatusPacket {
                 pkt_num: 0x012a,
                 status: DfuStatusCode::WaitForEvent,
+                has_device_params: false,
                 cooldown_ms: 500,
                 raw_params: [0x01, 0xf4, 0xaa, 0xbb],
             }
@@ -330,6 +411,7 @@ mod tests {
         let ok_pkt = DfuStatusPacket::from_payload(&ok_payload);
         assert_eq!(ok_pkt.pkt_num, 7);
         assert_eq!(ok_pkt.status, DfuStatusCode::PacketSuccess);
+        assert!(!ok_pkt.has_device_params);
         assert_eq!(ok_pkt.cooldown_ms, 0);
         assert_eq!(ok_pkt.raw_params, [0, 0, 0, 0]);
     }
@@ -345,6 +427,7 @@ mod tests {
             Some(DfuStatusPacket {
                 pkt_num: 9,
                 status: DfuStatusCode::DfuSuccess,
+                has_device_params: false,
                 cooldown_ms: 0,
                 raw_params: [0, 0, 0, 0],
             })
@@ -431,7 +514,7 @@ mod tests {
                 panic!("short reply to send_data_packet must be rejected");
             };
 
-            let Ok(()) = dfu.restart(0x01).await else {
+            let Ok(()) = dfu.restart(RESTART_ALL_ENTITIES).await else {
                 panic!("restart should succeed");
             };
 
@@ -445,7 +528,7 @@ mod tests {
             assert_eq!(written[1][4..20], chunk);
             assert_eq!(written[3][0], SHORT_REPORT_ID);
             assert_eq!(written[3][3] >> 4, 5);
-            assert_eq!(written[3][4..7], [0x01, 0x00, 0x00]);
+            assert_eq!(written[3][4..7], [RESTART_ALL_ENTITIES, 0x00, 0x00]);
         });
     }
 
@@ -458,7 +541,7 @@ mod tests {
             let rx = dfu.listen();
 
             let mut event_payload = [0u8; 16];
-            event_payload[..5].copy_from_slice(&[0, 0, 0, 6, 0x02]);
+            event_payload[..5].copy_from_slice(&[0, 0, 0, 6, 0x82]);
             handle
                 .send_incoming(
                     Message::Long(
@@ -479,6 +562,7 @@ mod tests {
             };
             assert_eq!(event.pkt_num, 6);
             assert_eq!(event.status, DfuStatusCode::DfuSuccess);
+            assert!(event.has_device_params);
         });
     }
 }

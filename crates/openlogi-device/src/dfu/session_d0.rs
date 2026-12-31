@@ -3,12 +3,12 @@
 //!
 //! Operates over the [`DfuD0Transport`] trait so both real HID++ channels
 //! ([`crate::dfu::HidppD0Transport`]) and deterministic fault-injection mocks
-//! execute the exact same preflight, modulo-4 framing, cooldown, recovery, and
-//! crash-safe journaling logic.
+//! execute the exact same preflight, 1-based modulo-4 framing (`1, 2, 3, 0`),
+//! cooldown, system-restart (`0xFF`), recovery, and crash-safe journaling logic.
 
 use std::time::Duration;
 
-use hidpp::feature::dfu::{DfuStatusCode, DfuStatusPacket};
+use hidpp::feature::dfu::{DfuStatusCode, DfuStatusPacket, RESTART_ALL_ENTITIES};
 use openlogi_core::firmware::{
     DfuProgressPhase, DfuProtocolClass, FirmwareEntityRecord, FirmwareInventoryReport,
 };
@@ -48,7 +48,7 @@ pub trait DfuD0Transport: Send {
     ) -> BoxFuture<'a, Result<DfuStatusPacket, DfuError>>;
 
     /// Send one 16-byte firmware data packet (`0x00d0` functions `0x00..=0x03`,
-    /// addressed by `seq_mod_4 & 0x03`).
+    /// addressed by 1-based `(packet_index + 1) % 4`).
     fn send_dfu_data<'a>(
         &'a mut self,
         permit: &'a DfuExecutionPermit,
@@ -57,11 +57,11 @@ pub trait DfuD0Transport: Send {
     ) -> BoxFuture<'a, Result<DfuStatusPacket, DfuError>>;
 
     /// Wait for an unsolicited `onDfuStatus` broadcast after receiving
-    /// [`DfuStatusCode::WaitForEvent`].
+    /// [`DfuStatusCode::WaitForEvent`] or [`DfuStatusCode::CommandInProgress`].
     fn wait_for_status_event(&mut self) -> BoxFuture<'_, Result<DfuStatusPacket, DfuError>>;
 
     /// Instruct the bootloader to restart `entity_index` (`0x00d0` function
-    /// `0x05`).
+    /// `0x05`; [`RESTART_ALL_ENTITIES`] = `0xFF` for system restart).
     fn restart_entity<'a>(
         &'a mut self,
         permit: &'a DfuExecutionPermit,
@@ -133,7 +133,7 @@ where
     )
     .await?;
 
-    let stream_outcome = stream_d0_payload(
+    let terminal_status = match stream_d0_payload(
         transport,
         &permit,
         loaded,
@@ -144,11 +144,11 @@ where
         bytes_total,
         &mut on_progress,
     )
-    .await?;
-
-    if let Some(recoverable) = stream_outcome {
-        return Ok(recoverable);
-    }
+    .await?
+    {
+        D0StepOutcome::Continue(status) => status,
+        D0StepOutcome::Recoverable(recoverable) => return Ok(recoverable),
+    };
 
     finish_d0_restart_and_verify(
         transport,
@@ -158,6 +158,7 @@ where
         journal,
         previous_version,
         packets_total,
+        terminal_status,
         &mut on_progress,
     )
     .await
@@ -261,7 +262,7 @@ async fn stream_d0_payload<T, F>(
     packets_total: u32,
     bytes_total: u64,
     on_progress: &mut F,
-) -> Result<Option<DfuSessionOutcome>, DfuError>
+) -> Result<D0StepOutcome<DfuStatusCode>, DfuError>
 where
     T: DfuD0Transport + ?Sized,
     F: FnMut(DfuProgressPhase),
@@ -279,11 +280,11 @@ where
     )
     .await?
     {
-        D0StepOutcome::Continue(is_terminal) => is_terminal,
-        D0StepOutcome::Recoverable(outcome) => return Ok(Some(outcome)),
+        D0StepOutcome::Continue(status) => status,
+        D0StepOutcome::Recoverable(outcome) => return Ok(D0StepOutcome::Recoverable(outcome)),
     };
 
-    let (packets_sent, terminal_success) = match send_d0_data_packets(
+    let (packets_sent, terminal_status) = match send_d0_data_packets(
         transport,
         permit,
         loaded,
@@ -298,25 +299,21 @@ where
     .await?
     {
         D0StepOutcome::Continue(state) => state,
-        D0StepOutcome::Recoverable(outcome) => return Ok(Some(outcome)),
+        D0StepOutcome::Recoverable(outcome) => return Ok(D0StepOutcome::Recoverable(outcome)),
     };
 
-    match await_d0_final_verification(
+    await_d0_final_verification(
         transport,
         loaded,
         report,
         journal,
         config,
-        terminal_success,
+        terminal_status,
         packets_sent,
         packets_total,
         on_progress,
     )
-    .await?
-    {
-        D0StepOutcome::Continue(()) => Ok(None),
-        D0StepOutcome::Recoverable(outcome) => Ok(Some(outcome)),
-    }
+    .await
 }
 
 #[expect(
@@ -333,7 +330,7 @@ async fn send_d0_start<T, F>(
     packets_total: u32,
     bytes_total: u64,
     on_progress: &mut F,
-) -> Result<D0StepOutcome<bool>, DfuError>
+) -> Result<D0StepOutcome<Option<DfuStatusCode>>, DfuError>
 where
     T: DfuD0Transport + ?Sized,
     F: FnMut(DfuProgressPhase),
@@ -380,7 +377,7 @@ where
         }
     };
 
-    if start_status.status.is_error() {
+    if !start_status.status.is_start_ok() {
         return record_recoverable(
             journal,
             report,
@@ -396,9 +393,11 @@ where
         .map(D0StepOutcome::Recoverable);
     }
 
-    Ok(D0StepOutcome::Continue(
-        start_status.status.is_terminal_success(),
-    ))
+    let terminal = start_status
+        .status
+        .is_terminal_success()
+        .then_some(start_status.status);
+    Ok(D0StepOutcome::Continue(terminal))
 }
 
 #[expect(
@@ -412,11 +411,11 @@ async fn send_d0_data_packets<T, F>(
     report: &FirmwareInventoryReport,
     journal: &DfuJournal,
     config: DfuSessionConfig,
-    mut terminal_success: bool,
+    mut terminal_status: Option<DfuStatusCode>,
     packets_total: u32,
     bytes_total: u64,
     on_progress: &mut F,
-) -> Result<D0StepOutcome<(u32, bool)>, DfuError>
+) -> Result<D0StepOutcome<(u32, Option<DfuStatusCode>)>, DfuError>
 where
     T: DfuD0Transport + ?Sized,
     F: FnMut(DfuProgressPhase),
@@ -432,10 +431,12 @@ where
     });
 
     for (packet_index, &chunk) in loaded.dfu_payload.as_chunks::<16>().0.iter().enumerate() {
-        if terminal_success {
+        if terminal_status.is_some() {
             break;
         }
-        let sequence_mod_4 = u8::try_from(packet_index % 4).unwrap_or(0);
+        // Logitech HID++ 2.0 0x00d0 data packets use 1-based sequence modulo 4:
+        // dfuStart is packet 0 (func 4), data packet #1 uses func 1, #2 -> 2, #3 -> 3, #4 -> 0.
+        let sequence_mod_4 = u8::try_from((packet_index + 1) % 4).unwrap_or(0);
 
         let reply = match transport.send_dfu_data(permit, sequence_mod_4, chunk).await {
             Ok(pkt) => pkt,
@@ -499,12 +500,12 @@ where
         });
 
         if resolved.status.is_terminal_success() {
-            terminal_success = true;
+            terminal_status = Some(resolved.status);
             break;
         }
     }
 
-    Ok(D0StepOutcome::Continue((packets_sent, terminal_success)))
+    Ok(D0StepOutcome::Continue((packets_sent, terminal_status)))
 }
 
 #[expect(
@@ -517,11 +518,11 @@ async fn await_d0_final_verification<T, F>(
     report: &FirmwareInventoryReport,
     journal: &DfuJournal,
     config: DfuSessionConfig,
-    terminal_success: bool,
+    terminal_status: Option<DfuStatusCode>,
     packets_sent: u32,
     packets_total: u32,
     on_progress: &mut F,
-) -> Result<D0StepOutcome<()>, DfuError>
+) -> Result<D0StepOutcome<DfuStatusCode>, DfuError>
 where
     T: DfuD0Transport + ?Sized,
     F: FnMut(DfuProgressPhase),
@@ -534,8 +535,8 @@ where
         format!("All {packets_sent}/{packets_total} packets sent; awaiting chip signature check"),
     )?;
 
-    if terminal_success {
-        return Ok(D0StepOutcome::Continue(()));
+    if let Some(status) = terminal_status {
+        return Ok(D0StepOutcome::Continue(status));
     }
 
     let final_pkt = match transport.wait_for_status_event().await {
@@ -584,7 +585,7 @@ where
         .map(D0StepOutcome::Recoverable);
     }
 
-    Ok(D0StepOutcome::Continue(()))
+    Ok(D0StepOutcome::Continue(final_pkt.status))
 }
 
 #[expect(
@@ -599,27 +600,30 @@ async fn finish_d0_restart_and_verify<T, F>(
     journal: &DfuJournal,
     previous_version: String,
     packets_total: u32,
+    terminal_status: DfuStatusCode,
     on_progress: &mut F,
 ) -> Result<DfuSessionOutcome, DfuError>
 where
     T: DfuD0Transport + ?Sized,
     F: FnMut(DfuProgressPhase),
 {
+    let restart_entity = if terminal_status.requires_system_restart() {
+        RESTART_ALL_ENTITIES
+    } else {
+        loaded.meta.target_entity_index
+    };
+
     on_progress(DfuProgressPhase::RestartingDevice);
     journal.log_phase(
         report,
         &loaded.meta.sha256_hex,
         "RestartingDevice",
         format!(
-            "Sending 0x00d0 restart for entity #{}",
-            loaded.meta.target_entity_index
+            "Sending 0x00d0 restart(0x{restart_entity:02x}) after {terminal_status:?}"
         ),
     )?;
 
-    if let Err(err) = transport
-        .restart_entity(permit, loaded.meta.target_entity_index)
-        .await
-    {
+    if let Err(err) = transport.restart_entity(permit, restart_entity).await {
         return record_recoverable(
             journal,
             report,
@@ -666,11 +670,11 @@ where
     T: DfuD0Transport + ?Sized,
 {
     let mut waits = 0u8;
-    while status.status == DfuStatusCode::WaitForEvent {
+    while status.status.is_wait() {
         if waits >= config.max_wait_events_per_packet {
             return Err(DfuError::Transport(format!(
-                "exceeded {} consecutive WaitForEvent replies at packet {}",
-                config.max_wait_events_per_packet, status.pkt_num
+                "exceeded {} consecutive wait replies ({:?}) at packet {}",
+                config.max_wait_events_per_packet, status.status, status.pkt_num
             )));
         }
         waits = waits.saturating_add(1);

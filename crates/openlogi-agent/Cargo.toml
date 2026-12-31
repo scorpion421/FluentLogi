@@ -33,6 +33,7 @@ openlogi-inject = { path = "../openlogi-inject" }
 openlogi-ipc = { path = "../openlogi-ipc" }
 openlogi-ui = { path = "../openlogi-ui", default-features = false }
 flate2 = "1"
+zstd = "0.14"
 hidpp = { workspace = true }
 serde_json.workspace = true
 tarpc = { workspace = true }

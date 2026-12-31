@@ -1359,9 +1359,9 @@ mod tests {
         let path = dir.path().join("mpm_test.dfu");
         let mut bytes = vec![0u8; 32];
         bytes[0] = 0; // entity index
-        bytes[1] = 1; // encryption mode
-        bytes[2..5].copy_from_slice(b"MPM");
-        bytes[5..10].copy_from_slice(b"22.01");
+        bytes[1..4].copy_from_slice(b"MPM");
+        bytes[4..9].copy_from_slice(b"22.01");
+        bytes[11] = 1; // encryption mode
         bytes[13] = 1; // security level
         bytes[14..16].copy_from_slice(&6u16.to_be_bytes());
         bytes[16..32].fill(0xAA);

@@ -362,6 +362,24 @@ impl FeatureEndpoint {
             .await?;
         Ok(())
     }
+
+    /// Sends `function` with a 16-byte long-report payload without waiting for a
+    /// response.
+    ///
+    /// Used by DFU commands whose immediate side effect resets the device into
+    /// bootloader or new firmware bank before any HID++ reply can be sent (such
+    /// as `0x00c3` `setDfuControl` with `action_type == 0` and `0x00d1` forced
+    /// `applyDfu`).
+    pub(crate) async fn notify_long(
+        &self,
+        function: u8,
+        args: [u8; 16],
+    ) -> Result<(), Hidpp20Error> {
+        self.chan
+            .send_and_forget(v20::Message::Long(self.header(function), args).into())
+            .await?;
+        Ok(())
+    }
 }
 
 /// A report that a feature's event listener may decode, by who caused it.
