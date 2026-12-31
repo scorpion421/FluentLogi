@@ -1289,8 +1289,9 @@ input:focus-visible {
 .shot-card img {
   width: 100%;
   height: auto;
-  aspect-ratio: 16 / 10;
-  object-fit: cover;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  background: #1b1b1b;
   display: block;
   border-bottom: 1px solid var(--border-subtle);
 }
