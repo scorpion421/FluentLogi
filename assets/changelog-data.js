@@ -2,9 +2,25 @@
 // Written in clear, everyday prose first; expandable sections and GitHub links serve power users.
 window.FLUENTLOGI_RELEASES = [
   {
-    version: "0.17.0-beta.4",
+    version: "0.17.0-beta.5",
     channel: "beta",
     badge: "Latest Beta",
+    date: "December 31, 2026",
+    headline: "Strictly read-only Firmware Inspector, security advisories, official Logitech updater links, and zero flash writes",
+    summary: "Returned FluentLogi firmware support to a strictly read-only Firmware Inspector with Bastille/MouseJack security advisories, manual LVFS release checks, and direct links to official Logitech updaters, completely removing all device flash-write and bootloader-flashing code to eliminate bricking and proprietary-firmware legal risks. Includes 2 improvements and complete DFU flash-write removal.",
+    features: [],
+    improvements: [
+      "Kept read-only HID++ 2.0 (0x0003) firmware entity inspection, read-only HID++ 1.0 receiver inspection (Unifying 0xF1 RQR12/RQR24 and Logi Bolt 0xF4), live Bastille/MouseJack advisories, a read-only Bootloader mode notice, and manual LVFS catalog checks across the Device tab, Settings > Receivers, and fluentlogi firmware list|check.",
+      "Added direct buttons to open Logi Web Connect, Logi Options+, and the Logitech Firmware Update Tool, updated all 24 locale catalogs, bumped IPC to v68, and restored the unconditional WriteFirewall hard-block on all DFU registers (0x00c0..=0x00d3) with zero execution permits anywhere in the codebase."
+    ],
+    fixes: [
+      "Removed all 0x00c2, 0x00c3, 0x00d0, and 0x00d1 DFU write protocol layers, offline .cab/.dfu verification and flashing code, bootloader recovery writes, and flash CLI subcommands so FluentLogi guarantees zero writes to device flash memory."
+    ]
+  },
+  {
+    version: "0.17.0-beta.4",
+    channel: "beta",
+    supersededBy: "0.17.0-beta.5",
     date: "December 31, 2026",
     headline: "Strict .cab and .dfu Windows file filter and immediate post-selection firmware validity check",
     summary: "Restricted the Windows 11 offline firmware picker strictly to .cab and .dfu packages (preserving the native Open button and window title) and enforced immediate local cryptographic/header validation plus the 10-gate preflight assistant right after file selection across both normal updates and bootloader recovery reflashes. Includes 2 safety and UX fixes.",
@@ -18,6 +34,7 @@ window.FLUENTLOGI_RELEASES = [
   {
     version: "0.17.0-beta.3",
     channel: "beta",
+    supersededBy: "0.17.0-beta.5",
     date: "December 31, 2026",
     headline: "Real-hardware DFU recovery, Direct USB/BLE reboot re-enumeration, 0x00d1 hardware quirk handling, and Unifying/Bolt receiver readouts",
     summary: "Completed a second deep hardware audit across all Logitech firmware protocols, fixing wireless bootloader recovery edge cases, re-acquiring Direct USB and Bluetooth handles across DFU reboots, handling the 0x00d1 getCapabilities firmware quirk and true shadow-bank resume, and displaying live Unifying (0xF1) and Logi Bolt (0xF4) receiver firmware versions. Includes 4 critical hardware fixes.",
@@ -33,10 +50,10 @@ window.FLUENTLOGI_RELEASES = [
   {
     version: "0.17.0-beta.2",
     channel: "beta",
-    supersededBy: "0.17.0-beta.4",
+    supersededBy: "0.17.0-beta.5",
     date: "December 31, 2026",
     headline: "Hardware-verified HID++ DFU wire protocol, 0x00d1 RDFU JSON support, and live Zstandard LVFS catalog",
-    summary: "Cross-checked every HID++ DFU command, status byte, firmware container format, and LVFS catalog endpoint so real Logitech devices enter bootloader mode cleanly, stream packets accurately, unpack ZIP-wrapped .cab and RDFU JSON bundles, and discover real Logitech updates on LVFS. (Downloads removed in favor of v0.17.0-beta.4.)",
+    summary: "Cross-checked every HID++ DFU command, status byte, firmware container format, and LVFS catalog endpoint so real Logitech devices enter bootloader mode cleanly, stream packets accurately, unpack ZIP-wrapped .cab and RDFU JSON bundles, and discover real Logitech updates on LVFS. (Downloads removed in favor of v0.17.0-beta.5.)",
     features: [],
     improvements: [],
     fixes: [
@@ -49,10 +66,10 @@ window.FLUENTLOGI_RELEASES = [
   {
     version: "0.17.0-beta.1",
     channel: "beta",
-    supersededBy: "0.17.0-beta.4",
+    supersededBy: "0.17.0-beta.5",
     date: "December 31, 2026",
     headline: "Hardware-protected Firmware Inspector, on-demand LVFS checks, 10-gate signed DFU, and Bootloader Recovery",
-    summary: "Inspect installed Logitech firmware versions, check LVFS manually for official updates, verify offline .cab or .dfu packages, run chip-signed updates behind 10 mandatory safety gates, and recover devices stuck in bootloader mode from either the Fluent 2 UI or the keyboard-only CLI. Risky legacy Class 3 Unifying ICP flashes remain permanently hard-blocked. (Downloads removed in favor of v0.17.0-beta.4.)",
+    summary: "Inspect installed Logitech firmware versions, check LVFS manually for official updates, verify offline .cab or .dfu packages, run chip-signed updates behind 10 mandatory safety gates, and recover devices stuck in bootloader mode from either the Fluent 2 UI or the keyboard-only CLI. Risky legacy Class 3 Unifying ICP flashes remain permanently hard-blocked. (Downloads removed in favor of v0.17.0-beta.5.)",
     features: [
       "Read-only firmware inventory on every Device tab and Settings > Receivers showing all active and inactive firmware components (MM.mm.BBBB), protocol safety class, and Bastille/MouseJack security advisories for outdated Unifying receivers.",
       "On-demand LVFS update check (strictly manual click, zero background network traffic, zero serial numbers or unit IDs sent) plus pure-Rust .cab and .dfu verification checking JCat SHA-256 digests, model prefixes, and anti-downgrade rules.",
