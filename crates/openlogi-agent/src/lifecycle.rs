@@ -1501,8 +1501,7 @@ impl Running {
                             .config()
                             .devices
                             .get(&device_key)
-                            .map(|d| d.dpi_presets.clone())
-                            .unwrap_or_default();
+                            .map_or_default(|d| d.dpi_presets.clone());
                         if list.len() < 2 {
                             vec![
                                 openlogi_hid::Dpi::new(slots.0),

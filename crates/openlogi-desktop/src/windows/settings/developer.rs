@@ -82,8 +82,7 @@ pub(super) struct DeveloperBanner {
 #[must_use]
 pub(super) fn load_entries() -> Vec<CustomHardwareSummary> {
     custom_hardware::custom_hardware_root()
-        .map(|root| custom_hardware::list_entries(&root))
-        .unwrap_or_default()
+        .map_or_default(|root| custom_hardware::list_entries(&root))
 }
 
 #[expect(
@@ -396,9 +395,7 @@ fn hardware_inspector_group(cx: &App) -> SettingGroup {
         .title(tr!("developer.inspector_group_title"))
         .description(tr!("developer.inspector_group_description"));
 
-    let devices = AppState::try_read(cx)
-        .map(|state| state.devices().to_vec())
-        .unwrap_or_default();
+    let devices = AppState::try_read(cx).map_or_default(|state| state.devices().to_vec());
 
     if devices.is_empty() {
         return group.item(

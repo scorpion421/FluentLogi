@@ -418,9 +418,7 @@ fn paired_record(
             .and_then(|k| config.device_identity(k))
     });
     let divertable_cids = if paired.divertable_cids.is_empty() {
-        known_identity
-            .map(|id| id.divertable_cids.clone())
-            .unwrap_or_default()
+        known_identity.map_or_default(|id| id.divertable_cids.clone())
     } else {
         paired.divertable_cids.clone()
     };

@@ -2739,9 +2739,7 @@ fn device_keys(
         .and_then(AppState::current_record)
         .and_then(|record| record.physical_layout);
     let show_extended = studio_mode || state.is_some_and(AppState::current_show_extended_keys);
-    let bound_cids = state
-        .map(AppState::current_bound_control_cids)
-        .unwrap_or_default();
+    let bound_cids = state.map_or_default(AppState::current_bound_control_cids);
 
     let base_surface = key_surface(asset, keypad, gaming);
     let has_extended = if keypad.is_none() && !divertable_cids.is_empty() {

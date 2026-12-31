@@ -796,8 +796,7 @@ pub(crate) fn parse_options_plus_card_steps(
         "KEYSTROKE" => macro_obj
             .get("keystroke")
             .and_then(|ks| parse_options_plus_keystroke(ks, translate_foreign_cmd_to_ctrl))
-            .map(|combo| vec![WorkflowStep::PressKey(combo)])
-            .unwrap_or_default(),
+            .map_or_default(|combo| vec![WorkflowStep::PressKey(combo)]),
         "OPEN_WEB_PAGE" => {
             let url = macro_obj
                 .get("open_web_page")
@@ -829,8 +828,7 @@ pub(crate) fn parse_options_plus_card_steps(
             let target_str = if path.is_empty() { app_name } else { path };
             ApplicationTarget::new(target_str, app_name)
                 .ok()
-                .map(|t| vec![WorkflowStep::OpenApplication(t)])
-                .unwrap_or_default()
+                .map_or_default(|t| vec![WorkflowStep::OpenApplication(t)])
         }
         "APP_WINDOWS_MANAGEMENT" => {
             let wm = macro_obj
@@ -900,9 +898,7 @@ pub(crate) fn parse_options_plus_card_steps(
                 "MUTE" => Some(Action::MuteVolume),
                 _ => None,
             };
-            mapped
-                .map(|a| vec![WorkflowStep::SystemAction(Box::new(a))])
-                .unwrap_or_default()
+            mapped.map_or_default(|a| vec![WorkflowStep::SystemAction(Box::new(a))])
         }
         "MOUSE" => {
             let m_act = macro_obj

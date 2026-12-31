@@ -440,8 +440,7 @@ impl CandidateSource for UdpSubnetDiscovery {
             Ok(guard
                 .get(&peer_key)
                 .filter(|entry| now.saturating_duration_since(entry.last_seen) <= PEER_CACHE_TTL)
-                .map(|entry| entry.addresses.iter().copied().collect())
-                .unwrap_or_default())
+                .map_or_default(|entry| entry.addresses.iter().copied().collect()))
         })
     }
 }

@@ -1779,18 +1779,14 @@ impl Orchestrator {
             self.config.gshift_gesture_bindings(key).clone()
         });
         let fn_freehand_gestures = key.map_or_else(Default::default, |key| {
-            self.config
-                .devices
-                .get(key)
-                .map(|device| {
-                    device
-                        .effective_fn_freehand_gestures_for_app(&self.config.apps, app)
-                        .iter()
-                        .filter(|(_, action)| **action != Action::None)
-                        .map(|(&dir, act)| (dir, act.clone()))
-                        .collect()
-                })
-                .unwrap_or_default()
+            self.config.devices.get(key).map_or_default(|device| {
+                device
+                    .effective_fn_freehand_gestures_for_app(&self.config.apps, app)
+                    .iter()
+                    .filter(|(_, action)| **action != Action::None)
+                    .map(|(&dir, act)| (dir, act.clone()))
+                    .collect()
+            })
         });
         let swap_left_right = self.config.app_settings.capture_mouse_events
             && key.is_some_and(|k| self.config.swap_left_right(k))
@@ -3939,8 +3935,7 @@ impl Orchestrator {
             .config
             .devices
             .get(&key)
-            .map(|d| d.dpi_presets.clone())
-            .unwrap_or_default();
+            .map_or_default(|d| d.dpi_presets.clone());
         let kind = if caps.pointer {
             InteractiveSpeedKind::Dpi {
                 presets: presets.clone(),

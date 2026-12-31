@@ -94,8 +94,7 @@ async fn run_status(json: bool, out: &mut impl Write) -> Result<()> {
     let config = load_disk_config()?;
     let recv_dir =
         openlogi_core::paths::resolve_flow_receive_dir(config.flow.receive_directory.as_deref())
-            .map(|p| p.display().to_string())
-            .unwrap_or_default();
+            .map_or_default(|p| p.display().to_string());
 
     let (agent_connected, peers) = collect_peer_rows(&config).await;
     if json {

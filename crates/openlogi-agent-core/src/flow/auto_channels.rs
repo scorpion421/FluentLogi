@@ -52,9 +52,8 @@ pub(crate) fn merge_auto_detected_channels(
             continue;
         };
         let existing_idx = parts.devices.iter().position(|d| *d.key() == probed.key);
-        let mut peer_map: BTreeMap<FlowPeerName, FlowHostSlot> = existing_idx
-            .map(|idx| parts.devices[idx].peer_slots().clone())
-            .unwrap_or_default();
+        let mut peer_map: BTreeMap<FlowPeerName, FlowHostSlot> =
+            existing_idx.map_or_default(|idx| parts.devices[idx].peer_slots().clone());
 
         // Remove any stale peer slot that collides with the live `self_slot`.
         peer_map.retain(|_, slot| *slot != self_slot);

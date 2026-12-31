@@ -834,9 +834,7 @@ pub(super) fn persist_identities(config: &mut Config, list: &[DeviceRecord]) -> 
             persisted_name.unwrap_or_else(|| record.model_name.clone())
         };
         let existing = config.device_identity(config_key);
-        let persisted_cids = existing
-            .map(|id| id.divertable_cids.clone())
-            .unwrap_or_default();
+        let persisted_cids = existing.map_or_default(|id| id.divertable_cids.clone());
         let divertable_cids = if record.divertable_cids.is_empty() {
             persisted_cids
         } else {

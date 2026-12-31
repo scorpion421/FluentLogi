@@ -66,8 +66,7 @@ impl SystemBackupMigrationEditor {
         let default_db_hint = default_options_plus_dir()
             .map(|dir| dir.join("settings.db"))
             .filter(|p| p.exists())
-            .map(|p| p.display().to_string())
-            .unwrap_or_default();
+            .map_or_default(|p| p.display().to_string());
         let options_plus_path = cx.new(|cx| {
             let mut input = InputState::new(window, cx)
                 .placeholder(tr!("backup.options_plus_path_placeholder"));
@@ -78,8 +77,7 @@ impl SystemBackupMigrationEditor {
         });
         let default_legacy_hint = default_legacy_options_dir()
             .filter(|p| p.exists())
-            .map(|p| p.display().to_string())
-            .unwrap_or_default();
+            .map_or_default(|p| p.display().to_string());
         let legacy_options_path = cx.new(|cx| {
             let mut input = InputState::new(window, cx)
                 .placeholder(tr!("backup.legacy_options_path_placeholder"));

@@ -233,8 +233,7 @@ impl AppState {
         self.current_record()
             .and_then(DeviceRecord::persistent_config_key)
             .and_then(|key| self.config.devices.get(key))
-            .map(|dev| dev.confirmed_host_slots.clone())
-            .unwrap_or_default()
+            .map_or_default(|dev| dev.confirmed_host_slots.clone())
     }
 
     /// Mark or unmark an Easy-Switch host slot as confirmed paired on a

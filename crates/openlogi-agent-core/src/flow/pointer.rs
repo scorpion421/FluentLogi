@@ -230,8 +230,7 @@ impl PointerThread {
     pub(crate) fn displays(&self) -> Vec<DisplayBounds> {
         self.displays
             .read()
-            .map(|guard| guard.clone())
-            .unwrap_or_default()
+            .map_or_default(|guard| guard.clone())
     }
 
     /// Atomically consume whether the latest drag crossing originated from

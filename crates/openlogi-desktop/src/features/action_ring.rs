@@ -600,8 +600,7 @@ impl ActionRingPanel {
         let raw = self
             .workflow_step_input
             .as_ref()
-            .map(|input| input.read(cx).value().to_string())
-            .unwrap_or_default();
+            .map_or_default(|input| input.read(cx).value().to_string());
         let step_opt = if self.workflow_draft.kind == WorkflowStepKind::OpenApplication
             && let Some(ot) = &self.workflow_open_target
         {

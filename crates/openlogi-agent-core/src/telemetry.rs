@@ -272,8 +272,7 @@ impl HardwareTelemetryStore {
         guard
             .entries
             .get(device_key)
-            .map(RuntimeDeviceEntry::snapshot)
-            .unwrap_or_default()
+            .map_or_default(RuntimeDeviceEntry::snapshot)
     }
 
     /// Resets both session and cumulative lifetime counters for `device_key`,
