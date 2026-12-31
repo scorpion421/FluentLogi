@@ -1123,7 +1123,11 @@
       } else {
         timeline.innerHTML = filtered
           .map((rel) => {
-            const tagUrl = `https://github.com/scorpion421/FluentLogi/releases/tag/v${encodeURIComponent(rel.version)}`;
+            const targetVer = rel.supersededBy || rel.version;
+            const tagUrl = `https://github.com/scorpion421/FluentLogi/releases/tag/v${encodeURIComponent(targetVer)}`;
+            const footLabel = rel.supersededBy
+              ? `Superseded for hardware safety - download signed v${esc(rel.supersededBy)} on GitHub ->`
+              : "Technical release notes &amp; signed downloads on GitHub -&gt;";
             const badgeHtml = rel.badge
               ? `<span class="rn-latest-tag ${rel.channel === "stable" ? "stable" : ""}">${esc(rel.badge)}</span>`
               : `<span class="rn-latest-tag ${rel.channel === "stable" ? "stable" : ""}" style="opacity:0.75;">${rel.channel === "beta" ? "Beta" : "Stable"}</span>`;
@@ -1151,7 +1155,7 @@
                   </div>
                   <div class="rn-card-foot">
                     <a class="rn-tech-link" href="${tagUrl}" target="_blank" rel="noopener">
-                      Technical release notes &amp; signed downloads on GitHub -&gt;
+                      ${footLabel}
                     </a>
                   </div>
                 </div>

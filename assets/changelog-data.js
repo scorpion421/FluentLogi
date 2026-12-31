@@ -20,9 +20,10 @@ window.FLUENTLOGI_RELEASES = [
   {
     version: "0.17.0-beta.2",
     channel: "beta",
+    supersededBy: "0.17.0-beta.3",
     date: "December 31, 2026",
     headline: "Hardware-verified HID++ DFU wire protocol, 0x00d1 RDFU JSON support, and live Zstandard LVFS catalog",
-    summary: "Cross-checked every HID++ DFU command, status byte, firmware container format, and LVFS catalog endpoint so real Logitech devices enter bootloader mode cleanly, stream packets accurately, unpack ZIP-wrapped .cab and RDFU JSON bundles, and discover real Logitech updates on LVFS. Includes 4 critical fixes.",
+    summary: "Cross-checked every HID++ DFU command, status byte, firmware container format, and LVFS catalog endpoint so real Logitech devices enter bootloader mode cleanly, stream packets accurately, unpack ZIP-wrapped .cab and RDFU JSON bundles, and discover real Logitech updates on LVFS. (Downloads removed in favor of v0.17.0-beta.3.)",
     features: [],
     improvements: [],
     fixes: [
@@ -35,9 +36,10 @@ window.FLUENTLOGI_RELEASES = [
   {
     version: "0.17.0-beta.1",
     channel: "beta",
+    supersededBy: "0.17.0-beta.3",
     date: "December 31, 2026",
     headline: "Hardware-protected Firmware Inspector, on-demand LVFS checks, 10-gate signed DFU, and Bootloader Recovery",
-    summary: "Inspect installed Logitech firmware versions, check LVFS manually for official updates, verify offline .cab or .dfu packages, run chip-signed updates behind 10 mandatory safety gates, and recover devices stuck in bootloader mode from either the Fluent 2 UI or the keyboard-only CLI. Risky legacy Class 3 Unifying ICP flashes remain permanently hard-blocked. Includes 4 new features and 1 security hardening.",
+    summary: "Inspect installed Logitech firmware versions, check LVFS manually for official updates, verify offline .cab or .dfu packages, run chip-signed updates behind 10 mandatory safety gates, and recover devices stuck in bootloader mode from either the Fluent 2 UI or the keyboard-only CLI. Risky legacy Class 3 Unifying ICP flashes remain permanently hard-blocked. (Downloads removed in favor of v0.17.0-beta.3.)",
     features: [
       "Read-only firmware inventory on every Device tab and Settings > Receivers showing all active and inactive firmware components (MM.mm.BBBB), protocol safety class, and Bastille/MouseJack security advisories for outdated Unifying receivers.",
       "On-demand LVFS update check (strictly manual click, zero background network traffic, zero serial numbers or unit IDs sent) plus pure-Rust .cab and .dfu verification checking JCat SHA-256 digests, model prefixes, and anti-downgrade rules.",
