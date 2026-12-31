@@ -10,7 +10,6 @@ description = "Windows low-level mouse-event hook (WH_MOUSE_LL) for FluentLogi."
 
 [dependencies]
 openlogi-core = { path = "../openlogi-core" }
-openlogi-inject = { path = "../openlogi-inject" }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 

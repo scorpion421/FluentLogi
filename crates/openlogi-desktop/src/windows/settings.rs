@@ -922,14 +922,13 @@ impl SettingsView {
         let chosen: Vec<openlogi_core::app_discovery::DetectedInstalledApp> = self
             .scanned_starter_apps
             .as_ref()
-            .map(|detected| {
+            .map_or_default(|detected| {
                 detected
                     .iter()
                     .filter(|app| self.selected_starter_apps.contains(&app.app_key))
                     .cloned()
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         if chosen.is_empty() {
             return;
         }

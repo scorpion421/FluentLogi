@@ -270,20 +270,18 @@ pub(crate) fn action_shortcut_search_hint(action: &Action) -> &'static str {
 /// Flow computer in `[flow.peers]`, plus every configured library Smart Action
 /// (`Action::RunSmartAction`) in `[smart_actions]`.
 pub(crate) fn paired_flow_peer_actions(cx: &App) -> Vec<Action> {
-    crate::state::AppState::try_read(cx)
-        .map(|state| {
-            let mut out: Vec<Action> = state
-                .flow_config()
-                .peers()
-                .iter()
-                .map(|peer| Action::FlowSwitchPeer(peer.name.to_string()))
-                .collect();
-            for id in state.smart_actions().keys() {
-                out.push(Action::RunSmartAction(id.clone()));
-            }
-            out
-        })
-        .unwrap_or_default()
+    crate::state::AppState::try_read(cx).map_or_default(|state| {
+        let mut out: Vec<Action> = state
+            .flow_config()
+            .peers()
+            .iter()
+            .map(|peer| Action::FlowSwitchPeer(peer.name.to_string()))
+            .collect();
+        for id in state.smart_actions().keys() {
+            out.push(Action::RunSmartAction(id.clone()));
+        }
+        out
+    })
 }
 
 /// What a picker offers beyond the catalog, and what of it it leaves out.

@@ -252,14 +252,13 @@ impl AppCatalogPicker {
         let chosen = self
             .scanned_starter_apps
             .as_ref()
-            .map(|detected| {
+            .map_or_default(|detected| {
                 detected
                     .iter()
                     .filter(|app| self.selected_starter_keys.contains(&app.app_key))
                     .cloned()
                     .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+            });
         self.scanned_starter_apps = None;
         self.selected_starter_keys.clear();
         self.starter_scan_scope_token = None;

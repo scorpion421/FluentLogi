@@ -5994,7 +5994,6 @@ name = "openlogi-hook"
 version = "1.0.0"
 dependencies = [
  "openlogi-core",
- "openlogi-inject",
  "thiserror 2.0.18",
  "tracing",
  "windows-sys 0.61.2",
