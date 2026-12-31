@@ -2,9 +2,24 @@
 // Written in clear, everyday prose first; expandable sections and GitHub links serve power users.
 window.FLUENTLOGI_RELEASES = [
   {
-    version: "0.17.0-beta.1",
+    version: "0.17.0-beta.2",
     channel: "beta",
     badge: "Latest Beta",
+    date: "December 31, 2026",
+    headline: "Hardware-verified HID++ DFU wire protocol, 0x00d1 RDFU JSON support, and live Zstandard LVFS catalog",
+    summary: "Cross-checked every HID++ DFU command, status byte, firmware container format, and LVFS catalog endpoint so real Logitech devices enter bootloader mode cleanly, stream packets accurately, unpack ZIP-wrapped .cab and RDFU JSON bundles, and discover real Logitech updates on LVFS. Includes 4 critical fixes.",
+    features: [],
+    improvements: [],
+    fixes: [
+      "Fixed 0x00c2 and 0x00c3 bootloader arming magic offsets, separated Signed vs. Bolt status parsing, and handled immediate-reboot Bolt targets (action_type = 0) without waiting for a reply.",
+      "Fixed 0x00d0 1-based modulo-4 packet numbering (1, 2, 3, 0), masked bit 0x80 on status packets, aligned the full 0x00..0x28 status table including CommandInProgress wait handling, and updated system restarts and ExitBootloader recovery to send entity 0xFF.",
+      "Rebuilt 0x00d1 RDFU dual-bank transfer framing, 10-byte magic handshakes, unsolicited wait events, and Logitech RDFU JSON block parsing while keeping explicit user confirmation before bank switch mandatory.",
+      "Switched manual LVFS update checks from the empty firmware.xml.gz stub to the active Zstandard firmware.xml.zst catalog with relative URL resolution, aligned 16-byte .dfu header offsets, and added pure-Rust .zip-inside-.cab extraction."
+    ]
+  },
+  {
+    version: "0.17.0-beta.1",
+    channel: "beta",
     date: "December 31, 2026",
     headline: "Hardware-protected Firmware Inspector, on-demand LVFS checks, 10-gate signed DFU, and Bootloader Recovery",
     summary: "Inspect installed Logitech firmware versions, check LVFS manually for official updates, verify offline .cab or .dfu packages, run chip-signed updates behind 10 mandatory safety gates, and recover devices stuck in bootloader mode from either the Fluent 2 UI or the keyboard-only CLI. Risky legacy Class 3 Unifying ICP flashes remain permanently hard-blocked. Includes 4 new features and 1 security hardening.",
